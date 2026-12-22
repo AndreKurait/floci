@@ -1,0 +1,376 @@
+package io.floci.aws.services.elbv2;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.LoadBalancerProxySources.Backend;
+import io.floci.aws.config.TlsProxyServer;
+import io.floci.aws.core.common.CertificateReferenceResolver;
+import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
+import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
+import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.elbv2.model.Action;
+import io.floci.aws.services.elbv2.model.Listener;
+import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.Rule;
+import io.floci.aws.services.elbv2.model.TargetDescription;
+import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
+import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
+import io.vertx.core.net.NetServer;
+import io.vertx.core.net.NetServerOptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
+import org.mockito.invocation.Invocation;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManagerFactory;
+import java.io.DataInputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
+import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * A network load balancer's TLS listener ends TLS with its certificate on the load balancer's frontends and relays
+ * the decrypted bytes to its target, as a PrivateLink endpoint's client reaches it. Floci's own address serves none.
+ */
+@ResourceLock(ParallelLocks.PORTS)
+class ElbV2NetworkTlsListenerTest {
+    private static final String REGION = "us-west-2";
+    private static final String ACCOUNT = "111111111111";
+    private static final String LB = "arn:aws:elasticloadbalancing:" + REGION + ":" + ACCOUNT
+            + ":loadbalancer/net/edge/1";
+    private static final String LISTENER = "arn:aws:elasticloadbalancing:" + REGION + ":" + ACCOUNT
+            + ":listener/net/edge/1/2";
+    private static final String TG = "arn:aws:elasticloadbalancing:" + REGION + ":" + ACCOUNT
+            + ":targetgroup/edge-tg/3";
+
+    @Test
+    @Timeout(40)
+    void terminatesTlsWithTheListenersCertificateAndRelaysPlainBytesToTheTarget() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        NetServer target = vertx.createNetServer(new NetServerOptions().setHost("127.0.0.1").setPort(0))
+                .connectHandler(socket -> socket.handler(buffer ->
+                        socket.write(Buffer.buffer("target got: ").appendBuffer(buffer))));
+        int targetPort = target.listen().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS).actualPort();
+
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        when(networks.frontendsEnabled()).thenReturn(true);
+        when(networks.selectFrontend(anyString(), anyString(), anyInt())).thenReturn(true);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
+        ElbV2DataPlane plane = new ElbV2DataPlane((Route53Service) null, networks);
+        plane.vertx = vertx;
+        plane.config = config;
+        plane.elbV2Service = mock(ElbV2Service.class);
+        plane.certificateResolver = mock(CertificateReferenceResolver.class);
+        plane.healthChecker = mock(ElbV2HealthChecker.class);
+        when(plane.healthChecker.isHealthy(anyString(), any(), anyInt())).thenReturn(true);
+        plane.init();
+        try {
+            TargetGroup group = new TargetGroup();
+            group.setTargetGroupArn(TG);
+            group.setTargetType("ip");
+            group.setPort(targetPort);
+            group.setProtocol("TCP");
+            TargetDescription description = new TargetDescription();
+            description.setId("127.0.0.1");
+            description.setPort(targetPort);
+            group.setTargets(List.of(description));
+            when(plane.elbV2Service.getTargetGroup(REGION, TG)).thenReturn(group);
+            LoadBalancer balancer = new LoadBalancer();
+            balancer.setLoadBalancerArn(LB);
+            balancer.setType("network");
+            balancer.setDnsName("edge.elb.example.test");
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            listener.setProtocol("TLS");
+            listener.setDefaultCertificate("arn:aws:acm:" + REGION + ":" + ACCOUNT + ":certificate/edge");
+            when(plane.elbV2Service.getLoadBalancerForListener(REGION, LISTENER, LB)).thenReturn(balancer);
+            when(plane.certificateResolver.publishedMaterial(LISTENER, REGION, listener.getDefaultCertificate()))
+                    .thenReturn(new CertificateMaterial(listener.getDefaultCertificate(),
+                            certificate.certificatePem(), certificate.privateKeyPem(), null));
+            Action forward = new Action();
+            forward.setType("forward");
+            forward.setTargetGroupArn(TG);
+            Rule rule = new Rule();
+            rule.setPriority("default");
+            rule.setActions(List.of(forward));
+
+            publishRuntime(plane, listener, REGION, null, List.of(rule));
+
+            ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), backend.capture());
+            assertEquals(true, backend.getValue().tls());
+
+            SSLContext trust = trust(certificate);
+            try (SSLSocket client = open(trust, backend.getValue().port())) {
+                // The certificate served is the one the listener's CertificateArn resolves to, for the name it covers.
+                assertEquals(Pem.parseCertificate(certificate.certificatePem()),
+                        client.getSession().getPeerCertificates()[0]);
+                client.getOutputStream().write("ping".getBytes(StandardCharsets.US_ASCII));
+                byte[] answer = new byte["target got: ping".length()];
+                new DataInputStream(client.getInputStream()).readFully(answer);
+                assertEquals("target got: ping", new String(answer, StandardCharsets.US_ASCII));
+            }
+            // A client that does not trust the listener's certificate cannot connect: the listener does present it.
+            assertThrows(SSLHandshakeException.class, () -> open(trust(new CertificateGenerator()
+                    .generateSelfSignedCertificate("other.example.test", List.of(), KeyAlgorithm.RSA_2048)),
+                    backend.getValue().port()));
+            // A plain TCP client does not reach the target: the listener only speaks TLS.
+            try (Socket plain = new Socket()) {
+                plain.connect(new InetSocketAddress("127.0.0.1", backend.getValue().port()), 2000);
+                plain.setSoTimeout(2000);
+                plain.getOutputStream().write(("PROXY TCP4 192.0.2.1 192.0.2.2 1 443\r\nping").getBytes(StandardCharsets.US_ASCII));
+                String received = "";
+                try {
+                    received = new String(plain.getInputStream().readNBytes(16), StandardCharsets.US_ASCII);
+                } catch (SocketTimeoutException silent) {
+                    // The listener waits for a TLS handshake and sends nothing.
+                }
+                assertEquals(false, received.contains("target got"));
+            }
+
+            removeRuntime(plane, LISTENER, 443);
+            verify(networks, timeout(10_000)).withdrawFrontend(eq(LISTENER), any());
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Pin (exposure-reviewer, fork #1740): ModifyListener from TCP to TLS on a network load balancer whose TLS is not
+     * live on Floci's address keeps the TLS stream it starts. The TCP binding it replaces is dropped first; dropping
+     * it after the TLS publication forgot the frontend selection and closed the owned listener under the same ARN.
+     * Fails before the fix: the TLS stream is closed, so no client reaches the target, and the last frontend change
+     * for the listener is a forget.
+     */
+    @Test
+    @Timeout(40)
+    void aTcpListenerModifiedToTlsKeepsTheTlsStreamAndItsFrontend() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        NetServer target = echoTarget(vertx);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        try {
+            int port = FreePorts.anyInterfacePort();
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(port);
+            listener.setProtocol("TCP");
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(port), any(), any());
+
+            servesTls(plane, listener, certificate);
+            publishRuntime(plane, listener, REGION, port, List.of(forwardRule()));
+
+            ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000).atLeast(2)).publishFrontend(eq(LISTENER), eq(LB), eq(port), any(),
+                    backend.capture());
+            Backend tls = backend.getAllValues().getLast();
+            assertTrue(tls.tls(), "the frontend's last backend is the TLS stream");
+            assertRelaysToTheTarget(trust(certificate), tls.port());
+            verify(networks, atLeastOnce()).selectFrontend(LISTENER, LB, port);
+            assertEquals("selectFrontend", lastFrontendChange(networks), "the TLS listener's frontend stays selected");
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Pin (exposure-reviewer, fork #1740): a network TLS listener's stream whose frontend publication fails starts
+     * again after the retry delay, as an owned listener on Floci's address does. Fails without the TLS branch of the
+     * retry: the listener has no binding on Floci's address, so nothing starts its stream again and the frontend is
+     * published once.
+     */
+    @Test
+    @Timeout(40)
+    void aNetworkTlsStreamWhoseFrontendPublicationFailsStartsAgain() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        NetServer target = echoTarget(vertx);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        doThrow(new IllegalStateException("the frontend is not ready")).doNothing()
+                .when(networks).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), any());
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        try {
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            servesTls(plane, listener, certificate);
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+
+            ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000).times(2)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(),
+                    backend.capture());
+            verify(networks, timeout(10_000)).withdrawFrontend(eq(LISTENER), any());
+            Backend retried = backend.getAllValues().getLast();
+            assertTrue(retried.tls(), "the retried backend is the TLS stream");
+            assertRelaysToTheTarget(trust(certificate), retried.port());
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** A loopback target that answers each read with "target got: " and the bytes it read. */
+    private static NetServer echoTarget(Vertx vertx) throws Exception {
+        NetServer target = vertx.createNetServer(new NetServerOptions().setHost("127.0.0.1").setPort(0))
+                .connectHandler(socket -> socket.handler(buffer ->
+                        socket.write(Buffer.buffer("target got: ").appendBuffer(buffer))));
+        target.listen().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        return target;
+    }
+
+    /**
+     * A started data plane with frontends enabled, whose network load balancer {@link #LB} and target group
+     * {@link #TG} forward to {@code targetPort} on the loopback address.
+     */
+    private static ElbV2DataPlane plane(Vertx vertx, ElbV2VpcNetworkManager networks, int targetPort) {
+        when(networks.frontendsEnabled()).thenReturn(true);
+        when(networks.selectFrontend(anyString(), anyString(), anyInt())).thenReturn(true);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
+        ElbV2DataPlane plane = new ElbV2DataPlane((Route53Service) null, networks);
+        plane.vertx = vertx;
+        plane.config = config;
+        plane.elbV2Service = mock(ElbV2Service.class);
+        plane.certificateResolver = mock(CertificateReferenceResolver.class);
+        plane.tlsProxyServer = mock(TlsProxyServer.class);
+        plane.healthChecker = mock(ElbV2HealthChecker.class);
+        when(plane.healthChecker.isHealthy(anyString(), any(), anyInt())).thenReturn(true);
+        TargetGroup group = new TargetGroup();
+        group.setTargetGroupArn(TG);
+        group.setTargetType("ip");
+        group.setPort(targetPort);
+        group.setProtocol("TCP");
+        TargetDescription description = new TargetDescription();
+        description.setId("127.0.0.1");
+        description.setPort(targetPort);
+        group.setTargets(List.of(description));
+        when(plane.elbV2Service.getTargetGroup(REGION, TG)).thenReturn(group);
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setLoadBalancerArn(LB);
+        balancer.setType("network");
+        balancer.setDnsName("edge.elb.example.test");
+        when(plane.elbV2Service.getLoadBalancerForListener(REGION, LISTENER, LB)).thenReturn(balancer);
+        when(plane.elbV2Service.getLoadBalancer(REGION, LB)).thenReturn(balancer);
+        plane.init();
+        return plane;
+    }
+
+    private static Rule forwardRule() {
+        Action forward = new Action();
+        forward.setType("forward");
+        forward.setTargetGroupArn(TG);
+        Rule rule = new Rule();
+        rule.setPriority("default");
+        rule.setActions(List.of(forward));
+        return rule;
+    }
+
+    /** Makes {@code listener} a TLS listener whose default certificate resolves to {@code certificate}. */
+    private static void servesTls(ElbV2DataPlane plane, Listener listener, GeneratedCertificate certificate) {
+        listener.setProtocol("TLS");
+        listener.setDefaultCertificate("arn:aws:acm:" + REGION + ":" + ACCOUNT + ":certificate/edge");
+        when(plane.certificateResolver.publishedMaterial(LISTENER, REGION, listener.getDefaultCertificate()))
+                .thenReturn(new CertificateMaterial(listener.getDefaultCertificate(),
+                        certificate.certificatePem(), certificate.privateKeyPem(), null));
+    }
+
+    private static void assertRelaysToTheTarget(SSLContext trust, int port) throws Exception {
+        try (SSLSocket client = open(trust, port)) {
+            client.getOutputStream().write("ping".getBytes(StandardCharsets.US_ASCII));
+            byte[] answer = new byte["target got: ping".length()];
+            new DataInputStream(client.getInputStream()).readFully(answer);
+            assertEquals("target got: ping", new String(answer, StandardCharsets.US_ASCII));
+        }
+    }
+
+    /** The name of the last frontend selection change made for {@link #LISTENER}: selectFrontend or forgetFrontend. */
+    private static String lastFrontendChange(ElbV2VpcNetworkManager networks) {
+        String last = null;
+        for (Invocation invocation : Mockito.mockingDetails(networks).getInvocations()) {
+            String name = invocation.getMethod().getName();
+            if (Set.of("selectFrontend", "forgetFrontend").contains(name)
+                    && LISTENER.equals(invocation.getArgument(0))) {
+                last = name;
+            }
+        }
+        return last;
+    }
+
+    private static SSLSocket open(SSLContext context, int port) throws Exception {
+        Socket tcp = new Socket();
+        tcp.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+        tcp.setSoTimeout(5000);
+        tcp.getOutputStream().write("PROXY TCP4 192.0.2.1 192.0.2.2 40000 443\r\n".getBytes(StandardCharsets.US_ASCII));
+        SSLSocket tls = (SSLSocket) context.getSocketFactory().createSocket(tcp, "router.example.test", port, true);
+        try {
+            SSLParameters parameters = tls.getSSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            tls.setSSLParameters(parameters);
+            tls.startHandshake();
+            return tls;
+        } catch (Exception failure) {
+            tls.close();
+            throw failure;
+        }
+    }
+
+    private static SSLContext trust(GeneratedCertificate certificate) throws Exception {
+        KeyStore store = KeyStore.getInstance(KeyStore.getDefaultType());
+        store.load(null, null);
+        store.setCertificateEntry("cert", Pem.parseCertificate(certificate.certificatePem()));
+        TrustManagerFactory factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        factory.init(store);
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, factory.getTrustManagers(), null);
+        return context;
+    }
+}
