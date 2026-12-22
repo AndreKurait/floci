@@ -72,7 +72,7 @@ class ElbV2ManagedNamespacePacketTest {
         // owned run reaches Docker only through its guard; unset, it is the same raw socket as before.
         URI host = URI.create(dockerEndpoint());
         try (FlociDockerHttpClient transport = new FlociDockerHttpClient.Builder()
-                .dockerHost(host).responseTimeout(Duration.ofSeconds(10)).build();
+                .dockerHost(host).responseTimeout(Duration.ofSeconds(60)).build();
              DockerClient docker = DockerClientImpl.getInstance(DefaultDockerClientConfig.createDefaultConfigBuilder()
                      .withDockerHost(host.toString()).build(), transport)) {
             List<String> created = new ArrayList<>();

@@ -69,7 +69,7 @@ class ElbClassicManagerPacketTest {
         String prefix = "classic-manager-" + UUID.randomUUID();
         URI host = URI.create("unix:///var/run/docker.sock");
         try (FlociDockerHttpClient transport = new FlociDockerHttpClient.Builder()
-                .dockerHost(host).responseTimeout(Duration.ofSeconds(10)).build();
+                .dockerHost(host).responseTimeout(Duration.ofSeconds(60)).build();
              DockerClient docker = DockerClientImpl.getInstance(DefaultDockerClientConfig.createDefaultConfigBuilder()
                      .withDockerHost(host.toString()).build(), transport)) {
             List<String> created = new ArrayList<>();
