@@ -729,8 +729,8 @@ floci:
       enabled: true
       mock: false
       scram-reconciliation-interval-ms: 5000
-      default-image: "redpandadata/redpanda:v26.3.1"
-      node-exporter-image: "prom/node-exporter:v1.13.1"   # FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
+      default-image: "redpandadata/redpanda:v26.3.1@sha256:260532f70fd840bf2159106bd4ef900f199c1f5ca2a23cb362642320513b90f5"
+      node-exporter-image: "prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe"   # FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
       kafka-host-port-base: 9300
       kafka-host-port-max: 9399
       # bootstrap-hostname: unset by default. Only applies when Floci runs in a container: each
@@ -1612,7 +1612,7 @@ floci:
     pipes:
       enabled: true
       kafka-rest-bridge:
-        default-image: "ghcr.io/aiven-open/karapace:6.2.4"
+        default-image: "ghcr.io/aiven-open/karapace:6.2.4@sha256:005eda40272a09f34e60605ae40b1c205c0a5119164b8a090a51ad7f939f79f3"
         host-port-base: 9500
         host-port-max: 9599
     configservice:

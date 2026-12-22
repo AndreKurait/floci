@@ -2239,14 +2239,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("false")
         boolean mock();
 
-        @WithDefault("redpandadata/redpanda:v26.3.1")
+        @WithDefault("redpandadata/redpanda:v26.3.1@sha256:260532f70fd840bf2159106bd4ef900f199c1f5ca2a23cb362642320513b90f5")
         String defaultImage();
 
         /**
          * The Prometheus node exporter a cluster's brokers run on port 11002 when its open monitoring enables
          * {@code nodeExporter}, as MSK's Open Monitoring does. Env: FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
          */
-        @WithDefault("prom/node-exporter:v1.13.1")
+        @WithDefault("prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe")
         String nodeExporterImage();
 
         @WithDefault("9300")
@@ -5508,7 +5508,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
      * reused across pipes that share the same source.
      */
     interface KafkaRestBridgeConfig {
-        @WithDefault("ghcr.io/aiven-open/karapace:6.2.4")
+        @WithDefault("ghcr.io/aiven-open/karapace:6.2.4@sha256:005eda40272a09f34e60605ae40b1c205c0a5119164b8a090a51ad7f939f79f3")
         String defaultImage();
 
         @WithDefault("9500")

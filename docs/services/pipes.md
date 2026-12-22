@@ -23,7 +23,7 @@
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_PIPES_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_PIPES_KAFKA_REST_BRIDGE_DEFAULT_IMAGE` | `ghcr.io/aiven-open/karapace:6.2.4` | Docker image for the Karapace REST Proxy sidecar a Kafka-sourced pipe starts on demand |
+| `FLOCI_SERVICES_PIPES_KAFKA_REST_BRIDGE_DEFAULT_IMAGE` | `ghcr.io/aiven-open/karapace:6.2.4@sha256:005eda40272a09f34e60605ae40b1c205c0a5119164b8a090a51ad7f939f79f3` | Docker image for the Karapace REST Proxy sidecar a Kafka-sourced pipe starts on demand |
 | `FLOCI_SERVICES_PIPES_KAFKA_REST_BRIDGE_HOST_PORT_BASE` | `9500` | Start of the host port range allocated to Karapace sidecars |
 | `FLOCI_SERVICES_PIPES_KAFKA_REST_BRIDGE_HOST_PORT_MAX` | `9599` | End of the host port range allocated to Karapace sidecars |
 
