@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.backup.model.BackupJob;
 import io.floci.aws.services.backup.model.BackupPlan;
 import io.floci.aws.services.backup.model.BackupRule;
@@ -70,7 +71,6 @@ public class BackupService {
     private final SnsService snsService;
     private final int jobCompletionDelaySeconds;
     private final ObjectMapper objectMapper;
-    private final Clock vaultClock;
 
     // One monitor per account/resource key, so lookups, mutations, and deletion cannot
     // interleave for a given resource. Same shape as
@@ -81,11 +81,8 @@ public class BackupService {
         return vaultLocks.computeIfAbsent(vaultKey, k -> new Object());
     }
 
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "backup-job-scheduler");
-        t.setDaemon(true);
-        return t;
-    });
+    private final Clock clock;
+    private final ScheduledExecutorService scheduler;
 
     @Inject
     public BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
@@ -94,8 +91,21 @@ public class BackupService {
     }
 
     BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
-                  ObjectMapper objectMapper, SnsService snsService, Clock vaultClock) {
-        this.vaultClock = vaultClock;
+                  ObjectMapper objectMapper, SnsService snsService, Clock clock) {
+        this(storageFactory, config, regionResolver, objectMapper, snsService, clock,
+                Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "backup-job-scheduler");
+                    t.setDaemon(true);
+                    return t;
+                }));
+    }
+
+    /** For tests that decide when a job's delays elapse: the clock and the scheduler the jobs run on. */
+    BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
+                  ObjectMapper objectMapper, SnsService snsService, Clock clock,
+                  ScheduledExecutorService scheduler) {
+        this.clock = clock;
+        this.scheduler = scheduler;
         this.vaultStore     = storageFactory.create("backup", "backup-vaults.json",     new TypeReference<>() {});
         this.planStore      = storageFactory.create("backup", "backup-plans.json",      new TypeReference<>() {});
         this.selectionStore = storageFactory.create("backup", "backup-selections.json", new TypeReference<>() {});
@@ -131,7 +141,7 @@ public class BackupService {
     }
 
     private void scheduleJob(String jobId, BackupJob job, String accountId, String region) {
-        long now = Instant.now().getEpochSecond();
+        long now = clock.instant().getEpochSecond();
         if ("CREATED".equals(job.getState()) && job.getStartBy() != null && job.getStartBy() < now) {
             scheduler.execute(() -> RequestScopes.runAs(accountId, region, () -> {
                 synchronized (lockFor(jobLockKey(jobId))) {
@@ -139,7 +149,7 @@ public class BackupService {
                         if ("CREATED".equals(current.getState())) {
                             current.setState("EXPIRED");
                             current.setStatusMessage("The job did not start before its start window expired");
-                            current.setCompletionDate(Instant.now().getEpochSecond());
+                            current.setCompletionDate(clock.instant().getEpochSecond());
                             jobStore.put(jobId, current);
                         }
                     });
@@ -225,9 +235,9 @@ public class BackupService {
                 throw new AwsException("AlreadyExistsException", "Backup vault already exists: " + vaultName, 400);
             }
             vault.setBackupVaultName(vaultName);
-            vault.setBackupVaultArn(regionResolver.buildArn("backup", region, "backup-vault:" + vaultName));
+            vault.setBackupVaultArn(regionResolver.buildArn("backup", region, BackupResourceType.BACKUP_VAULT.resource(vaultName)));
             vault.setEncryptionKeyArn(encryptionKeyArn);
-            long now = vaultClock.instant().getEpochSecond();
+            long now = clock.instant().getEpochSecond();
             vault.setCreationDate(now);
             // Only an air-gapped vault arrives here locked. AWS creates it with a compliance-mode
             // lock whose LockDate is the creation date, so the lock is immutable from the start;
@@ -503,6 +513,17 @@ public class BackupService {
                                                        Long minRetentionDays,
                                                        Long maxRetentionDays,
                                                        Long changeableForDays) {
+        // The vault's own monitor, as every other write of the vault takes: a tag write in flight on the vault
+        // never has its unstored tags stored from here.
+        synchronized (lockFor(vaultKey(region, vaultName))) {
+            return putBackupVaultLockConfigurationLocked(vaultName, region, minRetentionDays, maxRetentionDays,
+                    changeableForDays);
+        }
+    }
+
+    private BackupVault putBackupVaultLockConfigurationLocked(String vaultName, String region,
+                                                              Long minRetentionDays, Long maxRetentionDays,
+                                                              Long changeableForDays) {
         BackupVault vault = describeBackupVault(vaultName, region);
         requireNotAirGapped(vault, "changed");
         if (vault.isLocked() && !lockIsStillChangeable(vault)) {
@@ -525,7 +546,7 @@ public class BackupService {
         vault.setMinRetentionDays(minRetentionDays);
         vault.setMaxRetentionDays(maxRetentionDays);
         vault.setLockDate(changeableForDays == null ? null
-                : vaultClock.instant().plus(changeableForDays, ChronoUnit.DAYS).getEpochSecond());
+                : clock.instant().plus(changeableForDays, ChronoUnit.DAYS).getEpochSecond());
         vaultStore.put(vaultKey(region, vaultName), vault);
         LOG.infov("Locked backup vault {0} in {1} ({2})", vaultName, region,
                 changeableForDays == null
@@ -563,6 +584,12 @@ public class BackupService {
     }
 
     public void deleteBackupVaultLockConfiguration(String vaultName, String region) {
+        synchronized (lockFor(vaultKey(region, vaultName))) {
+            deleteBackupVaultLockConfigurationLocked(vaultName, region);
+        }
+    }
+
+    private void deleteBackupVaultLockConfigurationLocked(String vaultName, String region) {
         BackupVault vault = describeBackupVault(vaultName, region);
         requireNotAirGapped(vault, "deleted");
         if (vault.isLocked() && !lockIsStillChangeable(vault)) {
@@ -642,7 +669,7 @@ public class BackupService {
      */
     private boolean lockIsStillChangeable(BackupVault vault) {
         Long lockDate = vault.getLockDate();
-        return lockDate == null || vaultClock.instant().getEpochSecond() < lockDate;
+        return lockDate == null || clock.instant().getEpochSecond() < lockDate;
     }
 
     // ── Plan ───────────────────────────────────────────────────────────────────
@@ -657,10 +684,10 @@ public class BackupService {
         String planId = UUID.randomUUID().toString();
         BackupPlan plan = new BackupPlan();
         plan.setBackupPlanId(planId);
-        plan.setBackupPlanArn(regionResolver.buildArn("backup", region, "backup-plan:" + planId));
+        plan.setBackupPlanArn(regionResolver.buildArn("backup", region, BackupResourceType.BACKUP_PLAN.prefix() + planId));
         plan.setBackupPlanName(planName);
         plan.setTags(tags);
-        plan.setCreationDate(Instant.now().getEpochSecond());
+        plan.setCreationDate(clock.instant().getEpochSecond());
         plan.setVersionId(shortId());
         assignRuleIds(rules);
         plan.setRules(rules);
@@ -700,7 +727,7 @@ public class BackupService {
                         "Backup plan has active selections and cannot be deleted", 400);
             }
             BackupPlan deleted = objectMapper.convertValue(plan, BackupPlan.class);
-            deleted.setDeletionDate(Instant.now().getEpochSecond());
+            deleted.setDeletionDate(clock.instant().getEpochSecond());
             planStore.put(planId, deleted);
             return deleted;
         }
@@ -738,7 +765,7 @@ public class BackupService {
             selection.setIamRoleArn(iamRoleArn);
             selection.setResources(resources);
             selection.setNotResources(notResources);
-            selection.setCreationDate(Instant.now().getEpochSecond());
+            selection.setCreationDate(clock.instant().getEpochSecond());
             selection.setCreatorRequestId(creatorRequestId);
             selectionStore.put(selectionId, selection);
             return selection;
@@ -787,7 +814,7 @@ public class BackupService {
         requireLifecycleWithinLock(vault, lifecycle);
 
         String jobId = UUID.randomUUID().toString();
-        long now = Instant.now().getEpochSecond();
+        long now = clock.instant().getEpochSecond();
 
         BackupJob job = new BackupJob();
         job.setBackupJobId(jobId);
@@ -908,7 +935,7 @@ public class BackupService {
             RecoveryPoint rp = describeRecoveryPoint(vaultName, recoveryPointArn, region);
             if (vault.isLocked() && vault.getMinRetentionDays() != null) {
                 long ageDays = ChronoUnit.DAYS.between(
-                        Instant.ofEpochSecond(rp.getCreationDate()), Instant.now());
+                        Instant.ofEpochSecond(rp.getCreationDate()), clock.instant());
                 if (ageDays < vault.getMinRetentionDays()) {
                     throw new AwsException("InvalidRequestException",
                             "Recovery point is protected by a vault lock until its minimum retention of "
@@ -981,7 +1008,7 @@ public class BackupService {
     private void completeJobLocked(String jobId, String vaultName, String region) {
         jobStore.get(jobId).ifPresent(job -> {
             if ("RUNNING".equals(job.getState())) {
-                long now = Instant.now().getEpochSecond();
+                long now = clock.instant().getEpochSecond();
                 // The recovery point belongs to the vault the job started in, not to whatever
                 // vault holds the name now. A vault deleted mid-job (allowed: it held no recovery
                 // point yet) and recreated unlocked would otherwise receive a recovery point its
@@ -1000,7 +1027,7 @@ public class BackupService {
                 BackupVault currentVault = vault.orElseThrow();
                 String notificationKey = subResourceKey(region, currentVault);
                 String rpArn = job.getRecoveryPointArn() != null ? job.getRecoveryPointArn()
-                        : regionResolver.buildArn("backup", region, "recovery-point:" + jobId);
+                        : regionResolver.buildArn("backup", region, BackupResourceType.RECOVERY_POINT.resource(jobId));
                 if (recoveryStore.get(rpArn).isEmpty()) {
                     RecoveryPoint rp = new RecoveryPoint();
                     rp.setRecoveryPointArn(rpArn);
@@ -1074,7 +1101,7 @@ public class BackupService {
             jobStore.get(jobId).ifPresent(job -> {
                 if ("ABORTING".equals(job.getState())) {
                     job.setState("ABORTED");
-                    job.setCompletionDate(Instant.now().getEpochSecond());
+                    job.setCompletionDate(clock.instant().getEpochSecond());
                     jobStore.put(jobId, job);
                 }
             });
@@ -1105,12 +1132,12 @@ public class BackupService {
      */
     public Optional<String> storedAccessPolicy(String arn) {
         return AwsArnUtils.resourceIfArnFor(arn, "backup")
-                .filter(resource -> resource.startsWith("backup-vault:"))
+                .filter(resource -> resource.startsWith(BackupResourceType.BACKUP_VAULT.prefix()))
                 .flatMap(resource -> {
                     AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
                     String region = parsed.region();
                     return AccountAwareStorageBackend.readInAccount(vaultStore, parsed.accountId(),
-                                    vaultKey(region, resource.substring("backup-vault:".length())))
+                                    vaultKey(region, resource.substring(BackupResourceType.BACKUP_VAULT.prefix().length())))
                             .filter(vault -> arn.equals(vault.getBackupVaultArn()))
                             .flatMap(vault -> AccountAwareStorageBackend.readInAccount(accessPolicyStore,
                                     parsed.accountId(), subResourceKey(region, vault)));
@@ -1129,43 +1156,62 @@ public class BackupService {
 
     private BackupPlan findPlanByArn(String arn) {
         return AwsArnUtils.resourceIfArnFor(arn, "backup")
-                .filter(resource -> resource.startsWith("backup-plan:"))
-                .map(resource -> resource.substring("backup-plan:".length()))
+                .filter(resource -> resource.startsWith(BackupResourceType.BACKUP_PLAN.prefix()))
+                .map(resource -> resource.substring(BackupResourceType.BACKUP_PLAN.prefix().length()))
                 .flatMap(planStore::get)
                 .filter(plan -> arn.equals(plan.getBackupPlanArn()) && plan.getDeletionDate() == null
                         && regionResolver.inRequestRegion(arn))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Resource not found: " + arn, 400));
     }
 
+    /** The vault stored at {@code key} as the vault {@code arn} names, read under its monitor. */
+    private BackupVault currentVault(String key, String arn) {
+        return vaultStore.get(key).filter(vault -> arn.equals(vault.getBackupVaultArn()))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Resource not found: " + arn, 400));
+    }
+
     private void applyTags(String arn, Map<String, String> newTags) {
         Optional<BackupVault> vaultOpt = vaultByArn(arn);
         if (vaultOpt.isPresent()) {
-            BackupVault vault = vaultOpt.get();
-            vault.getTags().putAll(newTags);
-            vaultStore.put(vaultKey(vault), vault);
+            String key = vaultKey(vaultOpt.get());
+            // The vault's own monitor, which the vault's other writers hold: a failed store's restore can then
+            // never overwrite another caller's committed change, and the vault is read again under it so a vault
+            // a delete has removed is not put back.
+            synchronized (lockFor(key)) {
+                BackupVault vault = currentVault(key, arn);
+                Map<String, String> previous = vault.getTags();
+                vault.setTags(TagCommits.with(previous, newTags));
+                TagCommits.put(vaultStore, key, vault, previous, vault::setTags);
+            }
             return;
         }
         String planId = findPlanByArn(arn).getBackupPlanId();
         synchronized (lockFor(planLockKey(planId))) {
             BackupPlan plan = getBackupPlan(planId);
-            plan.getTags().putAll(newTags);
-            planStore.put(planId, plan);
+            Map<String, String> previous = plan.getTags();
+            plan.setTags(TagCommits.with(previous, newTags));
+            TagCommits.put(planStore, planId, plan, previous, plan::setTags);
         }
     }
 
     private void removeTags(String arn, List<String> tagKeys) {
         Optional<BackupVault> vaultOpt = vaultByArn(arn);
         if (vaultOpt.isPresent()) {
-            BackupVault vault = vaultOpt.get();
-            tagKeys.forEach(vault.getTags()::remove);
-            vaultStore.put(vaultKey(vault), vault);
+            String key = vaultKey(vaultOpt.get());
+            synchronized (lockFor(key)) {
+                BackupVault vault = currentVault(key, arn);
+                Map<String, String> previous = vault.getTags();
+                vault.setTags(TagCommits.without(previous, tagKeys));
+                TagCommits.put(vaultStore, key, vault, previous, vault::setTags);
+            }
             return;
         }
         String planId = findPlanByArn(arn).getBackupPlanId();
         synchronized (lockFor(planLockKey(planId))) {
             BackupPlan plan = getBackupPlan(planId);
-            tagKeys.forEach(plan.getTags()::remove);
-            planStore.put(planId, plan);
+            Map<String, String> previous = plan.getTags();
+            plan.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(planStore, planId, plan, previous, plan::setTags);
         }
     }
 
@@ -1198,16 +1244,16 @@ public class BackupService {
         if (resourceArn.contains(":s3:::")) {
             return "S3";
         }
-        if (resourceArn.contains(":rds:")) {
+        if (resourceArn.contains(":rds:")) { // partition-literal[arn-contains]: probes the service word of a request-supplied ARN, which carries no partition
             return "RDS";
         }
-        if (resourceArn.contains(":dynamodb:")) {
+        if (resourceArn.contains(":dynamodb:")) { // partition-literal[arn-contains]: probes the service word of a request-supplied ARN, which carries no partition
             return "DynamoDB";
         }
-        if (resourceArn.contains(":ec2:")) {
+        if (resourceArn.contains(":ec2:")) { // partition-literal[arn-contains]: probes the service word of a request-supplied ARN, which carries no partition
             return "EC2";
         }
-        if (resourceArn.contains(":elasticfilesystem:")) {
+        if (resourceArn.contains(":elasticfilesystem:")) { // partition-literal[arn-contains]: probes the service word of a request-supplied ARN, which carries no partition
             return "EFS";
         }
         return null;
