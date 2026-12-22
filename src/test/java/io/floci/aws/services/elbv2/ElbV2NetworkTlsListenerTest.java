@@ -344,6 +344,48 @@ class ElbV2NetworkTlsListenerTest {
         }
     }
 
+    /**
+     * A certificate replaced under the same ARN is served once the listener is published again, which is how ACM's
+     * re-import and renewal reach a listener: the stream is rebuilt from the material the ARN now resolves to.
+     */
+    @Test
+    @Timeout(40)
+    void aReplacedCertificateIsServedOnceTheListenerIsPublishedAgain() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        CertificateGenerator generator = new CertificateGenerator();
+        GeneratedCertificate before = generator.generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        GeneratedCertificate after = generator.generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        NetServer target = echoTarget(vertx);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        try {
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            servesTls(plane, listener, before);
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+            ArgumentCaptor<Backend> first = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), first.capture());
+            assertRelaysToTheTarget(trust(before), first.getValue().port());
+
+            servesTls(plane, listener, after);
+            publishRuntime(plane, listener, REGION, 443, List.of(forwardRule()));
+            ArgumentCaptor<Backend> second = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000).times(2)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(),
+                    second.capture());
+            int port = second.getAllValues().getLast().port();
+            assertRelaysToTheTarget(trust(after), port);
+            assertThrows(SSLHandshakeException.class, () -> open(trust(before), port));
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
     /** A loopback target that answers each read with "target got: " and the bytes it read. */
     private static NetServer echoTarget(Vertx vertx) throws Exception {
         NetServer target = vertx.createNetServer(new NetServerOptions().setHost("127.0.0.1").setPort(0))

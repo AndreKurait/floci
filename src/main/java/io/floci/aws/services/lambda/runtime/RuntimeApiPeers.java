@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -51,6 +52,8 @@ public final class RuntimeApiPeers implements ConnectionAdmission {
     private final AtomicInteger waiting = new AtomicInteger();
     /** The admitted peers; null until pinned. */
     private volatile Set<InetAddress> peers;
+    /** The refused peers already reported, so a runtime that keeps retrying is named once. */
+    private final Set<InetAddress> refusalReported = ConcurrentHashMap.newKeySet();
 
     public RuntimeApiPeers() {
         this(PIN_WAIT_SECONDS);
@@ -83,6 +86,10 @@ public final class RuntimeApiPeers implements ConnectionAdmission {
             }
             peers = Set.copyOf(literals);
         }
+        if (literals.equals(new LinkedHashSet<>(toAddresses(LOOPBACK)))) {
+            LOG.warnv("A Lambda Runtime API server admits loopback alone: its environment's addresses were not read, "
+                    + "so a runtime connecting from a container address is refused");
+        }
         settled.complete(true);
     }
 
@@ -106,9 +113,46 @@ public final class RuntimeApiPeers implements ConnectionAdmission {
         Set<InetAddress> current = peers;
         if (current == null) {
             // Unpinned: wait for the pin, unless the wait is over without one.
-            return settled.isDone() ? Verdict.REFUSE : Verdict.AWAIT;
+            if (settled.isDone()) {
+                reportRefusal(peer, null);
+                return Verdict.REFUSE;
+            }
+            return Verdict.AWAIT;
         }
-        return current.contains(peer) ? Verdict.ADMIT : Verdict.REFUSE;
+        if (current.contains(peer)) {
+            return Verdict.ADMIT;
+        }
+        reportRefusal(peer, current);
+        return Verdict.REFUSE;
+    }
+
+    /**
+     * Names the first connection refused from {@code peer}, as a runtime refused here fails its environment with only
+     * an end of stream to show for it. {@code pinned} is null when the wait for the pin ended without one.
+     */
+    private void reportRefusal(InetAddress peer, Set<InetAddress> pinned) {
+        if (!refusalReported.add(peer)) {
+            return;
+        }
+        if (pinned == null) {
+            LOG.warnv("Refused a Lambda Runtime API connection from {0}: its environment's addresses were never pinned",
+                    peer.getHostAddress());
+        } else {
+            LOG.warnv("Refused a Lambda Runtime API connection from {0}: the environment's runtime is pinned to {1}",
+                    peer.getHostAddress(), pinned.stream().map(InetAddress::getHostAddress).sorted().toList());
+        }
+    }
+
+    private static Set<InetAddress> toAddresses(List<String> literals) {
+        Set<InetAddress> addresses = new LinkedHashSet<>();
+        for (String literal : literals) {
+            try {
+                addresses.add(InetAddress.getByName(literal));
+            } catch (UnknownHostException e) {
+                LOG.debugv("Not an IP literal: {0}", literal);
+            }
+        }
+        return addresses;
     }
 
     /** Never blocks: before the pin nothing is admitted here, {@link #awaitVerdict} waits for it instead. */

@@ -32,6 +32,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -49,6 +50,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
@@ -515,6 +517,86 @@ class ProvisionedConcurrencyPoolTest {
         await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> "FAILED".equals(get().status()));
         assertEquals(1, launcher.starts.get());
+    }
+
+    @Test
+    void aRuntimeThatExitsAtOnceIsReplacedOnceAndTheAllocationBecomesReady() throws Exception {
+        put(1);
+        Environment first = launched();
+        first.initialized.completeExceptionally(new IllegalStateException("Lambda runtime exited: 1"));
+
+        Environment replacement = launched();
+        replacement.initialized.complete(null);
+        ready();
+
+        assertEquals(2, launcher.starts.get());
+        assertEquals(1, get().allocated());
+        assertTrue(first.stops.get() >= 1, "the environment whose runtime exited is stopped");
+        assertEquals(0, replacement.stops.get());
+        assertEquals(1, pool.list(REGION, "example", ACCOUNT, null, null).items().getFirst().status().allocated());
+    }
+
+    @Test
+    void anEnvironmentWhoseRuntimeKeepsExitingAtOnceFailsAfterTwoRelaunches() throws Exception {
+        put(1);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            launched().initialized.completeExceptionally(new IllegalStateException("Lambda runtime exited: 1"));
+        }
+
+        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> "FAILED".equals(get().status()));
+        assertEquals(3, launcher.starts.get(), "the first launch and two relaunches");
+        assertTrue(get().reason().contains("Lambda runtime exited: 1"), get().reason());
+    }
+
+    @Test
+    void aRuntimeThatExitsAfterTheEarlyWindowStillFailsAtOnce() throws Exception {
+        pool.shutdown();
+        MovingClock moving = new MovingClock();
+        pool = new ProvisionedConcurrencyPool(launcher, functions, aliases, storage, moving, 4, 8, false, 15);
+        put(1);
+        Environment first = launched();
+        moving.advance(Duration.ofMillis(ProvisionedConcurrencyPool.EARLY_EXIT_WINDOW_MS + 1));
+        first.initialized.completeExceptionally(new IllegalStateException("Lambda runtime exited: 1"));
+
+        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> "FAILED".equals(get().status()));
+        assertEquals(1, launcher.starts.get(), "a function that ran first and then crashed is not launched again");
+    }
+
+    @Test
+    void aFailureThatIsNotARuntimeExitIsNotRelaunched() throws Exception {
+        put(1);
+        launched().initialized.completeExceptionally(new IllegalStateException("handler init timed out"));
+
+        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> "FAILED".equals(get().status()));
+        assertEquals(1, launcher.starts.get());
+    }
+
+    /** A clock a test moves by hand. */
+    private static final class MovingClock extends Clock {
+        private final long base = System.currentTimeMillis();
+        private final AtomicLong offsetMs = new AtomicLong();
+
+        void advance(Duration by) {
+            offsetMs.addAndGet(by.toMillis());
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return Instant.ofEpochMilli(base + offsetMs.get());
+        }
     }
 
     @Test

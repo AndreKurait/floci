@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -640,6 +641,22 @@ public class ProvisionedConcurrencyPool implements Resettable {
      * be removed ({@link RetainedLaunchException}) is never retried: that container is still there, and another
      * attempt would start a duplicate environment beside it.
      */
+    /** How many times one environment is launched again after its runtime exits at once. */
+    static final int MAX_EARLY_EXIT_RELAUNCHES = 2;
+    /** An exit this soon after the environment started is a failed start, not a function that ran and crashed. */
+    static final long EARLY_EXIT_WINDOW_MS = 15_000;
+
+    /**
+     * Whether {@code failure} is the runtime of an environment ending within {@link #EARLY_EXIT_WINDOW_MS} of its
+     * start. A function whose init code crashes does that on every attempt and fails after the relaunches; one that
+     * runs longer first, or fails for any other reason, fails at once.
+     */
+    private boolean exitedEarly(ExecutionException failure, long launchedAtMs) {
+        Throwable cause = failure.getCause();
+        return cause != null && cause.getMessage() != null && cause.getMessage().startsWith("Lambda runtime exited:")
+                && clock.millis() - launchedAtMs <= EARLY_EXIT_WINDOW_MS;
+    }
+
     private ContainerHandle launchProvisionedEnvironment(LambdaFunction fn) {
         for (int attempt = 1; ; attempt++) {
             try {
@@ -666,18 +683,47 @@ public class ProvisionedConcurrencyPool implements Resettable {
         boolean retained = false;
         List<ContainerHandle> retired = List.of();
         try {
-            handle = launchProvisionedEnvironment(fn);
-            synchronized (lock) {
-                owned.put(handle, allocation.configuration);
-                finishedLaunching(allocation);
-                if (!current(allocation)) {
-                    return;
+            int relaunches = 0;
+            while (true) {
+                handle = launchProvisionedEnvironment(fn);
+                long launchedAtMs = clock.millis();
+                synchronized (lock) {
+                    owned.put(handle, allocation.configuration);
+                    finishedLaunching(allocation);
+                    if (!current(allocation)) {
+                        return;
+                    }
+                    allocation.handles.add(handle);
                 }
-                allocation.handles.add(handle);
+                long timeoutMs = Math.max(130, fn.getTimeout()) * 1000L;
+                handle.getRuntimeApiServer().onRuntimeFailure(this::requestReconciliation);
+                try {
+                    handle.getRuntimeApiServer().awaitInitialization(timeoutMs);
+                    break;
+                } catch (ExecutionException failure) {
+                    if (relaunches >= MAX_EARLY_EXIT_RELAUNCHES || !exitedEarly(failure, launchedAtMs)) {
+                        throw failure;
+                    }
+                    relaunches++;
+                    ContainerHandle exited = handle;
+                    synchronized (lock) {
+                        allocation.handles.remove(exited);
+                        allocation.idle.remove(exited);
+                        if (!current(allocation)) {
+                            throw failure;
+                        }
+                        // The replacement is one more launch of this allocation, as reconcile counts them.
+                        allocation.launching++;
+                        launchingAllocations.add(allocation);
+                    }
+                    handle = null;
+                    LOG.warnv("The runtime of a provisioned Lambda environment for {0} exited {1} ms after it started"
+                            + " ({2}); launching it again, relaunch {3} of {4}", fn.getFunctionName(),
+                            clock.millis() - launchedAtMs, failure.getCause().getMessage(), relaunches,
+                            MAX_EARLY_EXIT_RELAUNCHES);
+                    stop(List.of(exited));
+                }
             }
-            long timeoutMs = Math.max(130, fn.getTimeout()) * 1000L;
-            handle.getRuntimeApiServer().onRuntimeFailure(this::requestReconciliation);
-            handle.getRuntimeApiServer().awaitInitialization(timeoutMs);
             synchronized (lock) {
                 currentFunction(allocation.configuration);
                 if (current(allocation) && healthy(handle)) {
