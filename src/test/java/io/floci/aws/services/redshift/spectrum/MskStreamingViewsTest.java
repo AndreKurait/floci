@@ -21,6 +21,8 @@ import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
@@ -34,6 +36,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -220,6 +223,43 @@ class MskStreamingViewsTest {
 
         assertThat(error.getMessage(), containsString("the cluster's own bridge"));
         verify(karapace, never()).ensureStarted(any());
+    }
+
+    // Catches: a streaming view that reads a cluster whose only clients are SCRAM ones, which Redshift is not.
+    @ParameterizedTest
+    @CsvSource({"IAM, false", "NONE, false", "NONE, true"})
+    void aViewCannotBeCreatedOrRefreshedOverAScramClusterRedshiftCannotSignInTo(String authentication, boolean iam) {
+        MskViewBinding view = createView();
+        clearInvocations(backend, restClient, karapace);
+        onlyClientsWithCredentials(iam);
+        MskSchemaBinding schema = new MskSchemaBinding(ACCOUNT, SESSION.clusterKey(), "dev", "msk", ROLE,
+                authentication, CLUSTER_ARN);
+
+        SpectrumSqlException created = assertThrows(SpectrumSqlException.class,
+                () -> views.create(new ExternalStatement.CreateStreamingView(null, "other_mv", false, SELECT), "orders",
+                        schema, SESSION, backend));
+        SpectrumSqlException refreshed = assertThrows(SpectrumSqlException.class,
+                () -> views.refresh(view, schema, backend));
+
+        assertThat(created.sqlState(), equalTo("58030"));
+        assertThat(created.getMessage(), containsString("AUTHENTICATION " + authentication.toLowerCase(Locale.ROOT)));
+        assertThat(refreshed.getMessage(), equalTo(created.getMessage()));
+        verifyNoInteractions(backend, restClient, karapace);
+    }
+
+    // Catches: a view shut out of a SCRAM cluster that has IAM authentication on, which Redshift signs in with.
+    @Test
+    void aScramClusterIsReadWithIamWhereItIsOn() {
+        onlyClientsWithCredentials(true);
+
+        createView();
+
+        verify(karapace).ensureStarted(BOOTSTRAP);
+    }
+
+    private void onlyClientsWithCredentials(boolean iam) {
+        when(msk.requiresScram(cluster)).thenReturn(true);
+        when(msk.takesIam(cluster)).thenReturn(iam);
     }
 
     @Test

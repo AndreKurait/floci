@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * host listener, a Kafka client with the credentials of an associated secret produces and consumes, and one with a
  * wrong password or with none is refused at the same address. The broker's listeners that ask for no credentials, its
  * admin API first, answer only inside its container. Floci's own Kafka REST bridge still reads the broker, through the
- * listener on MSK's backend network.
+ * listener on MSK's backend network, and a pipe that names the associated secret delivers the topic's records.
  */
 @QuarkusTest
 @TestProfile(EksVpcNetworksProfile.class)
@@ -83,7 +83,7 @@ class MskScramDockerNightlyIntegrationTest {
     @Test
     void onlyAClientWithAnAssociatedSecretsCredentialsUsesAScramCluster() throws Exception {
         Cluster cluster = checks.scramCluster("000000000000", "10.191");
-        checks.addScramUser(cluster, USER);
+        String secretArn = checks.addScramUser(cluster, USER);
         InspectContainerResponse broker = checks.broker(cluster);
 
         String backend = backendNetworks.networkName(RedpandaManager.SERVICE);
@@ -109,6 +109,7 @@ class MskScramDockerNightlyIntegrationTest {
         URI rest = karapaceManager.ensureStartedForMsk(broker.getName().substring(1) + ":"
                 + RedpandaManager.KAFKA_PORT);
         assertTrue(topics(rest).contains("\"orders\""), "the bridge, called by Floci, answers from the broker");
+        checks.assertDeliveredByAPipe(cluster, secretArn, "orders", "paid");
     }
 
     private static String topics(URI rest) throws Exception {

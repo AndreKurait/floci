@@ -447,6 +447,14 @@ public class RedpandaManager {
                 || !Boolean.TRUE.equals(cluster.getClientAuthentication().getUnauthenticated().getEnabled()));
     }
 
+    /** Whether the cluster turns IAM authentication on, which AWS allows beside SASL/SCRAM. */
+    static boolean takesIam(MskCluster cluster) {
+        ClientAuthentication authentication = cluster.getClientAuthentication();
+        return authentication != null && authentication.getSasl() != null
+                && authentication.getSasl().getIam() != null
+                && Boolean.TRUE.equals(authentication.getSasl().getIam().getEnabled());
+    }
+
     /**
      * The cluster's internal listener, which a container on the brokers' network, such as its Kafka REST bridge,
      * bootstraps from; empty while the cluster has no broker container, as in mock mode.

@@ -1403,6 +1403,46 @@ class MskScramServiceTest {
             .createUser(cluster, "alice", secondPassword);
     }
 
+    // Catches: a secret taken for a broker's user before it is associated, or after its user is gone.
+    @Test
+    void theBrokerHasASecretsUserOnlyWhileItsCredentialsAreAppliedAndNotRevoked() {
+        String clusterArn = cluster.getClusterArn();
+        SecretVersion original = version("alice", "password");
+        assertFalse(service.hasUserOf(clusterArn, SECRET), "never associated");
+
+        associate(SECRET, original);
+        assertTrue(service.hasUserOf(clusterArn, SECRET));
+        assertFalse(service.hasUserOf(clusterArn, SECRET + "-second"), "another secret");
+        assertFalse(service.hasUserOf(clusterArn + "-other", SECRET), "another cluster");
+
+        scheduleDeletion(SECRET);
+        service.reconcileCluster(clusterArn, ACCOUNT);
+        assertFalse(service.hasUserOf(clusterArn, SECRET), "revoked");
+
+        setSecretValue(SECRET, original);
+        service.reconcileCluster(clusterArn, ACCOUNT);
+        assertTrue(service.hasUserOf(clusterArn, SECRET), "restored");
+
+        doThrow(new IllegalStateException("the broker does not answer")).when(redpanda).deleteUser(cluster, "alice");
+        assertThrows(IllegalStateException.class,
+                () -> service.batchDisassociateScramSecret(clusterArn, List.of(SECRET)));
+        assertFalse(service.hasUserOf(clusterArn, SECRET), "being disassociated");
+    }
+
+    // Catches: a user the broker does not have yet, as its credentials have not been applied again.
+    @Test
+    void theBrokerDoesNotHaveAUserWhoseCredentialsAreStillToBeApplied() {
+        String second = SECRET + "-second";
+        associate(SECRET, version("alice", "password"));
+        associate(second, version("alice", "surviving-password"));
+
+        service.batchDisassociateScramSecret(cluster.getClusterArn(), List.of(SECRET));
+        assertFalse(service.hasUserOf(cluster.getClusterArn(), second));
+
+        service.reconcileCluster(cluster.getClusterArn(), ACCOUNT);
+        assertTrue(service.hasUserOf(cluster.getClusterArn(), second));
+    }
+
     @Test
     void disassociationInvalidatesSharedUserAndReconciliationReappliesUnchangedSecret() {
         // Deleting a shared broker user invalidates surviving associations so unchanged credentials reapply.

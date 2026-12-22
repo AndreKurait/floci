@@ -18,7 +18,6 @@ import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.services.msk.MskNetworkChecks.Cluster;
 import io.floci.aws.services.msk.MskNetworkChecks.Credentials;
 import io.floci.aws.services.msk.MskNetworkChecks.Target;
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -32,18 +31,14 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
-import software.amazon.awssdk.services.sqs.SqsClient;
-import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -53,7 +48,6 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -173,7 +167,7 @@ class MskBackendNetworkFlociContainerNightlyIntegrationTest {
         String vpc = checks.vpcNetwork(cluster, backend);
         checks.assertProducesAndConsumes(vpc, List.of(cluster.brokerName() + ":" + cluster.brokerAddress()),
                 checks.bootstrapBrokers(cluster), "orders", "paid");
-        assertDeliveredByAPipe(cluster, "orders", "paid");
+        checks.assertDeliveredByAPipe(cluster, null, "orders", "paid");
         InspectContainerResponse bridge = checks.component("pipes-kafka-rest-bridge");
         assertEquals(List.of(backend), MskNetworkChecks.networks(bridge), "the bridge's networks");
         assertEquals(Map.of(), published(bridge), "the bridge publishes no port");
@@ -262,28 +256,6 @@ class MskBackendNetworkFlociContainerNightlyIntegrationTest {
         checks.assertConnects(true, flociNetwork, null,
                 List.of(MskNetworkChecks.internalListener(broker, flociNetwork),
                         MskNetworkChecks.adminApi(open, flociNetwork)));
-    }
-
-    /** Asserts that a pipe from {@code topic} of the cluster to a queue delivers the record holding {@code value}. */
-    private void assertDeliveredByAPipe(Cluster cluster, String topic, String value) {
-        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), OWNER, MskNetworkChecks.REGION, endpoint)) {
-            String queueUrl = sqs.createQueue(r -> r.queueName("msk-" + suffix)).queueUrl();
-            String queueArn = sqs.getQueueAttributes(r -> r.queueUrl(queueUrl)
-                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
-            given().contentType("application/json")
-                    .body("""
-                            {"Source": "%s", "Target": "%s", "RoleArn": "arn:aws:iam::%s:role/pipe-role",
-                             "DesiredState": "RUNNING", "SourceParameters": {"ManagedStreamingKafkaParameters":
-                             {"TopicName": "%s", "StartingPosition": "TRIM_HORIZON"}}}
-                            """.formatted(cluster.arn(), queueArn, OWNER, topic))
-                    .when().post("/v1/pipes/msk-" + suffix)
-                    .then().statusCode(200);
-            // Kafka's records reach a pipe's target with their values in base64.
-            String encoded = Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
-            await("the pipe's delivery").atMost(Duration.ofMinutes(3)).pollInterval(Duration.ofSeconds(2))
-                    .until(() -> sqs.receiveMessage(r -> r.queueUrl(queueUrl)).messages().stream()
-                            .anyMatch(message -> message.body().contains(encoded)));
-        }
     }
 
     /** The binding of each port the container publishes. */

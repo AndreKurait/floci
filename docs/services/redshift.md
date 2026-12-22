@@ -1105,8 +1105,9 @@ CLUSTER_ARN 'arn:aws:kafka:us-east-1:123456789012:cluster/my-cluster/00000000-00
 
 - `AUTHENTICATION` accepts `iam` or `none`. `AUTHENTICATION mtls`, `AUTHENTICATION_ARN`, `SECRET_ARN`, `URI`, `IAM_ROLE DEFAULT` and `FROM KAFKA` schemas are refused with SQLSTATE `0A000`.
 - The role and cluster ARN are not checked when the schema is created.
-- A streaming view reads a cluster that takes only SASL/SCRAM clients, which Redshift cannot sign in to on AWS; see
-  [MSK](msk.md#client-authentication).
+- A cluster that takes only SASL/SCRAM clients cannot be read, as Redshift does not support SASL/SCRAM: creating or
+  refreshing a view fails with SQLSTATE `58030`. With `AUTHENTICATION iam` it can, where the cluster has IAM
+  authentication on too; see [MSK](msk.md#client-authentication).
 - A statement that names a relation of the schema (`SELECT * FROM msk.my_topic`, `INSERT INTO msk.t`, `UPDATE msk.t`, `CREATE TABLE msk.t (...)`) is refused with SQLSTATE `0A000`. A topic is read through a streaming materialized view; see
   [Streaming materialized views over Amazon MSK](#streaming-materialized-views-over-amazon-msk).
 - `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with `25001`, because the schema registration is not part of the PostgreSQL transaction.

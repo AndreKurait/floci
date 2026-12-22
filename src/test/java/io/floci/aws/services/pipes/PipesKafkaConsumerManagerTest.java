@@ -30,6 +30,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -38,6 +39,7 @@ class PipesKafkaConsumerManagerTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private MskService mskService;
+    private PipesMskAccess mskAccess;
     private KarapaceManager karapaceManager;
     private KafkaRestClient restClient;
     private PipesKafkaConsumerManager manager;
@@ -45,9 +47,10 @@ class PipesKafkaConsumerManagerTest {
     @BeforeEach
     void setUp() {
         mskService = mock(MskService.class);
+        mskAccess = mock(PipesMskAccess.class);
         karapaceManager = mock(KarapaceManager.class);
         restClient = mock(KafkaRestClient.class);
-        manager = new PipesKafkaConsumerManager(mskService, karapaceManager, restClient);
+        manager = new PipesKafkaConsumerManager(mskService, mskAccess, karapaceManager, restClient);
     }
 
     @Test
@@ -109,6 +112,33 @@ class PipesKafkaConsumerManagerTest {
         when(mskService.getBootstrapBrokers(pipe.getSource())).thenReturn("localhost:19092");
 
         assertEquals("localhost:19092", manager.resolveBootstrapServers(pipe));
+    }
+
+    // Catches: a pipe the cluster would turn away, whose records the bridge fetches all the same.
+    @Test
+    void aPipeThatMayNotSignInToItsClusterReachesNoBridge() throws Exception {
+        Pipe pipe = new Pipe();
+        pipe.setArn("arn:aws:pipes:us-east-1:000000000000:pipe/orders-pipe");
+        pipe.setName("orders-pipe");
+        pipe.setSource("arn:aws:kafka:us-east-1:000000000000:cluster/demo/uuid");
+        pipe.setSourceParameters(MAPPER.readTree("""
+                {
+                  "ManagedStreamingKafkaParameters": {
+                    "TopicName": "orders",
+                    "ConsumerGroupID": "readers"
+                  }
+                }
+                """));
+        MskCluster cluster = new MskCluster(pipe.getSource(), "demo", "3.6.0");
+        when(mskService.getBootstrapBrokers(pipe.getSource())).thenReturn("localhost:9300");
+        when(mskService.describeCluster(pipe.getSource())).thenReturn(cluster);
+        doThrow(new AwsException("ValidationException", "cannot sign in", 400)).when(mskAccess).require(pipe, cluster,
+                pipe.getSourceParameters().path("ManagedStreamingKafkaParameters"), "orders", "readers");
+
+        AwsException error = assertThrows(AwsException.class, () -> manager.poll(pipe));
+
+        assertEquals("cannot sign in", error.getMessage());
+        verifyNoInteractions(karapaceManager, restClient);
     }
 
     // Catches: an MSK source read through a bridge outside MSK's network, which its broker is not on.
