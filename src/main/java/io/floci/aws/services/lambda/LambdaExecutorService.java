@@ -68,8 +68,19 @@ public class LambdaExecutorService implements Resettable {
      * Retries run on virtual threads rather than the pool: once the pool's queue is full its
      * caller-runs fallback would run a whole attempt on the JDK's shared delay thread, which also
      * fires the invocation timeouts that attempt may be waiting on.
+     *
+     * <p>A thread inherits the class loader of the thread that starts it, and a delayed retry is started by that
+     * delay thread, which keeps the loader of the first application that used it. Each retry runs with this
+     * application's loader instead, which is a different one once Quarkus has restarted the application in the
+     * same JVM.
      */
-    private static final Executor RETRY_THREADS = task -> Thread.ofVirtual().name("lambda-async-retry").start(task);
+    static final Executor RETRY_THREADS = task -> {
+        ClassLoader application = LambdaExecutorService.class.getClassLoader();
+        Thread.ofVirtual().name("lambda-async-retry").start(() -> {
+            Thread.currentThread().setContextClassLoader(application);
+            task.run();
+        });
+    };
     private static final DelayedTaskScheduler DELAYED_RETRY_THREADS = (task, delayMs) ->
             CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS, RETRY_THREADS).execute(task);
 

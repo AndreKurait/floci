@@ -31,6 +31,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -125,6 +127,22 @@ class LambdaExecutorServiceTest {
         assertNotNull(result.getRequestId());
         verify(concurrencyLimiter, never()).acquire(any());
         verify(warmPool, never()).acquire(any());
+    }
+
+    @Test
+    void aRetryRunsWithTheApplicationsClassLoaderWhicheverThreadStartsIt() throws Exception {
+        // The JDK's delay thread, which starts every delayed retry, keeps the loader of the first application that
+        // used it; after Quarkus restarts the application in the same JVM that is a stale one.
+        try (URLClassLoader stale = new URLClassLoader(new URL[0], null)) {
+            CompletableFuture<ClassLoader> seen = new CompletableFuture<>();
+            Thread starter = new Thread(() -> LambdaExecutorService.RETRY_THREADS.execute(
+                    () -> seen.complete(Thread.currentThread().getContextClassLoader())));
+            starter.setContextClassLoader(stale);
+            starter.start();
+            starter.join(5_000);
+
+            assertSame(LambdaExecutorService.class.getClassLoader(), seen.get(5, TimeUnit.SECONDS));
+        }
     }
 
     @Test
