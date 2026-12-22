@@ -3772,6 +3772,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     static final String COPIED_SNAPSHOT_VOLUME_ID = "vol-ffffffff";
     /** The state of a volume or a snapshot whose key its maker may not use, and how DescribeSnapshots says so. */
     private static final String FAILED_STATE = "error";
+    private static final String FAILED_IMAGE_STATE = "failed";
     private static final String KEY_NOT_ACCESSIBLE = "Given key ID is not accessible";
     /** Why an instance ends whose launch may not use a key: "Client.InternalError: Client error on launch". */
     public static final String LAUNCH_REFUSED_CODE = "Client.InternalError";
@@ -15969,6 +15970,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         image.setRegion(region);
         image.setSourceImageId(sourceImageId);
         image.setBlockDeviceMappings(blockDeviceMappings != null ? new ArrayList<>(blockDeviceMappings) : List.of());
+        image.getBlockDeviceMappings().forEach(mapping ->
+                backingSnapshot(region, mapping).ifPresent(Ec2Service::requireNotFailed));
         registeredImages.put(key(region, image.getImageId()), image);
         for (BlockDeviceMapping mapping : image.getBlockDeviceMappings()) {
             EbsBlockDevice ebs = mapping.getEbs();
@@ -16233,6 +16236,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("InvalidAMIID.Unavailable",
                         "The image id '[" + sourceImageId + "]' has been deregistered and is no longer available", 400);
             }
+            requireNotFailed(source);
             if (source == null) {
                 source = imageCatalog.findByIdOrAlias(sourceImageId)
                         .map(Ec2ImageCatalog.CatalogImage::toImage)
@@ -16289,7 +16293,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // duplicated; reclamation accounts for that.
             copy.setDockerImage(foreign || !encrypted ? null : capturedImageFor(sourceRegion, sourceImageId));
             if (!encrypted) {
-                copy.setState("failed");
+                copy.setState(FAILED_IMAGE_STATE);
             }
             copy.setTags(new ArrayList<>(copiedTags));
             registeredImages.put(key(destinationRegion, copy.getImageId()), copy);
@@ -16625,6 +16629,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidAMIID.Unavailable",
                     "The image id '[" + imageId + "]' has been deregistered and is no longer available", 400);
         }
+        requireNotFailed(image);
+    }
+
+    /** Refuses an AMI, if any, that "is not in a state from which you can launch an instance": a copy that failed. */
+    private static void requireNotFailed(Image image) {
+        if (image != null && FAILED_IMAGE_STATE.equals(image.getState())) {
+            throw new AwsException("InvalidAMIID.Unavailable",
+                    "The image id '[" + image.getImageId() + "]' is not available", 400);
+        }
     }
 
 
@@ -16805,7 +16818,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("MissingParameter",
                     "The request must contain the parameter SourceSnapshotId", 400);
         }
-        Snapshot source = requireSnapshot(sourceRegion, sourceSnapshotId);
+        Snapshot source = requireNotFailed(requireSnapshot(sourceRegion, sourceSnapshotId));
         if (dryRun) {
             throw dryRunOperation();
         }
@@ -16819,6 +16832,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         storeSnapshot(destinationRegion, copy, snapshotTags);
         return copy;
+    }
+
+    /**
+     * {@code snapshot}, refused where a KMS key left it in {@code error}. What is made from it would be checked for its
+     * own key alone, not for the one that was refused.
+     */
+    private static Snapshot requireNotFailed(Snapshot snapshot) {
+        if (FAILED_STATE.equals(snapshot.getState())) {
+            throw new AwsException("IncorrectState", "The snapshot is not completed: " + snapshot.getSnapshotId(), 400);
+        }
+        return snapshot;
     }
 
     /** A completed snapshot record owned by the caller, not yet stored. */

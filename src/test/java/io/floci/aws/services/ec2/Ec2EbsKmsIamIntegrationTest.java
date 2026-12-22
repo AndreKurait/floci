@@ -313,6 +313,11 @@ class Ec2EbsKmsIamIntegrationTest {
                 assertEquals("error", copy.stateAsString());
                 assertEquals("Given key ID is not accessible", copy.stateMessage());
                 assertCode("IncorrectState", () -> user.createVolume(r -> from(copy.snapshotId(), null).accept(r)));
+                // Nor can what failed be used otherwise, which would leave the refused key unchecked.
+                assertCode("IncorrectState", () -> copied(user, copy.snapshotId(), other));
+                assertCode("IncorrectState", () -> user.registerImage(r -> r.name("ebs-kms-" + UUID.randomUUID())
+                        .rootDeviceName("/dev/xvda").blockDeviceMappings(b -> b.deviceName("/dev/xvda")
+                                .ebs(e -> e.snapshotId(copy.snapshotId())))));
             });
         }
         String[] made = new String[1];
@@ -349,6 +354,12 @@ class Ec2EbsKmsIamIntegrationTest {
                 assertEquals(refused ? "failed" : "available", made.stateAsString());
                 assertEquals(refused ? "error" : "completed", snapshot.stateAsString());
                 assertEquals(ELSEWHERE.id(), snapshot.kmsKeyId().split(":")[3]);
+                if (refused) {
+                    assertCode("InvalidAMIID.Unavailable", () -> user.copyImage(r -> r.name("ebs-kms-"
+                            + UUID.randomUUID()).sourceImageId(copy).sourceRegion(ELSEWHERE.id())));
+                    assertCode("InvalidAMIID.Unavailable", () -> user.runInstances(r -> r.imageId(copy)
+                            .instanceType(InstanceType.T3_MICRO).minCount(1).maxCount(1)));
+                }
             });
         }
     }
@@ -514,6 +525,7 @@ class Ec2EbsKmsIamIntegrationTest {
         CreateVolumeResponse answer = create(user, request);
         assertEquals("creating", answer.stateAsString());
         assertEquals("error", volume(user, answer.volumeId()).stateAsString());
+        assertCode("IncorrectState", () -> user.createSnapshot(r -> r.volumeId(answer.volumeId())));
         return answer.volumeId();
     }
 
