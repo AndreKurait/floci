@@ -30,9 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * A function with the AWS AppConfig agent layer reads its deployed configuration from {@code localhost:2772} while
- * Floci serves TLS. The agent's relay then reaches Floci over HTTPS, verifying Floci's certificate against the CA bundle
- * every container is given, so a read proves the bundle is in the relay and that Floci's certificate names the host the
- * relay reaches it at.
+ * Floci serves TLS. The agent's relay then reaches Floci over HTTPS, verifying Floci's certificate against the CA
+ * bundle every container is given, so a read proves the bundle is in the relay and that Floci's certificate names the
+ * host the relay reaches it at.
  */
 @QuarkusTest
 @TestProfile(SelfSignedTlsProfile.class)
@@ -72,12 +72,17 @@ class AppConfigAgentTlsDockerNightlyIntegrationTest {
                         .payload(SdkBytes.fromUtf8String("{\"application\":\"" + name + "\"}")));
 
                 assertEquals(200, response.statusCode());
-                assertEquals("{\"status\":200,\"body\":\"{\\\"limit\\\":7}\"}", response.payload().asUtf8String(),
-                        () -> containerLogs(name));
+                assertEquals("{\"status\":200,\"body\":\"{\\\"limit\\\":7}\"}", mask(response.payload().asUtf8String()),
+                        () -> mask(containerLogs(name)));
             } finally {
                 lambda.deleteFunction(request -> request.functionName(name));
             }
         }
+    }
+
+    /** {@code text} with any agent token on a relayed path masked, so a failure prints none into the CI log. */
+    private static String mask(String text) {
+        return text.replaceAll("(/_floci/appconfig-agent/)[0-9a-f]{32}", "$1<token>");
     }
 
     /** The logs of the function's container and of every agent relay, which show where a read stopped. */
