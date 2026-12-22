@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -60,12 +61,14 @@ public class EventBridgeTargetAccess {
     private final RoleDecision decision;
     private final PolicyDecision policyDecision;
 
+    /** {@code passedRoles} finds the roles a request passes, such as a task definition's, which need iam:PassRole. */
     @Inject
     public EventBridgeTargetAccess(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
                                    RoleResourceAccessAuthorizer roleAccess, ServiceRoleCallAuthorizer roleSessions,
-                                   ServiceCallAuthorizer serviceCalls) {
+                                   ServiceCallAuthorizer serviceCalls, PassedRoleLookups passedRoles) {
         this(config, iamDecision(Objects.requireNonNull(serviceRoles), Objects.requireNonNull(roleAccess),
-                Objects.requireNonNull(roleSessions)), policyDecision(Objects.requireNonNull(serviceCalls)));
+                Objects.requireNonNull(roleSessions), Objects.requireNonNull(passedRoles)),
+                policyDecision(Objects.requireNonNull(serviceCalls)));
     }
 
     private EventBridgeTargetAccess(EmulatorConfig config, RoleDecision decision, PolicyDecision policyDecision) {
@@ -162,7 +165,7 @@ public class EventBridgeTargetAccess {
      * which EventBridge never sends to.
      */
     private static RoleDecision iamDecision(ServiceRoleAuthorizer serviceRoles, RoleResourceAccessAuthorizer roleAccess,
-                                            ServiceRoleCallAuthorizer roleSessions) {
+                                            ServiceRoleCallAuthorizer roleSessions, PassedRoleLookups passedRoles) {
         return (roleArn, ruleArn, ruleAccount, targetArn, operation, request, region) -> {
             Optional<String> untrusted = serviceRoles.refusal(roleArn, ruleAccount, EVENTS, ruleArn, List.of());
             if (untrusted.isPresent()) {
@@ -173,7 +176,7 @@ public class EventBridgeTargetAccess {
             // request.
             return roleSessions.withRoleSessionForPolicyEvaluation(roleArn, ruleArn, ruleAccount,
                     session -> roleAccess.requestRefusalAs(operation, SentRequest.json(request),
-                            AwsRegions.partitionFor(region), region, ruleAccount,
+                            AwsRegions.partitionFor(region), region, ruleAccount, passedRoles,
                             // The handler acts on the ARN's account here: a delivery to another account's target sends
                             // to that account's resource, never to the rule's account's resource of the same name.
                             (check, context) -> namesake(check.resource(), targetArn, ruleAccount) ? Optional.empty()

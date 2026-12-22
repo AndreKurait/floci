@@ -20,6 +20,7 @@ import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
+import io.floci.aws.services.eventbridge.model.BatchParameters;
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.EcsParameters;
 import io.floci.aws.services.eventbridge.model.HttpParameters;
@@ -336,12 +337,23 @@ public class EventBridgeInvoker {
                     return;
                 }
                 String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
+                BatchParameters batch = target.getBatchParameters();
+                Map<String, String> parameters = parametersFromBatchPayload(payload);
+                // The revision checked is the one submitted, though another is registered in between.
+                String definition = batchService.jobDefinitionArn(batch.getJobDefinition(), targetRegion)
+                        .orElse(batch.getJobDefinition());
+                String ruleAccount = ruleAccount(ruleArn);
+                targetAccess.requireSameAccount(ruleArn, ruleAccount, arn, "The job queue " + arn
+                        + " is another account's: EventBridge submits jobs to no job queue of another account.");
+                targetAccess.requireAllowed(ruleArn, ruleAccount, arn, target.getRoleArn(), "batch:SubmitJob",
+                        batchService.eventBridgeSubmitJobRequest(arn, definition, batch.getJobName(), parameters,
+                                batch.getRetryStrategy()), targetRegion);
                 batchService.submitFromEventBridge(
                         arn,
-                        target.getBatchParameters().getJobDefinition(),
-                        target.getBatchParameters().getJobName(),
-                        parametersFromBatchPayload(payload),
-                        target.getBatchParameters().getRetryStrategy(),
+                        definition,
+                        batch.getJobName(),
+                        parameters,
+                        batch.getRetryStrategy(),
                         targetRegion
                 );
                 LOG.debugv("EventBridge delivered to Batch: {0}", arn);
@@ -354,7 +366,7 @@ public class EventBridgeInvoker {
                 boolean inputOverridden = target.getInput() != null
                         || target.getInputPath() != null
                         || target.getInputTransformer() != null;
-                deliverToEcsRunTask(target, payload, inputOverridden, targetRegion);
+                deliverToEcsRunTask(target, payload, inputOverridden, targetRegion, ruleArn);
                 LOG.debugv("EventBridge delivered to ECS RunTask: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "firehose", FirehoseResourceType.DELIVERY_STREAM.stem())) {
                 if (firehoseService == null) {
@@ -366,6 +378,16 @@ public class EventBridgeInvoker {
                 // AWS puts the (input-transformed) event JSON as the record Data verbatim,
                 // without appending a newline; the delivery-side NDJSON flush handles separation.
                 Record record = new Record(payload.getBytes(StandardCharsets.UTF_8));
+                String ruleAccount = ruleAccount(ruleArn);
+                // The user guide's targets in other accounts are API Gateway, Kinesis, Lambda, SNS and SQS. In the
+                // rule's account, the stream PutRecord names is the one the record goes to.
+                targetAccess.requireSameAccount(ruleArn, ruleAccount, arn, "The Firehose stream " + arn
+                        + " is another account's: EventBridge delivers to no Firehose stream of another account.");
+                ObjectNode putRecord = objectMapper.createObjectNode();
+                putRecord.put("DeliveryStreamName", streamName);
+                putRecord.putObject("Record").put("Data", Base64.getEncoder().encodeToString(record.getData()));
+                targetAccess.requireAllowed(ruleArn, ruleAccount, arn, target.getRoleArn(), "firehose:PutRecord",
+                        putRecord, streamArn.region());
                 if (regionResolver == null || regionResolver.getRegion() == null) {
                     // Preserve the standalone/test mode where no request ownership context exists.
                     firehoseService.putRecord(streamName, record);
@@ -572,28 +594,76 @@ public class EventBridgeInvoker {
      * configured) or isn't parseable as JSON launches the task without overrides, matching
      * the documented no-override case rather than failing the whole delivery.
      */
-    private void deliverToEcsRunTask(Target target, String payload, boolean inputOverridden, String region) {
+    private void deliverToEcsRunTask(Target target, String payload, boolean inputOverridden, String region,
+                                     String ruleArn) {
         EcsParameters ecs = target.getEcsParameters();
         List<ContainerOverride> containerOverrides = List.of();
+        JsonNode containerOverridesNode = null;
         if (inputOverridden) {
             try {
-                containerOverrides = ecsJsonHandler.parseContainerOverrides(
-                        objectMapper.readTree(payload).path("containerOverrides"));
+                JsonNode node = objectMapper.readTree(payload).path("containerOverrides");
+                containerOverrides = ecsJsonHandler.parseContainerOverrides(node);
+                containerOverridesNode = node;
             } catch (Exception e) {
                 LOG.warnv("EventBridge ECS target {0} InputTransformer output is not a valid TaskOverride, "
                         + "launching without container overrides: {1}", target.getArn(), e.getMessage());
             }
         }
+        // The revision checked is the one run, though another is registered in between.
+        String taskDefinition = ecsService.taskDefinitionArn(ecs.getTaskDefinitionArn(), region)
+                .orElse(ecs.getTaskDefinitionArn());
+        int count = ecs.getTaskCount() != null ? ecs.getTaskCount() : 1;
+        LaunchType launchType = parseLaunchType(ecs.getLaunchType());
+        String startedBy = ecs.getGroup() != null ? ecs.getGroup() : "eventbridge";
+        String ruleAccount = ruleAccount(ruleArn);
+        targetAccess.requireSameAccount(ruleArn, ruleAccount, target.getArn(), "The ECS cluster " + target.getArn()
+                + " is another account's: EventBridge runs tasks in no cluster of another account.");
+        targetAccess.requireAllowed(ruleArn, ruleAccount, target.getArn(), target.getRoleArn(), "ecs:RunTask",
+                ecsRunTaskRequest(target, taskDefinition, count, launchType, startedBy, containerOverridesNode),
+                region);
         ecsService.runTask(
                 target.getArn(),
-                ecs.getTaskDefinitionArn(),
-                ecs.getTaskCount() != null ? ecs.getTaskCount() : 1,
-                parseLaunchType(ecs.getLaunchType()),
+                taskDefinition,
+                count,
+                launchType,
                 null,
-                ecs.getGroup() != null ? ecs.getGroup() : "eventbridge",
+                startedBy,
                 containerOverrides,
                 ecsNetworkConfiguration(ecs.getNetworkConfiguration()),
                 region);
+    }
+
+    /** The RunTask request {@link #deliverToEcsRunTask} makes, in the ECS API's camelCase form. */
+    private ObjectNode ecsRunTaskRequest(Target target, String taskDefinition, int count, LaunchType launchType,
+                                         String startedBy, JsonNode containerOverrides) {
+        ObjectNode request = objectMapper.createObjectNode();
+        request.put("cluster", target.getArn());
+        request.put("taskDefinition", taskDefinition);
+        request.put("count", count);
+        if (launchType != null) {
+            request.put("launchType", launchType.name());
+        }
+        request.put("startedBy", startedBy);
+        if (containerOverrides != null && !containerOverrides.isMissingNode()) {
+            request.putObject("overrides").set("containerOverrides", containerOverrides);
+        }
+        // The ECS model's NetworkConfiguration clashes with this package's, so both are qualified.
+        io.floci.aws.services.eventbridge.model.NetworkConfiguration network =
+                target.getEcsParameters().getNetworkConfiguration();
+        if (network != null && network.getAwsvpcConfiguration() != null) {
+            io.floci.aws.services.eventbridge.model.AwsVpcConfiguration vpc = network.getAwsvpcConfiguration();
+            ObjectNode awsvpc = request.putObject("networkConfiguration").putObject("awsvpcConfiguration");
+            if (vpc.getSubnets() != null) {
+                awsvpc.set("subnets", objectMapper.valueToTree(vpc.getSubnets()));
+            }
+            if (vpc.getSecurityGroups() != null) {
+                awsvpc.set("securityGroups", objectMapper.valueToTree(vpc.getSecurityGroups()));
+            }
+            if (vpc.getAssignPublicIp() != null) {
+                awsvpc.put("assignPublicIp", vpc.getAssignPublicIp());
+            }
+        }
+        return request;
     }
 
     private static LaunchType parseLaunchType(String launchType) {

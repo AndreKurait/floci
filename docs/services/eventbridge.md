@@ -388,9 +388,10 @@ role, as documented by AWS.
 The value must be between 1 and 1600 characters when supplied.
 With IAM enforcement on, [AppSync targets](#appsync-targets),
 [Redshift Data API targets](#redshift-data-api-targets), Kinesis streams, Step Functions state machines,
-event buses of another account, Lambda functions, SQS queues and SNS topics check the role's existence, trust
-and permissions, including source-rule conditions. With enforcement off, these checks are skipped. Other target
-types store the role as configuration without assuming it or enforcing its IAM policies.
+AWS Batch job queues, Amazon ECS clusters, Firehose streams, event buses of another account, Lambda functions,
+SQS queues and SNS topics check the role's existence, trust and permissions, including source-rule conditions.
+With enforcement off, these checks are skipped. Other target types store the role as configuration without
+assuming it or enforcing its IAM policies.
 
 For a Kinesis stream, a state machine and another account's event bus, the target needs a `RoleArn` of the
 rule's account that trusts `events.amazonaws.com` for the rule, and the request EventBridge sends has to be one
@@ -415,6 +416,21 @@ queue's or topic's policy has to allow `events.amazonaws.com` to perform `lambda
 a role, the role is checked as above for `lambda:InvokeFunction`, `sqs:SendMessage` or `sns:Publish`, and when the
 target is another account's, its policy has to allow the role too. A delivery that neither allows fails with
 `AccessDeniedException` in the same way.
+
+A Batch job queue, an ECS cluster and a Firehose stream are delivered to as a Kinesis stream is, through the
+target's `RoleArn`, and only in the rule's account, since none of them is among the user guide's targets in other
+accounts:
+
+- a Batch target's request is `SubmitJob`, which needs `batch:SubmitJob` on the job queue and the job
+  definition;
+- an ECS target's request is `RunTask`, which needs `ecs:RunTask` on the task definition in the target's
+  cluster, and `iam:PassRole` for the task role and the task execution role of the task definition;
+- a Firehose target's request is `PutRecord`, which needs `firehose:PutRecord` on the stream. The role AWS
+  suggests for a Firehose target also grants `firehose:PutRecordBatch`, but Floci delivers each event with
+  `PutRecord`, so a role allowed only that is enough.
+
+A job definition or task definition named by its family alone is resolved to its latest active revision once: that
+revision is the one checked, and the one submitted or run, even when another is registered in between.
 
 ## API Destination Targets
 

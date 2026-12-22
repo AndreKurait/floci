@@ -100,11 +100,21 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
                                              String accountId, CheckDecision decision) {
+        return requestRefusalAs(operation, request, partition, region, accountId, null, decision);
+    }
+
+    /**
+     * As {@link #requestRefusalAs(String, SentRequest, String, String, String, CheckDecision)}, with {@code roles}
+     * finding the roles the request passes, a task definition's among them, so each needs {@code iam:PassRole} as it
+     * does for the same request made directly; null finds none.
+     */
+    public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
+                                             String accountId, PassedRoleLookups roles, CheckDecision decision) {
         RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
         RequestChecks.ContextReader parts =
                 (action, part) -> conditionContext.jsonPartConditions(action, operation, part, region, accountId);
         return checksRefusal(operation, request, region, accountId,
-                resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling, null),
+                resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling, roles),
                 decision);
     }
 

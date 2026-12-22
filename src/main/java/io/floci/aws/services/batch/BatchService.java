@@ -1511,6 +1511,14 @@ public class BatchService {
     // Does not forward BatchParameters.ArrayProperties/NodeOverrides: always a plain single job.
     public void submitFromEventBridge(String jobQueueArn, String jobDefinition, String jobName,
                                       Map<String, String> parameters, JsonNode retryStrategy, String region) {
+        ObjectNode request = eventBridgeSubmitJobRequest(jobQueueArn, jobDefinition, jobName, parameters,
+                retryStrategy);
+        RequestScopes.runAs(regionResolver.getAccountId(), region, () -> submitJob(request, region));
+    }
+
+    /** The SubmitJob request {@link #submitFromEventBridge} submits for an EventBridge target. */
+    public ObjectNode eventBridgeSubmitJobRequest(String jobQueueArn, String jobDefinition, String jobName,
+                                                  Map<String, String> parameters, JsonNode retryStrategy) {
         ObjectNode request = objectMapper.createObjectNode();
         request.put("jobQueue", jobQueueArn);
         request.put("jobDefinition", jobDefinition);
@@ -1521,7 +1529,15 @@ public class BatchService {
         if (!retry.isEmpty()) {
             request.set("retryStrategy", retry);
         }
-        RequestScopes.runAs(regionResolver.getAccountId(), region, () -> submitJob(request, region));
+        return request;
+    }
+
+    /**
+     * The ARN of the job definition revision {@code ref} names in {@code region}, as {@link #jobDefinitionArn} gives
+     * it, so an EventBridge target checks and submits the same revision; empty when Batch holds none.
+     */
+    public Optional<String> jobDefinitionArn(String ref, String region) {
+        return RequestScopes.callAs(regionResolver.getAccountId(), region, () -> jobDefinitionArn(ref));
     }
 
     private ObjectNode eventBridgeRetryStrategy(JsonNode retryStrategy) {

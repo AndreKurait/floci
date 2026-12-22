@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRegistry;
@@ -125,7 +126,8 @@ class EventBridgeCrossTenantTargetsTest {
                 null, null, kinesisService, eventBridgeService, null, null, stepFunctionsService,
                 mock(RedshiftDataService.class), null, mock(ServiceRegistry.class), resolver, mapper, config, null,
                 null, new EventBridgeTargetAccess(config, serviceRoles, roleAccess, roleSessions,
-                        new ServiceCallAuthorizer(config, evaluator, providers)));
+                        new ServiceCallAuthorizer(config, evaluator, providers),
+                        new PassedRoleLookups(iamService, List.of())));
     }
 
     // Catches: an event bus of another account delivered to with no role, against the user guide's rule.

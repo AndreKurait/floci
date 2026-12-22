@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRegistry;
@@ -149,7 +150,7 @@ class EventBridgeLambdaPermissionTest {
                         new ResourceArnBuilder(), mock(IamConditionContextResolver.class)),
                 new ServiceRoleCallAuthorizer(config, roleService, new AssumeRolePolicyEvaluator(mapper, evaluator),
                         evaluator, providers, scpInstance),
-                authorizer);
+                authorizer, new PassedRoleLookups(roleService, List.of()));
         EventBridgeInvoker invoker = new EventBridgeInvoker(lambda, sqs, mock(SnsService.class), null, null, null,
                 null, null, null, null, mock(RedshiftDataService.class), null, mock(ServiceRegistry.class),
                 mock(RegionResolver.class), mapper, config, null, null, access);
