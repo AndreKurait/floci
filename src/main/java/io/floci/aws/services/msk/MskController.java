@@ -106,6 +106,10 @@ public class MskController {
     @Path("/v1/clusters/{clusterArn}/bootstrap-brokers")
     public Response getBootstrapBrokers(@PathParam("clusterArn") String clusterArn) {
         String bootstrapBrokers = mskService.getBootstrapBrokers(clusterArn);
+        if (bootstrapBrokers == null) {
+            // Its brokers have not started yet, or did not start.
+            return Response.ok(Map.of()).build();
+        }
         return Response.ok(Map.of("bootstrapBrokerString", bootstrapBrokers)).build();
     }
 

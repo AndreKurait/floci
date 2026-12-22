@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -15,6 +16,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
@@ -37,11 +39,13 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -62,6 +66,10 @@ import static org.mockito.Mockito.when;
 class RedpandaManagerTest {
 
     private static final int KAFKA_PORT = 9092;
+    private static final String NETWORK = "floci-aws-backend-msk";
+    private static final String PUBLISHING_NETWORK = "floci-aws-backend-msk-publish";
+    private static final String BROKER = "floci-aws-msk-abc123";
+    private static final String HOST_RELAY = BROKER + "-host-listener";
 
     @Mock
     private ContainerLifecycleManager lifecycleManager;
@@ -79,6 +87,10 @@ class RedpandaManagerTest {
     private DockerHostResolver dockerHostResolver;
     @Mock
     private EmbeddedDnsServer embeddedDnsServer;
+    @Mock
+    private BackendNetworks backendNetworks;
+    @Mock
+    private MskBrokerAddresses brokerAddresses;
 
     @TempDir
     Path tempDir;
@@ -112,7 +124,12 @@ class RedpandaManagerTest {
 
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         manager = new RedpandaManager(containerBuilder, lifecycleManager, logStreamer, containerDetector,
-                config, regionResolver, portAllocator, JacksonConfig.jsonMapper());
+                config, regionResolver, portAllocator, JacksonConfig.jsonMapper(), backendNetworks,
+                brokerAddresses);
+        // MSK's own backend network, which the broker publishes from, as when Floci runs natively.
+        lenient().when(backendNetworks.network("msk", Optional.empty())).thenReturn(NETWORK);
+        lenient().when(backendNetworks.networkName("msk")).thenReturn(NETWORK);
+        lenient().when(backendNetworks.pinnedNetwork(Optional.empty())).thenReturn(Optional.empty());
 
         lenient().when(logStreamer.generateLogStreamName(any())).thenReturn("log-stream");
         lenient().when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
@@ -177,6 +194,32 @@ class RedpandaManagerTest {
         verify(lifecycleManager).removeOwnedVolume("floci-msk-abc123");
     }
 
+    /** Floci runs in a container that joins MSK's backend network, which is internal then. */
+    private void inContainerOnMsksNetwork() {
+        lenient().when(containerDetector.isRunningInContainer()).thenReturn(true);
+        lenient().when(backendNetworks.joinsBackendNetwork(Optional.empty())).thenReturn(true);
+        lenient().when(backendNetworks.publishingNetwork("msk")).thenReturn(PUBLISHING_NETWORK);
+        EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
+        lenient().when(config.services().ec2()).thenReturn(ec2);
+        lenient().when(ec2.socatImage()).thenReturn("alpine/socat:1.8.0.3");
+    }
+
+    /** {@code floci.docker.backends-on-docker-network} puts the brokers on {@code floci.docker.network}. */
+    private void pinnedTo(String network) {
+        when(backendNetworks.pinnedNetwork(Optional.empty())).thenReturn(Optional.of(network));
+        lenient().when(backendNetworks.network("msk", Optional.empty())).thenReturn(network);
+    }
+
+    private void pinnedToNothing() {
+        lenient().when(backendNetworks.pinnedNetwork(Optional.empty())).thenReturn(Optional.empty());
+        when(backendNetworks.network("msk", Optional.empty())).thenReturn(NETWORK);
+    }
+
+    /** What the broker advertises for its VPC listener, after its others. */
+    private String vpcListener() {
+        return ",vpc://" + MskBrokerAddresses.brokerHost(newCluster(), 1) + ":9092";
+    }
+
     private MskCluster newCluster() {
         MskCluster cluster = new MskCluster("arn:aws:kafka:us-east-1:000000000000:cluster/test-cluster/abc", "test-cluster", "3.6.0");
         cluster.setVolumeId("abc123");
@@ -198,7 +241,7 @@ class RedpandaManagerTest {
     }
 
     private MskCluster clusterWithAdminPort(int adminHostPort) {
-        when(lifecycleManager.resolveEndpoint("container-id", RedpandaManager.ADMIN_PORT, null))
+        when(lifecycleManager.resolveEndpoint("container-id", RedpandaManager.ADMIN_PORT, NETWORK))
                 .thenReturn(new EndpointInfo("localhost", adminHostPort));
         MskCluster cluster = newCluster();
         cluster.setContainerId("container-id");
@@ -361,7 +404,7 @@ class RedpandaManagerTest {
     
     @Test
     void adminRequestsReportMissingBrokerWhenEndpointResolutionFails() {
-        when(lifecycleManager.resolveEndpoint("container-fail", RedpandaManager.ADMIN_PORT, null))
+        when(lifecycleManager.resolveEndpoint("container-fail", RedpandaManager.ADMIN_PORT, NETWORK))
                 .thenThrow(new NotFoundException("container not found"));
 
         MskCluster cluster = newCluster();
@@ -378,7 +421,7 @@ class RedpandaManagerTest {
     void isReadyPollsTheCorrectAdminReadinessPathInNativeMode() throws Exception {
         int adminHostPort = startFakeAdminServer();
 
-        when(lifecycleManager.resolveEndpoint("container-id", RedpandaManager.ADMIN_PORT, null))
+        when(lifecycleManager.resolveEndpoint("container-id", RedpandaManager.ADMIN_PORT, NETWORK))
                 .thenReturn(new EndpointInfo("localhost", adminHostPort));
 
         MskCluster cluster = newCluster();
@@ -392,7 +435,7 @@ class RedpandaManagerTest {
 
     @Test
     void adminBaseUrlResolvesFromThePersistedContainerIdOnTheBrokersNetworkAfterRestart() {
-        when(config.docker().network()).thenReturn(Optional.of("floci-net"));
+        pinnedTo("floci-net");
         when(lifecycleManager.resolveEndpoint("container-460", RedpandaManager.ADMIN_PORT, "floci-net"))
                 .thenReturn(new EndpointInfo("172.18.0.9", RedpandaManager.ADMIN_PORT));
 
@@ -408,7 +451,7 @@ class RedpandaManagerTest {
 
     @Test
     void isReadyReportsNotReadyWhenTheContainerIsGone() {
-        when(lifecycleManager.resolveEndpoint("container-461", RedpandaManager.ADMIN_PORT, null))
+        when(lifecycleManager.resolveEndpoint("container-461", RedpandaManager.ADMIN_PORT, NETWORK))
                 .thenThrow(new NotFoundException("No such container: container-461"));
 
         MskCluster cluster = newCluster();
@@ -438,11 +481,12 @@ class RedpandaManagerTest {
         verify(lifecycleManager).createAndStart(specCaptor.capture());
         ContainerSpec spec = specCaptor.getValue();
 
-        assertEquals("internal://0.0.0.0:9092,host://0.0.0.0:9093",
+        assertEquals("internal://0.0.0.0:9092,host://0.0.0.0:9093,vpc://0.0.0.0:9094",
                 spec.cmd().get(spec.cmd().indexOf("--kafka-addr") + 1));
         int flagIndex = spec.cmd().indexOf("--advertise-kafka-addr");
         assertTrue(flagIndex >= 0, "cmd should contain --advertise-kafka-addr");
-        assertEquals("internal://floci-aws-msk-abc123:9092,host://localhost:54321", spec.cmd().get(flagIndex + 1));
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://localhost:54321" + vpcListener(),
+                spec.cmd().get(flagIndex + 1));
 
         assertEquals(Integer.valueOf(54321), spec.portBindings().get(RedpandaManager.KAFKA_HOST_LISTENER_PORT));
         assertFalse(spec.portBindings().containsKey(KAFKA_PORT), "the internal listener stays on the Docker network");
@@ -471,14 +515,15 @@ class RedpandaManagerTest {
         verify(lifecycleManager, times(2)).createAndStart(specCaptor.capture());
         List<String> nativeCmd = specCaptor.getAllValues().get(0).cmd();
         List<String> containerCmd = specCaptor.getAllValues().get(1).cmd();
-        assertEquals("internal://floci-aws-msk-abc123:9092,host://192.168.1.20:54321",
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://192.168.1.20:54321" + vpcListener(),
                 nativeCmd.get(nativeCmd.indexOf("--advertise-kafka-addr") + 1));
-        assertEquals("internal://floci-aws-msk-abc123:9092,host://192.168.1.20:9301",
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://192.168.1.20:9301" + vpcListener(),
                 containerCmd.get(containerCmd.indexOf("--advertise-kafka-addr") + 1));
     }
 
     @Test
-    void containerModeAdvertisesContainerNameOnInternalListenerAndHostPortOnHostListener() {
+    void aPinnedNetworkInContainerModeAdvertisesContainerNameOnInternalListenerAndHostPortOnHostListener() {
+        pinnedTo("floci-net");
         when(containerDetector.isRunningInContainer()).thenReturn(true);
         when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
 
@@ -496,10 +541,10 @@ class RedpandaManagerTest {
 
         int listenIndex = spec.cmd().indexOf("--kafka-addr");
         assertTrue(listenIndex >= 0, "cmd should contain --kafka-addr");
-        assertEquals("internal://0.0.0.0:9092,host://0.0.0.0:9093", spec.cmd().get(listenIndex + 1));
+        assertEquals("internal://0.0.0.0:9092,host://0.0.0.0:9093,vpc://0.0.0.0:9094", spec.cmd().get(listenIndex + 1));
         int flagIndex = spec.cmd().indexOf("--advertise-kafka-addr");
         assertTrue(flagIndex >= 0, "cmd should contain --advertise-kafka-addr");
-        assertEquals("internal://floci-aws-msk-abc123:9092,host://localhost:9301",
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://localhost:9301" + vpcListener(),
                 spec.cmd().get(flagIndex + 1));
 
         assertFalse(spec.portBindings().containsKey(KAFKA_PORT),
@@ -517,7 +562,8 @@ class RedpandaManagerTest {
     }
 
     @Test
-    void containerModeListsBothListenersWhenBootstrapHostnameIsSet() {
+    void aPinnedNetworkInContainerModeListsBothListenersWhenBootstrapHostnameIsSet() {
+        pinnedTo("floci-net");
         when(containerDetector.isRunningInContainer()).thenReturn(true);
         when(config.services().msk().bootstrapHostname()).thenReturn(Optional.of("kafka.local"));
         when(portAllocator.allocate(9300, 9399)).thenReturn(9302);
@@ -534,7 +580,7 @@ class RedpandaManagerTest {
         verify(lifecycleManager).createAndStart(specCaptor.capture());
         ContainerSpec spec = specCaptor.getValue();
         int flagIndex = spec.cmd().indexOf("--advertise-kafka-addr");
-        assertEquals("internal://floci-aws-msk-abc123:9092,host://kafka.local:9302",
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://kafka.local:9302" + vpcListener(),
                 spec.cmd().get(flagIndex + 1));
         assertEquals("floci-aws-msk-abc123:9092,kafka.local:9302", cluster.getBootstrapBrokers(),
                 "both listeners are listed, the internal one first, so host and sibling-container "
@@ -542,7 +588,8 @@ class RedpandaManagerTest {
     }
 
     @Test
-    void containerModeTreatsBlankBootstrapHostnameAsUnset() {
+    void aPinnedNetworkInContainerModeTreatsBlankBootstrapHostnameAsUnset() {
+        pinnedTo("floci-net");
         when(containerDetector.isRunningInContainer()).thenReturn(true);
         when(config.services().msk().bootstrapHostname()).thenReturn(Optional.of("  "));
         when(portAllocator.allocate(9300, 9399)).thenReturn(9305);
@@ -557,7 +604,7 @@ class RedpandaManagerTest {
         verify(lifecycleManager).createAndStart(specCaptor.capture());
         ContainerSpec spec = specCaptor.getValue();
         int flagIndex = spec.cmd().indexOf("--advertise-kafka-addr");
-        assertEquals("internal://floci-aws-msk-abc123:9092,host://localhost:9305",
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://localhost:9305" + vpcListener(),
                 spec.cmd().get(flagIndex + 1));
         assertEquals("floci-aws-msk-abc123:9092", cluster.getBootstrapBrokers());
     }
@@ -645,7 +692,7 @@ class RedpandaManagerTest {
 
         verify(lifecycleManager, times(2)).createAndStart(specCaptor.capture());
         ContainerSpec retried = specCaptor.getAllValues().get(1);
-        assertEquals("internal://floci-aws-msk-abc123:9092,host://localhost:9308",
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://localhost:9308" + vpcListener(),
                 retried.cmd().get(retried.cmd().indexOf("--advertise-kafka-addr") + 1),
                 "the listener args are rebuilt for the new port");
         assertEquals(Integer.valueOf(9308), retried.portBindings().get(RedpandaManager.KAFKA_HOST_LISTENER_PORT));
@@ -687,7 +734,8 @@ class RedpandaManagerTest {
                         "io.floci.service", "msk",
                         "io.floci.resource-id", "test-cluster",
                         "io.floci.account", "000000000000",
-                        "io.floci.region", "us-east-1"),
+                        "io.floci.region", "us-east-1",
+                        "io.floci.backend-network", "msk"),
                 specCaptor.getValue().labels());
     }
 
@@ -756,10 +804,10 @@ class RedpandaManagerTest {
 
     // Catches: a sibling container sent to a broker name its network does not resolve, with no address to map it to.
     @Test
-    void aSiblingReachesTheBrokerByTheNameItAdvertisesAtItsAddressOnFlocisNetwork() {
+    void aSiblingReachesTheBrokerByTheNameItAdvertisesAtItsAddressOnTheirNetwork() {
         MskCluster cluster = newCluster();
         cluster.setContainerId("container-1");
-        when(lifecycleManager.resolveContainerNetworkIp(eq("container-1"), any())).thenReturn("172.17.0.4");
+        when(lifecycleManager.resolveContainerNetworkIp("container-1", NETWORK)).thenReturn("172.17.0.4");
 
         RedpandaManager.SiblingBroker broker = manager.siblingBroker(cluster).orElseThrow();
 
@@ -769,13 +817,30 @@ class RedpandaManagerTest {
         assertTrue(manager.siblingBroker(cluster).isEmpty(), "no broker runs, so there is nothing to reach");
     }
 
+    // Catches: a relay forwarding to the address of a broker, which Docker gives to another cluster's once that broker
+    // is gone, where the name stays the broker's own; or to a name on Docker's default bridge, which resolves none.
+    @Test
+    void aRelayForwardsToTheBrokersNameExceptWhereNamesDoNotResolve() {
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("container-1");
+        when(lifecycleManager.resolveContainerNetworkIp(eq("container-1"), any())).thenReturn("172.17.0.4");
+
+        assertEquals(BROKER, manager.siblingBroker(cluster).orElseThrow().relayTarget());
+
+        pinnedTo("compose_default");
+        assertEquals(BROKER, manager.siblingBroker(cluster).orElseThrow().relayTarget());
+
+        pinnedTo("bridge");
+        assertEquals("172.17.0.4", manager.siblingBroker(cluster).orElseThrow().relayTarget());
+    }
+
     // Catches: a stopped or removed broker answered with a blank address, which a hosts entry cannot hold, and a Docker
     // failure taken for a broker that does not run.
     @Test
     void aStoppedOrRemovedBrokerIsNoneWhileDockerFailuresPropagate() {
         MskCluster cluster = newCluster();
         cluster.setContainerId("container-1");
-        when(lifecycleManager.resolveContainerNetworkIp(eq("container-1"), any())).thenReturn("")
+        when(lifecycleManager.resolveContainerNetworkIp("container-1", NETWORK)).thenReturn("")
                 .thenThrow(new NotFoundException("No such container: container-1"))
                 .thenThrow(new IllegalStateException("Docker does not answer"));
 
@@ -851,5 +916,333 @@ class RedpandaManagerTest {
         order.verify(lifecycleManager).stopAndRemove("exporter-1", null);
         order.verify(lifecycleManager).stopAndRemove("broker-1", null);
         assertNull(cluster.getNodeExporterContainerId());
+    }
+
+    // ── MSK's backend network ────────────────────────────────────────────────────────────
+
+    // Catches: a broker on a network a workload's container is on, or one whose backend network refuses it.
+    @Test
+    void theBrokerIsOnMsksBackendNetworkAlone() {
+        lenient().when(config.docker().network()).thenReturn(Optional.of("floci-net"));
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("broker-1",
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("localhost", 9301))));
+
+        manager.startContainer(newCluster());
+
+        ContainerSpec broker = onlyStarted();
+        assertEquals(NETWORK, broker.networkMode());
+        assertEquals(List.of(), broker.joinedNetworks());
+        assertEquals("msk", broker.labels().get(BackendNetworks.MEMBER_LABEL));
+    }
+
+    // Catches: a natively run broker publishing a port beside its host listener, or its unauthenticated admin API
+    // beyond the host's loopback.
+    @Test
+    void nativelyOnlyTheHostListenerIsPublishedBeyondLoopback() {
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("broker-1",
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("localhost", 9301))));
+
+        manager.startContainer(newCluster());
+
+        ContainerSpec broker = onlyStarted();
+        assertEquals(Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, 9301, RedpandaManager.ADMIN_PORT, 0),
+                broker.portBindings());
+        assertEquals(Set.of(RedpandaManager.ADMIN_PORT), Set.copyOf(broker.loopbackPortBindings()));
+    }
+
+    // Catches: a broker's admin API published where a Floci whose Docker daemon is reached over SSH cannot dial it.
+    @Test
+    void theAdminPortFollowsFlocisOwnListenerWhereALoopbackPublishIsOutOfReach() {
+        when(lifecycleManager.loopbackPortsOutOfReach()).thenReturn(true);
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("broker-1",
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("remote", 9301))));
+
+        manager.startContainer(newCluster());
+
+        ContainerSpec broker = onlyStarted();
+        assertTrue(broker.portBindings().containsKey(RedpandaManager.ADMIN_PORT));
+        assertTrue(broker.loopbackPortBindings().isEmpty(), String.valueOf(broker.loopbackPortBindings()));
+    }
+
+    // Catches: a host listener's relay that forwards or publishes another port, forwards elsewhere, routes between its
+    // networks, or is on a network besides the brokers' and the one it publishes from; a relay whose port binds another
+    // host address than a broker's own publish would; and a broker that publishes a port itself then, or may join the
+    // relays' publishing network.
+    @Test
+    void inAContainerARelayPublishesTheHostListenerAndNothingElse() {
+        inContainerOnMsksNetwork();
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("relay-1", Map.of()),
+                new ContainerInfo("broker-1", Map.of()));
+        MskCluster cluster = newCluster();
+
+        manager.startContainer(cluster);
+
+        ArgumentCaptor<ContainerSpec> started = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(2)).createAndStart(started.capture());
+        ContainerSpec relay = started.getAllValues().get(0);
+        assertEquals(HOST_RELAY, relay.name());
+        assertEquals("alpine/socat:1.8.0.3", relay.image());
+        assertEquals(List.of("socat"), relay.entrypoint());
+        assertEquals(List.of(SocatTcpRelay.listen(9093), SocatTcpRelay.connect(BROKER, 9093)), relay.cmd());
+        assertEquals(Map.of(9093, 9301), relay.portBindings());
+        assertBindsWhereFlocisOwnPortDoes(relay);
+        assertEquals(PUBLISHING_NETWORK, relay.networkMode());
+        assertEquals(List.of(NETWORK), relay.joinedNetworks());
+        assertEquals(Map.of("net.ipv4.ip_forward", "0"), relay.linuxOptions().networkSysctls());
+        assertEquals("msk", relay.labels().get(BackendNetworks.MEMBER_LABEL));
+        assertEquals("msk-publish", relay.labels().get(BackendNetworks.PUBLISHER_LABEL));
+        assertEquals("host-listener", relay.labels().get(ContainerStorageHelper.COMPONENT_LABEL));
+        ContainerSpec broker = started.getAllValues().get(1);
+        assertFalse(broker.labels().containsKey(BackendNetworks.PUBLISHER_LABEL), String.valueOf(broker.labels()));
+        assertEquals(NETWORK, broker.networkMode());
+        assertEquals(Map.of(), broker.portBindings());
+        assertEquals("broker-1", cluster.getContainerId());
+    }
+
+    // Catches: a broker served in its VPC also published on the Docker host, where every container that reaches the
+    // host reaches it whatever its VPC, though GetBootstrapBrokers does not say so; or its create waiting on a relay it
+    // has not got.
+    @Test
+    void inAContainerABrokerServedInItsVpcHasNoHostListener() {
+        inContainerOnMsksNetwork();
+        when(brokerAddresses.inVpc(any())).thenReturn(true);
+        lenient().when(lifecycleManager.needsImagePull("alpine/socat:1.8.0.3")).thenReturn(true);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("broker-1", Map.of()));
+        MskCluster cluster = newCluster();
+        cluster.setBootstrapBrokers("localhost:9300");
+
+        assertFalse(manager.needsImagePull(cluster));
+        manager.startContainer(cluster);
+
+        ContainerSpec broker = onlyStarted();
+        assertEquals(BROKER, broker.name());
+        assertEquals("internal://0.0.0.0:9092,vpc://0.0.0.0:9094",
+                broker.cmd().get(broker.cmd().indexOf("--kafka-addr") + 1));
+        assertEquals("internal://" + BROKER + ":9092" + vpcListener(),
+                broker.cmd().get(broker.cmd().indexOf("--advertise-kafka-addr") + 1));
+        assertEquals(Map.of(), broker.portBindings());
+        assertFalse(broker.exposedPorts().contains(RedpandaManager.KAFKA_HOST_LISTENER_PORT));
+        verify(backendNetworks, never()).publishingNetwork(any());
+        verifyNoInteractions(portAllocator);
+
+        assertNull(cluster.getBootstrapBrokers(), "an earlier start's host listener is not reported");
+        assertTrue(manager.isOutOfReach(cluster), "nothing serves it yet");
+        manager.reportInVpc(cluster, List.of("b-1.orders:9092"));
+        assertEquals("b-1.orders:9092", cluster.getBootstrapBrokers());
+        assertFalse(manager.isOutOfReach(cluster));
+    }
+
+    // Catches: a host listener that was asked for by its hostname left out, or a native Floci's clients on the Docker
+    // host, or the ones on a network the operator chose, losing theirs.
+    @Test
+    void aBrokerServedInItsVpcKeepsAHostListenerWhereItIsAskedFor() {
+        inContainerOnMsksNetwork();
+        // Lenient, as each case below decides before the broker's VPC is asked about.
+        lenient().when(brokerAddresses.inVpc(any())).thenReturn(true);
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("any",
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("localhost", 9301))));
+        MskCluster cluster = newCluster();
+
+        when(config.services().msk().bootstrapHostname()).thenReturn(Optional.of("kafka.local"));
+        manager.startContainer(cluster);
+        assertEquals("kafka.local:9301", cluster.getBootstrapBrokers());
+
+        when(config.services().msk().bootstrapHostname()).thenReturn(Optional.empty());
+        pinnedTo("compose_default");
+        when(backendNetworks.joinsBackendNetwork(Optional.empty())).thenReturn(false);
+        manager.startContainer(cluster);
+        assertEquals(BROKER + ":9092", cluster.getBootstrapBrokers());
+
+        pinnedToNothing();
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        manager.startContainer(cluster);
+        assertEquals("localhost:9301", cluster.getBootstrapBrokers());
+
+        ArgumentCaptor<ContainerSpec> started = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(4)).createAndStart(started.capture());
+        assertEquals(List.of(HOST_RELAY, BROKER, BROKER, BROKER),
+                started.getAllValues().stream().map(ContainerSpec::name).toList());
+        for (int publisher : List.of(0, 2, 3)) {
+            assertEquals(9301, started.getAllValues().get(publisher).portBindings()
+                    .get(RedpandaManager.KAFKA_HOST_LISTENER_PORT));
+        }
+    }
+
+    // Catches: brokers left on the shared network's setting, or on MSK's own network, when MSK's names another.
+    @Test
+    void msksOwnDockerNetworkSettingPlacesTheBroker() {
+        Optional<String> named = Optional.of("compose_default");
+        when(config.services().msk().dockerNetwork()).thenReturn(named);
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        when(backendNetworks.pinnedNetwork(named)).thenReturn(named);
+        when(backendNetworks.network("msk", named)).thenReturn("compose_default");
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("broker-1", Map.of()));
+        MskCluster cluster = newCluster();
+
+        manager.startContainer(cluster);
+
+        assertEquals("compose_default", onlyStarted().networkMode());
+        assertEquals(BROKER + ":9092", cluster.getBootstrapBrokers());
+        manager.siblingBroker(cluster);
+        verify(lifecycleManager).resolveContainerNetworkIp("broker-1", "compose_default");
+    }
+
+    /** No address of its own for the host listener's port, so Docker gets {@code PublishedPortAddress}'s for it. */
+    private static void assertBindsWhereFlocisOwnPortDoes(ContainerSpec publisher) {
+        assertEquals(Map.of(), publisher.portBindingHostIps());
+        assertFalse(publisher.loopbackPortBindings().contains(RedpandaManager.KAFKA_HOST_LISTENER_PORT));
+    }
+
+    // Catches: one cluster's published port forwarded to another cluster's broker, as two accounts' of one name.
+    @Test
+    void eachClustersHostRelayForwardsToItsOwnBroker() {
+        inContainerOnMsksNetwork();
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301, 9302);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("any", Map.of()));
+        MskCluster neighbour = new MskCluster("arn:aws:kafka:us-east-1:111111111111:cluster/test-cluster/def",
+                "test-cluster", "3.6.0");
+        neighbour.setVolumeId("def456");
+
+        manager.startContainer(newCluster());
+        manager.startContainer(neighbour);
+
+        ArgumentCaptor<ContainerSpec> started = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(4)).createAndStart(started.capture());
+        List<ContainerSpec> specs = started.getAllValues();
+        assertNotEquals(specs.get(1).name(), specs.get(3).name());
+        for (int relay : List.of(0, 2)) {
+            assertEquals(List.of(SocatTcpRelay.listen(9093), SocatTcpRelay.connect(specs.get(relay + 1).name(), 9093)),
+                    specs.get(relay).cmd());
+        }
+    }
+
+    // Catches: a relay left holding a host port for a broker that did not start.
+    @Test
+    void aBrokerThatDoesNotStartTakesItsHostRelayWithIt() {
+        inContainerOnMsksNetwork();
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("relay-1", Map.of()))
+                .thenThrow(new IllegalStateException("no broker"));
+
+        assertThrows(IllegalStateException.class, () -> manager.startContainer(newCluster()));
+
+        verify(lifecycleManager).stopAndRemove("relay-1", null, 0);
+        verify(portAllocator).release(9301);
+    }
+
+    // Catches: a stopping cluster still published while its node exporter and broker go.
+    @Test
+    void aStoppingClusterWithdrawsItsHostRelayFirst() {
+        inContainerOnMsksNetwork();
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("broker-1");
+        cluster.setNodeExporterContainerId("exporter-1");
+
+        manager.stopContainer(cluster);
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).stopAndRemove(HOST_RELAY, null, 0);
+        order.verify(lifecycleManager).stopAndRemove("exporter-1", null);
+        order.verify(lifecycleManager).stopAndRemove("broker-1", null);
+    }
+
+    // Catches: a broker left running because Docker could not say which container is Floci's own, which only decides
+    // whether a relay publishes it.
+    @Test
+    void aStoppingClustersBrokerIsRemovedWhateverDockerSaysOfFlocisContainer() {
+        inContainerOnMsksNetwork();
+        lenient().when(backendNetworks.joinsBackendNetwork(any()))
+                .thenThrow(new IllegalStateException("Docker is busy"));
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("broker-1");
+
+        manager.stopContainer(cluster);
+
+        verify(lifecycleManager).stopAndRemove(HOST_RELAY, null, 0);
+        verify(lifecycleManager).stopAndRemove("broker-1", null);
+    }
+
+    // Catches: a relay an earlier Floci left holding the name or the host port its cluster's next one needs.
+    @Test
+    void aStartRemovesTheHostRelayAnEarlierFlociLeft() {
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("broker-1",
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("localhost", 9301))));
+
+        manager.startContainer(newCluster());
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).removeIfExists(HOST_RELAY);
+        order.verify(lifecycleManager).createAndStart(any());
+    }
+
+    // Catches: a client given an address only the brokers' network reaches, or not given one it can reach.
+    @Test
+    void theBootstrapBrokersAreTheOnesAClientReaches() {
+        List<String> inVpc = List.of("b-1.orders:9092", "b-2.orders:9092");
+        inContainerOnMsksNetwork();
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1", Map.of()));
+        MskCluster cluster = newCluster();
+
+        manager.startContainer(cluster);
+        assertEquals("localhost:9301", cluster.getBootstrapBrokers(), "served nowhere else");
+        manager.reportInVpc(cluster, List.of());
+        assertEquals("localhost:9301", cluster.getBootstrapBrokers(), "no broker is served in its VPC");
+
+        when(config.services().msk().bootstrapHostname()).thenReturn(Optional.of("kafka.local"));
+        manager.startContainer(cluster);
+        manager.reportInVpc(cluster, inVpc);
+        assertEquals("b-1.orders:9092,b-2.orders:9092,kafka.local:9301", cluster.getBootstrapBrokers());
+    }
+
+    // Catches: natively, the host's address moved from the front, where Floci and callers that read one entry find it,
+    // or the port it holds not released once the brokers' names in their VPC follow it.
+    @Test
+    void nativelyTheHostListenerStaysFirstAndItsPortIsReleased() {
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("broker-1");
+        cluster.setBootstrapBrokers("localhost:54321");
+
+        manager.reportInVpc(cluster, List.of("b-1.orders:9092"));
+        assertEquals("localhost:54321,b-1.orders:9092", cluster.getBootstrapBrokers());
+
+        manager.stopContainer(cluster);
+        verify(portAllocator).release(54321);
+        verify(portAllocator, never()).release(9092);
+    }
+
+    @Test
+    void aBridgeOnTheBrokersNetworkBootstrapsFromTheInternalListenerOnceABrokerRuns() {
+        MskCluster cluster = newCluster();
+        assertTrue(manager.internalBootstrap(cluster).isEmpty());
+
+        cluster.setContainerId("broker-1");
+
+        assertEquals(Optional.of(BROKER + ":9092"), manager.internalBootstrap(cluster));
+    }
+
+    // Catches: the first cluster's create waiting on the download of its host relay's image.
+    @Test
+    void aClusterWithAHostRelayAlsoWaitsForTheRelaysImage() {
+        inContainerOnMsksNetwork();
+        lenient().when(lifecycleManager.needsImagePull("alpine/socat:1.8.0.3")).thenReturn(true);
+
+        assertTrue(manager.needsImagePull(newCluster()));
+        manager.pullImages(newCluster());
+
+        verify(lifecycleManager).pullImage("alpine/socat:1.8.0.3");
+    }
+
+    private ContainerSpec onlyStarted() {
+        ArgumentCaptor<ContainerSpec> started = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(started.capture());
+        return started.getValue();
     }
 }

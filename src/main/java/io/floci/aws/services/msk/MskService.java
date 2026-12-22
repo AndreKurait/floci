@@ -27,6 +27,7 @@ import io.floci.aws.services.msk.model.EncryptionInTransit;
 import io.floci.aws.services.msk.model.EncryptionInfo;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.msk.model.MskConfiguration;
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -55,7 +56,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 
 @ApplicationScoped
-public class MskService implements ResourceProvider, Resettable {
+public class MskService implements ResourceProvider, Resettable, ContainerTeardown {
 
     private static final Logger LOG = Logger.getLogger(MskService.class);
     private static final String DEFAULT_KAFKA_VERSION = "3.6.0";
@@ -64,6 +65,8 @@ public class MskService implements ResourceProvider, Resettable {
     private static final String PROVISIONED_CLUSTER_TYPE = "PROVISIONED";
     private static final String SERVERLESS_CLUSTER_TYPE = "SERVERLESS";
     private static final int MAX_PAGE = 100;
+    /** After the bridges that reach the brokers, and before their network is removed ({@code BackendNetworks}). */
+    private static final int TEARDOWN_ORDER = 50;
     private static final int MAX_CLUSTER_NAME_LENGTH = 64;
     // Floor only, deliberately no ceiling. The SDK/CLI reference carries an __integerMin1Max15
     // shape for numberOfBrokerNodes, but the REST API reference documents no minimum or maximum
@@ -118,6 +121,28 @@ public class MskService implements ResourceProvider, Resettable {
     @PostConstruct
     public void init() {
         startReadinessPoller();
+    }
+
+    /** Has a restore still running start none of the brokers it has left, as Floci is about to stop them. */
+    @Override
+    public void beginShutdown() {
+        shuttingDown = true;
+    }
+
+    /**
+     * Stops every cluster's broker, once its relays and the Kafka REST bridges are gone and while its network is still
+     * to be removed, which a broker left on it would keep. {@link #beforeReset} and {@link #shutdown} stop again
+     * whatever a cluster created since started.
+     */
+    @Override
+    public void stopManagedContainers() {
+        restoringClusters.clear();
+        stopClusterContainers();
+    }
+
+    @Override
+    public int teardownOrder() {
+        return TEARDOWN_ORDER;
     }
 
     @PreDestroy
@@ -223,9 +248,10 @@ public class MskService implements ResourceProvider, Resettable {
         }
     }
 
-    /** Removes the broker a failed restore had started, with the host port it held. */
+    /** Removes the broker a failed start left, its relays first, with the host port it held. */
     private void removeStartedBroker(MskCluster cluster, RuntimeException failure) {
         try {
+            brokerAddresses.discard(cluster);
             redpandaManager.stopContainer(cluster);
         } catch (RuntimeException e) {
             failure.addSuppressed(e);
@@ -356,8 +382,14 @@ public class MskService implements ResourceProvider, Resettable {
      */
     private void startNewCluster(MskCluster cluster) {
         String clusterArn = cluster.getClusterArn();
-        if (config.services().msk().mock() || !redpandaManager.needsImagePull(cluster)) {
-            startBroker(cluster);
+        if (config.services().msk().mock()
+                || !(redpandaManager.needsImagePull(cluster) || brokerAddresses.needsImagePull(cluster))) {
+            try {
+                startBroker(cluster);
+            } catch (RuntimeException e) {
+                removeStartedBroker(cluster, e);
+                throw e;
+            }
             storage.put(clusterArn, cluster);
             return;
         }
@@ -366,6 +398,7 @@ public class MskService implements ResourceProvider, Resettable {
         CompletableFuture.runAsync(() -> {
             try {
                 redpandaManager.pullImages(cluster);
+                brokerAddresses.pullImage(cluster);
                 RequestScopes.runAs(cluster.getAccountId(), cluster.getResourceRegion(),
                         () -> restoreCluster(clusterArn));
             } catch (RuntimeException e) {
@@ -396,31 +429,55 @@ public class MskService implements ResourceProvider, Resettable {
                     + "until a daemon appears.", cluster.getClusterName());
             cluster.setState(ClusterState.ACTIVE);
             cluster.setBootstrapBrokers("localhost:9092");
-        } else if (MskBrokerAddresses.runsNodeExporter(cluster)) {
-            startOpenMonitoring(cluster);
+        } else {
+            if (MskBrokerAddresses.runsNodeExporter(cluster)) {
+                startNodeExporter(cluster);
+            }
+            serveInVpc(cluster);
+            if (redpandaManager.isOutOfReach(cluster)) {
+                throw new AwsException("InternalServerErrorException", "The brokers of MSK cluster "
+                        + cluster.getClusterName() + " got no address in its client subnets; Floci's log says why. To "
+                        + "reach them through the Docker host instead, set floci.services.msk.bootstrap-hostname, or "
+                        + "floci.services.msk.endpoints-in-vpc to false.", 500);
+            }
         }
     }
 
     /**
-     * Runs the node exporter the cluster's open monitoring asks for beside its broker and serves its brokers in their
-     * VPC, where a scraper reaches them by name, for as long as the broker container runs. A failure leaves the
-     * cluster without it, logged: its broker serves Kafka all the same.
+     * Runs the node exporter the cluster's open monitoring asks for beside its broker. A failure leaves the cluster
+     * without it, logged: its broker serves Kafka all the same.
      */
-    private void startOpenMonitoring(MskCluster cluster) {
+    private void startNodeExporter(MskCluster cluster) {
         try {
             cluster.setNodeExporterContainerId(redpandaManager.startNodeExporter(cluster));
-            if (brokerAddresses.inVpc(cluster)) {
-                redpandaManager.siblingBroker(cluster).ifPresentOrElse(
-                        broker -> {
-                            brokerAddresses.serve(cluster, broker.address());
-                            redpandaManager.onBrokerExit(cluster, brokerAddresses::brokerExited);
-                        },
-                        () -> LOG.warnv("The brokers of MSK cluster {0} are not served in their VPC: its broker has "
-                                + "no address on Floci''s network", cluster.getClusterName()));
-            }
         } catch (RuntimeException e) {
             LOG.warnv(e, "MSK cluster {0} runs without its open monitoring node exporter",
                     cluster.getClusterName());
+        }
+    }
+
+    /**
+     * Serves the cluster's brokers in their VPC, where a client or a scraper reaches them by name, for as long as the
+     * broker container runs, and reports those names among its bootstrap brokers. A failure leaves the cluster to its
+     * other bootstrap brokers, if it has any, logged.
+     */
+    private void serveInVpc(MskCluster cluster) {
+        try {
+            if (!brokerAddresses.inVpc(cluster)) {
+                brokerAddresses.explainNotServed(cluster);
+                return;
+            }
+            Optional<RedpandaManager.SiblingBroker> broker = redpandaManager.siblingBroker(cluster);
+            if (broker.isEmpty()) {
+                LOG.warnv("The brokers of MSK cluster {0} are not served in their VPC: its broker has no address on "
+                        + "its network", cluster.getClusterName());
+                return;
+            }
+            brokerAddresses.serve(cluster, broker.get().relayTarget());
+            redpandaManager.onBrokerExit(cluster, brokerAddresses::brokerExited);
+            redpandaManager.reportInVpc(cluster, brokerAddresses.bootstrap(cluster));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "The brokers of MSK cluster {0} are not served in their VPC", cluster.getClusterName());
         }
     }
 
@@ -647,6 +704,11 @@ public class MskService implements ResourceProvider, Resettable {
     public String getBootstrapBrokers(String clusterArn) {
         MskCluster cluster = describeCluster(clusterArn);
         return cluster.getBootstrapBrokers();
+    }
+
+    /** The broker's listener for a container on the brokers' network ({@link RedpandaManager#internalBootstrap}). */
+    public Optional<String> internalBootstrap(MskCluster cluster) {
+        return redpandaManager.internalBootstrap(cluster);
     }
 
     public MskConfiguration createConfiguration(String name, String description,
@@ -886,9 +948,10 @@ public class MskService implements ResourceProvider, Resettable {
             return;
         }
         synchronized (clusterLocks.lockFor(cluster.getClusterArn())) {
-            // Read again under the lock: the broker was asked outside it, and the cluster may be deleted since.
+            // Read again under the lock: the broker was asked outside it, and the cluster may be deleted since, or its
+            // broker stopped as Floci exits, which is no failure.
             MskCluster current = storedCluster(cluster.getClusterArn()).orElse(null);
-            if (current == null || !isStarting(current)) {
+            if (current == null || !isStarting(current) || shuttingDown) {
                 return;
             }
             if (ready) {

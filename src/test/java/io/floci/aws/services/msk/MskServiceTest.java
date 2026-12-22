@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
@@ -62,6 +63,8 @@ import java.util.stream.IntStream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -1406,6 +1409,7 @@ class MskServiceTest {
         when(redpandaManager.siblingBroker(Mockito.any()))
                 .thenReturn(Optional.of(new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4")));
         when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
+        when(brokerAddresses.bootstrap(Mockito.any())).thenReturn(List.of("b-1:9092", "b-2:9092"));
 
         MskCluster cluster = mskService.createCluster(monitoredRequest("monitored", 2, List.of("subnet-aaa")));
 
@@ -1414,6 +1418,7 @@ class MskServiceTest {
         InOrder served = Mockito.inOrder(brokerAddresses, redpandaManager);
         served.verify(brokerAddresses).serve(cluster, "172.17.0.4");
         served.verify(redpandaManager).onBrokerExit(Mockito.eq(cluster), onExit.capture());
+        served.verify(redpandaManager).reportInVpc(cluster, List.of("b-1:9092", "b-2:9092"));
         onExit.getValue().accept(cluster, "broker-container");
         Mockito.verify(brokerAddresses).brokerExited(cluster, "broker-container");
         mskService.deleteCluster(cluster.getClusterArn());
@@ -1458,8 +1463,134 @@ class MskServiceTest {
 
         assertNull(cluster.getNodeExporterContainerId());
         assertNotNull(mskService.describeCluster(cluster.getClusterArn()));
+    }
+
+    // Catches: a cluster without open monitoring, or whose node exporter failed, left out of its VPC, where its Kafka
+    // clients are; or one whose brokers cannot be served there given relays all the same.
+    @Test
+    void aClusterServesKafkaInItsVpcWithoutANodeExporter() {
+        brokersRun();
+        when(redpandaManager.siblingBroker(Mockito.any()))
+                .thenReturn(Optional.of(new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4")));
+        when(redpandaManager.startNodeExporter(Mockito.any())).thenThrow(new IllegalStateException("no image"));
+        CreateClusterRequest plain = monitoredRequest("plain", 1, List.of("subnet-aaa"));
+        plain.setOpenMonitoring(null);
+        MskCluster outside = mskService.createCluster(plain);
+        Mockito.verify(brokerAddresses).explainNotServed(outside);
         Mockito.verify(brokerAddresses, Mockito.never()).serve(Mockito.any(), Mockito.anyString());
         Mockito.verify(redpandaManager, Mockito.never()).onBrokerExit(Mockito.any(), Mockito.any());
+
+        when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
+        plain.setClusterName("plain-in-vpc");
+        MskCluster served = mskService.createCluster(plain);
+        MskCluster failing = mskService.createCluster(monitoredRequest("failing", 1, List.of("subnet-aaa")));
+
+        Mockito.verify(brokerAddresses).serve(served, "172.17.0.4");
+        Mockito.verify(brokerAddresses).serve(failing, "172.17.0.4");
+    }
+
+    // Catches: relays given the broker's address where its name resolves, as another cluster's broker may get the
+    // address.
+    @Test
+    void aClustersRelaysForwardToItsBrokersName() {
+        brokersRun();
+        when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
+        when(redpandaManager.siblingBroker(Mockito.any()))
+                .thenReturn(Optional.of(new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4", true)));
+
+        MskCluster cluster = mskService.createCluster(monitoredRequest("named", 1, List.of("subnet-aaa")));
+
+        Mockito.verify(brokerAddresses).serve(cluster, "broker");
+    }
+
+    // Catches: a cluster no client reaches, as its brokers got no address in their VPC and publish no port, created or
+    // restored as if it ran, or its broker and the relays of its other brokers left running.
+    @Test
+    void aClusterNoClientReachesIsNotCreatedAndARestoredOneIsFailed() {
+        brokersRun();
+        when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
+        MskCluster restored = mskService.createCluster(monitoredRequest("restored", 1, List.of("subnet-aaa")));
+        when(redpandaManager.isOutOfReach(Mockito.any())).thenReturn(true);
+        Mockito.doAnswer(invocation -> {
+            invocation.getArgument(0, MskCluster.class).setContainerId("broker-2");
+            return true;
+        }).when(redpandaManager).tryStartContainer(Mockito.any());
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> mskService.createCluster(monitoredRequest("unreached", 1, List.of("subnet-aaa"))));
+        assertThrows(CompletionException.class, () -> mskService.restorePersistedRuntime().join());
+
+        assertEquals("InternalServerErrorException", refused.getErrorCode());
+        assertEquals(List.of(restored), mskService.listClusters());
+        assertEquals(ClusterState.FAILED, mskService.describeCluster(restored.getClusterArn()).getState());
+        for (String name : List.of("unreached", "restored")) {
+            InOrder order = Mockito.inOrder(brokerAddresses, redpandaManager);
+            order.verify(brokerAddresses).discard(Mockito.argThat(cluster -> name.equals(cluster.getClusterName())));
+            order.verify(redpandaManager)
+                    .stopContainer(Mockito.argThat(cluster -> name.equals(cluster.getClusterName())));
+        }
+    }
+
+    // Catches: relays that could not be started failing the cluster, whose broker serves Kafka all the same.
+    @Test
+    void aClusterThatCannotBeServedInItsVpcKeepsItsOtherBootstrapBrokers() {
+        brokersRun();
+        when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
+        when(redpandaManager.siblingBroker(Mockito.any())).thenThrow(new IllegalStateException("Docker is busy"));
+
+        MskCluster cluster = mskService.createCluster(monitoredRequest("unserved", 1, List.of("subnet-aaa")));
+
+        assertNotNull(mskService.describeCluster(cluster.getClusterArn()));
+        Mockito.verify(redpandaManager, Mockito.never()).reportInVpc(Mockito.any(), Mockito.any());
+    }
+
+    // Catches: brokers stopped only after the backend networks are removed, which one still on its network keeps, or a
+    // cluster's relays withdrawn after its broker as Floci stops.
+    @Test
+    void theContainerTeardownStopsEveryBrokerItsRelaysFirstWhileTheBackendNetworksAreStillThere() {
+        brokersRun();
+        MskCluster cluster = mskService.createCluster("torn-down");
+
+        mskService.stopManagedContainers();
+
+        InOrder order = Mockito.inOrder(brokerAddresses, redpandaManager);
+        order.verify(brokerAddresses).discard(cluster);
+        order.verify(redpandaManager).stopContainer(cluster);
+        int backendNetworks = new BackendNetworks(config, null, null, null).teardownOrder();
+        assertTrue(mskService.teardownOrder() < backendNetworks, "before the network the brokers are on goes");
+        assertTrue(mskService.teardownOrder() > new MskBrokerAddresses(config, regionResolver, null, null)
+                .teardownOrder(), "after the relays that reach the brokers are withdrawn");
+    }
+
+    // Catches: a restore still running starting a broker after the teardown stopped the others, or the poller calling a
+    // broker the teardown stopped a failed one.
+    @Test
+    void aShutdownStartsNoFurtherBrokerAndFailsNoCluster() {
+        brokersRun();
+        MskCluster cluster = mskService.createCluster("stopping");
+        when(redpandaManager.hasBrokerExited(Mockito.any())).thenReturn(true);
+        Mockito.clearInvocations(redpandaManager);
+
+        mskService.beginShutdown();
+        mskService.checkReadiness(cluster);
+        assertNotEquals(ClusterState.FAILED,
+                mskService.describeCluster(cluster.getClusterArn()).getState());
+
+        mskService.restorePersistedRuntime().join();
+        Mockito.verify(redpandaManager, Mockito.never()).tryStartContainer(Mockito.any());
+    }
+
+    // Catches: a cluster's create waiting on the download of the image of the relays that serve its brokers.
+    @Test
+    void aClusterServedInItsVpcAnswersWhileTheRelaysImageIsDownloaded() {
+        when(mskConfig.mock()).thenReturn(false);
+        when(brokerAddresses.needsImagePull(Mockito.any())).thenReturn(true);
+        CompletableFuture<Void> pulled = new CompletableFuture<>();
+        Mockito.doAnswer(invocation -> pulled.complete(null)).when(brokerAddresses).pullImage(Mockito.any());
+
+        mskService.createCluster("relays-image");
+
+        pulled.orTimeout(10, TimeUnit.SECONDS).join();
     }
 
     private void brokersRun() {

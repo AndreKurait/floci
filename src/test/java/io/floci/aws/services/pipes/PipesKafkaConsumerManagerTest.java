@@ -6,6 +6,7 @@ import io.floci.aws.core.common.kafka.KafkaConsumerHandle;
 import io.floci.aws.core.common.kafka.KafkaRestClient;
 import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.services.msk.MskService;
+import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -26,6 +28,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -106,6 +109,33 @@ class PipesKafkaConsumerManagerTest {
         when(mskService.getBootstrapBrokers(pipe.getSource())).thenReturn("localhost:19092");
 
         assertEquals("localhost:19092", manager.resolveBootstrapServers(pipe));
+    }
+
+    // Catches: an MSK source read through a bridge outside MSK's network, which its broker is not on.
+    @Test
+    void anMskSourceIsReadThroughTheClustersBridgeFromItsBrokersInternalListener() throws Exception {
+        Pipe pipe = new Pipe();
+        pipe.setArn("arn:aws:pipes:us-east-1:000000000000:pipe/orders-pipe");
+        pipe.setName("orders-pipe");
+        pipe.setSource("arn:aws:kafka:us-east-1:000000000000:cluster/demo/uuid");
+        pipe.setSourceParameters(MAPPER.readTree("""
+                {
+                  "ManagedStreamingKafkaParameters": {
+                    "TopicName": "orders"
+                  }
+                }
+                """));
+        MskCluster cluster = new MskCluster(pipe.getSource(), "demo", "3.6.0");
+        when(mskService.getBootstrapBrokers(pipe.getSource())).thenReturn("localhost:9300");
+        when(mskService.describeCluster(pipe.getSource())).thenReturn(cluster);
+        when(mskService.internalBootstrap(cluster)).thenReturn(Optional.of("floci-aws-msk-abc123:9092"));
+        URI restBaseUri = URI.create("http://localhost:8082/");
+        when(karapaceManager.ensureStartedForMsk("floci-aws-msk-abc123:9092")).thenReturn(restBaseUri);
+
+        manager.poll(pipe);
+
+        verify(restClient).createConsumer(eq(restBaseUri), anyString(), anyString());
+        verify(karapaceManager, never()).ensureStarted(anyString());
     }
 
     @Test

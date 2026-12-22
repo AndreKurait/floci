@@ -214,6 +214,37 @@ class BackendNetworksTest {
         verify(resolver).membershipChanged();
     }
 
+    // Catches: the network a relay publishes from made internal, which carries no published port, joined by Floci, open
+    // to a container that is not a publishing relay, the service's backends among them, or carrying traffic between
+    // the relays on it.
+    @Test
+    void thePublishingNetworkIsRoutedAndOnlyPublishingRelaysJoinItWithoutReachingEachOther() {
+        inContainer("compose_default");
+        String publishing = networks.networkName("msk") + "-publish";
+        when(create.exec()).thenAnswer(call -> {
+            network(publishing, ownedLabels("msk-publish"), false);
+            return new CreateNetworkResponse();
+        });
+
+        assertEquals(publishing, networks.publishingNetwork("msk"));
+
+        verify(create).withName(publishing);
+        verify(create).withInternal(false);
+        verify(create).withOptions(Map.of("com.docker.network.bridge.enable_icc", "false"));
+        verify(docker, never()).connectToNetworkCmd();
+        assertDoesNotThrow(() -> BackendNetworks.requireMayJoin(docker, publishing,
+                () -> BackendNetworks.publisherLabels("msk"), "the relay"));
+        assertThrows(IllegalArgumentException.class, () -> BackendNetworks.requireMayJoin(docker, publishing,
+                () -> BackendNetworks.memberLabels("msk"), "a broker"));
+        assertThrows(IllegalArgumentException.class, () -> BackendNetworks.requireMayJoin(docker, publishing,
+                () -> BackendNetworks.publisherLabels("mq"), "another service's relay"));
+        assertThrows(IllegalArgumentException.class,
+                () -> BackendNetworks.requireMayJoin(docker, publishing, Map::of, "a workload"));
+
+        networks.stopManagedContainers();
+        assertEquals(List.of(publishing), removed);
+    }
+
     @Test
     void nativelyTheNetworkIsRoutedAndNothingJoinsIt() {
         createdAs(false);
@@ -377,6 +408,10 @@ class BackendNetworksTest {
 
         assertTrue(failure.getMessage().contains("default-address-pools")
                 && failure.getMessage().contains("docker-network"), failure.getMessage());
+        // The relays' publishing network has no setting of its own: the brokers' does without it.
+        IllegalStateException publishing = assertThrows(IllegalStateException.class,
+                () -> networks.publishingNetwork("msk"));
+        assertTrue(publishing.getMessage().contains("in msk's docker-network setting"), publishing.getMessage());
     }
 
     @Test
