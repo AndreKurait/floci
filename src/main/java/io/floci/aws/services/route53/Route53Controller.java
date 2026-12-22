@@ -28,7 +28,6 @@ import jakarta.ws.rs.core.UriInfo;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamReader;
-
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -59,6 +58,31 @@ public class Route53Controller {
 
     @Inject
     Route53Service service;
+
+    @GET
+    @Path("/testdnsanswer")
+    public Response testDnsAnswer(@QueryParam("hostedzoneid") String hostedZoneId,
+                                  @QueryParam("recordname") String recordName,
+                                  @QueryParam("recordtype") String recordType,
+                                  @QueryParam("resolverip") String resolverIp,
+                                  @QueryParam("edns0clientsubnetip") String subnetIp,
+                                  @QueryParam("edns0clientsubnetmask") String subnetMask) {
+        try {
+            Route53Service.TestDnsAnswerResult answer = service.testDnsAnswer(hostedZoneId, recordName, recordType,
+                    resolverIp, subnetIp, subnetMask);
+            XmlBuilder xml = new XmlBuilder().start("TestDNSAnswerResponse", NS)
+                    .elem("Nameserver", answer.nameserver()).elem("Protocol", answer.protocol())
+                    .elem("RecordName", answer.recordName()).elem("RecordType", answer.recordType())
+                    .elem("ResponseCode", answer.responseCode()).start("RecordData");
+            for (String value : answer.recordData()) {
+                xml.elem("RecordDataEntry", value);
+            }
+            xml.end("RecordData").end("TestDNSAnswerResponse");
+            return Response.ok(xml.build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
 
     @POST
     @Path("/delegationset")
@@ -821,7 +845,7 @@ public class Route53Controller {
     private String xmlHostedZone(HostedZone zone) {
         return new XmlBuilder()
                 .start("HostedZone")
-                .elem("Id", "/hostedzone/" + zone.getId())
+                .elem("Id", ("/" + Route53ResourceType.HOSTED_ZONE.prefix()) + zone.getId())
                 .elem("Name", zone.getName())
                 .elem("CallerReference", zone.getCallerReference())
                 .start("Config")
@@ -836,7 +860,7 @@ public class Route53Controller {
     private String xmlChangeInfo(ChangeInfo change) {
         return new XmlBuilder()
                 .start("ChangeInfo")
-                .elem("Id", "/change/" + change.getId())
+                .elem("Id", ("/" + Route53ResourceType.CHANGE.prefix()) + change.getId())
                 .elem("Status", change.getStatus())
                 .elem("SubmittedAt", change.getSubmittedAt())
                 .elem("Comment", change.getComment())
@@ -846,7 +870,7 @@ public class Route53Controller {
 
     private String xmlDelegationSet(DelegationSet set) {
         XmlBuilder xml = new XmlBuilder().start("DelegationSet")
-                .elem("Id", set.id() == null ? null : "/delegationset/" + set.id()).elem("CallerReference", set.callerReference())
+                .elem("Id", set.id() == null ? null : ("/" + Route53ResourceType.DELEGATION_SET.prefix()) + set.id()).elem("CallerReference", set.callerReference())
                 .start("NameServers");
         for (String ns : set.nameServers()) {
             xml.elem("NameServer", ns);

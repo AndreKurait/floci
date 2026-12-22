@@ -190,7 +190,20 @@ class ElbV2IntegrationTest {
 
     @Test
     @Order(4)
-    void duplicateLoadBalancerNameWithChangedSettingsThrows() {
+    void repeatedLoadBalancerCreateReturnsTheExistingResource() {
+        given()
+                .formParam("Action", "CreateLoadBalancer")
+                .formParam("Name", "my-test-lb")
+                .formParam("Scheme", "internet-facing")
+                .formParam("Subnets.member.1", Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"))
+                .formParam("Subnets.member.2", Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000"))
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("CreateLoadBalancerResponse.CreateLoadBalancerResult.LoadBalancers.member.LoadBalancerArn",
+                        equalTo(lbArn));
         given()
                 .formParam("Action", "CreateLoadBalancer")
                 .formParam("Name", "my-test-lb")
@@ -203,6 +216,16 @@ class ElbV2IntegrationTest {
             .then()
                 .statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("DuplicateLoadBalancerName"));
+        given()
+                .formParam("Action", "DescribeLoadBalancers")
+                .formParam("LoadBalancerArns.member.1", lbArn)
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("DescribeLoadBalancersResponse.DescribeLoadBalancersResult.LoadBalancers.member.Scheme",
+                        equalTo("internet-facing"));
     }
 
     @Test
