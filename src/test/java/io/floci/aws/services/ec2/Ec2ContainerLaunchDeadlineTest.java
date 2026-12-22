@@ -15,6 +15,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -90,6 +91,26 @@ class Ec2ContainerLaunchDeadlineTest {
             ExecutionException failure = assertThrows(ExecutionException.class, launch::get);
             assertThat(failure.getCause().getMessage(), containsString("container terminated during launch"));
             verify(containerManager, never()).cancelLaunch(instance);
+        }
+    }
+
+    /** The container manager ends a failed launch with {@code markTerminated}, once its cleanup is done. */
+    @Test
+    void aWaiterIsToldAtOnceThatAFailedLaunchWasCleanedUp() throws Exception {
+        Instance instance = pendingInstance("i-failed");
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<?> launch = executor.submit(() -> service.awaitContainerLaunch(instance));
+            waits.awaitWaiting(1);
+            try {
+                instance.markTerminated(1L);
+
+                ExecutionException failure = assertThrows(ExecutionException.class,
+                        () -> launch.get(10, TimeUnit.SECONDS), "the waiter is woken with no time passing");
+                assertThat(failure.getCause().getMessage(), containsString("container terminated during launch"));
+                verify(containerManager, never()).cancelLaunch(instance);
+            } finally {
+                executor.shutdownNow();
+            }
         }
     }
 

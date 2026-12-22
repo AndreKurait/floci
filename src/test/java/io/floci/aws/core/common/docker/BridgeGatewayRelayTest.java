@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -21,14 +22,20 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -38,19 +45,92 @@ import static org.mockito.Mockito.when;
 class BridgeGatewayRelayTest {
 
     /**
-     * A gateway it is told of, as the EC2 control network's, is listened on as well, exactly that address: before the
-     * relay starts it waits for the start, after it it opens at once, and twice it opens once.
+     * A gateway it is told of, as the EC2 control network's, is listened on as well, exactly that address, before and
+     * after the relay starts on the default bridge, and told twice it opens once.
      */
     @Test
     void itAlsoListensOnExactlyEachGatewayItIsToldOf() throws Exception {
-        int port;
-        try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-            port = probe.getLocalPort();
+        int port = freePort();
+        Vertx vertx = Vertx.vertx();
+        BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
+        try {
+            relay.relayOn("127.0.2.2").get(5, TimeUnit.SECONDS);
+            assertTrue(connects("127.0.2.2", port), "open once its future completes, with no start on the bridge");
+            relay.start();
+            CompletableFuture<Void> opening = relay.relayOn("127.0.2.3");
+            assertSame(opening, relay.relayOn("127.0.2.3"));
+            opening.get(5, TimeUnit.SECONDS);
+
+            for (String gateway : List.of("127.0.2.1", "127.0.2.2", "127.0.2.3")) {
+                await().atMost(Duration.ofSeconds(5)).until(() -> connects(gateway, port));
+            }
+            assertFalse(connects("127.0.2.4", port));
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
+    }
+
+    /** A gateway whose port another process holds is told to the caller, and tried again when next asked for. */
+    @Test
+    void aGatewayItCannotListenOnFailsAndIsTriedAgain() throws Exception {
+        int port = freePort();
+        Vertx vertx = Vertx.vertx();
+        BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
+        try {
+            try (ServerSocket held = new ServerSocket(port, 1, InetAddress.getByName("127.0.2.2"))) {
+                CompletableFuture<Void> refused = relay.relayOn("127.0.2.2");
+                ExecutionException failure = assertThrows(ExecutionException.class,
+                        () -> refused.get(5, TimeUnit.SECONDS));
+                assertThat(failure.getCause(), instanceOf(BindException.class));
+                assertThat(held.getLocalPort(), equalTo(port));
+            }
+
+            relay.relayOn("127.0.2.2").get(5, TimeUnit.SECONDS);
+
+            assertTrue(connects("127.0.2.2", port));
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** An API on every address answers on the gateway itself, so the relay opens nothing there and refuses nothing. */
+    @Test
+    void withAnApiOnEveryAddressAGatewayNeedsNoListener() throws Exception {
+        int port = freePort();
+        Vertx vertx = Vertx.vertx();
+        BridgeGatewayRelay relay = relay(vertx, "0.0.0.0", port);
+        try {
+            relay.relayOn("127.0.2.2").get(5, TimeUnit.SECONDS);
+
+            assertFalse(connects("127.0.2.2", port));
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static int freePort() throws IOException {
+        try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            return probe.getLocalPort();
+        }
+    }
+
+    private static boolean connects(String address, int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address, port), 1000);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static BridgeGatewayRelay relay(Vertx vertx, String apiHost, int port) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.tls().enabled()).thenReturn(false);
         Config mpConfig = new SmallRyeConfigBuilder().withSources(new PropertiesConfigSource(Map.of(
-                "quarkus.http.host", "127.0.0.1", "quarkus.http.port", String.valueOf(port)), "test", 400)).build();
+                "quarkus.http.host", apiHost, "quarkus.http.port", String.valueOf(port)), "test", 400)).build();
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         when(lifecycle.getDockerClient()).thenReturn(docker);
@@ -58,31 +138,8 @@ class BridgeGatewayRelayTest {
         when(bridge.getIpam().getConfig().getFirst().getGateway()).thenReturn("127.0.2.1");
         when(docker.inspectNetworkCmd().withNetworkId("bridge").exec()).thenReturn(bridge);
         when(docker.listNetworksCmd().exec()).thenReturn(List.of());
-        Vertx vertx = Vertx.vertx();
-        BridgeGatewayRelay relay = new BridgeGatewayRelay(vertx, config, mpConfig, mock(ContainerDetector.class),
-                lifecycle, mock(TrustedNetworkDrivers.class));
-        try {
-            relay.relayOn("127.0.2.2");
-            relay.start();
-            relay.relayOn("127.0.2.3");
-            relay.relayOn("127.0.2.3");
-
-            for (String gateway : List.of("127.0.2.1", "127.0.2.2", "127.0.2.3")) {
-                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
-                    try (Socket socket = new Socket()) {
-                        socket.connect(new InetSocketAddress(gateway, port), 1000);
-                    }
-                });
-            }
-            assertThrows(IOException.class, () -> {
-                try (Socket socket = new Socket()) {
-                    socket.connect(new InetSocketAddress("127.0.2.4", port), 1000);
-                }
-            });
-        } finally {
-            relay.onStop(null);
-            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        }
+        return new BridgeGatewayRelay(vertx, config, mpConfig, mock(ContainerDetector.class), lifecycle,
+                mock(TrustedNetworkDrivers.class));
     }
 
     @Test

@@ -159,7 +159,11 @@ jobs:
       - name: Run the nightly checks
         env:
           FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT: ${{ steps.dynamodb-local.outputs.endpoint }}
+        # Floci's DNS listener for containers opens port 53 on a Docker bridge; the runner's setting is restored after.
         run: >
+          port_floor="$(sysctl -n net.ipv4.ip_unprivileged_port_start)";
+          trap 'sudo sysctl -w "net.ipv4.ip_unprivileged_port_start=$port_floor" >/dev/null' EXIT;
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53;
           ./mvnw surefire:test -B
           -Dsurefire.includesFile="$GITHUB_WORKSPACE/nightly.txt"
           -DfailIfNoTests=true

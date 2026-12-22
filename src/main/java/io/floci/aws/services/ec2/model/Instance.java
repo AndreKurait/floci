@@ -172,13 +172,15 @@ public class Instance {
 
     /**
      * Moves the instance to {@code terminated} and starts its retention clock. The clock starts
-     * once: terminating an already terminated record never extends how long it stays listed.
+     * once: terminating an already terminated record never extends how long it stays listed. Wakes
+     * those waiting on the instance's launch, as {@link #setState} does.
      */
     public synchronized void markTerminated(long nowMillis) {
         state = InstanceState.terminated();
         if (terminatedAt <= 0) {
             terminatedAt = nowMillis;
         }
+        notifyAll();
     }
 
     public String getStateTransitionReason() { return stateTransitionReason; }

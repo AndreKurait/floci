@@ -1452,11 +1452,6 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * Whether an instance on {@code network} alone still reaches Floci: an internal network has no route off it, so
-     * only when Floci is on it, which it joins only when it runs in a container. Otherwise the instance keeps its
-     * attachment to the network Floci's containers share, its way to Floci, as before; logged once per instance.
-     */
-    /**
      * Whether an instance on {@code network} is placed on the EC2 control network: the network is internal, Floci
      * runs natively on Linux and is not on it, no firewall protects the instance, and Docker Desktop, which holds a
      * network's gateway in its VM, does not run it. On Docker Desktop the instance keeps the shared network.
@@ -1487,6 +1482,11 @@ public class Ec2ContainerManager {
         return true;
     }
 
+    /**
+     * Whether an instance on {@code network} alone still reaches Floci: an internal network has no route off it, so
+     * only when Floci is on it, which it joins only when it runs in a container. Otherwise the instance keeps its
+     * attachment to the network Floci's containers share, its way to Floci, as before; logged once per instance.
+     */
     private boolean reachesFlociOn(String instanceId, String network) {
         if (!config.services().ec2().vpcNetworks().internal() || dockerHostResolver.attachedAddressOn(network)
                 .isPresent()) {
