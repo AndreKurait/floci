@@ -344,6 +344,7 @@ public class EcrService implements ResourceProvider, Resettable {
      * configured default account for a pre-proxy namespace, the account a namespaced one begins with.
      */
     void reconcileFromCatalog(List<String> catalog) {
+        clearMappingsToStorageOfAnotherRepository();
         if (catalog == null || catalog.isEmpty()) {
             return;
         }
@@ -378,6 +379,39 @@ public class EcrService implements ResourceProvider, Resettable {
                     next.setRegistryRepositoryName(physical);
                 }
                 saveRepository(next, region);
+            }
+        }
+    }
+
+    /**
+     * Clears a registry name stored for a repository when it is the storage of another repository: another account's
+     * or Region's, or another repository's of the same account and Region. Such a name is never followed, so left
+     * stored it would have the registry endpoint refuse the repository for good, where cleared the repository goes
+     * on with its own namespaced storage.
+     */
+    private void clearMappingsToStorageOfAnotherRepository() {
+        List<AccountAwareStorageBackend.AccountEntry<Repository>> rows = AccountAwareStorageBackend
+                .entriesInEveryAccount(repoStore, regionResolver.getDefaultAccountId(), logical -> true);
+        for (AccountAwareStorageBackend.AccountEntry<Repository> row : rows) {
+            Repository repo = row.value();
+            String mapping = repo.getRegistryRepositoryName();
+            String[] parts = row.key().split("::", 3);
+            if (mapping == null || mapping.isBlank() || parts.length != 3 || repo.getRegistryId() == null
+                    || !storageOfAnotherRepository(mapping, repo.getRegistryId(), parts[0],
+                            repo.getRepositoryName(), true)) {
+                continue;
+            }
+            String account = repo.getRegistryId();
+            synchronized (repositoryMonitor(account, row.key())) {
+                Optional<Repository> current = repositoryInAccount(account, row.key())
+                        .filter(stored -> mapping.equals(stored.getRegistryRepositoryName()));
+                if (current.isPresent()) {
+                    Repository next = new Repository(current.get());
+                    next.setRegistryRepositoryName(null);
+                    saveRepository(next, parts[0]);
+                    LOG.warnv("Cleared the stored registry name of repository {0}: it is storage of another repository",
+                            repo.getRepositoryName());
+                }
             }
         }
     }

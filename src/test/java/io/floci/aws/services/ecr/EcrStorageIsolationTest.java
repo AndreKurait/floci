@@ -368,6 +368,54 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
+    @MethodSource("allScenes")
+    void theCatalogReconcileClearsAMappingAnOlderVersionStoredToAnotherRepositorysStorage(Scene scene) {
+        arrange(scene);
+        storeOlderMapping(scene);
+
+        service.reconcileFromCatalog(List.of());
+
+        Repository caller = repositories.getForAccount(scene.callerAccount(), callerKey(scene)).orElseThrow();
+        assertNull(caller.getRegistryRepositoryName());
+        assertEquals(scene.callerStorage(),
+                service.registryRepositoryName(scene.ownerStorage(), scene.callerAccount(), scene.callerRegion()));
+        assertOwnerUntouched(scene);
+    }
+
+    @ParameterizedTest
+    @MethodSource("allDefaultCallerScenes")
+    void theCatalogReconcileClearsSuchAMappingWhateverTheCatalogHolds(Scene scene) {
+        arrange(scene);
+        storeOlderMapping(scene);
+
+        service.reconcileFromCatalog(registry.catalog());
+
+        Repository caller = repositories.getForAccount(DEFAULT_ACCOUNT, callerKey(scene)).orElseThrow();
+        assertNull(caller.getRegistryRepositoryName());
+        assertEquals(scene.callerStorage(),
+                service.registryRepositoryName(scene.ownerStorage(), DEFAULT_ACCOUNT, scene.callerRegion()));
+        assertEquals(scene.ownerStorage(),
+                service.registryRepositoryName(APP, scene.ownerAccount(), scene.ownerRegion()));
+        assertOwnerUntouched(scene);
+    }
+
+    @ParameterizedTest
+    @MethodSource("sameScopeScenes")
+    void theCatalogReconcileKeepsABareMappingWhileNoOtherRepositoryOwnsTheName(Scene scene) {
+        service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+        registry.create(scene.ownerStorage());
+        storeOlderMapping(scene);
+
+        service.reconcileFromCatalog(registry.catalog());
+
+        Repository caller = repositories.getForAccount(scene.callerAccount(), callerKey(scene)).orElseThrow();
+        assertEquals(scene.ownerStorage(), caller.getRegistryRepositoryName());
+        assertEquals(scene.ownerStorage(),
+                service.registryRepositoryName(scene.ownerStorage(), scene.callerAccount(), scene.callerRegion()));
+    }
+
+    @ParameterizedTest
     @MethodSource("allDefaultCallerScenes")
     void theLifecyclePreviewOfSuchARepositoryNamesItsOwnStorage(Scene scene) {
         arrange(scene);
