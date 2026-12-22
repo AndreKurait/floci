@@ -188,7 +188,7 @@ class RequestOperationResolverTest {
                 routes++;
             }
         }
-        assertEquals(22, routes);
+        assertEquals(24, routes);
     }
 
     /**
