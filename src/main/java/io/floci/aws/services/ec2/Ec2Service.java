@@ -16592,7 +16592,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeSnapshots(region, snapshotIds, ownerIds, filterList(filters));
     }
 
-    private static final Set<String> DESCRIBE_SNAPSHOTS_FILTER_NAMES = Set.of(
+    static final Set<String> DESCRIBE_SNAPSHOTS_FILTER_NAMES = Set.of(
             "description",
             "encrypted",
             "owner-alias",
@@ -17783,14 +17783,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         return switch (name) {
             case "description" -> matchesFilterValue(values, snapshot.getDescription());
+            case "encrypted" -> matchesFilterValue(values, String.valueOf(snapshot.isEncrypted()));
             case "owner-id" -> matchesFilterValue(values, snapshot.getOwnerId());
             case "progress" -> matchesFilterValue(values, snapshot.getProgress());
             case "snapshot-id" -> matchesFilterValue(values, snapshot.getSnapshotId());
+            case "start-time" -> snapshot.getStartTime() != null
+                    && matchesFilterValue(values, ISO_FMT.format(snapshot.getStartTime()));
             case "status" -> matchesFilterValue(values, snapshot.getState());
+            // Floci has no snapshot archive and no time-based copy, so every snapshot is in the standard tier and
+            // was made by a standard transfer.
+            case "storage-tier", "transfer-type" -> matchesFilterValue(values, "standard");
+            case "tag-value" -> snapshot.getTags() != null
+                    && snapshot.getTags().stream().anyMatch(tag -> matchesFilterValue(values, tag.getValue()));
             case "volume-id" -> matchesFilterValue(values, snapshot.getVolumeId());
             case "volume-size" -> matchesFilterValue(values,
                     snapshot.getVolumeSize() != null ? String.valueOf(snapshot.getVolumeSize()) : null);
-            default -> true;
+            // owner-alias names an Amazon-maintained owner such as amazon, and every snapshot here belongs to a
+            // caller's account, so it matches none, as does a name DescribeSnapshots does not document.
+            default -> false;
         };
     }
 
