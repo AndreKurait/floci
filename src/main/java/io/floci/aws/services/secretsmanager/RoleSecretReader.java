@@ -91,30 +91,9 @@ public class RoleSecretReader {
     }
 
     /**
-     * The full ARN of the secret {@code secretId} names in the role's account, in the Region its ARN names, else
-     * {@code fallbackRegion}, once {@code role} may read the version of it the request selects: the service may assume
-     * the role, and the role has {@code secretsmanager:GetSecretValue} on the secret and {@code kms:Decrypt} on the key
-     * that version is encrypted with. A caller that reads the value another way, as through a Parameter Store
-     * reference, has so checked all that {@link #readVersion} checks.
-     *
-     * @throws AwsException as Secrets Manager answers the role: {@code AccessDeniedException} when it may not read the
-     *         secret, {@code DecryptionFailure} when KMS no longer decrypts with its key,
-     *         {@code ResourceNotFoundException} when there is no such secret or version
-     */
-    public String requireReadable(ServiceRole role, String secretId, String versionId, String versionStage,
-                                  String fallbackRegion) {
-        String region = AwsArnUtils.regionOrDefault(secretId, fallbackRegion);
-        String secretArn = permittedSecret(role, secretId, versionId, versionStage, region);
-        RequestScopes.callAsService(ownerAccount(secretArn, role), region, () -> {
-            keys.requireDecryptable(Caller.role(role.arn()), secretArn, versionId, versionStage, region);
-            return null;
-        });
-        return secretArn;
-    }
-
-    /**
-     * The full ARN of the secret {@code secretId} names, once the service may assume {@code role} and the role may read
-     * it. A secret that does not exist is reported to a role allowed to read one of that name alone.
+     * The full ARN of the secret {@code secretId} names in the role's account, or by a full ARN in another, once the
+     * service may assume {@code role} and the role has {@code secretsmanager:GetSecretValue} on it. A secret
+     * that does not exist is reported to a role allowed to read one of that name alone.
      */
     private String permittedSecret(ServiceRole role, String secretId, String versionId, String versionStage,
                                    String region) {
@@ -149,10 +128,13 @@ public class RoleSecretReader {
 
     /**
      * Reads the version of {@code secretId} that {@code versionId} and {@code versionStage} select, the current one
-     * when both are null, as {@code role}, checked as {@link #requireReadable} checks it, and for the key of the very
-     * version read.
+     * when both are null, as {@code role}, in the Region its ARN names, else {@code fallbackRegion}. The service has to
+     * be allowed to assume the role, and the role to have {@code secretsmanager:GetSecretValue} on the secret and
+     * {@code kms:Decrypt} on the key the version read is encrypted with.
      *
-     * @throws AwsException as Secrets Manager answers the role
+     * @throws AwsException as Secrets Manager answers the role: {@code AccessDeniedException} when it may not read the
+     *         secret, {@code DecryptionFailure} when KMS no longer decrypts with its key,
+     *         {@code ResourceNotFoundException} when there is no such secret or version
      */
     public SecretVersion readVersion(ServiceRole role, String secretId, String versionId, String versionStage,
                                      String fallbackRegion) {

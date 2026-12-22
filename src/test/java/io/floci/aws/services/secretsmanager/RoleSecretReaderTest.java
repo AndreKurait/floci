@@ -20,6 +20,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -138,14 +139,16 @@ class RoleSecretReaderTest {
     }
 
     @Test
-    void theCheckAloneTakesTheKeyOfTheVersionSelectedAndReadsNothing() {
+    void theVersionTheRequestSelectsIsCheckedAndRead() {
         secret("db", REGION, "{}");
+        SecretVersion previous = new SecretVersion();
+        when(keys.getSecretValue(Caller.role(ROLE), SECRET, null, "AWSPREVIOUS", REGION)).thenReturn(previous);
+        ServiceRole role = new ServiceRole(ROLE, ACCOUNT, PRINCIPAL, null);
 
-        assertEquals(SECRET, reader.requireReadable(new ServiceRole(ROLE, ACCOUNT, PRINCIPAL, null), "db", null,
-                "AWSPREVIOUS", REGION));
+        assertSame(previous, reader.readVersion(role, "db", null, "AWSPREVIOUS", REGION));
 
-        verify(keys).requireDecryptable(Caller.role(ROLE), SECRET, null, "AWSPREVIOUS", REGION);
-        verify(keys, never()).getSecretValue(any(), any(), any(), any(), any());
+        verify(authorizer).refusal(role, "secretsmanager:GetSecretValue", JsonNodeFactory.instance.objectNode()
+                .put("SecretId", SECRET).put("VersionStage", "AWSPREVIOUS"), ACCOUNT, REGION);
     }
 
     @Test
