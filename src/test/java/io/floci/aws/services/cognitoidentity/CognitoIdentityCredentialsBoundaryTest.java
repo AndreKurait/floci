@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -71,6 +72,27 @@ class CognitoIdentityCredentialsBoundaryTest {
                 eq(Map.of("aud", List.of(POOL), "sub", List.of(IDENTITY), "amr", List.of("unauthenticated"))));
         assertTrue(credentials.recognizes("stripped-of-all-jwt-fields", foreignArn),
                 "A Cognito role cannot fall through to the unrelated permissive legacy STS path");
+    }
+
+    // Catches: a role ARN of another partition than the stored role's taken for that role, which issues its session.
+    @Test
+    void aRoleArnOfAnotherPartitionThanTheStoredRolesGetsNoSession() {
+        IdentityPool pool = pool();
+        CognitoIdentity identity = identity();
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/pool-role";
+        String otherPartition = "arn:aws-cn:iam::" + ACCOUNT + ":role/pool-role";
+        when(iam.findRole(ACCOUNT, "pool-role"))
+                .thenReturn(Optional.of(new IamRole("AROAPOOL", "pool-role", "/", roleArn, trust(true))));
+        when(identities.publicIdentity(IDENTITY, "us-east-1")).thenReturn(identity);
+        when(identities.publicPool(POOL, "us-east-1")).thenReturn(pool);
+        String token = tokens.mint(pool, identity, 600);
+
+        assertThrows(AwsException.class,
+                () -> credentials.assumeRole(token, otherPartition, "classic", 3600, null, 512));
+        verify(iam, never()).registerCognitoIdentitySession(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any());
+        assertEquals("arn:aws:sts::" + ACCOUNT + ":assumed-role/pool-role/classic",
+                credentials.assumeRole(token, roleArn, "classic", 3600, null, 512).assumedRoleArn());
     }
 
     @Test

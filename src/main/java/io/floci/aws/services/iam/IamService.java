@@ -1875,12 +1875,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
-     * Whether {@code requestedRoleArn} names {@code role}: same account, same path and name, no region.
+     * Whether {@code requestedRoleArn} names {@code role}: same partition, same account, same path and name, no region.
      *
-     * <p>The ARN's partition only has to be well formed. One process serves several partitions but
-     * keeps one IAM namespace per account, so a role ARN from another partition resolves to the
-     * account's one role (see the partitions guide). STS AssumeRole and EKS Pod Identity both match
-     * role ARNs through here so they accept the same ARNs.
+     * <p>A role is created in the request's partition and keeps it, and "Partitions have independent instances of
+     * AWS Identity and Access Management (IAM)", so a role ARN of another partition names no role, though one process
+     * keeps one IAM namespace per account: a decision made on that ARN is not one about the stored role. Every role
+     * lookup by ARN matches through here, STS AssumeRole and EKS Pod Identity among them, so they refuse the same
+     * ARNs, and a session whose recorded role ARN names another partition is no session of the stored role. A role
+     * IAM holds no ARN for is matched by its path and name.
      */
     public static boolean roleArnMatches(String requestedRoleArn, IamRole role) {
         if (requestedRoleArn == null || role == null || !AwsArnUtils.isArn(requestedRoleArn)) {
@@ -1894,7 +1896,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         String storedArn = role.getArn();
         if (storedArn != null && AwsArnUtils.isArn(storedArn)) {
             AwsArnUtils.Arn stored = AwsArnUtils.parse(storedArn);
-            return requested.accountId().equals(stored.accountId())
+            return requested.partition().equals(stored.partition())
+                    && requested.accountId().equals(stored.accountId())
                     && requested.region().equals(stored.region())
                     && requested.resource().equals(stored.resource());
         }

@@ -251,8 +251,9 @@ class EksPodIdentityCredentialsControllerTest {
         assertTrue(sessionNameCaptor.getValue().startsWith("eks-" + CLUSTER_NAME + "-" + SERVICE_ACCOUNT + "-"));
     }
 
+    // Catches: credentials issued for the stored role to an association whose role ARN names another partition.
     @Test
-    void aSessionOnARoleArnFromAnotherPartitionNamesTheStoredRoleLikeSts() throws Exception {
+    void aRoleArnOfAnotherPartitionThanTheStoredRolesGetsNoCredentials() throws Exception {
         String chinaRoleArn = "arn:aws-cn:iam::123456789012:role/app-role";
         PodIdentityAssociation association = new PodIdentityAssociation(CLUSTER_NAME, NAMESPACE, SERVICE_ACCOUNT,
                 chinaRoleArn, "arn:aws:eks:us-east-1:" + ACCOUNT_ID + ":podidentityassociation/" + CLUSTER_NAME
@@ -264,9 +265,9 @@ class EksPodIdentityCredentialsControllerTest {
 
         Response response = controller.getCredentials("Bearer " + validToken());
 
-        assertEquals(200, response.getStatus());
-        verify(iamService).registerSession(any(), any(), any(), eq(ROLE_ARN), any(Instant.class), eq(null),
-                eq(ACCOUNT_ID), any(), any());
+        assertEquals(400, response.getStatus());
+        assertTrue(response.getEntity().toString().startsWith("AccessDeniedException"));
+        verify(iamService, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

@@ -240,13 +240,15 @@ class LambdaTaskAuthorizerTest {
                 authorizer.refusal(otherPath, FUNCTION));
     }
 
+    // Catches: a role ARN of another partition decided as the stored role of that path and name.
     @Test
-    void aRoleArnInAnotherPartitionNamesTheSameRole() {
+    void aRoleArnInAnotherPartitionNamesNoRole() {
         roleWithPolicies(INVOKE_ANYTHING);
         functionPolicy(FUNCTION, FUNCTION_ACCOUNT, grant("{\"AWS\":\"" + ROLE + "\"}", FUNCTION));
 
-        assertEquals(Optional.empty(),
-                authorizer.refusal("arn:aws-cn:iam::" + SFN_ACCOUNT + ":role/service-role/sfn-exec", FUNCTION));
+        assertTrue(authorizer.refusal("arn:aws-cn:iam::" + SFN_ACCOUNT + ":role/service-role/sfn-exec", FUNCTION)
+                .isPresent());
+        assertEquals(Optional.empty(), authorizer.refusal(ROLE, FUNCTION));
     }
 
     @Test

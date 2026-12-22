@@ -288,23 +288,26 @@ class EksPodIdentityAssociationServiceTest {
                 + created.associationId(), created.associationArn());
     }
 
+    // Catches: a role ARN of another partition than the stored role's taken for the account's role, the way STS no
+    // longer takes it either.
     @Test
-    void aRoleArnFromAnotherPartitionResolvesTheAccountsRoleTheWayStsDoes() {
+    void aRoleArnOfAnotherPartitionThanTheStoredRolesIsNoRole() {
         Fixture fixture = fixture();
-        String chinaRole = "arn:aws-cn:iam::123456789012:role/pod-role";
         String govTarget = "arn:aws-us-gov:iam::210987654321:role/target-role";
 
+        AwsException refused = assertThrows(AwsException.class, () -> fixture.service.create(fixture.cluster,
+                new CreatePodIdentityAssociationRequest(fixture.cluster.getName(), NAMESPACE, SERVICE_ACCOUNT,
+                        "arn:aws-cn:iam::123456789012:role/pod-role", null, Map.of(), govTarget, null, null)));
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+
         PodIdentityAssociation created = fixture.service.create(fixture.cluster, new CreatePodIdentityAssociationRequest(
-                fixture.cluster.getName(), NAMESPACE, SERVICE_ACCOUNT, chinaRole, null, Map.of(), govTarget,
+                fixture.cluster.getName(), NAMESPACE, SERVICE_ACCOUNT, ROLE, null, Map.of(), govTarget,
                 null, null));
-
-        assertEquals(chinaRole, created.roleArn());
+        assertEquals(ROLE, created.roleArn());
         assertEquals(govTarget, created.targetRoleArn());
-        PodIdentityAssociation updated = fixture.service.update(fixture.cluster, created.associationId(),
-                new UpdatePodIdentityAssociationRequest(ROLE, null, null, null, null));
-        assertEquals(ROLE, updated.roleArn());
 
-        for (String rejected : List.of("arn:aws-cn:iam::123456789012:role/team/pod-role",
+        for (String rejected : List.of("arn:aws-cn:iam::123456789012:role/pod-role",
+                "arn:aws-cn:iam::123456789012:role/team/pod-role",
                 "arn:aws-cn:iam::111111111111:role/pod-role", "arn:bogus:iam::123456789012:role/pod-role")) {
             AwsException ex = assertThrows(AwsException.class, () -> fixture.service.update(fixture.cluster,
                     created.associationId(), new UpdatePodIdentityAssociationRequest(rejected, null, null, null, null)),

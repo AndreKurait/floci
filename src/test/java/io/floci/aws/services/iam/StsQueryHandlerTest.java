@@ -673,8 +673,31 @@ class StsQueryHandlerTest {
         assertTrue(((String) response.getEntity()).contains("<Code>AccessDenied</Code>"));
     }
 
-    @Test
-    void assumeRoleAllowsPartitionCorrectRoleArn() {
+    @ParameterizedTest
+    @ValueSource(strings = {"aws-cn", "aws-us-gov"})
+    void assumeRoleAllowsTheRoleArnOfTheRolesOwnPartition(String partition) {
+        IamRole role = new IamRole();
+        role.setRoleName("TestRole");
+        role.setPath("/");
+        role.setArn("arn:" + partition + ":iam::000000000000:role/TestRole");
+        StsQueryHandler handler = newHandler(role);
+
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("RoleArn", "arn:" + partition + ":iam::000000000000:role/TestRole");
+        params.putSingle("RoleSessionName", "test-session");
+
+        Response response = handler.handle("AssumeRole", params);
+
+        assertEquals(200, response.getStatus(), (String) response.getEntity());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Arn>arn:" + partition
+                        + ":sts::000000000000:assumed-role/TestRole/test-session</Arn>"),
+                "AssumedRoleUser Arn must use the stored role's partition");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aws-cn", "aws-us-gov"})
+    void assumeRoleRefusesTheRoleArnOfAnotherPartitionThanTheRoles(String partition) {
         IamRole role = new IamRole();
         role.setRoleName("TestRole");
         role.setPath("/");
@@ -682,39 +705,19 @@ class StsQueryHandlerTest {
         StsQueryHandler handler = newHandler(role);
 
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        params.putSingle("RoleArn", "arn:aws-cn:iam::000000000000:role/TestRole");
+        params.putSingle("RoleArn", "arn:" + partition + ":iam::000000000000:role/TestRole");
         params.putSingle("RoleSessionName", "test-session");
 
         Response response = handler.handle("AssumeRole", params);
 
-        assertEquals(200, response.getStatus(), (String) response.getEntity());
-        String body = (String) response.getEntity();
-        assertTrue(body.contains("<Arn>arn:aws:sts::000000000000:assumed-role/TestRole/test-session</Arn>"),
-                "AssumedRoleUser Arn must use the stored role's partition");
+        assertEquals(403, response.getStatus(), (String) response.getEntity());
+        assertTrue(((String) response.getEntity()).contains("<Code>AccessDenied</Code>"));
     }
 
+    // Catches: a RoleArn of another partition taken for the account's role of that name, which issues credentials
+    // for a role no partition but its own holds.
     @Test
-    void assumeRoleAllowsGovCloudPartitionRoleArn() {
-        IamRole role = new IamRole();
-        role.setRoleName("TestRole");
-        role.setPath("/");
-        role.setArn("arn:aws:iam::000000000000:role/TestRole");
-        StsQueryHandler handler = newHandler(role);
-
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        params.putSingle("RoleArn", "arn:aws-us-gov:iam::000000000000:role/TestRole");
-        params.putSingle("RoleSessionName", "test-session");
-
-        Response response = handler.handle("AssumeRole", params);
-
-        assertEquals(200, response.getStatus(), (String) response.getEntity());
-        String body = (String) response.getEntity();
-        assertTrue(body.contains("<Arn>arn:aws:sts::000000000000:assumed-role/TestRole/test-session</Arn>"),
-                "AssumedRoleUser Arn must use the stored role's partition");
-    }
-
-    @Test
-    void assumeRoleOnARoleArnFromAnotherPartitionRegistersTheAccountsOneRole() {
+    void assumeRoleOnARoleArnOfAnotherPartitionThanTheRolesIsDenied() {
         String storedArn = "arn:aws:iam::000000000000:role/TestRole";
         IamService iamService = mock(IamService.class);
         when(iamService.findRole("000000000000", "TestRole"))
@@ -723,6 +726,24 @@ class StsQueryHandlerTest {
 
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("RoleArn", "arn:aws-cn:iam::000000000000:role/TestRole");
+        params.putSingle("RoleSessionName", "test-session");
+        Response response = handler.handle("AssumeRole", params);
+
+        assertEquals(403, response.getStatus(), (String) response.getEntity());
+        assertTrue(((String) response.getEntity()).contains("AccessDenied"), (String) response.getEntity());
+        verify(iamService, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void assumeRoleOnTheRolesOwnArnRegistersItsSession() {
+        String storedArn = "arn:aws:iam::000000000000:role/TestRole";
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole("000000000000", "TestRole"))
+                .thenReturn(Optional.of(new IamRole("AROA-test", "TestRole", "/", storedArn, "{}")));
+        StsQueryHandler handler = newHandler(iamService, new RegionResolver(REGION, "000000000000"));
+
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("RoleArn", storedArn);
         params.putSingle("RoleSessionName", "test-session");
         Response response = handler.handle("AssumeRole", params);
 
@@ -760,8 +781,8 @@ class StsQueryHandlerTest {
         role.setArn("arn:aws:iam::000000000000:role/team/TestRole");
 
         assertTrue(IamService.roleArnMatches("arn:aws:iam::000000000000:role/team/TestRole", role));
-        assertTrue(IamService.roleArnMatches("arn:aws-cn:iam::000000000000:role/team/TestRole", role));
-        assertTrue(IamService.roleArnMatches("arn:aws-us-gov:iam::000000000000:role/team/TestRole", role));
+        assertFalse(IamService.roleArnMatches("arn:aws-cn:iam::000000000000:role/team/TestRole", role));
+        assertFalse(IamService.roleArnMatches("arn:aws-us-gov:iam::000000000000:role/team/TestRole", role));
 
         assertFalse(IamService.roleArnMatches("arn:aws:iam::000000000000:role/other/TestRole", role));
         assertFalse(IamService.roleArnMatches("arn:aws:iam::111111111111:role/team/TestRole", role));
@@ -1196,15 +1217,17 @@ class StsQueryHandlerTest {
     /**
      * A role and its account's OIDC provider are IAM resources of one partition, so a trust policy
      * naming the provider ARN CreateOpenIDConnectProvider returned keeps matching and the session
-     * lands in the stored role's partition, whatever region AssumeRoleWithWebIdentity is signed for
-     * and whichever partition its RoleArn names. The session tags the token passed are recorded on
-     * it as well, this operation taking them from the token rather than from a request member.
+     * lands in the stored role's partition, whatever region AssumeRoleWithWebIdentity is signed for.
+     * A RoleArn of another partition than the role's names no role and is refused. The session tags
+     * the token passed are recorded on it as well, this operation taking them from the token rather
+     * than from a request member.
      */
-    @Test
-    void webIdentityMatchesTheProviderAndMintsTheSessionInTheRolesPartition() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws-cn:iam::000000000000:role/web-role", "arn:aws:iam::000000000000:role/web-role"})
+    void webIdentityMatchesTheProviderAndMintsTheSessionInTheRolesPartition(String requestedRoleArn)
+            throws Exception {
         String issuer = "https://oidc.example.com/id/ABC";
         String roleArn = "arn:aws-cn:iam::000000000000:role/web-role";
-        String requestedRoleArn = "arn:aws:iam::000000000000:role/web-role";
         String providerArn = "arn:aws-cn:iam::000000000000:oidc-provider/oidc.example.com/id/ABC";
 
         EmulatorConfig config = mock(EmulatorConfig.class);
@@ -1246,6 +1269,11 @@ class StsQueryHandlerTest {
 
         Response response = handler.handle("AssumeRoleWithWebIdentity", params);
 
+        if (!requestedRoleArn.equals(roleArn)) {
+            assertEquals(403, response.getStatus(), (String) response.getEntity());
+            verify(iamService, never()).recordSessionTags(anyString(), anyMap(), anyList());
+            return;
+        }
         assertEquals(200, response.getStatus(), (String) response.getEntity());
         verify(trust).allows(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap());
         assertEquals("arn:aws-cn:sts::000000000000:assumed-role/web-role/app",

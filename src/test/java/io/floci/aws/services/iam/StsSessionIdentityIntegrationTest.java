@@ -6,7 +6,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
@@ -154,11 +156,12 @@ class StsSessionIdentityIntegrationTest {
     }
 
     /**
-     * A RoleArn naming another partition still finds the role (Floci keys IAM by account and
-     * name), but the session belongs to the stored role, so it keeps the role's China partition.
+     * A RoleArn naming another partition than the stored role's names no role: a role is created in the request's
+     * partition and keeps it, so AssumeRole refuses the commercial ARN of a China role, as it refuses a role that
+     * does not exist, and issues no credentials.
      */
     @Test
-    void sessionFollowsTheStoredRoleWhenTheRoleArnNamesAnotherPartition() {
+    void assumeRoleRefusesTheRoleArnOfAnotherPartitionThanTheStoredRoles() {
         given()
                 .formParam("Action", "CreateRole")
                 .formParam("RoleName", CHINA_ROLE_NAME)
@@ -168,26 +171,13 @@ class StsSessionIdentityIntegrationTest {
                 .header("Authorization", CHINA_IAM_AUTHORIZATION)
                 .when().post("/").then().statusCode(200);
 
-        ValidatableResponse assumed = given()
+        given()
                 .formParam("Action", "AssumeRole")
                 .formParam("RoleArn", "arn:aws:iam::000000000000:role/" + CHINA_ROLE_NAME)
                 .formParam("RoleSessionName", SESSION_NAME)
                 .header("Authorization", STS_AUTHORIZATION)
-                .when().post("/").then().statusCode(200);
-        String assumedRoleArn = assumed.extract().path(
-                "AssumeRoleResponse.AssumeRoleResult.AssumedRoleUser.Arn");
-        assertEquals("arn:aws-cn:sts::000000000000:assumed-role/" + CHINA_ROLE_NAME + "/" + SESSION_NAME,
-                assumedRoleArn);
-
-        given()
-                .formParam("Action", "GetCallerIdentity")
-                .header("Authorization",
-                        "AWS4-HMAC-SHA256 Credential="
-                        + assumed.extract().path("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId")
-                        + "/20260925/us-east-1/sts/aws4_request")
-                .header("X-Amz-Security-Token", (String) assumed.extract().path(
-                        "AssumeRoleResponse.AssumeRoleResult.Credentials.SessionToken"))
-                .when().post("/").then().statusCode(200)
-                .body("GetCallerIdentityResponse.GetCallerIdentityResult.Arn", equalTo(assumedRoleArn));
+                .when().post("/").then().statusCode(403)
+                .body(containsString("AccessDenied"))
+                .body(not(containsString("<Credentials>")));
     }
 }

@@ -94,6 +94,34 @@ class LambdaExecutionRoleTrustTest {
         return arn;
     }
 
+    // Catches: a function's role ARN of another partition taken for the stored role, which passes its trust check and
+    // mints its execution-role session.
+    @Test
+    void aRoleArnOfAnotherPartitionIsNoRoleLambdaCanAssumeOrMintASessionFor() {
+        String held = role("lambda", TRUSTS_LAMBDA);
+        String otherPartition = "arn:aws-cn:" + held.substring("arn:aws:".length());
+
+        assertThrows(AwsException.class, () -> trust.requireAssumable(otherPartition, ORDERS));
+        assertDoesNotThrow(() -> trust.requireAssumable(held, ORDERS));
+
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.iam()).thenReturn(iamConfig);
+        LambdaExecutionRoleCredentials credentials = new LambdaExecutionRoleCredentials(iamService, null, config);
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("orders");
+        function.setFunctionArn(ORDERS);
+        function.setAccountId(ACCOUNT);
+        function.setRole(otherPartition);
+
+        assertThrows(IllegalArgumentException.class, () -> credentials.forFunction(function));
+        verify(iamService, never()).registerLambdaExecutionRoleSession(anyString(), anyString(), anyString(),
+                anyString(), anyString(), any(), any(), any());
+        function.setRole(held);
+        assertTrue(credentials.forFunction(function).isPresent());
+    }
+
     @Test
     void aRoleTrustingOnlyAnotherServiceCannotBeAssumedByLambda() {
         String role = role("ec2-only", TRUSTS_EC2_ONLY);

@@ -68,19 +68,28 @@ class AssumeRoleTrustPolicyIntegrationTest {
     }
 
     @Test
-    void alternatePartitionArnKeepsTheStoredRolePartitionInSessionIdentity() {
+    void anAlternatePartitionArnNamesNoRole() {
         String role = "trust-partition-" + UUID.randomUUID().toString().substring(0, 8);
         createRoleInB(role);
 
-        String accessKeyId = given()
+        given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "AssumeRole")
             .formParam("RoleArn", "arn:aws-cn:iam::" + ACCOUNT_B + ":role/" + role)
             .formParam("RoleSessionName", SESSION)
             .header("Authorization", auth(ACCOUNT_A, "sts"))
         .when().post("/")
+        .then().statusCode(403)
+            .body(containsString("AccessDenied"));
+
+        String accessKeyId = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "AssumeRole")
+            .formParam("RoleArn", "arn:aws:iam::" + ACCOUNT_B + ":role/" + role)
+            .formParam("RoleSessionName", SESSION)
+            .header("Authorization", auth(ACCOUNT_A, "sts"))
+        .when().post("/")
         .then().statusCode(200)
-            .body("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId", startsWith("ASIA"))
             .body("AssumeRoleResponse.AssumeRoleResult.AssumedRoleUser.Arn",
                     containsString("arn:aws:sts::" + ACCOUNT_B + ":assumed-role/" + role + "/" + SESSION))
             .extract().path("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId");
@@ -108,10 +117,20 @@ class AssumeRoleTrustPolicyIntegrationTest {
                 + "\"Action\":\"sts:AssumeRole\"}]}";
         createRole(ACCOUNT_C, protectedRole, targetTrust);
 
-        String accessKeyId = given()
+        // Naming the first role in another partition gets no session of it at all.
+        given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "AssumeRole")
             .formParam("RoleArn", "arn:aws-cn:iam::" + ACCOUNT_B + ":role/" + firstRole)
+            .formParam("RoleSessionName", sessionName)
+            .header("Authorization", auth(ACCOUNT_A, "sts"))
+        .when().post("/")
+        .then().statusCode(403);
+
+        String accessKeyId = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "AssumeRole")
+            .formParam("RoleArn", "arn:aws:iam::" + ACCOUNT_B + ":role/" + firstRole)
             .formParam("RoleSessionName", sessionName)
             .header("Authorization", auth(ACCOUNT_A, "sts"))
         .when().post("/")
