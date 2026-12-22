@@ -541,7 +541,6 @@ AWS::Redshift::Cluster	MultiAZ	accepted and ignored
 AWS::Redshift::Cluster	NamespaceResourcePolicy	accepted and ignored
 AWS::Redshift::Cluster	OwnerAccount	accepted and ignored
 AWS::Redshift::Cluster	PreferredMaintenanceWindow	accepted and ignored
-AWS::Redshift::Cluster	PubliclyAccessible	accepted and ignored
 AWS::Redshift::Cluster	ResourceAction	accepted and ignored
 AWS::Redshift::Cluster	RevisionTarget	accepted and ignored
 AWS::Redshift::Cluster	RotateEncryptionKey	accepted and ignored
