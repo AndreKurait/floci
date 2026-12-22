@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -700,7 +701,11 @@ class CognitoCfnProvisionerTest {
 
     @Test
     void concurrentCreatesOfTheSameDerivedIdLetExactlyOneThrough() throws Exception {
-        when(cognito.deterministicClientIdFor(POOL_ID, "web")).thenReturn("web");
+        CountDownLatch resolved = new CountDownLatch(2);
+        when(cognito.deterministicClientIdFor(POOL_ID, "web")).thenAnswer(inv -> {
+            resolved.countDown();
+            return "web";
+        });
         AtomicBoolean created = new AtomicBoolean();
         when(cognito.describeUserPoolClient("web")).thenAnswer(inv -> {
             if (created.get()) {
@@ -719,6 +724,7 @@ class CognitoCfnProvisionerTest {
                 .thenAnswer(inv -> {
                     if (creates.incrementAndGet() == 1) {
                         competitor.start();
+                        assertTrue(resolved.await(5, TimeUnit.SECONDS), "both provisions resolve the id");
                         ThreadStates.awaitBlockedBehind(() -> competitor, Thread.currentThread(), competingCreate,
                                 Duration.ofSeconds(5));
                     }

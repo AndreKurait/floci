@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
+import io.floci.aws.services.ecr.model.RepositoryCreationTemplate.ExclusionFilter;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.kms.KmsService;
@@ -35,8 +36,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -145,6 +149,22 @@ class LeafCfnProvisionerTest {
             assertEquals("k-real", r.getPhysicalId());
             assertEquals(Map.of("Arn", key.getArn(), "KeyId", "k-real", KmsCfnProvisioner.TAG_KEYS_ATTR, "[]"),
                     r.getAttributes());
+        }
+
+        @Test
+        void originAndMultiRegionReachTheServiceThroughTheLongOverload() {
+            KmsKey key = new KmsKey();
+            key.setKeyId("k-external");
+            when(kms.createKey(eq("imported"), eq(null), eq(null), eq(null), any(), eq("EXTERNAL"), eq(true),
+                    eq(REGION))).thenReturn(key);
+
+            provisioner.provision(resource("Key", "AWS::KMS::Key"), props("""
+                    {"Description": "imported", "Origin": "EXTERNAL", "MultiRegion": true}
+                    """), ctx);
+
+            verify(kms).createKey(eq("imported"), eq(null), eq(null), eq(null), any(), eq("EXTERNAL"), eq(true),
+                    eq(REGION));
+            verify(kms, never()).createKey(any(), any(), any(), any(), any(), anyString());
         }
 
         @Test
@@ -357,7 +377,7 @@ class LeafCfnProvisionerTest {
                     """), ctx);
 
             assertEquals("app", r.getPhysicalId());
-            // aws-ecr-repository.json readOnlyProperties
+            // aws-ecr-repository.json readOnlyProperties; without EmptyOnDelete no hidden flag is recorded
             assertEquals(Map.of("Arn", "arn:aws:ecr:us-east-1:000000000000:repository/app",
                     "RepositoryUri", "localhost/app"), getAttAttributes(r));
         }
@@ -512,6 +532,143 @@ class LeafCfnProvisionerTest {
                     """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
 
             verify(ecr, never()).putImageScanningConfiguration(anyString(), any(), anyBoolean(), anyString());
+        }
+
+        private static final String EXCLUSION_PROPS = """
+                {"RepositoryName": "app", "ImageTagMutability": "IMMUTABLE_WITH_EXCLUSION",
+                 "ImageTagMutabilityExclusionFilters": [
+                   {"ImageTagMutabilityExclusionFilterType": "WILDCARD",
+                    "ImageTagMutabilityExclusionFilterValue": "latest*"},
+                   {"ImageTagMutabilityExclusionFilterType": "WILDCARD",
+                    "ImageTagMutabilityExclusionFilterValue": "dev-*"}]}
+                """;
+        private static final List<ExclusionFilter> FILTERS =
+                List.of(new ExclusionFilter("WILDCARD", "latest*"),
+                        new ExclusionFilter("WILDCARD", "dev-*"));
+
+        @Test
+        void imageTagMutabilityExclusionFiltersReachCreateRepository() {
+            when(ecr.createRepository(eq("app"), eq(null), eq("IMMUTABLE_WITH_EXCLUSION"), eq(FILTERS), any(),
+                    any(), any(), any(), eq(REGION))).thenReturn(repo("arn:app", "uri:app"));
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props(EXCLUSION_PROPS), ctx);
+
+            verify(ecr).createRepository(eq("app"), eq(null), eq("IMMUTABLE_WITH_EXCLUSION"), eq(FILTERS), any(),
+                    any(), any(), any(), eq(REGION));
+            assertEquals("arn:app", r.getAttributes().get("Arn"));
+        }
+
+        @Test
+        void imageTagMutabilityExclusionFiltersReachPutImageTagMutabilityOnUpdate() {
+            when(ecr.putImageTagMutability("app", null, "IMMUTABLE_WITH_EXCLUSION", FILTERS, REGION))
+                    .thenReturn(repo("arn:existing", "uri:existing"));
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props(EXCLUSION_PROPS),
+                    new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
+
+            verify(ecr).putImageTagMutability("app", null, "IMMUTABLE_WITH_EXCLUSION", FILTERS, REGION);
+            assertEquals("arn:existing", r.getAttributes().get("Arn"));
+        }
+
+        @Test
+        void rollbackPutsBackTheModeAndTheFiltersTheUpdateChanged() {
+            Repository before = repo("arn:app", "uri:app");
+            before.setImageTagMutability("IMMUTABLE_WITH_EXCLUSION");
+            before.setImageTagMutabilityExclusionFilters(FILTERS);
+            Repository after = repo("arn:app", "uri:app");
+            after.setImageTagMutability("MUTABLE");
+            when(ecr.describeRepositories(any(), any(), anyString()))
+                    .thenReturn(List.of(before)).thenReturn(List.of(after));
+            when(ecr.putImageTagMutability("app", null, "MUTABLE", List.of(), REGION)).thenReturn(after);
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props("""
+                    {"RepositoryName": "app", "ImageTagMutability": "MUTABLE"}
+                    """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
+            assertTrue(provisioner.rollbackUpdate(r));
+
+            verify(ecr).putImageTagMutability("app", null, "IMMUTABLE_WITH_EXCLUSION", FILTERS, REGION);
+        }
+
+        @Test
+        void rollbackLeavesAnUnchangedExclusionModeAlone() {
+            Repository same = repo("arn:app", "uri:app");
+            same.setImageTagMutability("IMMUTABLE_WITH_EXCLUSION");
+            same.setImageTagMutabilityExclusionFilters(FILTERS);
+            when(ecr.describeRepositories(any(), any(), anyString())).thenReturn(List.of(same));
+            when(ecr.putImageTagMutability("app", null, "IMMUTABLE_WITH_EXCLUSION", FILTERS, REGION))
+                    .thenReturn(same);
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props(EXCLUSION_PROPS),
+                    new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
+            assertTrue(provisioner.rollbackUpdate(r));
+
+            verify(ecr, times(1)).putImageTagMutability(anyString(), any(), anyString(), any(), anyString());
+        }
+
+        @Test
+        void aStackDeleteEmptiesTheRepositoryOnlyWhenEmptyOnDeleteSaysSo() {
+            for (String declared : new String[] {"", ", \"EmptyOnDelete\": true", ", \"EmptyOnDelete\": \"true\"",
+                    ", \"EmptyOnDelete\": false"}) {
+                boolean empty = declared.contains("true");
+                EcrService service = mock(EcrService.class);
+                EcrCfnProvisioner each = new EcrCfnProvisioner(service);
+                when(service.createRepository(eq("app"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                        .thenReturn(repo("arn:app", "uri:app"));
+                StackResource r = resource("Repo", "AWS::ECR::Repository");
+                each.provision(r, props("{\"RepositoryName\": \"app\"" + declared + "}"), ctx);
+
+                each.delete(r, REGION);
+
+                verify(service).deleteRepository("app", null, empty, REGION);
+            }
+        }
+
+        @Test
+        void aReplacedRepositoryIsCleanedUpWithItsImagesOnlyWhenEmptyOnDeleteSaysSo() {
+            for (boolean emptyOnDelete : new boolean[] {true, false}) {
+                EcrService service = mock(EcrService.class);
+                EcrCfnProvisioner each = new EcrCfnProvisioner(service);
+                when(service.createRepository(eq("new"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                        .thenReturn(repo("arn:new", "uri:new"));
+                StackResource r = resource("Repo", "AWS::ECR::Repository");
+                r.setPhysicalId("old");
+                r.getAttributes().put("Arn", "arn:old");
+                r.getAttributes().put("RepositoryUri", "uri:old");
+                // A rename replaces the repository: the prior physical id is not the one the template names now.
+                each.provision(r, props("{\"RepositoryName\": \"new\", \"EmptyOnDelete\": " + emptyOnDelete + "}"),
+                        new ProvisionContext(engine, REGION, "000000000000", "my-stack", "old"));
+
+                each.completeUpdate(r);
+
+                verify(service).deleteRepository("old", null, emptyOnDelete, REGION);
+            }
+        }
+
+        @Test
+        void aStackDeleteOfARepositoryHoldingImagesFailsAsEcrDoesAndIgnoresAMissingOne() {
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            r.setPhysicalId("app");
+            when(ecr.deleteRepository("app", null, false, REGION)).thenThrow(new AwsException(
+                    "RepositoryNotEmptyException", "The repository with name 'app' in registry with id "
+                            + "'000000000000' cannot be deleted because it still contains images", 400));
+
+            AwsException failure = assertThrows(AwsException.class, () -> provisioner.delete(r, REGION));
+            assertEquals("RepositoryNotEmptyException", failure.getErrorCode());
+
+            // doThrow: stubbing with when(...) would call the mock, which still throws the first exception
+            doThrow(new AwsException("RepositoryNotFoundException", "gone", 400))
+                    .when(ecr).deleteRepository("app", null, false, REGION);
+            provisioner.delete(r, REGION);
+        }
+
+        @Test
+        void deleteForcesRemovalSoANonEmptyRepositoryStillGoes() {
+            provisioner.delete("AWS::ECR::Repository", "app", REGION);
+            verify(ecr).deleteRepository("app", null, true, REGION);
         }
 
         @Test
@@ -725,6 +882,18 @@ class LeafCfnProvisionerTest {
             assertTrue(r.getPhysicalId().startsWith("cdk-metadata-"), r.getPhysicalId());
             // The stub arm would have added a fake Arn here; the real type has no attributes.
             assertTrue(r.getAttributes().isEmpty(), "CDK::Metadata exposes no Fn::GetAtt attributes");
+        }
+
+        @Test
+        void anAnalyticsUpdatePreservesThePriorPhysicalId() {
+            StackResource r = resource("CDKMetadata", "AWS::CDK::Metadata");
+            ProvisionContext update = new ProvisionContext(engine, REGION, "000000000000",
+                    "my-stack", "cdk-metadata-existing");
+
+            provisioner.provision(r, props("{\"Analytics\":\"updated\"}"), update);
+
+            assertEquals("cdk-metadata-existing", r.getPhysicalId());
+            assertTrue(r.getAttributes().isEmpty());
         }
     }
 }
