@@ -148,13 +148,19 @@ class Ec2DescribeInstancesPaginationIntegrationTest {
                         Filter.builder().name("tag-key").values("filter-names").build(),
                         Filter.builder().name("tag-value").values("documented").build(),
                         Filter.builder().name("instance-id").values(id).build(),
-                        Filter.builder().name("network-interface.addresses.private-ip-address").values("*").build(),
-                        Filter.builder().name("capacity-reservation-specification.capacity-reservation-target"
-                                + ".capacity-reservation-resource-group-arn").values("*").build());
+                        Filter.builder().name("network-interface.addresses.private-ip-address").values("*").build());
                 assertEquals(List.of(id),
                         instanceIds(client.describeInstances(request -> request.filters(filters))));
                 assertEquals(List.of(id),
                         instanceIds(client.describeInstances(request -> request.filters(filters).maxResults(5))));
+
+                // Accepted, and answered: an instance launched into no capacity reservation group has no ARN
+                Filter groupArn = Filter.builder().name("capacity-reservation-specification.capacity-reservation-target"
+                        + ".capacity-reservation-resource-group-arn").values("*").build();
+                assertEquals(List.of(), instanceIds(client.describeInstances(
+                        request -> request.filters(groupArn, filters.getFirst()))));
+                assertEquals(List.of(), instanceIds(client.describeInstances(
+                        request -> request.filters(groupArn, filters.getFirst()).maxResults(5))));
             } finally {
                 client.terminateInstances(request -> request.instanceIds(id));
             }

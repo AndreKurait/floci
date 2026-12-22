@@ -1291,6 +1291,23 @@ naming different VPCs find nothing.
 | ModifyInstanceAttribute | Updates supported mutable attributes for an instance. `UserData.Value` (base64) needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. A group or `SourceDestCheck` change on an instance with more than one network interface answers `InvalidInstanceID` ("There are multiple interfaces attached to instance..."), as on AWS; change each interface with `ModifyNetworkInterfaceAttribute` instead. |
 | ModifyInstanceMetadataOptions | Updates an instance's IMDS options, changing only the fields the request names. An EKS cluster node is refused with `OperationNotPermitted`. |
 
+`DescribeInstances` evaluates every filter name the API reference lists. A value is compared with what the
+response reports for the instance, case-sensitively, and `*` and `?` are wildcards. A name for something Floci
+always reports the same way, such as `hibernation-options.configured` and `enclave-options.enabled` (both
+`false`), matches that value only. Floci keeps no value for the names below, so a filter on one of them matches no
+instance, whatever its values and a wildcard included, and never widens the result. Floci logs each such filter at
+debug level (logger `io.floci.aws.services.ec2.Ec2Service`), so an empty answer can be traced to it:
+
+`affinity`, `boot-mode`, `current-instance-boot-mode`, `kernel-id`, `metadata-options.http-protocol-ipv4`,
+`network-interface.addresses.association.carrier-ip`, `network-interface.addresses.association.customer-owned-ip`,
+`network-interface.association.carrier-ip`, `network-interface.association.customer-owned-ip`,
+`network-interface.attachment.network-card-index`, `network-interface.deny-all-igw-traffic`,
+`network-interface.ipv6-native`, `network-interface.ipv6-prefixes.ipv6-prefix`, `network-interface.operator.managed`,
+`network-interface.operator.principal`, `network-interface.outpost-arn`,
+`network-performance-options.bandwidth-weighting`, `outpost-arn`, `placement-partition-number`, `product-code`,
+`product-code.type`, `ramdisk-id`, `requester-id`, `spot-instance-request-id`, `tpm-support`, `usage-operation` and
+`usage-operation-update-time`.
+
 ### VPCs
 
 Docker-backed EC2 guests retain their actual VPC private address. When a guest

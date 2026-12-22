@@ -236,7 +236,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * outside them, so they cannot drift apart.
      */
     private static final String[] MODELLED_ZONE_SUFFIXES = {"a", "b", "c"};
-    private static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
+    static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
     private static final int DEFAULT_ROOT_VOLUME_SIZE_GIB = 8;
     // An EC2 id is a known resource prefix, a hyphen and either 8 or more hex digits (8, 17, or 33
@@ -8483,7 +8483,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * The filter names the DescribeInstances API reference lists, plus {@code tag-value}, which it leaves out and AWS
      * takes (the CLI reference's describe-instances examples filter on it); {@code tag:<key>} rides on tag-key.
      */
-    private static final Set<String> DESCRIBE_INSTANCES_FILTER_NAMES = Set.of(
+    static final Set<String> DESCRIBE_INSTANCES_FILTER_NAMES = Set.of(
             "affinity",
             "architecture",
             "availability-zone",
@@ -8677,13 +8677,49 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 all.add(external);
             }
         }
-        List<Instance> matched = all.stream()
+        List<Instance> inRegion = all.stream()
                 .filter(i -> i.getRegion().equals(region))
                 .filter(i -> instanceIds.isEmpty() || instanceIds.contains(i.getInstanceId()))
                 .filter(i -> includeManaged || !instanceIds.isEmpty() || !hiddenManaged(i))
-                .filter(i -> matchesFilters(i, filters, region))
                 .collect(Collectors.toList());
-        return matched;
+        if (filters == null || filters.isEmpty()) {
+            return inRegion;
+        }
+        for (Map.Entry<String, List<String>> filter : filters) {
+            if (Ec2InstanceFilters.NAMES_WITHOUT_VALUES.contains(filter.getKey())) {
+                LOG.debugv("DescribeInstances filter {0} matches no instance: no instance has a value for it",
+                        filter.getKey());
+            }
+        }
+        Ec2InstanceFilters.Lookups lookups = Ec2InstanceFilters.lookups(this, region, inRegion, callerAccountId());
+        return inRegion.stream()
+                .filter(i -> matchesInstanceFilters(i, filters, lookups, region))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * The filters are joined with an AND. A tag filter is answered by the tag matcher every resource shares, and
+     * every other name by what the instance has under it, so a name with no value for the instance matches none.
+     */
+    private boolean matchesInstanceFilters(Instance instance, List<Map.Entry<String, List<String>>> filters,
+                                           Ec2InstanceFilters.Lookups lookups, String region) {
+        for (Map.Entry<String, List<String>> filter : filters) {
+            String name = filter.getKey();
+            boolean tagFilter = name.startsWith("tag:") || "tag-key".equals(name) || "tag-value".equals(name);
+            boolean matched = tagFilter
+                    ? matchesFilter(instance, name, filter.getValue(), region)
+                    : Ec2InstanceFilters.matches(instance, lookups, name, filter.getValue());
+            if (!matched) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The reservation an instance is listed under: the one it launched in, else one named after its own id. */
+    static String reservationIdOf(Instance instance) {
+        return instance.getReservationId() != null
+                ? instance.getReservationId() : "r-" + instance.getInstanceId().substring("i-".length());
     }
 
     private List<Reservation> groupIntoReservations(List<Instance> matched) {
@@ -8691,8 +8727,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Map<String, Reservation> reservationMap = new LinkedHashMap<>();
         String ownerAccountId = callerAccountId();
         for (Instance inst : matched) {
-            String reservationId = inst.getReservationId() != null
-                    ? inst.getReservationId() : "r-" + inst.getInstanceId().substring("i-".length());
+            String reservationId = reservationIdOf(inst);
             Reservation res = reservationMap.computeIfAbsent(reservationId, id -> {
                 Reservation created = new Reservation();
                 created.setReservationId(id);
@@ -23752,6 +23787,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 default -> true;
             };
         }
+        // DescribeInstances answers its filters through Ec2InstanceFilters. This arm serves
+        // DescribeInstanceCreditSpecifications, whose unrecognised names match everything.
         if (resource instanceof Instance inst) {
             return switch (filterName) {
                 case "instance-id" -> matchesValue(values, inst.getInstanceId());
