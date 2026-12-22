@@ -1,10 +1,17 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -18,17 +25,24 @@ import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.ObjectAttributeName;
 import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.HybridStorage;
 import io.floci.core.storage.InMemoryStorage;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
@@ -66,9 +80,16 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class S3ServiceTest {
 
     @TempDir
@@ -315,6 +336,9 @@ class S3ServiceTest {
         s3Service.createBucket("awslambda-eu-west-1-tasks", "eu-west-1");
         Bucket internal = s3Service.createServiceOwnedBucket("awslambda-us-east-1-tasks", "us-east-1");
         assertTrue(internal.isServiceOwned());
+        assertTrue(s3Service.isServiceOwnedBucket(internal.getName()));
+        assertFalse(s3Service.isServiceOwnedBucket("awslambda-eu-west-1-tasks"));
+        assertFalse(s3Service.isServiceOwnedBucket("missing-service-owned-bucket"));
         assertEquals(List.of("awslambda-eu-west-1-tasks"),
                 s3Service.listBuckets().stream().map(Bucket::getName).toList());
 
@@ -501,8 +525,20 @@ class S3ServiceTest {
 
     @Test
     void putObjectWithKmsKeepsTheKeyId() {
+        InMemoryStorageFactory factory = new InMemoryStorageFactory("000000000000");
+        RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
+        KmsService kms = new KmsService(factory, regions);
+        String kmsKeyId = kms.createKey("object key", "us-east-1").getArn();
+        S3KmsEncryption encryption = new S3KmsEncryption(kms, mock(IamEnforcementFilter.class),
+                new RequestContext(), regions, mock(IamService.class));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn(tempDir.toString());
+        when(config.storage().mode()).thenReturn("persistent");
+        when(config.storage().services().s3().mode()).thenReturn(Optional.of("persistent"));
+        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        s3Service = new S3Service(factory, config, null, null, null, null, null,
+                regions, JacksonConfig.jsonMapper(), null, encryption);
         s3Service.createBucket("test-bucket", "us-east-1");
-        String kmsKeyId = "arn:aws:kms:us-east-1:000000000000:key/test-key";
 
         S3Object put = s3Service.putObject(
                 "test-bucket",
@@ -517,6 +553,8 @@ class S3ServiceTest {
 
         assertEquals("aws:kms", put.getServerSideEncryption());
         assertEquals(kmsKeyId, put.getSseKmsKeyId());
+        assertArrayEquals("data".getBytes(StandardCharsets.UTF_8),
+                s3Service.getObject("test-bucket", "kms-with-key-id.txt").getData());
     }
 
     @Test
@@ -1053,6 +1091,38 @@ class S3ServiceTest {
         assertNotNull(lambdaInvoker.payload);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lambdaNotificationIsInvokedOnlyWhenTheFunctionPolicyAllowsS3(boolean allowed) {
+        RecordingLambdaInvoker lambdaInvoker = new RecordingLambdaInvoker();
+        S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), tempDir.resolve("notif-grant"),
+                false, lambdaInvoker, new RegionResolver("us-east-1", "000000000000"));
+        ServiceCallAuthorizer authorizer = mock(ServiceCallAuthorizer.class);
+        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(allowed ? Decision.ALLOW : Decision.DENY);
+        @SuppressWarnings("unchecked")
+        Instance<ServiceCallAuthorizer> authorizers = mock(Instance.class);
+        when(authorizers.isResolvable()).thenReturn(true);
+        when(authorizers.get()).thenReturn(authorizer);
+        service.serviceCallAuthorizers = authorizers;
+        service.createBucket("test-bucket", "ap-northeast-1");
+        service.putBucketNotificationConfiguration("test-bucket", lambdaNotificationConfig("uploads/", ".json"), true);
+
+        service.putObject("test-bucket", "uploads/test.json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8),
+                "application/json", null);
+
+        verify(authorizer).authorize("s3", "lambda:InvokeFunction",
+                "arn:aws:lambda:ap-northeast-1:000000000000:function:s3-notif-test",
+                "arn:aws:s3:::test-bucket", "000000000000");
+        if (allowed) {
+            assertEquals("arn:aws:lambda:ap-northeast-1:000000000000:function:s3-notif-test", lambdaInvoker.functionName);
+        } else {
+            assertNull(lambdaInvoker.functionName, "a function whose policy does not allow S3 must not be invoked");
+        }
+        assertArrayEquals("{\"ok\":true}".getBytes(StandardCharsets.UTF_8),
+                service.getObject("test-bucket", "uploads/test.json").getData(), "the write itself is never refused");
+    }
+
     @Test
     void putObjectDoesNotTriggerLambdaNotificationWhenKeyDoesNotMatch() {
         RecordingLambdaInvoker lambdaInvoker = new RecordingLambdaInvoker();
@@ -1119,6 +1189,292 @@ class S3ServiceTest {
         assertEquals(foreignArn + ", null", error.getExtendedData().get("ArgumentName1"));
         assertEquals(localArn, service.getBucketNotificationConfiguration("test-bucket")
                 .getLambdaFunctionConfigurations().getFirst().functionArn());
+    }
+
+    // As on AWS, PutBucketNotificationConfiguration refuses a function whose policy does not let S3 invoke it from
+    // this bucket and its owner, and keeps the previous configuration; SkipDestinationValidation stores it unchecked.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lambdaNotificationConfigurationRequiresTheFunctionPolicyToAllowS3(boolean allowed) {
+        LambdaService lambdaService = mock(LambdaService.class);
+        String arn = "arn:aws:lambda:us-east-1:000000000000:function:validated";
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionArn(arn);
+        when(lambdaService.getFunction("us-east-1", arn, null)).thenReturn(function);
+        S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                tempDir.resolve("lambda-grant-validation"), false, lambdaService,
+                new RegionResolver("us-east-1", "000000000000"));
+        ServiceCallAuthorizer authorizer = mock(ServiceCallAuthorizer.class);
+        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(allowed ? Decision.ALLOW : Decision.DENY);
+        @SuppressWarnings("unchecked")
+        Instance<ServiceCallAuthorizer> authorizers = mock(Instance.class);
+        when(authorizers.isResolvable()).thenReturn(true);
+        when(authorizers.get()).thenReturn(authorizer);
+        service.serviceCallAuthorizers = authorizers;
+        service.createBucket("test-bucket", "us-east-1");
+        NotificationConfiguration config = new NotificationConfiguration();
+        config.getLambdaFunctionConfigurations().add(new LambdaNotification(
+                "validated", arn, List.of("s3:ObjectCreated:*"), List.of()));
+
+        if (allowed) {
+            service.putBucketNotificationConfiguration("test-bucket", config);
+            assertEquals(arn, service.getBucketNotificationConfiguration("test-bucket")
+                    .getLambdaFunctionConfigurations().getFirst().functionArn());
+        } else {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.putBucketNotificationConfiguration("test-bucket", config));
+            assertEquals("InvalidArgument", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals(arn + ", null", error.getExtendedData().get("ArgumentName1"));
+            assertEquals("Not authorized to invoke function [" + arn + "]",
+                    error.getExtendedData().get("ArgumentValue1"));
+            assertTrue(service.getBucketNotificationConfiguration("test-bucket")
+                    .getLambdaFunctionConfigurations().isEmpty());
+
+            service.putBucketNotificationConfiguration("test-bucket", config, true);
+            assertEquals(arn, service.getBucketNotificationConfiguration("test-bucket")
+                    .getLambdaFunctionConfigurations().getFirst().functionArn());
+        }
+        verify(authorizer).authorize("s3", "lambda:InvokeFunction", arn, "arn:aws:s3:::test-bucket", "000000000000");
+        // AWS checks the function's policy without invoking it: no test event reaches a Lambda destination.
+        verify(lambdaService, never()).invoke(anyString(), anyString(), any(byte[].class), any(InvocationType.class));
+    }
+
+    // With no authorizer to ask, S3 configures and delivers to a destination unchecked only while IAM enforcement is
+    // off; under enforcement it refuses both rather than failing open.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void destinationChecksFailClosedWithoutAnAuthorizerUnderIamEnforcement(boolean enforced) {
+        String arn = "arn:aws:lambda:us-east-1:000000000000:function:unchecked";
+        LambdaService lambdaService = lambdaServiceWith(arn);
+        @SuppressWarnings("unchecked")
+        Instance<LambdaService> lambdaServices = mock(Instance.class);
+        when(lambdaServices.isResolvable()).thenReturn(true);
+        when(lambdaServices.get()).thenReturn(lambdaService);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn(tempDir.toString());
+        when(config.storage().services().s3().mode()).thenReturn(Optional.of("memory"));
+        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        when(config.services().iam().enforcementEnabled()).thenReturn(enforced);
+        S3Service service = new S3Service(new InMemoryStorageFactory("000000000000"), config, null, null,
+                lambdaServices, null, null, new RegionResolver("us-east-1", "000000000000"),
+                JacksonConfig.jsonMapper(), null);
+        @SuppressWarnings("unchecked")
+        Instance<ServiceCallAuthorizer> unresolvable = mock(Instance.class);
+        when(unresolvable.isResolvable()).thenReturn(false);
+        service.serviceCallAuthorizers = unresolvable;
+        service.createBucket("test-bucket", "us-east-1");
+        NotificationConfiguration notifications = new NotificationConfiguration();
+        notifications.getLambdaFunctionConfigurations().add(new LambdaNotification(
+                "unchecked", arn, List.of("s3:ObjectCreated:*"), List.of()));
+
+        if (enforced) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.putBucketNotificationConfiguration("test-bucket", notifications));
+            assertEquals("InvalidArgument", error.getErrorCode());
+            assertEquals("Not authorized to invoke function [" + arn + "]",
+                    error.getExtendedData().get("ArgumentValue1"));
+            service.putBucketNotificationConfiguration("test-bucket", notifications, true);
+        } else {
+            service.putBucketNotificationConfiguration("test-bucket", notifications);
+        }
+        service.putObject("test-bucket", "event.json", "{}".getBytes(StandardCharsets.UTF_8),
+                "application/json", null);
+
+        if (enforced) {
+            verify(lambdaService, never()).invoke(anyString(), anyString(), any(byte[].class),
+                    any(InvocationType.class));
+        } else {
+            verify(lambdaService).invoke(eq("us-east-1"), eq(arn), any(byte[].class), eq(InvocationType.Event));
+        }
+    }
+
+    // S3 asks the authorizer about the alias or version ARN its configuration names, at validation and at delivery,
+    // so the grant that decides is the one AddPermission --qualifier put on that alias or version.
+    @Test
+    void aQualifiedFunctionIsAuthorizedAsTheQualifiedArn() {
+        String function = "arn:aws:lambda:us-east-1:000000000000:function:handler";
+        String alias = function + ":live";
+        LambdaService lambdaService = lambdaServiceWith(alias);
+        S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                tempDir.resolve("lambda-qualified-grant"), false, lambdaService,
+                new RegionResolver("us-east-1", "000000000000"));
+        ServiceCallAuthorizer authorizer = mock(ServiceCallAuthorizer.class);
+        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Decision.DENY);
+        when(authorizer.authorize("s3", "lambda:InvokeFunction", alias, "arn:aws:s3:::test-bucket", "000000000000"))
+                .thenReturn(Decision.ALLOW);
+        @SuppressWarnings("unchecked")
+        Instance<ServiceCallAuthorizer> authorizers = mock(Instance.class);
+        when(authorizers.isResolvable()).thenReturn(true);
+        when(authorizers.get()).thenReturn(authorizer);
+        service.serviceCallAuthorizers = authorizers;
+        service.createBucket("test-bucket", "us-east-1");
+        NotificationConfiguration notifications = new NotificationConfiguration();
+        notifications.getLambdaFunctionConfigurations().add(new LambdaNotification(
+                "qualified", alias, List.of("s3:ObjectCreated:*"), List.of()));
+
+        service.putBucketNotificationConfiguration("test-bucket", notifications);
+        service.putObject("test-bucket", "event.json", "{}".getBytes(StandardCharsets.UTF_8),
+                "application/json", null);
+
+        verify(lambdaService).invoke(eq("us-east-1"), eq(alias), any(byte[].class), eq(InvocationType.Event));
+        verify(authorizer, never()).authorize(anyString(), anyString(), eq(function), anyString(), anyString());
+    }
+
+    private static LambdaService lambdaServiceWith(String functionArn) {
+        LambdaService lambdaService = mock(LambdaService.class);
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionArn(functionArn);
+        when(lambdaService.getFunction("us-east-1", functionArn, null)).thenReturn(function);
+        return lambdaService;
+    }
+
+    // As measured on AWS: two entries an object event could both match refuse the whole configuration with
+    // "Configurations overlap", whatever their destinations, before any destination is checked, and with
+    // SkipDestinationValidation too. Distinct event types, or filters no key passes together, may share a bucket.
+    @ParameterizedTest
+    @CsvSource({
+            "s3:ObjectCreated:*,   '',        '',     s3:ObjectCreated:*,      '',             '',     true",
+            "s3:ObjectCreated:*,   '',        '',     s3:ObjectCreated:Put,    '',             '',     true",
+            "s3:ObjectCreated:Put, '',        '',     s3:ObjectCreated:Copy,   '',             '',     false",
+            "s3:ObjectCreated:*,   '',        '',     s3:ObjectRemoved:*,      '',             '',     false",
+            "s3:ObjectCreated:*,   images/,   '',     s3:ObjectCreated:*,      logs/,          '',     false",
+            "s3:ObjectCreated:*,   images/,   '',     s3:ObjectCreated:*,      images/2026/,   '',     true",
+            "s3:ObjectCreated:*,   images/,   '',     s3:ObjectCreated:*,      '',             .jpg,   true",
+            "s3:ObjectCreated:*,   '',        .jpg,   s3:ObjectCreated:*,      '',             .png,   false",
+            "s3:ObjectCreated:*,   '',        .jpg,   s3:ObjectCreated:*,      '',             -a.jpg, true",
+            "s3:ObjectCreated:*,   images/,   .jpg,   s3:ObjectCreated:*,      images/,        .png,   false"
+    })
+    void notificationEntriesSharingAnEventForTheSameKeysAreRefused(String firstEvent, String firstPrefix,
+            String firstSuffix, String secondEvent, String secondPrefix, String secondSuffix, boolean overlap) {
+        s3Service.createBucket("test-bucket", "us-east-1");
+        NotificationConfiguration previous = new NotificationConfiguration();
+        previous.getQueueConfigurations().add(new QueueNotification(
+                "previous", "arn:aws:sqs:us-east-1:000000000000:previous", List.of("s3:ObjectTagging:*"), List.of()));
+        s3Service.putBucketNotificationConfiguration("test-bucket", previous, true);
+        NotificationConfiguration config = new NotificationConfiguration();
+        config.getQueueConfigurations().add(new QueueNotification("queue", "arn:aws:sqs:us-east-1:000000000000:q",
+                List.of(firstEvent), keyFilter(firstPrefix, firstSuffix)));
+        config.getTopicConfigurations().add(new TopicNotification("topic", "arn:aws:sns:us-east-1:000000000000:t",
+                List.of(secondEvent), keyFilter(secondPrefix, secondSuffix)));
+
+        if (!overlap) {
+            s3Service.putBucketNotificationConfiguration("test-bucket", config, true);
+            assertEquals(1, s3Service.getBucketNotificationConfiguration("test-bucket")
+                    .getTopicConfigurations().size());
+            return;
+        }
+        for (boolean skipDestinationValidation : new boolean[] {false, true}) {
+            AwsException error = assertThrows(AwsException.class, () -> s3Service.putBucketNotificationConfiguration(
+                    "test-bucket", config, skipDestinationValidation));
+            assertEquals("InvalidArgument", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals("Configurations overlap. Configurations on the same bucket cannot share a common event type.",
+                    error.getMessage());
+            assertEquals("previous", s3Service.getBucketNotificationConfiguration("test-bucket")
+                    .getQueueConfigurations().getFirst().id());
+        }
+    }
+
+    // A rollback puts the bucket's own stored configuration back as stored: one saved before overlapping entries were
+    // refused is restored, though a request carrying it is refused.
+    @Test
+    void aStoredConfigurationIsRestoredAsStoredThoughARequestCarryingItIsRefused() {
+        InMemoryStorage<String, Bucket> buckets = new InMemoryStorage<>();
+        S3Service service = new S3Service(buckets, new InMemoryStorage<>(), tempDir.resolve("notification-restore"),
+                false);
+        service.createBucket("test-bucket", "us-east-1");
+        NotificationConfiguration legacy = new NotificationConfiguration();
+        for (String id : List.of("first", "second")) {
+            legacy.getQueueConfigurations().add(new QueueNotification(id, "arn:aws:sqs:us-east-1:000000000000:" + id,
+                    List.of("s3:ObjectCreated:*"), List.of()));
+        }
+        for (String key : buckets.keys()) {
+            buckets.get(key).filter(bucket -> "test-bucket".equals(bucket.getName())).ifPresent(bucket -> {
+                bucket.setNotificationConfiguration(legacy);
+                buckets.put(key, bucket);
+            });
+        }
+        S3Service.NotificationRestorePoint stored = service.notificationRestorePoint("test-bucket");
+        NotificationConfiguration replacement = new NotificationConfiguration();
+        replacement.getQueueConfigurations().add(new QueueNotification("replacement",
+                "arn:aws:sqs:us-east-1:000000000000:replacement", List.of("s3:ObjectRemoved:*"), List.of()));
+        service.putBucketNotificationConfiguration("test-bucket", replacement, true);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.putBucketNotificationConfiguration("test-bucket", legacy, true));
+        assertTrue(refused.getMessage().startsWith("Configurations overlap."), refused.getMessage());
+        assertEquals("replacement", service.getBucketNotificationConfiguration("test-bucket")
+                .getQueueConfigurations().getFirst().id());
+
+        assertTrue(service.restoreBucketNotificationConfiguration(stored));
+        assertEquals(List.of("first", "second"), service.getBucketNotificationConfiguration("test-bucket")
+                .getQueueConfigurations().stream().map(QueueNotification::id).toList());
+    }
+
+    // A restore point belongs to the bucket it was captured from: one deleted and created again under the same name
+    // while the provision ran keeps its own configuration, and the restore is skipped.
+    @Test
+    void aRestorePointIsNotAppliedToABucketCreatedAgainUnderTheSameName() {
+        InMemoryStorage<String, Bucket> buckets = new InMemoryStorage<>();
+        S3Service service = new S3Service(buckets, new InMemoryStorage<>(), tempDir.resolve("notification-recreated"),
+                false);
+        service.createBucket("test-bucket", "us-east-1");
+        NotificationConfiguration original = new NotificationConfiguration();
+        original.getQueueConfigurations().add(new QueueNotification("original",
+                "arn:aws:sqs:us-east-1:000000000000:original", List.of("s3:ObjectCreated:*"), List.of()));
+        service.putBucketNotificationConfiguration("test-bucket", original, true);
+        S3Service.NotificationRestorePoint stored = service.notificationRestorePoint("test-bucket");
+
+        service.deleteBucket("test-bucket");
+        service.createBucket("test-bucket", "us-east-1");
+        // Created again within the same instant on a fast clock; its creation date is what tells it apart.
+        for (String key : buckets.keys()) {
+            buckets.get(key).filter(bucket -> "test-bucket".equals(bucket.getName())).ifPresent(bucket -> {
+                bucket.setCreationDate(bucket.getCreationDate().plusSeconds(1));
+                buckets.put(key, bucket);
+            });
+        }
+        NotificationConfiguration recreated = new NotificationConfiguration();
+        recreated.getQueueConfigurations().add(new QueueNotification("recreated",
+                "arn:aws:sqs:us-east-1:000000000000:recreated", List.of("s3:ObjectRemoved:*"), List.of()));
+        service.putBucketNotificationConfiguration("test-bucket", recreated, true);
+
+        assertFalse(service.restoreBucketNotificationConfiguration(stored));
+        assertEquals("recreated", service.getBucketNotificationConfiguration("test-bucket")
+                .getQueueConfigurations().getFirst().id());
+
+        service.deleteBucket("test-bucket");
+        assertFalse(service.restoreBucketNotificationConfiguration(stored), "a deleted bucket is not recreated");
+        assertThrows(AwsException.class, () -> service.getBucketNotificationConfiguration("test-bucket"));
+    }
+
+    @Test
+    void twoEntriesForTheSameDestinationAndEventOverlapToo() {
+        s3Service.createBucket("test-bucket", "us-east-1");
+        NotificationConfiguration config = new NotificationConfiguration();
+        for (String id : List.of("first", "second")) {
+            config.getQueueConfigurations().add(new QueueNotification(id, "arn:aws:sqs:us-east-1:000000000000:q",
+                    List.of("s3:ObjectCreated:Put"), List.of()));
+        }
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> s3Service.putBucketNotificationConfiguration("test-bucket", config, true));
+        assertEquals("InvalidArgument", error.getErrorCode());
+        assertTrue(error.getMessage().startsWith("Configurations overlap."), error.getMessage());
+    }
+
+    private static List<FilterRule> keyFilter(String prefix, String suffix) {
+        List<FilterRule> rules = new ArrayList<>();
+        if (!prefix.isEmpty()) {
+            rules.add(new FilterRule("prefix", prefix));
+        }
+        if (!suffix.isEmpty()) {
+            rules.add(new FilterRule("suffix", suffix));
+        }
+        return rules;
     }
 
     @Test
@@ -1345,12 +1701,23 @@ class S3ServiceTest {
     @Test
     void eachMatchingNotificationCarriesItsOwnConfigurationId() throws IOException {
         RecordingLambdaInvoker invoker = new RecordingLambdaInvoker();
-        S3Service service = bucketNotifyingOnCreation(invoker, "notification-rule-identity");
-        NotificationConfiguration config = service.getBucketNotificationConfiguration("test-bucket");
-        config.getLambdaFunctionConfigurations().add(new LambdaNotification(
-                "second-rule", "arn:aws:lambda:us-east-1:000000000000:function:second",
-                List.of("s3:ObjectCreated:*"), List.of()));
-        service.putBucketNotificationConfiguration("test-bucket", config, true);
+        InMemoryStorage<String, Bucket> buckets = new InMemoryStorage<>();
+        S3Service service = new S3Service(buckets, new InMemoryStorage<>(), tempDir.resolve("notification-rule-identity"),
+                false, invoker, new RegionResolver("us-east-1", "000000000000"));
+        service.createBucket("test-bucket", "us-east-1");
+        // Two entries for one event overlap, which PutBucketNotificationConfiguration now refuses as AWS does, so the
+        // configuration is stored as one saved before that refusal: such a bucket still notifies every entry it has.
+        NotificationConfiguration config = new NotificationConfiguration();
+        for (String id : List.of("lambda-notif", "second-rule")) {
+            config.getLambdaFunctionConfigurations().add(new LambdaNotification(
+                    id, "arn:aws:lambda:us-east-1:000000000000:function:" + id, List.of("s3:ObjectCreated:*"), List.of()));
+        }
+        for (String key : buckets.keys()) {
+            buckets.get(key).filter(bucket -> "test-bucket".equals(bucket.getName())).ifPresent(bucket -> {
+                bucket.setNotificationConfiguration(config);
+                buckets.put(key, bucket);
+            });
+        }
         service.putBucketVersioning("test-bucket", "Enabled");
         invoker.afterDelivery = () -> service.putBucketVersioning("test-bucket", "Suspended");
         S3Object stored = service.putObject("test-bucket", "original.txt", new byte[]{1}, "text/plain", null);

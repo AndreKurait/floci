@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.StoredPolicyForm;
+import io.floci.aws.services.iam.TrustPolicyPrincipalIds;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -208,10 +209,13 @@ final class S3BucketPolicyValidator {
         }
     }
 
-    /** An {@code AWS} principal is everyone, an account id, or an ARN. Whether it exists is not checked. */
+    /**
+     * An {@code AWS} principal is everyone, an account id, an ARN, or the unique ID of a role or a user, which
+     * the evaluator binds the statement to. Whether it exists is not checked.
+     */
     private static boolean isAwsPrincipal(String identifier) {
         return WILDCARD.equals(identifier) || AccountResolver.isAccountId(identifier)
-                || AwsArnUtils.isArn(identifier);
+                || AwsArnUtils.isArn(identifier) || TrustPolicyPrincipalIds.isIdentityId(identifier);
     }
 
     /**

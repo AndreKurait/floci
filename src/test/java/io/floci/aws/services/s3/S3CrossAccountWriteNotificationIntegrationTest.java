@@ -92,15 +92,19 @@ class S3CrossAccountWriteNotificationIntegrationTest {
                   "Resource":"arn:aws:s3:::%s/*"}]}
                 """.formatted(writerArn, bucket))
                 .put("/" + bucket + "?policy").then().statusCode(200);
+        // One object event cannot match two entries (AWS refuses them as overlapping), so each destination
+        // watches its own prefix and the other account writes once under each.
         given().filter(owner).contentType("application/xml").body("""
                 <NotificationConfiguration>
                     <QueueConfiguration>
                         <Queue>%s</Queue>
                         <Event>s3:ObjectCreated:*</Event>
+                        <Filter><S3Key><FilterRule><Name>prefix</Name><Value>queue/</Value></FilterRule></S3Key></Filter>
                     </QueueConfiguration>
                     <TopicConfiguration>
                         <Topic>%s</Topic>
                         <Event>s3:ObjectCreated:*</Event>
+                        <Filter><S3Key><FilterRule><Name>prefix</Name><Value>topic/</Value></FilterRule></S3Key></Filter>
                     </TopicConfiguration>
                     <EventBridgeConfiguration/>
                 </NotificationConfiguration>
@@ -109,15 +113,17 @@ class S3CrossAccountWriteNotificationIntegrationTest {
         assertThat(receiveMessageBody(port, sqs, queueUrl, 5), containsString("s3:TestEvent"));
         assertThat(receiveMessageBody(port, sqs, topicQueueUrl, 5), containsString("s3:TestEvent"));
 
-        given().filter(writer).body("from another account").put("/" + bucket + "/foreign.txt")
+        given().filter(writer).body("from another account").put("/" + bucket + "/queue/foreign.txt")
+                .then().statusCode(200);
+        given().filter(writer).body("from another account").put("/" + bucket + "/topic/foreign.txt")
                 .then().statusCode(200);
 
         String queued = receiveMessageBody(port, sqs, queueUrl, 5);
         assertThat(queued, containsString("ObjectCreated:Put"));
-        assertThat(queued, containsString("foreign.txt"));
+        assertThat(queued, containsString("queue/foreign.txt"));
         String published = receiveMessageBody(port, sqs, topicQueueUrl, 5);
         assertThat(published, containsString("ObjectCreated:Put"));
-        assertThat(published, containsString("foreign.txt"));
+        assertThat(published, containsString("topic/foreign.txt"));
         String routed = receiveMessageBody(port, sqs, busQueueUrl, 5);
         assertThat(routed, containsString("Object Created"));
         assertThat(routed, containsString("foreign.txt"));

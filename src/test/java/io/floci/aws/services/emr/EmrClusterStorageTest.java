@@ -44,17 +44,21 @@ import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
 import io.floci.core.docker.ContainerTeardown;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -71,6 +75,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -93,6 +98,9 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
+import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.FAILED;
+import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.KEPT_FOREIGN;
+import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.REMOVED;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -145,6 +153,8 @@ class EmrClusterStorageTest {
             new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(),
                     new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), Map.of(),
                             Map.of(), Map.of(), Map.of(), null, Map.of(), null, 0, 1024, null));
+    // One as the start begins and one each half second of its two minutes, the last as they end.
+    private static final int LOOKS_IN_THE_START_TIMEOUT = 241;
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final DockerClient docker = mock(DockerClient.class);
@@ -188,7 +198,47 @@ class EmrClusterStorageTest {
         when(running.exec()).thenReturn(List.of());
         // No node's volume is there without its container, and Docker removes the volumes it is asked to.
         nodeVolumes();
-        when(lifecycle.removeVolume(anyString())).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
+    }
+
+    @Test
+    @Timeout(30)
+    void theClusterVolumesAreEnsuredAsOwnedAndTheCreateStopsAtAForeignOne() {
+        SparkJobRunner.Storage volumes = storage.volumes("j-1");
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycle).ensureOwnedVolume(eq(volumes.mnt()), any());
+
+        assertThrows(IllegalStateException.class, () -> storage.create("j-1", "123456789012", "us-east-1"));
+
+        verify(lifecycle).ensureOwnedVolume(eq(volumes.home()), any());
+        verify(lifecycle, never()).ensureOwnedVolume(eq(volumes.metricsCollector()), any());
+        verify(lifecycle, never()).ensureVolume(anyString(), any());
+    }
+
+    @Test
+    @Timeout(30)
+    void anHdfsVolumeHeldByAForeignVolumeNeverStartsTheContainer() {
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycle).ensureOwnedVolume(eq(hdfsName), any());
+
+        assertThrows(RuntimeException.class, () -> storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, null, NOT_STOPPED));
+
+        verify(lifecycle, never()).createAndStart(any());
+        verify(spec, never()).withNamedVolume(eq(hdfsName), anyString());
+    }
+
+    @Test
+    @Timeout(30)
+    void aNodeVolumeHeldByAForeignVolumeIsNeverMounted() {
+        nodesStart(coreName, taskName);
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycle).ensureOwnedVolume(eq(coreName), any());
+
+        assertThrows(RuntimeException.class, () -> storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, () -> TWO_NODES, NOT_STOPPED));
+
+        verify(spec, never()).withNamedVolume(eq(coreName), anyString());
     }
 
     @Test
@@ -201,7 +251,7 @@ class EmrClusterStorageTest {
         assertEquals(1, started.replication());
         verify(spec).withName(coreName);
         verify(spec).withName(taskName);
-        verify(lifecycle).ensureVolume(eq(coreName), any());
+        verify(lifecycle).ensureOwnedVolume(eq(coreName), any());
         verify(spec).withNamedVolume(coreName, "/mnt");
         verify(spec).withNamedVolume(taskName, "/mnt");
         // Each under the name ListInstances gives it, on the cluster's network.
@@ -324,7 +374,7 @@ class EmrClusterStorageTest {
         verify(lifecycle).removeIfExistsStrict(coreName);
         verify(spec).withName(coreName);
         verify(spec).withName(taskName);
-        verify(lifecycle, never()).removeVolume(coreName);
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(coreName);
     }
 
     @Test
@@ -457,7 +507,7 @@ class EmrClusterStorageTest {
         verify(lifecycle).removeIfExistsStrict(coreName);
         verify(spec).withName(coreName);
         verify(spec, never()).withName(taskName);
-        verify(lifecycle, never()).removeVolume(coreName);
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(coreName);
     }
 
     @Test
@@ -554,7 +604,7 @@ class EmrClusterStorageTest {
         assertFalse(asked.contains("Decommissioned"), asked);
         verify(docker).copyArchiveFromContainerCmd(taskName, "/mnt/yarn/logs/" + taskLog);
         verify(lifecycle).removeIfExistsStrict(taskName);
-        verify(lifecycle).removeVolume(taskName);
+        verify(lifecycle).removeOwnedVolumeOutcome(taskName);
         verify(lifecycle, never()).removeIfExistsStrict(coreName);
     }
 
@@ -595,7 +645,7 @@ class EmrClusterStorageTest {
         String dead = commands.get(commands.size() - 1).get(2);
         assertTrue(dead.contains("printf '' > /tmp/floci-hdfs-conf/dfs.exclude.new"), dead);
         verify(lifecycle).removeIfExistsStrict(coreName);
-        verify(lifecycle).removeVolume(coreName);
+        verify(lifecycle).removeOwnedVolumeOutcome(coreName);
     }
 
     @Test
@@ -716,7 +766,7 @@ class EmrClusterStorageTest {
         // Its data goes only after that, here once its time was up.
         InOrder order = inOrder(lifecycle);
         order.verify(lifecycle).createAndStart(any());
-        order.verify(lifecycle).removeVolume(coreName);
+        order.verify(lifecycle).removeOwnedVolumeOutcome(coreName);
     }
 
     @Test
@@ -757,7 +807,7 @@ class EmrClusterStorageTest {
         assertTimeoutPreemptively(Duration.ofSeconds(20), () -> storage.resize("j-1", () -> CORE_ONLY));
 
         verify(lifecycle).removeIfExistsStrict(taskName);
-        verify(lifecycle).removeVolume(taskName);
+        verify(lifecycle).removeOwnedVolumeOutcome(taskName);
     }
 
     @Test
@@ -768,12 +818,12 @@ class EmrClusterStorageTest {
         runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true), node(taskName, "running", IMAGE, TASK_HOST, false));
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
         when(lifecycle.probeContainer(taskName)).thenReturn(ContainerLiveness.NOT_RUNNING);
-        when(lifecycle.removeVolume(taskName)).thenReturn(false, true);
+        when(lifecycle.removeOwnedVolumeOutcome(taskName)).thenReturn(FAILED, REMOVED);
         clearInvocations(lifecycle);
 
         assertTimeoutPreemptively(Duration.ofSeconds(20), () -> storage.resize("j-1", () -> CORE_ONLY));
 
-        verify(lifecycle, times(2)).removeVolume(taskName);
+        verify(lifecycle, times(2)).removeOwnedVolumeOutcome(taskName);
         // Its logs are read once, while its container is there.
         verify(docker, times(1)).copyArchiveFromContainerCmd(taskName, "/mnt/yarn/logs");
     }
@@ -792,7 +842,7 @@ class EmrClusterStorageTest {
 
         verify(spec).withName(coreName);
         verify(spec).withNamedVolume(coreName, "/mnt");
-        verify(lifecycle, never()).removeVolume(coreName);
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(coreName);
         String told = commands.get(0).get(2);
         assertTrue(told.contains("printf '" + CORE_HOST + "\\n' > /tmp/floci-hdfs-conf/dfs.exclude.new"), told);
         assertEquals(1, queued.size());
@@ -806,7 +856,7 @@ class EmrClusterStorageTest {
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> CORE_ONLY,
                 NOT_STOPPED);
 
-        verify(lifecycle).removeVolume(taskName);
+        verify(lifecycle).removeOwnedVolumeOutcome(taskName);
         verify(spec, never()).withName(taskName);
     }
 
@@ -848,7 +898,7 @@ class EmrClusterStorageTest {
         assertTrue(commands.get(1).get(2).contains("printf '' > /tmp/floci-hdfs-conf/yarn.exclude.new"),
                 commands.get(1).get(2));
         verify(lifecycle, never()).removeIfExistsStrict(taskName);
-        verify(lifecycle, never()).removeVolume(taskName);
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(taskName);
     }
 
     @Test
@@ -1022,19 +1072,19 @@ class EmrClusterStorageTest {
     @Test
     void aClustersEndRemovesItsNodesAndTheirDataBeforeItsNetwork() {
         when(lifecycle.removeNetwork(any())).thenReturn(true);
-        when(lifecycle.removeVolume(any())).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(any())).thenReturn(REMOVED);
         runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true), node(taskName, "running", IMAGE, TASK_HOST, false));
 
         assertTrue(storage.remove("j-1"));
 
         InOrder order = inOrder(lifecycle);
         order.verify(lifecycle).removeIfExistsStrict(coreName);
-        order.verify(lifecycle).removeVolume(coreName);
+        order.verify(lifecycle).removeOwnedVolumeOutcome(coreName);
         order.verify(lifecycle).removeIfExistsStrict(taskName);
-        order.verify(lifecycle).removeVolume(taskName);
+        order.verify(lifecycle).removeOwnedVolumeOutcome(taskName);
         order.verify(lifecycle).removeIfExistsStrict(hdfsName);
         order.verify(lifecycle).removeNetwork(hdfsName);
-        verify(lifecycle).removeVolume(storage.volumes("j-1").metricsCollector());
+        verify(lifecycle).removeOwnedVolumeOutcome(storage.volumes("j-1").metricsCollector());
     }
 
     @Test
@@ -1255,9 +1305,33 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    @Timeout(30)
+    void aVolumeAnotherOwnerHoldsIsKeptAndDoesNotKeepTheClustersEndGoing() {
+        when(lifecycle.removeNetwork(any())).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(any())).thenReturn(REMOVED);
+        when(lifecycle.removeOwnedVolumeOutcome(coreName)).thenReturn(KEPT_FOREIGN);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true));
+
+        assertTrue(storage.remove("j-1"));
+
+        verify(lifecycle, never()).removeVolume(anyString());
+    }
+
+    @Test
+    @Timeout(30)
+    void aVolumeDockerWillNotRemoveKeepsTheClustersEndGoing() {
+        when(lifecycle.removeNetwork(any())).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(any())).thenReturn(REMOVED);
+        when(lifecycle.removeOwnedVolumeOutcome(coreName)).thenReturn(FAILED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true));
+
+        assertFalse(storage.remove("j-1"));
+    }
+
+    @Test
     void aNodeDockerWillNotRemoveKeepsItsClustersEndGoing() {
         when(lifecycle.removeNetwork(any())).thenReturn(true);
-        when(lifecycle.removeVolume(any())).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(any())).thenReturn(REMOVED);
         runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true));
         doThrow(new IllegalStateException("busy")).when(lifecycle).removeIfExistsStrict(coreName);
 
@@ -1283,6 +1357,25 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aClusterGetsNoInstanceSessionOfAnotherAccountsRoleUnderEnforcement() {
+        String otherAccountsRole = "arn:aws:iam::444455556666:role/EMR_EC2_DefaultRole";
+        IamService iam = mock(IamService.class);
+        when(iam.findRole("444455556666", "EMR_EC2_DefaultRole")).thenReturn(Optional.of(
+                new IamRole("AROAEMR", "EMR_EC2_DefaultRole", "/", otherAccountsRole, "{}")));
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EmrClusterStorage enforcing = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
+                new LambdaExecutionRoleCredentials(iam, null, config), currentContainer, config, s3,
+                Duration.ofSeconds(120), System::nanoTime);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> enforcing.instanceSession("j-1", otherAccountsRole, "123456789012"));
+
+        assertEquals("The role " + otherAccountsRole + " belongs to another account.", refused.getMessage());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
     void aClustersInstanceSessionGoesWhenFlocisContainersStop() {
         String role = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
         when(roleCredentials.forRole(role, "123456789012", hdfsName))
@@ -1303,7 +1396,7 @@ class EmrClusterStorageTest {
 
         assertTrue(storage.remove("j-1"));
 
-        verify(lifecycle).removeVolume(coreName);
+        verify(lifecycle).removeOwnedVolumeOutcome(coreName);
     }
 
     @Test
@@ -1315,7 +1408,7 @@ class EmrClusterStorageTest {
 
         verify(lifecycle).removeIfExistsStrict(hdfsName);
         verify(lifecycle).removeNetwork(hdfsName);
-        verify(lifecycle).removeVolume(hdfsName);
+        verify(lifecycle).removeOwnedVolumeOutcome(hdfsName);
     }
 
     @Test
@@ -1328,7 +1421,7 @@ class EmrClusterStorageTest {
         storage.stopManagedContainers();
 
         verify(lifecycle).removeIfExistsStrict(coreName);
-        verify(lifecycle, never()).removeVolume(coreName);
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(coreName);
     }
 
     @Test
@@ -1677,7 +1770,7 @@ class EmrClusterStorageTest {
     @Test
     void aRelayDockerKeepsLeavesItsClustersStorageToBeRemovedAgain() {
         when(lifecycle.removeNetwork(any())).thenReturn(true);
-        when(lifecycle.removeVolume(any())).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(any())).thenReturn(REMOVED);
         runningNodes();
         EmrMetadataRelays relays = mock(EmrMetadataRelays.class);
         when(relays.stop("j-1")).thenReturn(false, true);
@@ -1772,12 +1865,12 @@ class EmrClusterStorageTest {
         // Not the cluster's /mnt volume, which Docker fills from the image of the first container to mount it: a
         // step's, so what the bootstrap left there comes with it.
         verify(spec).withNamedVolume(hdfsName, "/mnt");
-        verify(lifecycle).ensureVolume(eq(hdfsName), argThat(labels ->
+        verify(lifecycle).ensureOwnedVolume(eq(hdfsName), argThat(labels ->
                 "emr-storage".equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
                         && "j-1".equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))));
         // Its isbusy file's folder is on the volume its steps mount there too, the hadoop user's to write.
         verify(spec).withNamedVolume(volumes.metricsCollector(), "/emr/metricscollector");
-        verify(lifecycle).ensureVolume(eq(volumes.metricsCollector()), argThat(labels ->
+        verify(lifecycle).ensureOwnedVolume(eq(volumes.metricsCollector()), argThat(labels ->
                 "emr-storage".equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
                         && "j-1".equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))));
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
@@ -1845,7 +1938,7 @@ class EmrClusterStorageTest {
         // One left stopped by a restart goes first.
         InOrder order = inOrder(lifecycle);
         order.verify(lifecycle).removeIfExistsStrict(hdfsName);
-        order.verify(lifecycle).ensureVolume(eq(hdfsName), any());
+        order.verify(lifecycle).ensureOwnedVolume(eq(hdfsName), any());
         order.verify(lifecycle).ensureNetwork(eq(hdfsName), any());
         order.verify(lifecycle).createAndStart(any());
     }
@@ -2040,7 +2133,7 @@ class EmrClusterStorageTest {
                 () -> new ClusterStorage.Yarn(4096, 4).withSparkHistory(true).withHistories(true, false),
                 NOT_STOPPED);
 
-        verify(lifecycle).ensureVolume(eq(historyName), argThat(labels -> "emr-history".equals(
+        verify(lifecycle).ensureOwnedVolume(eq(historyName), argThat(labels -> "emr-history".equals(
                 labels.get(ContainerStorageHelper.COMPONENT_LABEL))
                 && "j-1".equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))));
         verify(spec).withNamedVolume(historyName, EmrClusterStorage.HISTORY_PATH);
@@ -2055,7 +2148,7 @@ class EmrClusterStorageTest {
                         + "<value>2592000000</value></property>")));
         // Removing the cluster's storage leaves it.
         storage.remove("j-1");
-        verify(lifecycle, never()).removeVolume(historyName);
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(historyName);
     }
 
     @Test
@@ -2207,9 +2300,9 @@ class EmrClusterStorageTest {
 
         verify(lifecycle).removeIfExistsStrict("c-gone");
         verify(lifecycle, never()).removeIfExistsStrict("c-kept");
-        verify(lifecycle).removeVolume(historyName);
+        verify(lifecycle).removeOwnedVolumeOutcome(historyName);
         verify(lifecycle).removeNetwork(historyName);
-        verify(lifecycle, never()).removeVolume("floci-aws-emr-j-2-history");
+        verify(lifecycle, never()).removeOwnedVolumeOutcome("floci-aws-emr-j-2-history");
     }
 
     private static Container historyContainer(String id, String clusterId) {
@@ -3585,7 +3678,7 @@ class EmrClusterStorageTest {
         order.verify(lifecycle).createAndStart(any());
         verify(spec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIANEW"));
         // On the data its volume keeps.
-        verify(lifecycle, never()).removeVolume(anyString());
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(anyString());
     }
 
     @Test
@@ -3652,7 +3745,7 @@ class EmrClusterStorageTest {
         verify(lifecycle, times(2)).disconnectFromNetwork("floci-container", hdfsName);
         // Nor is a storage whose network Docker keeps it on gone.
         when(lifecycle.disconnectFromNetwork("floci-container", hdfsName)).thenReturn(false);
-        when(lifecycle.removeVolume(anyString())).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
         when(lifecycle.removeNetwork(hdfsName)).thenReturn(true);
         assertFalse(storage.remove("j-1"));
     }
@@ -3754,7 +3847,7 @@ class EmrClusterStorageTest {
                 firstLooked.countDown();
                 awaitBlockedOrDone(second);
                 return null;
-            }).when(lifecycle).ensureVolume(eq(hdfsName), any());
+            }).when(lifecycle).ensureOwnedVolume(eq(hdfsName), any());
             Future<SparkJobRunner.Storage> starting = steps.submit(
                     () -> storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "host", null, null,
                             NOT_STOPPED));
@@ -3894,20 +3987,40 @@ class EmrClusterStorageTest {
 
     @Test
     void aClustersHdfsThatIsNotReadyInTimeFailsToStart() {
-        EmrClusterStorage impatient = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-                roleCredentials, currentContainer, config, s3, Duration.ZERO,
-                System::nanoTime);
+        TestTime time = TestTime.create();
+        EmrClusterStorage timed = onTimeline(time);
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-4", Map.of()));
         when(lifecycle.probeContainer("c-4")).thenReturn(ContainerLiveness.RUNNING);
-        ContainerExecStubs.completeEveryExec(docker, "c-4", 1L, "", "");
+        List<List<String>> looks = ContainerExecStubs.completeEveryExec(docker, "c-4", 1L, "", "");
 
         IllegalStateException failure = assertThrows(IllegalStateException.class,
-                () -> impatient.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
-                        "floci-network", null, null, NOT_STOPPED));
+                () -> timed.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, null, NOT_STOPPED));
 
-        assertEquals("The HDFS of EMR cluster j-1 did not start within 0 seconds", failure.getMessage());
-        verify(lifecycle).lastLogLines("c-4", 40, Duration.ofSeconds(5));
+        assertEquals("The HDFS of EMR cluster j-1 did not start within 120 seconds", failure.getMessage());
+        // Looked at as it starts and every half second after, the last time as its two minutes end.
+        assertEquals(LOOKS_IN_THE_START_TIMEOUT, looks.size());
+        assertEquals(TestTime.DEFAULT_START.plus(EmrClusterStorage.HDFS_START_TIMEOUT), time.now());
+    }
+
+    @Test
+    void aClustersHdfsFoundReadyByTheLookItsStartTimeoutEndsOnStarts() {
+        TestTime time = TestTime.create();
+        EmrClusterStorage timed = onTimeline(time);
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-4", Map.of()));
+        when(lifecycle.probeContainer("c-4")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycle.resolveContainerNetworkIp("c-4", hdfsName)).thenReturn("172.18.0.12");
+        // Not ready at any look before its two minutes end, and ready at the one made as they do.
+        List<Long> exitCodes = new ArrayList<>(Collections.nCopies(LOOKS_IN_THE_START_TIMEOUT - 1, 1L));
+        exitCodes.add(0L);
+        List<List<String>> looks = ContainerExecStubs.completeEveryExec(docker, "c-4", exitCodes, "", "");
+
+        assertEquals("172.18.0.12", timed.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network",
+                null, null, NOT_STOPPED).hdfsAddress());
+
+        assertEquals(LOOKS_IN_THE_START_TIMEOUT, looks.size());
+        assertEquals(TestTime.DEFAULT_START.plus(EmrClusterStorage.HDFS_START_TIMEOUT), time.now());
     }
 
     @Test
@@ -3960,10 +4073,8 @@ class EmrClusterStorageTest {
 
     @Test
     void aStepWaitingForItsClustersHdfsThroughATeardownStopsAsItsDriverWouldAndStartsItNoMore() {
-        AtomicLong clock = new AtomicLong();
-        EmrClusterStorage timed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-                roleCredentials, currentContainer, config, s3, Duration.ofMinutes(2),
-                clock::get);
+        TestTime time = TestTime.create();
+        EmrClusterStorage timed = onTimeline(time);
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-5", Map.of()));
         when(lifecycle.probeContainer("c-5")).thenReturn(ContainerLiveness.RUNNING);
@@ -3971,7 +4082,7 @@ class EmrClusterStorageTest {
         // A reset or a shutdown tears it down while it is being looked at; each look takes a minute.
         onEachExec("c-5", () -> {
             timed.stopManagedContainers();
-            clock.addAndGet(Duration.ofMinutes(1).toNanos());
+            time.advance(Duration.ofMinutes(1));
         });
 
         assertThrows(ClusterStorage.Stopped.class,
@@ -4001,13 +4112,11 @@ class EmrClusterStorageTest {
 
     @Test
     void theFirstPullOfItsImageIsNoPartOfTheHdfsStartTimeout() {
-        AtomicLong clock = new AtomicLong();
-        EmrClusterStorage timed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-                roleCredentials, currentContainer, config, s3, Duration.ofMinutes(2),
-                clock::get);
+        TestTime time = TestTime.create();
+        EmrClusterStorage timed = onTimeline(time);
         // The Hive image is not there yet, and its pull takes five minutes.
         when(lifecycle.resolveImageForLaunch(IMAGE, ImagePullPolicy.PREFER_CACHED, null)).thenAnswer(pull -> {
-            clock.addAndGet(Duration.ofMinutes(5).toNanos());
+            time.advance(Duration.ofMinutes(5));
             return new LaunchImage(IMAGE, null);
         });
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
@@ -4048,10 +4157,8 @@ class EmrClusterStorageTest {
     @Test
     void aStepCancelledWhileItsClustersHdfsStartsStopsAndLeavesItToTheClustersOtherSteps() {
         AtomicBoolean cancelled = new AtomicBoolean();
-        AtomicLong clock = new AtomicLong();
-        EmrClusterStorage timed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-                roleCredentials, currentContainer, config, s3, Duration.ofMinutes(2),
-                clock::get);
+        TestTime time = TestTime.create();
+        EmrClusterStorage timed = onTimeline(time);
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-8", Map.of()));
         when(lifecycle.probeContainer("c-8")).thenReturn(ContainerLiveness.RUNNING);
@@ -4059,7 +4166,7 @@ class EmrClusterStorageTest {
         // The step is cancelled while its HDFS is looked at; each look takes a minute.
         onEachExec("c-8", () -> {
             cancelled.set(true);
-            clock.addAndGet(Duration.ofMinutes(1).toNanos());
+            time.advance(Duration.ofMinutes(1));
         });
 
         assertThrows(ClusterStorage.Stopped.class,
@@ -4113,7 +4220,7 @@ class EmrClusterStorageTest {
     @Test
     void aClustersStorageGoesWithItsHdfsFirstAsItHoldsTheVolumeOfItsData() {
         SparkJobRunner.Storage volumes = storage.volumes("j-1");
-        when(lifecycle.removeVolume(anyString())).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
         when(lifecycle.removeNetwork(hdfsName)).thenReturn(true);
 
         assertTrue(storage.remove("j-1"));
@@ -4121,21 +4228,21 @@ class EmrClusterStorageTest {
         InOrder order = inOrder(lifecycle);
         order.verify(lifecycle).removeIfExistsStrict(hdfsName);
         order.verify(lifecycle).removeNetwork(hdfsName);
-        order.verify(lifecycle).removeVolume(hdfsName);
-        verify(lifecycle).removeVolume(volumes.home());
-        verify(lifecycle).removeVolume(volumes.mnt());
+        order.verify(lifecycle).removeOwnedVolumeOutcome(hdfsName);
+        verify(lifecycle).removeOwnedVolumeOutcome(volumes.home());
+        verify(lifecycle).removeOwnedVolumeOutcome(volumes.mnt());
     }
 
     @Test
     void aClustersStorageThatDockerKeepsAnyOfIsNotGone() {
-        when(lifecycle.removeVolume(anyString())).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
         when(lifecycle.removeNetwork(hdfsName)).thenReturn(true);
-        when(lifecycle.removeVolume(hdfsName)).thenReturn(false);
+        when(lifecycle.removeOwnedVolumeOutcome(hdfsName)).thenReturn(FAILED);
 
         assertFalse(storage.remove("j-1"));
 
         // Nor is one whose network Docker keeps.
-        when(lifecycle.removeVolume(hdfsName)).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(hdfsName)).thenReturn(REMOVED);
         when(lifecycle.removeNetwork(hdfsName)).thenReturn(false);
 
         assertFalse(storage.remove("j-1"));
@@ -4143,7 +4250,7 @@ class EmrClusterStorageTest {
 
     @Test
     void aClustersStorageWhoseHdfsDockerKeepsIsNotGoneAndItsHdfsStaysKnown() {
-        when(lifecycle.removeVolume(anyString())).thenReturn(true);
+        when(lifecycle.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
         when(lifecycle.removeNetwork(hdfsName)).thenReturn(true);
         doThrow(new IllegalStateException("Failed to remove stale container " + hdfsName)).doNothing()
                 .when(lifecycle).removeIfExistsStrict(hdfsName);
@@ -4244,7 +4351,7 @@ class EmrClusterStorageTest {
         storage.stopManagedContainers();
 
         verify(lifecycle).removeIfExistsStrict(hdfsName);
-        verify(lifecycle, never()).removeVolume(anyString());
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(anyString());
         verify(lifecycle, never()).removeNetwork(anyString());
     }
 
@@ -4535,6 +4642,13 @@ class EmrClusterStorageTest {
         when(response.getId()).thenReturn(id);
     }
 
+    // The real start timeout and the real wait between looks, on the timeline of time: a wait moves it on.
+    private EmrClusterStorage onTimeline(TestTime time) {
+        return new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3,
+                EmrClusterStorage.HDFS_START_TIMEOUT, time::nanoTime, Runnable::run, Duration.ZERO, null,
+                time::sleepAdvancing);
+    }
+
     // Runs hook as each exec into containerId is made, which then answers as its stubs say.
     private void onEachExec(String containerId, Runnable hook) {
         ExecCreateCmd stubbed = docker.execCreateCmd(containerId);
@@ -4544,14 +4658,18 @@ class EmrClusterStorageTest {
         });
     }
 
-    // Waits until the thread of thread waits for a lock another holds, or has ended, or a second has passed.
+    // Waits until the thread of thread waits for a lock another holds, or has ended; a thread that does neither
+    // within ten seconds fails the caller, as the two starts then never overlapped the way the test needs.
     private static void awaitBlockedOrDone(AtomicReference<Thread> thread) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-        while (System.nanoTime() < deadline) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (true) {
             Thread waiting = thread.get();
             if (waiting != null && (waiting.getState() == Thread.State.BLOCKED
                     || waiting.getState() == Thread.State.TERMINATED || waiting.getState() == Thread.State.WAITING)) {
                 return;
+            }
+            if (System.nanoTime() - deadline > 0) {
+                throw new IllegalStateException("The second step neither waited for the first nor ended");
             }
             Thread.onSpinWait();
         }
@@ -4587,7 +4705,7 @@ class EmrClusterStorageTest {
 
         storage.removeAllBut(Set.of("j-up"));
 
-        verify(lifecycle).removeVolume("emr-j-ended-mnt");
+        verify(lifecycle).removeOwnedVolumeOutcome("emr-j-ended-mnt");
     }
 
     private static Network hdfsNetwork(String name, String clusterId) {
@@ -4603,4 +4721,28 @@ class EmrClusterStorageTest {
         when(container.getLabels()).thenReturn(Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, clusterId));
         return container;
     }
+    @Test
+    void aResetSweepRemovesTheNetworksListedAfterOneThatCarriesNoClusterLabel() {
+        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(docker.listContainersCmd()).thenReturn(list);
+        when(list.exec()).thenReturn(List.of());
+        Network unlabelled = mock(Network.class);
+        when(unlabelled.getLabels()).thenReturn(Map.of());
+        when(unlabelled.getName()).thenReturn("unlabelled-net");
+        Network labelled = mock(Network.class);
+        when(labelled.getLabels()).thenReturn(Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, "j-ended"));
+        when(labelled.getName()).thenReturn("labelled-net");
+        ListNetworksCmd networks = mock(ListNetworksCmd.class, RETURNS_SELF);
+        when(docker.listNetworksCmd()).thenReturn(networks);
+        when(networks.exec()).thenReturn(List.of(unlabelled, labelled));
+        ListVolumesCmd volumes = mock(ListVolumesCmd.class, RETURNS_SELF);
+        when(docker.listVolumesCmd()).thenReturn(volumes);
+        when(volumes.exec()).thenReturn(mock(ListVolumesResponse.class));
+
+        storage.removeAllBut(Set.of());
+
+        verify(lifecycle).removeNetwork("unlabelled-net");
+        verify(lifecycle).removeNetwork("labelled-net");
+    }
+
 }
