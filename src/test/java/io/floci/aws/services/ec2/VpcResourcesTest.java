@@ -60,6 +60,18 @@ class VpcResourcesTest {
         assertEquals(owner(defaultVpc), resources.vpcOf(ACCOUNT, REGION, "", null));
     }
 
+    // Catches: a workload in the default VPC refused by the resources there until an EC2 call creates that VPC.
+    @Test
+    void theDefaultVpcIsToldBeforeAnyEc2CallCreatesIt() {
+        VpcNetworkOwner workload = resources.vpcOf(OTHER_ACCOUNT, "eu-west-1", null, List.of());
+
+        assertEquals(VpcResource.in(workload, List.of()), resources.in(OTHER_ACCOUNT, "eu-west-1", null, List.of()));
+        context.setAccountId(OTHER_ACCOUNT);
+        String created = service.describeVpcs("eu-west-1", List.of(), Map.of("is-default", List.of("true"))).getFirst()
+                .getVpcId();
+        assertEquals(new VpcNetworkOwner(OTHER_ACCOUNT, "eu-west-1", created), workload);
+    }
+
     // Catches: a resource whose subnets tell no VPC, or two, taken for one of the default VPC or for a public one.
     @Test
     void whatCannotBeToldIsUnknown() {

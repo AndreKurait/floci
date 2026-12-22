@@ -59,7 +59,11 @@ public class VpcResources implements SubnetVpcs, ContainerVpcSource {
         if (!isSet(accountId) || !isSet(region)) {
             return VpcNetworkOwner.UNKNOWN;
         }
-        String vpc = isSet(vpcId) || !subnets.isEmpty() ? vpcId : ec2.defaultVpcIdOf(accountId, region);
+        if (!isSet(vpcId) && subnets.isEmpty()) {
+            // The account's own by its id, which stands before the first EC2 call there creates the VPC.
+            return new VpcNetworkOwner(accountId, region, ec2.defaultVpcIdOf(accountId, region));
+        }
+        String vpc = vpcId;
         if (!isSet(vpc)) {
             Set<String> vpcs = (inAnyAccount ? ec2.subnetsNamedInAnyAccount(accountId, region, subnets)
                     : ec2.subnetsNamed(accountId, region, subnets)).stream().map(Subnet::getVpcId)
