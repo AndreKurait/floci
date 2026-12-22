@@ -7,6 +7,8 @@ import io.floci.aws.services.ec2.model.*;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -61,5 +63,27 @@ class PrivateLinkFrontendsTest {
         assertFalse(links.resolve("vpce-second.example",1,b).orElseThrow().addresses().isEmpty());
         verify(networks).detachPrivateLink("vpce-first0");
         verify(networks).detachPrivateLink("vpce-first1");
+    }
+
+    @Test void anEndpointsInterfacesAttachTogetherAndAFailureDetachesThoseThatDid() {
+        when(networks.frontendsEnabled()).thenReturn(true);
+        CountDownLatch attaching = new CountDownLatch(2);
+        doAnswer(invocation -> {
+            NetworkInterface eni = invocation.getArgument(3);
+            attaching.countDown();
+            assertTrue(attaching.await(10, TimeUnit.SECONDS), "every interface must attach at once");
+            if (eni.getNetworkInterfaceId().endsWith("1")) {
+                throw new IllegalStateException("no namespace for " + eni.getNetworkInterfaceId());
+            }
+            return null;
+        }).when(networks).attachPrivateLink(anyString(), anyString(), anyString(), any(), anyList());
+        ClientVpc owner = new ClientVpc("111", REGION, "vpc-a");
+
+        assertEquals("no namespace for vpce-first1",
+                assertThrows(IllegalStateException.class, () -> create("vpce-first", owner)).getMessage());
+
+        verify(networks).detachPrivateLink("vpce-first0");
+        verify(networks, never()).detachPrivateLink("vpce-first1");
+        assertTrue(links.resolve("vpce-first.example", 1, owner).isEmpty());
     }
 }

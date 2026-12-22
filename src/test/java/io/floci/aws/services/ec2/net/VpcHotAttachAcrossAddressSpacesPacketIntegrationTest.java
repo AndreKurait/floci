@@ -258,6 +258,9 @@ class VpcHotAttachAcrossAddressSpacesPacketIntegrationTest {
         Member stranger = member(customer, strangerGroup, "10.87.2.30");
         String attachedEni = eni(customer, customerGroup, "10.87.2.10");
         NetworkInterface attached = describe(customer, attachedEni);
+        // The peers that joined after the instance changed none of its verdicts, so its policy was not written for them.
+        // The device's policy is written in full: compare it with a full one, which names them too.
+        firewall.reconcileAll();
         String primaryRules = execute(instance.helper(), "nft", "list", "chain", "inet", "floci_sg", "ingress").stdout();
 
         String device = RequestScopes.callAs(ACCOUNT, REGION, () -> networks.attachInterfaceAcrossAddressSpaces(REGION,

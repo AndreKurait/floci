@@ -1,0 +1,268 @@
+package io.floci.aws.services.ec2.net;
+
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.ExecCreateCmd;
+import com.github.dockerjava.api.command.ExecCreateCmdResponse;
+import com.github.dockerjava.api.command.ExecStartCmd;
+import com.github.dockerjava.api.command.InspectExecCmd;
+import com.github.dockerjava.api.command.InspectExecResponse;
+import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.StreamType;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
+import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.model.RouteTableAssociation;
+import org.awaitility.Awaitility;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/** New namespaces that arrive together find their devices side by side and share one route pass. */
+class VpcRoutingArrivalBurstTest {
+    private static final String ACCOUNT = "111111111111";
+    private static final String REGION = "us-east-1";
+
+    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    private final Ec2Service ec2 = mock(Ec2Service.class);
+    private final VpcNetworkManager vpcs = mock(VpcNetworkManager.class);
+    private final DockerClient docker = mock(DockerClient.class);
+    private final VpcRoutingManager manager = new VpcRoutingManager(config, ec2, vpcs, docker,
+            mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class), JacksonConfig.jsonMapper());
+    private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
+    /** Every helper that ran its guard, and every helper whose routes were written, in order. */
+    private final List<String> guarded = Collections.synchronizedList(new ArrayList<>());
+    private final List<String> routed = Collections.synchronizedList(new ArrayList<>());
+    private final List<Thread> arrivalThreads = Collections.synchronizedList(new ArrayList<>());
+    private final Map<String, Boolean> guards = new ConcurrentHashMap<>();
+    private final AtomicInteger execs = new AtomicInteger();
+    private volatile BiConsumer<String, Boolean> beforeExec = (helper, guard) -> { };
+
+    @BeforeEach
+    void oneVpcWithoutAWayOut() {
+        when(config.network().vpcRouting().enabled()).thenReturn(true);
+        when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
+        when(config.network().securityGroupEnforcement().policyWriteConcurrency()).thenReturn(8);
+        when(config.services().ec2().awsFaithfulPrivateIp()).thenReturn(true);
+        when(vpcs.enabled()).thenReturn(true);
+        when(vpcs.effectiveVpcCidr(ACCOUNT, REGION, "vpc")).thenReturn(Optional.of("10.0.0.0/16"));
+        RouteTable table = new RouteTable();
+        table.setRouteTableId("rtb");
+        table.setVpcId("vpc");
+        RouteTableAssociation main = new RouteTableAssociation();
+        main.setMain(true);
+        main.setAssociationState("associated");
+        table.getAssociations().add(main);
+        when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(List.of(table));
+        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
+        when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of());
+        when(ec2.describeNetworkInterfaces(eq(ACCOUNT), eq(REGION), anyList(), anyMap())).thenAnswer(call -> {
+            NetworkInterface eni = new NetworkInterface();
+            eni.setVpcId("vpc");
+            eni.setSubnetId("subnet");
+            eni.setPrivateIpAddress("10.0.0.1" + call.<List<String>>getArgument(2).getFirst().substring("eni-".length()));
+            return new NetworkInterfaceListResult(List.of(eni), null);
+        });
+        // Stubbed once, before any thread runs: a mock must not be stubbed while another thread calls it.
+        when(docker.execCreateCmd(anyString())).thenAnswer(call -> create(call.getArgument(0)));
+        when(docker.execStartCmd(anyString())).thenAnswer(call -> start(call.getArgument(0)));
+        InspectExecCmd inspect = mock(InspectExecCmd.class);
+        InspectExecResponse exited = mock(InspectExecResponse.class);
+        when(exited.getExitCodeLong()).thenReturn(0L);
+        when(inspect.exec()).thenReturn(exited);
+        when(docker.inspectExecCmd(anyString())).thenReturn(inspect);
+    }
+
+    @AfterEach
+    void stopThreads() {
+        threads.shutdownNow();
+    }
+
+    @Test
+    void namespacesThatArriveDuringAPassAreAllRoutedByTheNextOne() throws Exception {
+        int burst = 6;
+        CountDownLatch firstPass = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch together = new CountDownLatch(burst);
+        AtomicInteger waves = new AtomicInteger();
+        beforeExec = (helper, guard) -> {
+            if (guard) {
+                return;
+            }
+            if (helper.equals("helper-0")) {
+                firstPass.countDown();
+                await(release);
+            } else {
+                // Only one pass that writes the whole burst lets every write get past here.
+                together.countDown();
+                await(together);
+                waves.incrementAndGet();
+            }
+        };
+        CompletableFuture<Void> first = register(0);
+        assertTrue(firstPass.await(15, TimeUnit.SECONDS));
+        List<CompletableFuture<Void>> others = new ArrayList<>();
+        for (int index = 1; index <= burst; index++) {
+            others.add(register(index));
+        }
+        // The guards of the burst finish while the first pass still holds the routing monitor.
+        waitUntil(() -> guarded.size() == burst + 1);
+        assertEquals(List.of(), routed);
+        assertTrue(others.stream().noneMatch(CompletableFuture::isDone), "no registration returns before its routes");
+        waitUntil(() -> waiting() == burst);
+        release.countDown();
+
+        first.get(15, TimeUnit.SECONDS);
+        for (CompletableFuture<Void> other : others) {
+            other.get(15, TimeUnit.SECONDS);
+        }
+        assertEquals(burst, waves.get());
+        assertEquals(burst + 1, routed.size(), "each namespace's routes are written once: " + routed);
+    }
+
+    @Test
+    void anotherNamespacesFailureLeavesAnArrivalToRouteItself() throws Exception {
+        AtomicInteger failures = new AtomicInteger();
+        beforeExec = (helper, guard) -> {
+            if (!guard && helper.equals("helper-0") && failures.getAndIncrement() == 0) {
+                throw new IllegalStateException("Docker is unavailable");
+            }
+        };
+        assertTrue(assertThrows(ExecutionException.class, () -> register(0).get(15, TimeUnit.SECONDS))
+                .getCause().getMessage().contains("Docker is unavailable"));
+
+        register(1).get(15, TimeUnit.SECONDS);
+
+        assertTrue(routed.contains("helper-1"));
+    }
+
+    @Test
+    void nothingArrivesOnceRoutingShutsDown() {
+        manager.beginTeardown();
+
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> register(0).get(15, TimeUnit.SECONDS));
+
+        assertTrue(refused.getCause().getMessage().contains("shutting down"), refused.getCause().getMessage());
+        assertEquals(List.of(), guarded);
+    }
+
+    @Test
+    void publicInstanceAddressesAreReadWithoutWaitingForAPass() throws Exception {
+        CountDownLatch pass = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        beforeExec = (helper, guard) -> {
+            if (!guard) {
+                pass.countDown();
+                await(release);
+            }
+        };
+        CompletableFuture<Void> registration = register(0);
+        assertTrue(pass.await(15, TimeUnit.SECONDS));
+        try {
+            assertEquals(Set.of(), CompletableFuture.supplyAsync(manager::publicInstanceAddresses, threads)
+                    .get(2, TimeUnit.SECONDS));
+            assertFalse(registration.isDone());
+        } finally {
+            release.countDown();
+        }
+        registration.get(15, TimeUnit.SECONDS);
+    }
+
+    /** Registrations blocked on the routing monitor. */
+    private long waiting() {
+        return arrivalThreads.stream().filter(thread -> thread.getState() == Thread.State.BLOCKED).count();
+    }
+
+    private CompletableFuture<Void> register(int index) {
+        SecurityGroupNftCompiler.Endpoint identity = new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc",
+                "eni-" + index, "10.0.0.1" + index, "172.18.0.1" + index, Set.of("sg"), List.of(), List.of(), false,
+                Set.of("10.0.0.1" + index));
+        return CompletableFuture.runAsync(() -> {
+            arrivalThreads.add(Thread.currentThread());
+            manager.register(identity, "helper-" + index, List.of());
+        }, threads);
+    }
+
+    private ExecCreateCmd create(String helper) {
+        String id = helper + "/" + execs.incrementAndGet();
+        ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
+        when(create.withCmd(any(String[].class))).thenAnswer(call -> {
+            Object last = call.getArguments()[call.getArguments().length - 1];
+            String script = last instanceof String[] words ? words[words.length - 1] : (String) last;
+            guards.put(id, script.endsWith("ip -j -4 address"));
+            return create;
+        });
+        ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
+        when(created.getId()).thenReturn(id);
+        when(create.exec()).thenReturn(created);
+        return create;
+    }
+
+    private ExecStartCmd start(String id) {
+        String helper = id.substring(0, id.indexOf('/'));
+        ExecStartCmd start = mock(ExecStartCmd.class);
+        when(start.exec(any())).thenAnswer(call -> {
+            boolean guard = guards.get(id);
+            beforeExec.accept(helper, guard);
+            (guard ? guarded : routed).add(helper);
+            ResultCallback.Adapter<Frame> callback = call.getArgument(0);
+            callback.onNext(new Frame(StreamType.STDOUT, ("[{\"ifname\":\"eth1\",\"addr_info\":[{\"local\":\"10.0.0.1"
+                    + helper.substring("helper-".length()) + "\"}]}]").getBytes(StandardCharsets.UTF_8)));
+            callback.onComplete();
+            return callback;
+        });
+        return start;
+    }
+
+    private static void waitUntil(Callable<Boolean> condition) {
+        Awaitility.await().atMost(10, TimeUnit.SECONDS).until(condition);
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(20, TimeUnit.SECONDS), "timed out");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(error);
+        }
+    }
+}

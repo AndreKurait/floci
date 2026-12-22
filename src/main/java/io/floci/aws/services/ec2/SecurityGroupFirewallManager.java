@@ -81,6 +81,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -115,12 +116,21 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     private volatile boolean shuttingDown;
     /** Whether {@link #stopManagedContainers} is making the shutdown's one refresh, guarded by this monitor. */
     private boolean lastRefresh;
+    /** The last policy pass did not finish, so a namespace may hold an old policy or none: any rule change runs one. */
+    private volatile boolean policiesUnsettled;
     /** What each admitted helper's nftables table currently enforces, recorded only after it installed. */
     private final Map<String, Applied> applied = new HashMap<>();
-    /** Hot-attached interfaces, by the primary interface whose protected namespace holds their devices. */
-    private final Map<String, Map<String, AttachedPolicy>> attachedDevices = new HashMap<>();
+    /** Each namespace's {@link PeerView} while one pass plans, built once; null outside a pass. */
+    private Map<ProtectedEndpoint, PeerView> passViews;
+    /**
+     * Hot-attached interfaces, by the primary interface whose protected namespace holds their devices. Written under
+     * this monitor; concurrent so {@link #enforcesAny} can read it without.
+     */
+    private final Map<String, Map<String, AttachedPolicy>> attachedDevices = new ConcurrentHashMap<>();
     /** Devices detached since their namespace's policy last installed; that policy's next install flushes them. */
     private final Map<String, Set<SecurityGroupNftCompiler.AttachedDevice>> retiredDevices = new HashMap<>();
+    /** The endpoint of every registration that entered {@link #register} and has not left it, for {@link #enforcesAny}. */
+    private final Map<Arrival, SecurityGroupNftCompiler.Endpoint> registering = new ConcurrentHashMap<>();
     /** Registrations that entered {@link #register} and have not installed their own policy yet. */
     private final AtomicInteger arriving = new AtomicInteger();
     /** Retirements queued for ownership capture or namespace quarantine. */
@@ -985,13 +995,41 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     public void register(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
                          Map<String, List<String>> prefixLists, boolean awaitPeers) {
         Arrival arrival = new Arrival();
+        // Before it waits for the monitor, so a rule change meanwhile refreshes the policy it registers with.
+        registering.put(arrival, endpoint);
         arriving.incrementAndGet();
         try {
             registerQueued(endpoint, helperId, prefixLists, awaitPeers, arrival);
         } finally {
+            registering.remove(arrival);
             arrived(arrival);
             clearArrival(arrival);
         }
+    }
+
+    /**
+     * Whether an interface of {@code accountId} in {@code region} that is protected, attached to a protected namespace
+     * or being registered holds any of {@code groupIds}. Only such an interface's policy is built from those groups'
+     * rules, so a change to the rules of groups none holds changes no policy. True for every group after a policy pass
+     * failed, so the next rule change still installs what it did not and restores what it quarantined. Read without
+     * the monitor, which a policy pass holds across Docker I/O.
+     */
+    public boolean enforcesAny(String accountId, String region, Set<String> groupIds) {
+        if (policiesUnsettled) {
+            return true;
+        }
+        // A registration is in registering until it is in endpoints, so reading them in this order never misses it.
+        return registering.values().stream().anyMatch(endpoint -> holdsAny(endpoint, accountId, region, groupIds))
+                || endpoints.values().stream()
+                        .anyMatch(current -> holdsAny(current.endpoint(), accountId, region, groupIds))
+                || attachedDevices.values().stream().flatMap(held -> held.values().stream())
+                        .anyMatch(policy -> holdsAny(policy.endpoint(), accountId, region, groupIds));
+    }
+
+    private static boolean holdsAny(SecurityGroupNftCompiler.Endpoint endpoint, String accountId, String region,
+                                    Set<String> groupIds) {
+        return accountId.equals(endpoint.accountId()) && region.equals(endpoint.region())
+                && !Collections.disjoint(endpoint.groupIds(), groupIds);
     }
 
     private synchronized void clearArrival(Arrival arrival) {
@@ -1013,9 +1051,29 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
     }
 
-    private synchronized void registerQueued(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
-                                             Map<String, List<String>> prefixLists, boolean awaitPeers,
-                                             Arrival arrival) {
+    private void registerQueued(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
+                                Map<String, List<String>> prefixLists, boolean awaitPeers, Arrival arrival) {
+        Registration registration = admitRegistration(endpoint, helperId, prefixLists, awaitPeers, arrival);
+        try {
+            if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+                // Outside this monitor: VPC routing has its own and holds it across Docker I/O, so one registration's
+                // routes would otherwise hold up every other registration and policy pass. The workload starts only
+                // once this returns, so nothing sends by the routes before they are complete.
+                vpcRouting.get().register(endpoint, helperId, vpcResolvers());
+            }
+            completeRegistration(registration);
+        } catch (RuntimeException e) {
+            revertRegistration(registration);
+            throw e;
+        }
+    }
+
+    /** One admitted registration, until its routes are installed too. */
+    private record Registration(ProtectedEndpoint registered, ProtectedEndpoint previous, List<String> addresses) {}
+
+    private synchronized Registration admitRegistration(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
+                                                        Map<String, List<String>> prefixLists, boolean awaitPeers,
+                                                        Arrival arrival) {
         // The monitor is held from here until admit() has installed this endpoint's own policy.
         currentArrival = arrival;
         requireRunning();
@@ -1051,54 +1109,69 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                         new ClientVpc(endpoint.accountId(), endpoint.region(), endpoint.vpcId()),
                         addresses, nativeNetwork, endpoint.transportAddress(), routeAddresses(endpoint)));
         ProtectedEndpoint previous = endpoints.put(endpoint.eniId(), registered);
+        Registration registration = new Registration(registered, previous, addresses);
         // Indexed before its policy admits anyone, so no load balancer of another VPC dials it meanwhile.
         addRouteOrigin(registered.dnsOrigin());
         try {
             admit(endpoint.eniId(), awaitPeers);
-            if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
-                vpcRouting.get().register(endpoint, helperId, vpcResolvers());
-            }
-            if (previous != null) {
-                removeDnsOrigin(previous);
-                if (!previous.helperId().equals(helperId) && endpoints.values().stream()
-                        .noneMatch(current -> current.helperId().equals(previous.helperId()))) {
-                    // The replaced helper stays the ENI owner's to remove.
-                    pendingHelperCleanup.computeIfAbsent(endpoint.eniId(), ignored -> new HashSet<>())
-                            .add(previous.helperId());
-                    quarantine(previous.helperId());
-                }
-            }
-            ProtectedEndpoint admitted = endpoints.get(endpoint.eniId());
-            if (admitted != null) {
-                addresses.forEach(address -> dnsOrigins.put(address, admitted.dnsOrigin()));
-                forgetHelperCleanup(helperId);
-            }
+            return registration;
         } catch (RuntimeException e) {
-            removeRouteOrigin(registered.dnsOrigin());
-            // Revert only this registration: a concurrent one for the same ENI may have replaced it.
-            if (endpoints.get(endpoint.eniId()) == registered) {
-                if (previous == null) {
-                    endpoints.remove(endpoint.eniId());
-                    applied.remove(endpoint.eniId());
-                } else {
-                    endpoints.put(endpoint.eniId(), previous);
-                }
-                if (endpoints.values().stream().noneMatch(current -> current.helperId().equals(helperId))) {
-                    // Registration may have reserved a public address before route reconciliation failed.
-                    pendingHelperCleanup.computeIfAbsent(endpoint.eniId(), ignored -> new HashSet<>()).add(helperId);
-                }
-            }
-            if (shuttingDown) {
-                // The launch that failed here removes its helper, and nothing else is written.
-                throw e;
-            }
-            try {
-                quarantine(helperId);
-            } finally {
-                // Peers may still enforce the reverted identity; refresh even when retirement failed.
-                schedulePeerRefresh();
-            }
+            revertRegistration(registration);
             throw e;
+        }
+    }
+
+    /** Publishes the endpoint to DNS and retires the helper it replaced, once both its policy and its routes are in place. */
+    private synchronized void completeRegistration(Registration registration) {
+        ProtectedEndpoint registered = registration.registered();
+        String eniId = registered.endpoint().eniId();
+        String helperId = registered.helperId();
+        ProtectedEndpoint admitted = endpoints.get(eniId);
+        if (admitted == null || admitted.dnsOrigin() != registered.dnsOrigin()) {
+            throw new IllegalStateException("Protected endpoint " + eniId + " was retired before its routes were ready");
+        }
+        ProtectedEndpoint previous = registration.previous();
+        if (previous != null) {
+            removeDnsOrigin(previous);
+            if (!previous.helperId().equals(helperId) && endpoints.values().stream()
+                    .noneMatch(current -> current.helperId().equals(previous.helperId()))) {
+                // The replaced helper stays the ENI owner's to remove.
+                pendingHelperCleanup.computeIfAbsent(eniId, ignored -> new HashSet<>()).add(previous.helperId());
+                quarantine(previous.helperId());
+            }
+        }
+        registration.addresses().forEach(address -> dnsOrigins.put(address, admitted.dnsOrigin()));
+        forgetHelperCleanup(helperId);
+    }
+
+    private synchronized void revertRegistration(Registration registration) {
+        ProtectedEndpoint registered = registration.registered();
+        String eniId = registered.endpoint().eniId();
+        String helperId = registered.helperId();
+        removeRouteOrigin(registered.dnsOrigin());
+        ProtectedEndpoint holder = endpoints.get(eniId);
+        // Revert only this registration: a concurrent one for the same ENI may have replaced it.
+        if (holder != null && holder.dnsOrigin() == registered.dnsOrigin()) {
+            if (registration.previous() == null) {
+                endpoints.remove(eniId);
+                applied.remove(eniId);
+            } else {
+                endpoints.put(eniId, registration.previous());
+            }
+            if (endpoints.values().stream().noneMatch(current -> current.helperId().equals(helperId))) {
+                // Registration may have reserved a public address before route reconciliation failed.
+                pendingHelperCleanup.computeIfAbsent(eniId, ignored -> new HashSet<>()).add(helperId);
+            }
+        }
+        if (shuttingDown) {
+            // The launch that failed here removes its helper, and nothing else is written.
+            return;
+        }
+        try {
+            quarantine(helperId);
+        } finally {
+            // Peers may still enforce the reverted identity; refresh even when retirement failed.
+            schedulePeerRefresh();
         }
     }
 
@@ -1171,8 +1244,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
         peerRefreshScheduled = false;
         try {
-            retireStoppedHelpers();
-            converge(false);
+            policyPass(false);
         } catch (RuntimeException e) {
             peerRefreshFailures++;
             lastPeerRefreshFailure = e;
@@ -1670,7 +1742,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             Set<String> previous = routing.publicInstanceAddresses();
             routing.attachPublicInstance(current.endpoint(), current.helperId(), address);
             if (!previous.equals(routing.publicInstanceAddresses())) {
-                converge(false);
+                settling(() -> converge(false));
             }
         }
     }
@@ -1704,7 +1776,8 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
         SecurityGroupNftCompiler.AttachedDevice handle = new SecurityGroupNftCompiler.AttachedDevice(
                 device, attached.eniId());
-        Map<String, AttachedPolicy> held = attachedDevices.computeIfAbsent(primaryEniId, ignored -> new HashMap<>());
+        Map<String, AttachedPolicy> held = attachedDevices.computeIfAbsent(primaryEniId,
+                ignored -> new ConcurrentHashMap<>());
         if (held.values().stream().anyMatch(policy -> policy.device().device().equals(device)
                 && !policy.device().eniId().equals(attached.eniId()))) {
             throw new IllegalStateException("Device " + device + " already carries another interface");
@@ -1833,12 +1906,30 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     }
 
     public synchronized void reconcileAll() {
-        retireStoppedHelpers();
-        converge(true);
+        policyPass(true);
     }
 
     private int policyWriteConcurrency() {
         return config.network().securityGroupEnforcement().policyWriteConcurrency();
+    }
+
+    /** One pass over every namespace: retires those that stopped and brings the others to their complete policies. */
+    private void policyPass(boolean force) {
+        settling(() -> {
+            retireStoppedHelpers();
+            converge(force);
+        });
+    }
+
+    /** Runs what leaves every namespace with its complete policy, and records whether it did. */
+    private void settling(Runnable work) {
+        boolean settled = false;
+        try {
+            work.run();
+            settled = true;
+        } finally {
+            policiesUnsettled = !settled;
+        }
     }
 
     private void retireStoppedHelpers() {
@@ -1926,6 +2017,16 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     }
 
     private void convergePolicies(boolean force) {
+        // Every policy compares every other namespace's identity, and the monitor keeps identities fixed.
+        passViews = new IdentityHashMap<>();
+        try {
+            convergeRounds(force);
+        } finally {
+            passViews = null;
+        }
+    }
+
+    private void convergeRounds(boolean force) {
         // A namespace that left takes its hot-attached devices with it.
         attachedDevices.keySet().retainAll(endpoints.keySet());
         retiredDevices.keySet().retainAll(endpoints.keySet());
@@ -2024,16 +2125,49 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         // exactly when that namespace is.
         Set<String> admittedPeers = new HashSet<>(admitted);
         admitted.forEach(primary -> attachedOf(primary).forEach(policy -> admittedPeers.add(policy.endpoint().eniId())));
-        List<AttachedPolicy> held = attachedOf(eniId);
-        StringBuilder compiled = new StringBuilder(SecurityGroupNftCompiler.compile(target.endpoint(), peers,
-                target.prefixLists(), vpcResolvers, isolatedAddressSpaces(), peer -> admittedPeers.contains(peer.eniId()),
-                origins, emulatorAddresses(target.endpoint(), self), publicInstances,
-                held.stream().map(AttachedPolicy::device).toList()));
+        PolicyInputs inputs = new PolicyInputs(target, peers, vpcResolvers, origins, self, publicInstances,
+                peer -> admittedPeers.contains(peer.eniId()), attachedOf(eniId));
+        Map<String, PeerView> known = endpoints.values().stream()
+                .filter(peer -> !peer.endpoint().eniId().equals(eniId))
+                .collect(Collectors.toMap(peer -> peer.endpoint().eniId(), this::peerView));
+        Applied current = applied.get(eniId);
+        // A policy that decides every packet as the installed one does is not written again: a peer that comes or goes
+        // changes no verdict of a namespace that accepts nothing in and everything out.
+        String decisions = policy(inputs, true);
+        boolean unchanged = current != null && current.helperId().equals(target.helperId())
+                && current.decisions().equals(decisions);
+        String rules = unchanged && !force ? current.rules() : policy(inputs, false);
+        return new Installation(eniId, new Applied(target.helperId(), rules, decisions, Map.copyOf(known),
+                Set.copyOf(admitted)), !unchanged || force);
+    }
+
+    /** Everything one endpoint's policy text depends on in one pass. */
+    private record PolicyInputs(ProtectedEndpoint target, List<SecurityGroupNftCompiler.Endpoint> peers,
+                                List<String> vpcResolvers, List<SecurityGroupNftCompiler.EmulatorOrigin> origins,
+                                List<SelfAddress> self, Set<String> publicInstances,
+                                Predicate<SecurityGroupNftCompiler.Endpoint> admitted, List<AttachedPolicy> held) {}
+
+    /** The policy of {@code inputs}' endpoint and its hot-attached interfaces, or only what it decides. */
+    private String policy(PolicyInputs inputs, boolean decisionsOnly) {
+        SecurityGroupNftCompiler.Endpoint endpoint = inputs.target().endpoint();
+        List<AttachedPolicy> held = inputs.held();
+        List<SecurityGroupNftCompiler.AttachedDevice> devices = held.stream().map(AttachedPolicy::device).toList();
+        List<String> emulatorAddresses = emulatorAddresses(endpoint, inputs.self());
+        StringBuilder compiled = new StringBuilder(decisionsOnly
+                ? SecurityGroupNftCompiler.decisions(endpoint, inputs.peers(), inputs.target().prefixLists(),
+                        inputs.vpcResolvers(), isolatedAddressSpaces(), inputs.admitted(), inputs.origins(),
+                        emulatorAddresses, inputs.publicInstances(), devices)
+                : SecurityGroupNftCompiler.compile(endpoint, inputs.peers(), inputs.target().prefixLists(),
+                        inputs.vpcResolvers(), isolatedAddressSpaces(), inputs.admitted(), inputs.origins(),
+                        emulatorAddresses, inputs.publicInstances(), devices));
         for (AttachedPolicy policy : held) {
-            compiled.append(SecurityGroupNftCompiler.compileAttached(policy.endpoint(), policy.device(), peers,
-                    policy.prefixLists(), peer -> admittedPeers.contains(peer.eniId())));
+            compiled.append(decisionsOnly
+                    ? SecurityGroupNftCompiler.attachedDecisions(policy.endpoint(), policy.device(), inputs.peers(),
+                            policy.prefixLists(), inputs.admitted())
+                    : SecurityGroupNftCompiler.compileAttached(policy.endpoint(), policy.device(), inputs.peers(),
+                            policy.prefixLists(), inputs.admitted()));
         }
-        for (SecurityGroupNftCompiler.AttachedDevice retired : retiredDevices.getOrDefault(eniId, Set.of())) {
+        for (SecurityGroupNftCompiler.AttachedDevice retired : retiredDevices.getOrDefault(endpoint.eniId(), Set.of())) {
             if (held.stream().noneMatch(policy -> policy.device().equals(retired))) {
                 compiled.append("flush chain inet floci_sg ").append(retired.ingressChain()).append('\n')
                         .append("flush chain inet floci_sg ").append(retired.egressChain()).append('\n')
@@ -2043,15 +2177,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                         .append("flush chain inet floci_sg ").append(retired.forwardEgressChain()).append('\n');
             }
         }
-        String rules = compiled.toString();
-        Map<String, PeerView> known = endpoints.values().stream()
-                .filter(peer -> !peer.endpoint().eniId().equals(eniId))
-                .collect(Collectors.toMap(peer -> peer.endpoint().eniId(), this::peerView));
-        Applied current = applied.get(eniId);
-        boolean unchanged = current != null && current.helperId().equals(target.helperId())
-                && current.rules().equals(rules);
-        return new Installation(eniId,
-                new Applied(target.helperId(), rules, Map.copyOf(known), Set.copyOf(admitted)), !unchanged || force);
+        return compiled.toString();
     }
 
     private record Installation(String eniId, Applied state, boolean changed) {}
@@ -2116,10 +2242,14 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
 
     /** A namespace's identity for its peers, its hot-attached interfaces included. */
     private PeerView peerView(ProtectedEndpoint endpoint) {
-        return PeerView.of(endpoint, attachedOf(endpoint.endpoint().eniId()));
+        return passViews == null ? PeerView.of(endpoint, attachedOf(endpoint.endpoint().eniId()))
+                : passViews.computeIfAbsent(endpoint,
+                        ignored -> PeerView.of(endpoint, attachedOf(endpoint.endpoint().eniId())));
     }
 
-    private record Applied(String helperId, String rules, Map<String, PeerView> known, Set<String> admitted) {}
+    /** The installed policy, what it decides, and the peers it is complete toward. */
+    private record Applied(String helperId, String rules, String decisions, Map<String, PeerView> known,
+                           Set<String> admitted) {}
 
     private record DnsOrigin(String eniId, String helperId, ClientVpc vpc, List<String> transportAddresses,
                              String nativeNetwork, String transportAddress, List<String> routeAddresses) {}
@@ -2147,6 +2277,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             }
             List<SecurityGroup> attached = identity.groupIds().stream().map(groups::get).toList();
             if (attached.stream().anyMatch(group -> group == null)) {
+                policiesUnsettled = true;
                 quarantineAll(endpoints.values().stream()
                         .filter(endpoint -> accountId.equals(endpoint.endpoint().accountId())
                                 && region.equals(endpoint.endpoint().region()))
@@ -2165,6 +2296,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                 }
                 List<SecurityGroup> attached = identity.groupIds().stream().map(groups::get).toList();
                 if (attached.stream().anyMatch(group -> group == null)) {
+                    policiesUnsettled = true;
                     ProtectedEndpoint primary = endpoints.get(held.getKey());
                     if (primary != null) {
                         quarantine(primary.helperId());
@@ -2175,8 +2307,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                         entry.getValue().device(), Map.copyOf(prefixLists)));
             }
         }
-        retireStoppedHelpers();
-        converge(false);
+        policyPass(false);
     }
 
     /**

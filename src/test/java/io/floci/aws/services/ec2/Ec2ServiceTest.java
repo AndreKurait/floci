@@ -12751,6 +12751,7 @@ class Ec2ServiceTest {
         when(network.securityGroupEnforcement()).thenReturn(enforcement);
         when(enforcement.enabled()).thenReturn(true);
         Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        when(manager.enforcesSecurityGroups(eq("000000000000"), eq(region), anySet())).thenReturn(true);
         AtomicReference<Map<String, List<String>>> policyLists = new AtomicReference<>();
         doAnswer(invocation -> {
             policyLists.set(invocation.getArgument(3));
@@ -15259,8 +15260,45 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void onlyARuleChangeOfAGroupAProtectedInterfaceHoldsRefreshesFirewalls() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = enforcingIpv6Service(manager);
+        Vpc vpc = service.createVpc("us-east-1", "10.237.0.0/16", false);
+        String held = service.createSecurityGroup("us-east-1", "held", "held", vpc.getVpcId()).getGroupId();
+        String unused = service.createSecurityGroup("us-east-1", "unused", "unused", vpc.getVpcId()).getGroupId();
+        when(manager.enforcesSecurityGroups("000000000000", "us-east-1", Set.of(held))).thenReturn(true);
+
+        changeEveryRule(service, unused);
+        verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), anyMap(), anyMap());
+
+        changeEveryRule(service, held);
+        verify(manager, times(6)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+    }
+
+    /** Six rule changes: authorize and revoke in both directions, then a rule authorized and deleted by its id. */
+    private static void changeEveryRule(Ec2Service service, String groupId) {
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(cidrPermission(443)));
+        service.authorizeSecurityGroupEgress("us-east-1", groupId, List.of(cidrPermission(443)));
+        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(cidrPermission(443)));
+        service.revokeSecurityGroupEgress("us-east-1", groupId, List.of(cidrPermission(443)));
+        String rule = service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(cidrPermission(8443)))
+                .getFirst().getSecurityGroupRuleId();
+        assertTrue(service.deleteSecurityGroupRule("us-east-1", rule));
+    }
+
+    private static IpPermission cidrPermission(int port) {
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol("tcp");
+        permission.setFromPort(port);
+        permission.setToPort(port);
+        permission.getIpRanges().add(new IpRange("10.0.0.0/8"));
+        return permission;
+    }
+
+    @Test
     void ipv6AssociationRefreshesAllGroupsOnlyOnce() {
         Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        when(manager.enforcesSecurityGroups(eq("000000000000"), eq("us-east-1"), anySet())).thenReturn(true);
         Ec2Service service = enforcingIpv6Service(manager);
         Vpc vpc = service.createVpc("us-east-1", "10.235.0.0/16", false);
         service.createSecurityGroup("us-east-1", "first", "first", vpc.getVpcId());
@@ -15278,6 +15316,7 @@ class Ec2ServiceTest {
     @Test
     void ipv6AssociationRetryRefreshesEveryGroupAfterFirewallFailure() {
         Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        when(manager.enforcesSecurityGroups(eq("000000000000"), eq("us-east-1"), anySet())).thenReturn(true);
         Ec2Service service = enforcingIpv6Service(manager);
         Vpc vpc = service.createVpc("us-east-1", "10.236.0.0/16", false);
         service.createSecurityGroup("us-east-1", "first", "first", vpc.getVpcId());

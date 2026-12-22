@@ -7,7 +7,9 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.core.docker.ContainerTeardown;
@@ -16,15 +18,21 @@ import org.mockito.InOrder;
 
 import java.net.Proxy;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -366,6 +374,52 @@ class ElbV2VpcNetworkManagerTest {
         balancer.setRegion("us-east-1");
         balancer.getBackendNetworkInterfaceIds().add("eni-first");
         return balancer;
+    }
+
+    /** Interfaces that register together share one refresh of every protected namespace's policy. */
+    @Test
+    void aLoadBalancersZonesConnectTogetherAndEveryOneEndsBeforeAFailureIsReported() {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setType("network");
+        balancer.setRegion("us-east-1");
+        balancer.setVpcId("vpc-a");
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123");
+        balancer.setSecurityGroups(List.of("sg-node"));
+        balancer.setAvailabilityZones(List.of(zone("subnet-a"), zone("subnet-b"), zone("subnet-c")));
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
+                .thenAnswer(invocation -> {
+                    NetworkInterface eni = new NetworkInterface();
+                    eni.setNetworkInterfaceId("eni-" + invocation.getArgument(1));
+                    eni.setSubnetId(invocation.getArgument(1));
+                    return eni;
+                });
+        CountDownLatch connecting = new CountDownLatch(3);
+        Set<String> ended = ConcurrentHashMap.newKeySet();
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenAnswer(invocation -> {
+                    connecting.countDown();
+                    assertTrue(connecting.await(10, TimeUnit.SECONDS), "every zone must connect at once");
+                    ended.add(invocation.getArgument(1));
+                    throw new IllegalStateException("no namespace for " + invocation.getArgument(1));
+                });
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.reconcile(balancer, () -> {}));
+
+        assertEquals("no namespace for alb-eni-subnet-a", failure.getMessage());
+        assertEquals(List.of("no namespace for alb-eni-subnet-b", "no namespace for alb-eni-subnet-c"),
+                Arrays.stream(failure.getSuppressed()).map(Throwable::getMessage).toList());
+        assertEquals(Set.of("alb-eni-subnet-a", "alb-eni-subnet-b", "alb-eni-subnet-c"), ended);
+        assertEquals(List.of("eni-subnet-a", "eni-subnet-b", "eni-subnet-c"), balancer.getBackendNetworkInterfaceIds(),
+                "every interface stays recorded for the delete that cleans up");
+    }
+
+    private static AvailabilityZone zone(String subnet) {
+        AvailabilityZone zone = new AvailabilityZone();
+        zone.setSubnetId(subnet);
+        return zone;
     }
 
     private DockerClient nativeDocker() {

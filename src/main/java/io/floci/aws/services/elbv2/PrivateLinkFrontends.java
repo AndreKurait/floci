@@ -13,11 +13,13 @@ import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
 import io.floci.core.lifecycle.Resettable;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /** Binds accepted consumer interfaces to frontend listeners owned by the authorized NLB. */
 public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
@@ -50,17 +52,21 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
         if (endpoint.getSubnetIds().isEmpty() || nodes.size() != endpoint.getSubnetIds().size()) {
             throw new IllegalStateException("PrivateLink endpoint lacks its subnet interfaces");
         }
-        List<String> started = new ArrayList<>();
+        List<String> started = Collections.synchronizedList(new ArrayList<>());
         interfaces.put(id, started);
         try {
             int index = 0;
             List<String> providers = service.get().getNetworkLoadBalancerArns();
+            List<Supplier<Boolean>> launches = new ArrayList<>();
             for (NetworkInterface eni : nodes) {
                 String provider = providers.get(index++ % providers.size());
                 List<String> groups = eni.getGroups().stream().map(group -> group.getGroupId()).toList();
-                networks.attachPrivateLink(account, region, provider, eni, groups);
-                started.add(eni.getNetworkInterfaceId());
+                launches.add(() -> {
+                    networks.attachPrivateLink(account, region, provider, eni, groups);
+                    return started.add(eni.getNetworkInterfaceId());
+                });
             }
+            ElbV2VpcNetworkManager.together(account, region, launches);
             Map<String, Record> next = new HashMap<>(records);
             ClientVpc owner = new ClientVpc(account, region, endpoint.getVpcId());
             for (VpcEndpointDnsEntry entry : ec2.endpointDnsEntries(endpoint)) {

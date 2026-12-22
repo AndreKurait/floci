@@ -11,9 +11,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Evaluates the live permissions on security groups, rather than the separately stored rule records. */
 public final class SecurityGroupPolicy {
+
+    // Compiled once: a policy pass tests every peer's addresses for every protected interface.
+    private static final Pattern IPV4_FORM = Pattern.compile("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}");
+    private static final Pattern IPV6_FORM = Pattern.compile("[0-9a-fA-F:.]+");
 
     private SecurityGroupPolicy() {}
 
@@ -158,9 +163,8 @@ public final class SecurityGroupPolicy {
         return slash > 0 && inCidr(cidr.substring(0, slash), cidr);
     }
 
-    private static boolean literalAddress(String address) {
-        return address.indexOf(':') >= 0
-                ? address.matches("[0-9a-fA-F:.]+")
-                : address.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}");
+    /** Whether {@code address} has the form of an IP address, so parsing it never looks a name up. */
+    static boolean literalAddress(String address) {
+        return (address.indexOf(':') >= 0 ? IPV6_FORM : IPV4_FORM).matcher(address).matches();
     }
 }

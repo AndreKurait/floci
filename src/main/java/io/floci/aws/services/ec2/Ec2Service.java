@@ -7601,6 +7601,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         containerManager.refreshSecurityGroups(callerAccountId(), region, byId, policyPrefixLists(region, current));
     }
 
+    /**
+     * {@link #reconcileFirewallPolicies(String)} once rules of {@code groupIds} changed. A group no protected interface
+     * holds, as every group is until something launches into it, changes no policy, and is answered without waiting for
+     * a policy pass, which writes every protected namespace of the emulator.
+     */
+    private void reconcileFirewallPolicies(String region, Set<String> groupIds) {
+        if (securityGroupEnforcementEnabled() && !config.services().ec2().mock()
+                && containerManager.enforcesSecurityGroups(callerAccountId(), region, groupIds)) {
+            reconcileFirewallPolicies(region);
+        }
+    }
+
     private void restoreInstanceFirewall(Instance instance) {
         if (!securityGroupEnforcementEnabled()) {
             return;
@@ -7633,7 +7645,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * instances. No-op in mock mode or when publishing is disabled.
      */
     private void reconcilePublishedPortsForGroup(String region, String groupId) {
-        reconcileFirewallPolicies(region);
+        reconcileFirewallPolicies(region, Set.of(groupId));
         if (!config.services().ec2().publishSecurityGroupPorts() || config.services().ec2().mock()) {
             return;
         }
@@ -11757,7 +11769,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         // Store every group's rule before refreshing firewalls. A retry must refresh them even
         // when a previous refresh failed after the association and its rules were saved.
-        reconcileFirewallPolicies(region);
+        reconcileFirewallPolicies(region, securityGroups.scan(k -> k.startsWith(region + "::")).stream()
+                .filter(group -> vpcId.equals(group.getVpcId())).map(SecurityGroup::getGroupId)
+                .collect(Collectors.toSet()));
         return association;
     }
 
@@ -13414,7 +13428,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 securityGroups.put(key(region, groupId), sg);
             }
         }
-        reconcileFirewallPolicies(region);
+        reconcileFirewallPolicies(region, Set.of(groupId));
         return rules;
     }
 
@@ -14229,7 +14243,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             sg.setIpPermissionsEgress(next);
             securityGroups.put(key(region, groupId), sg);
         }
-        reconcileFirewallPolicies(region);
+        reconcileFirewallPolicies(region, Set.of(groupId));
         return revocation;
     }
 
@@ -14417,7 +14431,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!egress) {
             reconcilePublishedPortsForGroup(region, groupId);
         } else {
-            reconcileFirewallPolicies(region);
+            reconcileFirewallPolicies(region, Set.of(groupId));
         }
     }
 

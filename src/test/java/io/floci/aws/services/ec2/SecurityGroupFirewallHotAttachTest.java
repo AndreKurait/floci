@@ -105,6 +105,21 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
     }
 
     @Test
+    void anAttachedInterfacesGroupsAreEnforcedUntilItsDeviceIsDetached() {
+        EmulatorConfig config = config(true);
+        SecurityGroupFirewallManager manager = manager(config);
+        register(manager, config, primary(), "helper-a");
+        assertFalse(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
+
+        manager.attachDevice("eni-0primary", attached("vpc-0customer"), "eth2", Map.of());
+        assertTrue(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
+        assertFalse(manager.enforcesAny(HOME, REGION, Set.of("sg-0customer")));
+
+        manager.detachDevice("eni-0primary", "eni-0attached");
+        assertFalse(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
+    }
+
+    @Test
     void attachedIpv6UpdateRollsBackFailureAndPreservesDevice() {
         EmulatorConfig config = config(true);
         SecurityGroupFirewallManager manager = manager(config);
@@ -134,6 +149,8 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
         SecurityGroupFirewallManager manager = manager(config);
         register(manager, config, primary(), "helper-0");
         register(manager, config, client(), "helper-1");
+        // The client changes no verdict of the primary interface, so only a full write names it there.
+        manager.reconcileAll();
         String before = installed.get("helper-0");
         assertFalse(installed.get("helper-1").contains("172.31.5.9"));
 

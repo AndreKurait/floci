@@ -44,7 +44,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -192,7 +197,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         List<Attachment> previous = attachments.remove(arn);
         Map<String, Attachment> live = previous == null ? new LinkedHashMap<>() : previous.stream()
                 .collect(Collectors.toMap(Attachment::eniId, value -> value));
-        List<Attachment> ready = new ArrayList<>();
+        List<Supplier<Attachment>> launches = new ArrayList<>();
         Map<String, NetworkInterface> interfaces = new LinkedHashMap<>();
         for (String eniId : List.copyOf(balancer.getBackendNetworkInterfaceIds())) {
             try {
@@ -232,18 +237,22 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                 ec2.setNetworkInterfaceGroupsForService(region, eni.getNetworkInterfaceId(), groups);
                 Attachment attachment = live.remove(eni.getNetworkInterfaceId());
                 if (attachment == null) {
-                    retireFrontend(eni.getNetworkInterfaceId());
-                    firewall.unregister(eni.getNetworkInterfaceId());
-                    removeSavedHelpers(arn, eni.getNetworkInterfaceId());
-                    attachment = prepare(balancer, account, region, arn, eni, groups);
+                    NetworkInterface node = eni;
+                    launches.add(() -> {
+                        retireFrontend(node.getNetworkInterfaceId());
+                        firewall.unregister(node.getNetworkInterfaceId());
+                        removeSavedHelpers(arn, node.getNetworkInterfaceId());
+                        return prepare(balancer, account, region, arn, node, groups);
+                    });
                 } else {
                     register(account, region, eni, groups, attachment);
                     if (frontendsEnabled() && ("application".equals(balancer.getType()) || publicNetworkFrontend(balancer))) {
                         frontends.reconcile(eni.getNetworkInterfaceId(), balancer);
                     }
+                    launches.add(() -> attachment);
                 }
-                ready.add(attachment);
             }
+            List<Attachment> ready = together(account, region, launches);
             for (NetworkInterface obsolete : interfaces.values()) {
                 releaseInterface(balancer, obsolete.getNetworkInterfaceId(), persist);
             }
@@ -255,6 +264,46 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
             // Helpers and ENIs stay recorded for retry or deletion. There is no direct-network fallback.
             throw failure;
         }
+    }
+
+    /**
+     * Runs {@code launches}, one for each interface of a load balancer or an endpoint, at once and returns their
+     * results in order. Each interface joins the policies of every protected namespace: those that register together
+     * share one refresh of them, where one after another each waited out its own. All end before a failure is thrown,
+     * so the caller's cleanup races none of them.
+     */
+    static <T> List<T> together(String account, String region, List<Supplier<T>> launches) {
+        if (launches.size() == 1) {
+            return List.of(launches.getFirst().get());
+        }
+        List<Future<T>> started = new ArrayList<>();
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (Supplier<T> launch : launches) {
+                started.add(workers.submit(() -> RequestScopes.callAs(account, region, launch)));
+            }
+        }
+        List<T> results = new ArrayList<>();
+        RuntimeException failure = null;
+        for (Future<T> launch : started) {
+            try {
+                results.add(launch.get());
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while connecting network interfaces", interrupted);
+            } catch (ExecutionException failed) {
+                RuntimeException cause = failed.getCause() instanceof RuntimeException runtime ? runtime
+                        : new IllegalStateException("Could not connect a network interface", failed.getCause());
+                if (failure == null) {
+                    failure = cause;
+                } else if (failure != cause) {
+                    failure.addSuppressed(cause);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        return List.copyOf(results);
     }
 
     private Attachment prepare(LoadBalancer balancer, String account, String region, String arn, NetworkInterface eni,
