@@ -16,14 +16,62 @@ add rule inet floci_sg ingress iifname lo accept
 add rule inet floci_sg egress oifname lo accept
 add rule inet floci_sg ingress ct state established,related accept
 add rule inet floci_sg egress ct state established,related accept
+add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.1 ct original proto-dst 80 counter drop
+add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.1 ct original proto-dst 443 counter drop
+add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.3 ct original proto-dst 80 counter drop
+add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.3 ct original proto-dst 443 counter drop
+add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.4 ct original proto-dst 80 counter drop
+add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.4 ct original proto-dst 443 counter drop
+add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.5 ct original proto-dst 80 counter drop
+add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.5 ct original proto-dst 443 counter drop
 add rule inet floci_sg egress ip6 daddr fd00:d0c::1 udp dport 53 accept
 add rule inet floci_sg egress ip6 daddr fd00:d0c::1 tcp dport 53 accept
 add rule inet floci_sg egress udp sport 68 udp dport 67 accept
 add rule inet floci_sg ingress udp sport 67 udp dport 68 accept
+add rule inet floci_sg egress ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+add rule inet floci_sg ingress ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
 add rule inet floci_sg egress ip daddr 169.254.169.254 accept
+add rule inet floci_sg egress meta l4proto tcp ct original ip daddr 169.254.169.254 ct original proto-dst 80 accept
 add rule inet floci_sg ingress ip saddr 169.254.169.254 accept
 add rule inet floci_sg egress ip daddr 169.254.170.2 tcp dport 80 accept
 add rule inet floci_sg egress ct status dnat ct original ip daddr 169.254.170.23 ct original proto-dst 80 meta l4proto tcp accept
 add rule inet floci_sg ingress ip6 saddr ::/0 tcp dport 443 accept
 add rule inet floci_sg ingress ip6 saddr 2600:1f18::/56 meta l4proto icmpv6 accept
 add rule inet floci_sg egress ip6 daddr ::/0 accept
+add chain inet floci_sg forward_in { type filter hook forward priority -9; policy drop; }
+add chain inet floci_sg forward_out { type filter hook forward priority -8; policy drop; }
+add chain inet floci_sg fwd_ingress
+add chain inet floci_sg fwd_egress
+flush chain inet floci_sg forward_in
+flush chain inet floci_sg forward_out
+flush chain inet floci_sg fwd_ingress
+flush chain inet floci_sg fwd_egress
+add rule inet floci_sg forward_in ct state established,related accept
+add rule inet floci_sg forward_out ct state established,related accept
+add rule inet floci_sg forward_in ct status dnat ct original ip daddr 169.254.170.23 ct original proto-dst 80 meta l4proto tcp accept
+add rule inet floci_sg forward_out ct status dnat ct original ip daddr 169.254.170.23 ct original proto-dst 80 meta l4proto tcp accept
+add rule inet floci_sg forward_in iifname "eth*" jump fwd_ingress
+add rule inet floci_sg forward_in iifname "eth*" drop
+add rule inet floci_sg forward_out oifname "eth*" jump fwd_egress
+add rule inet floci_sg forward_out oifname "eth*" drop
+add rule inet floci_sg forward_in iifname "flp*" jump fwd_ingress
+add rule inet floci_sg forward_in iifname "flp*" drop
+add rule inet floci_sg forward_out oifname "flp*" jump fwd_egress
+add rule inet floci_sg forward_out oifname "flp*" drop
+add rule inet floci_sg forward_in iifname "tunl0" jump fwd_ingress
+add rule inet floci_sg forward_in iifname "tunl0" drop
+add rule inet floci_sg forward_out oifname "tunl0" jump fwd_egress
+add rule inet floci_sg forward_out oifname "tunl0" drop
+add rule inet floci_sg forward_in iifname "sit0" jump fwd_ingress
+add rule inet floci_sg forward_in iifname "sit0" drop
+add rule inet floci_sg forward_out oifname "sit0" jump fwd_egress
+add rule inet floci_sg forward_out oifname "sit0" drop
+add rule inet floci_sg forward_in iifname "ip6tnl0" jump fwd_ingress
+add rule inet floci_sg forward_in iifname "ip6tnl0" drop
+add rule inet floci_sg forward_out oifname "ip6tnl0" jump fwd_egress
+add rule inet floci_sg forward_out oifname "ip6tnl0" drop
+add rule inet floci_sg forward_in accept
+add rule inet floci_sg forward_out accept
+add rule inet floci_sg fwd_ingress ip6 saddr ::/0 tcp dport 443 accept
+add rule inet floci_sg fwd_ingress ip6 saddr 2600:1f18::/56 meta l4proto icmpv6 accept
+add rule inet floci_sg fwd_egress ip6 daddr ::/0 accept
