@@ -1,12 +1,11 @@
-"""The fetch the tools in this directory share for AWS's documentation and service references.
-
-A request the server or the connection turns down for a moment is asked again: a 429 or 503 answer, a reset connection
-or a timeout, and a 403 from AWS's documentation or Service Reference hosts, which refuse a request now and then for no
-reason about the page. There are at most ATTEMPTS tries in all, waiting between them for twice as long each time, or for
-the Retry-After the server names, never more than MAX_DELAY_SECONDS. Any other failure fails at once. A fetch that fails for
-good raises FetchError, which names the URL, the status and that the check could not run; run_main ends the process
-with that one line and status 2 instead of a traceback, so a check that could not read its source never reads as one
-that found nothing to change.
+"""The fetch the tools in this directory share for AWS's documentation and service references. A request the server or
+the connection turns down for a moment is asked again: a 429, 500, 502, 503 or 504 answer, a reset connection or a
+timeout, and a 403 from AWS's documentation or Service Reference hosts, which refuse a request now and then for no
+reason about the page. There are at most ATTEMPTS tries in all, waiting between them for twice as long each time, or
+for the Retry-After the server names, never more than MAX_DELAY_SECONDS. The whole fetch, waits included, gives up
+after TOTAL_SECONDS. Any other failure fails at once. A fetch that fails for good raises FetchError, which names the
+URL, the status and that the check could not run; run_main ends the process with that one line and status 2 instead of
+a traceback, so a check that could not read its source never reads as one that found nothing to change.
 """
 
 from __future__ import annotations
@@ -24,8 +23,9 @@ from datetime import datetime, timezone
 ATTEMPTS = 5
 BASE_DELAY_SECONDS = 1.0
 MAX_DELAY_SECONDS = 30.0
+TOTAL_SECONDS = 120.0
 DEFAULT_TIMEOUT_SECONDS = 60
-RETRY_STATUSES = frozenset({429, 503})
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 # Hosts whose 403 is a passing refusal, asked again like a busy answer. A 403 from any other host is a verdict.
 REFERENCE_HOSTS = re.compile(r"docs\.aws\.amazon\.com|servicereference\.[a-z0-9-]+\.amazonaws\.com")
 # Connection failures worth another try: the server or the network reset the connection or left it to time out.
@@ -34,30 +34,39 @@ TRANSIENT = (ConnectionResetError, TimeoutError)
 
 class FetchError(OSError):
     """A fetch that gave no page. The message names the URL, the status when the server gave one, and that the check
-    could not run."""
+    could not run. `location` is the Location a redirect gave, when the status is a redirect."""
 
-    def __init__(self, url: str, status: int | None, message: str):
+    def __init__(self, url: str, status: int | None, message: str, location: str | None = None):
         super().__init__(message)
         self.url = url
         self.status = status
+        self.location = location
 
 
 def get(url: str, *, headers: dict[str, str] | None = None, timeout: float = DEFAULT_TIMEOUT_SECONDS,
-        open_url: Callable | None = None, sleep: Callable[[float], None] | None = None) -> bytes:
-    """The body of `url`, asked again as described above. `open_url` opens the request in place of urlopen, and
-    `sleep` waits in place of time.sleep; tests pass fakes for both."""
+        open_url: Callable | None = None, sleep: Callable[[float], None] | None = None,
+        clock: Callable[[], float] | None = None) -> bytes:
+    """The body of `url`, asked again as described above. `open_url` opens the request in place of urlopen, `sleep`
+    waits in place of time.sleep and `clock` reads the time in place of time.monotonic; tests pass fakes for all three.
+    No attempt is given more time than the TOTAL_SECONDS left."""
     request = urllib.request.Request(url, headers=headers or {})
     opener = open_url or urllib.request.urlopen
     wait = sleep or time.sleep
+    now = clock or time.monotonic
+    started = now()
+
+    def left() -> float:
+        return TOTAL_SECONDS - (now() - started)
+
     attempt = 0
     while True:
         attempt += 1
         try:
-            with opener(request, timeout=timeout) as response:
+            with opener(request, timeout=min(timeout, left())) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
             if not _retried(url, error.code):
-                raise _failure(url, attempt, status=error.code) from error
+                raise _failure(url, attempt, status=error.code, location=_location(error)) from error
             status, cause, retry_after = error.code, None, _retry_after(error.headers)
         except (urllib.error.URLError, ConnectionResetError, TimeoutError) as error:
             cause = error.reason if isinstance(error, urllib.error.URLError) else error
@@ -66,7 +75,11 @@ def get(url: str, *, headers: dict[str, str] | None = None, timeout: float = DEF
             status, retry_after = None, None
         if attempt == ATTEMPTS:
             raise _failure(url, attempt, status=status, cause=cause)
-        wait(_delay(attempt, retry_after))
+        if left() <= 0:
+            raise _failure(url, attempt, status=status, cause=cause, budget=True)
+        wait(min(_delay(attempt, retry_after), left()))
+        if left() <= 0:
+            raise _failure(url, attempt, status=status, cause=cause, budget=True)
 
 
 def run_main(main: Callable[[], int]) -> int:
@@ -78,16 +91,23 @@ def run_main(main: Callable[[], int]) -> int:
         return 2
 
 
-def _failure(url: str, attempts: int, *, status: int | None = None, cause: object = None) -> FetchError:
+def _failure(url: str, attempts: int, *, status: int | None = None, cause: object = None,
+             location: str | None = None, budget: bool = False) -> FetchError:
     if status is None:
         detail = str(cause) or type(cause).__name__
     elif _retried(url, status):
         detail = f"HTTP {status}"
     else:
         detail = f"HTTP {status}, which is not retried"
-    if attempts > 1:
+    if budget:
+        detail += f" after {attempts} attempts in {TOTAL_SECONDS:.0f} seconds"
+    elif attempts > 1:
         detail += f" after {attempts} attempts"
-    return FetchError(url, status, f"could not fetch {url}: {detail}; the check could not run")
+    return FetchError(url, status, f"could not fetch {url}: {detail}; the check could not run", location)
+
+
+def _location(error: urllib.error.HTTPError) -> str | None:
+    return error.headers.get("Location") if error.headers is not None else None
 
 
 def _retried(url: str, status: int) -> bool:
