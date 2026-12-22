@@ -113,7 +113,13 @@ public class SecretKeyAuthorizer {
      */
     public Secret createManagedSecret(Caller caller, String name, String secretString, String kmsKeyId,
                                       List<Secret.Tag> tags, String owningService, String region) {
-        return service.createSecret(name, secretString, null, null, kmsKeyId, tags, owningService, null, region,
+        return createManagedSecret(caller, name, secretString, null, kmsKeyId, tags, owningService, region);
+    }
+
+    /** As above, with a {@code description}. */
+    public Secret createManagedSecret(Caller caller, String name, String secretString, String description,
+                                      String kmsKeyId, List<Secret.Tag> tags, String owningService, String region) {
+        return service.createSecret(name, secretString, null, description, kmsKeyId, tags, owningService, null, region,
                 access(caller, "CreateSecret"));
     }
 

@@ -284,7 +284,7 @@ public class AwsQueryController {
                        || namesDocDbResource(formParams.getFirst("ResourceName"), region)) {
                         yield docDbQueryHandler.handle(action, formParams);
                 }
-                yield rdsQueryHandler.handle(action, formParams, region);
+                yield rdsQueryHandler.handle(action, formParams, region, authorization);
             }
             case "neptune" -> {
                 Response clash = rdsAlreadyHoldsIdentifier(action, formParams, region);
@@ -292,7 +292,7 @@ public class AwsQueryController {
                     yield clash;
                 }
                 yield isFamilyListing(action, formParams)
-                        ? rdsQueryHandler.handle(action, formParams, region)
+                        ? rdsQueryHandler.handle(action, formParams, region, authorization)
                         : neptuneQueryHandler.handle(action, formParams);
             }
             case "docdb" -> {
@@ -305,7 +305,7 @@ public class AwsQueryController {
                 // The list form answers for the whole RDS family on either endpoint; the RDS
                 // handler assembles it from both stores.
                 if (isFamilyListing(action, formParams)) {
-                    yield rdsQueryHandler.handle(action, formParams, region);
+                    yield rdsQueryHandler.handle(action, formParams, region, authorization);
                 }
                 yield docDbQueryHandler.handle(action, formParams);
             }

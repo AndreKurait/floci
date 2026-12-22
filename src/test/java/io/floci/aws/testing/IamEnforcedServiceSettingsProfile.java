@@ -20,8 +20,8 @@ import java.util.Map;
  *   class here asserts a decision IAM enforcement makes. None creates an organization, so the SCP
  *   lookup finds no ceiling for any account they use.</li>
  *   <li>{@code floci.services.rds.mock=true} and {@code floci.services.docdb.mock=true} keep RDS and
- *   DocumentDB from starting database containers. {@code RdsResourceIamIntegrationTest} relies on
- *   them.</li>
+ *   DocumentDB from starting database containers. {@code RdsResourceIamIntegrationTest} and
+ *   {@code RdsManagedSecretIamIntegrationTest} rely on them.</li>
  *   <li>{@code floci.services.dsql.mock=false} backs each DSQL cluster with a real database in
  *   Docker, so a connection is let through or refused as the cluster's policy decides.
  *   {@code DsqlClusterPolicyIntegrationTest} relies on it.</li>

@@ -27,6 +27,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -136,6 +137,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private static final int REPORTED_CLUSTER_ZONES = 3;
     /** Value AWS reports as the OwningService of a secret RDS manages. */
     private static final String MANAGED_SECRET_OWNING_SERVICE = "rds";
+    private static final String DB_INSTANCE_ARN_TAG = "aws:rds:primaryDBInstanceArn";
+    private static final String DB_CLUSTER_ARN_TAG = "aws:rds:primaryDBClusterArn";
     /** The AWS managed key an instance created with StorageEncrypted and no KmsKeyId is encrypted with. */
     private static final String DEFAULT_RDS_KMS_KEY_ALIAS = KmsResourceType.ALIAS.resource("aws/rds");
     private static final List<ManagedClusterParameterGroup> MANAGED_CLUSTER_PARAMETER_GROUPS = List.of(
@@ -243,6 +246,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
     private final SecretsManagerService secretsManagerService;
+    private final RdsManagedSecretAccess secretAccess;
     private final KmsService kmsService;
     private final DockerHostResolver dockerHostResolver;
     private final CurrentContainerNetworkResolver currentContainerNetworkResolver;
@@ -302,7 +306,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                       CloudWatchMetricsService metricsService) {
         this(containerManager, proxyManager, ec2Service, regionResolver, config, storageFactory,
                 secretsManagerService, dockerHostResolver, currentContainerNetworkResolver, taggingService,
-                kmsService, metricsService, null, null, null);
+                kmsService, metricsService, null, null, null, null);
     }
 
     /** The VPCs of the databases and DB proxies, for their listeners; set by CDI. */
@@ -324,7 +328,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                       CloudWatchMetricsService metricsService,
                       RdsEventPublisher eventPublisher,
                       RdsEndpointAddresses endpointAddresses,
-                      Instance<TagResourceResolver> cdiTagResourceResolvers) {
+                      Instance<TagResourceResolver> cdiTagResourceResolvers,
+                      RdsManagedSecretAccess secretAccess) {
         this.containerManager = containerManager;
         this.proxyManager = proxyManager;
         this.ec2Service = ec2Service;
@@ -339,6 +344,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         this.eventPublisher = eventPublisher;
         this.endpointAddresses = endpointAddresses;
         this.cdiTagResourceResolvers = cdiTagResourceResolvers;
+        this.secretAccess = secretAccess;
         this.instances = storageFactory.create("rds", "rds-instances.json",
                 new TypeReference<Map<String, DbInstance>>() {});
         this.eventSubscriptions = storageFactory.create("rds", "rds-event-subscriptions.json",
@@ -540,6 +546,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         this.eventPublisher = eventPublisher;
         this.endpointAddresses = endpointAddresses;
         this.cdiTagResourceResolvers = null;
+        this.secretAccess = null;
         this.globalClusters = new InMemoryStorage<>();
         this.snapshots = new InMemoryStorage<>();
         this.clusterSnapshots = new InMemoryStorage<>();
@@ -877,7 +884,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
                 manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
                 optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
-                requestedPort, deletionProtection, false);
+                requestedPort, deletionProtection, false, null);
     }
 
     /** Acknowledges the public CreateDBInstance request after validation and publishes a stable creating response. */
@@ -898,13 +905,39 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                        Boolean publiclyAccessible,
                                        Integer requestedPort,
                                        Boolean deletionProtection) {
+        return beginCreateDbInstance(id, engineParam, engineVersion, masterUsername, masterPassword,
+                dbName, dbInstanceClass, allocatedStorage, iamEnabled, paramGroupName,
+                dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
+                manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
+                optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
+                requestedPort, deletionProtection, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public DbInstance beginCreateDbInstance(String id, String engineParam, String engineVersion,
+                                       String masterUsername, String masterPassword,
+                                       String dbName, String dbInstanceClass,
+                                       int allocatedStorage, boolean iamEnabled,
+                                       String paramGroupName, String dbSubnetGroupName,
+                                       String dbClusterIdentifier, String availabilityZone,
+                                       boolean multiAz, boolean manageMasterUserPassword,
+                                       String masterUserSecretKmsKeyId,
+                                       Map<String, String> tags,
+                                       List<String> vpcSecurityGroupIds,
+                                       String optionGroupName,
+                                       String region,
+                                       boolean autoMinorVersionUpgrade,
+                                       DbInstanceSettings settings,
+                                       Boolean publiclyAccessible,
+                                       Integer requestedPort,
+                                       Boolean deletionProtection, Caller caller) {
         return createDbInstance(id, engineParam, engineVersion, masterUsername, masterPassword,
                 dbName, dbInstanceClass, allocatedStorage, iamEnabled, paramGroupName,
                 dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
                 manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
                 optionGroupName, region, autoMinorVersionUpgrade,
                 withDefaultKmsKey(settings, dbClusterIdentifier), publiclyAccessible,
-                requestedPort, deletionProtection, true);
+                requestedPort, deletionProtection, true, caller);
     }
 
     private DbInstance createDbInstance(String id, String engineParam, String engineVersion,
@@ -923,7 +956,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                        DbInstanceSettings settings,
                                        Boolean publiclyAccessible,
                                        Integer requestedPort,
-                                       Boolean deletionProtection, boolean acknowledgeCreate) {
+                                       Boolean deletionProtection, boolean acknowledgeCreate, Caller caller) {
         validateInstanceSettings(settings);
         String provisioningKey = "instance:" + currentAccountId() + ":"
                 + dbResourceKey(effectiveRegion(region), id);
@@ -937,7 +970,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     paramGroupName, dbSubnetGroupName, dbClusterIdentifier, availabilityZone,
                     multiAz, manageMasterUserPassword, masterUserSecretKmsKeyId, tags,
                     vpcSecurityGroupIds, optionGroupName, region, autoMinorVersionUpgrade,
-                    settings, publiclyAccessible, requestedPort, deletionProtection, acknowledgeCreate);
+                    settings, publiclyAccessible, requestedPort, deletionProtection, acknowledgeCreate,
+                    caller);
         } finally {
             provisioningIds.remove(provisioningKey);
         }
@@ -958,7 +992,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                           boolean autoMinorVersionUpgrade,
                                           DbInstanceSettings settings,
                                           Boolean publiclyAccessible, Integer requestedPort,
-                                          Boolean deletionProtection, boolean acknowledgeCreate) {
+                                          Boolean deletionProtection, boolean acknowledgeCreate, Caller caller) {
         validatePasswordNotManaged(manageMasterUserPassword, masterPassword);
         validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId, false);
         String effectiveRegion = effectiveRegion(region);
@@ -1052,6 +1086,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String effectiveSecretKmsKeyId = manageInstancePassword
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
+        if (manageInstancePassword && caller != null) {
+            secretAccess.requireCallerMayCreate(managedSecretName(dbiResourceId),
+                    managedSecretTags(DB_INSTANCE_ARN_TAG, dbInstanceArn), masterUserSecretKmsKeyId, effectiveRegion);
+        }
         // Always reserve a unique port (even in mock) so endpoints stay distinct and usedPorts
         // is consistent; mock mode only skips starting the container and auth proxy. An endpoint in its
         // VPC serves its Port at its own address, so its proxy port is any free one: two instances can both
@@ -1196,7 +1234,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String accountId = accountIdFromArn(instance.getDbInstanceArn());
         if (backgroundStart) {
             return beginStandaloneInstanceStart(instance, effectiveRegion, instanceImage, instanceEngineParameters,
-                    manageInstancePassword, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
+                    caller, manageInstancePassword, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
         }
         if (isBlank(dbClusterIdentifier) && !mock) {
             try {
@@ -1266,7 +1304,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 }
                 if (manageInstancePassword) {
                     attachManagedMasterUserSecret(
-                            instance, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
+                            instance, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId, caller);
                 }
                 instanceWriteStarted = true;
                 putInstanceForScope(accountId, effectiveRegion, id, instance);
@@ -1323,7 +1361,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private DbInstance beginStandaloneInstanceStart(DbInstance instance, String region, String image,
-                                                    Map<String, String> parameters, boolean managePassword,
+                                                    Map<String, String> parameters, Caller caller,
+                                                    boolean managePassword,
                                                     String kmsKeyId, String effectiveKmsKeyId) {
         String account = accountIdFromArn(instance.getDbInstanceArn());
         String id = instance.getDbInstanceIdentifier();
@@ -1340,7 +1379,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             boolean writeStarted = false;
             try {
                 if (managePassword) {
-                    attachManagedMasterUserSecret(instance, region, kmsKeyId, effectiveKmsKeyId);
+                    attachManagedMasterUserSecret(instance, region, kmsKeyId, effectiveKmsKeyId, caller);
                 }
                 DbInstance response = creatingResponse(instance);
                 standaloneStarts.put(instance, InstanceStartPhase.QUEUED);
@@ -3261,7 +3300,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 Boolean.TRUE.equals(iamEnabled),
                 parameterGroupName, dbSubnetGroupName, writerZone, false,
                 effectiveRegion, null, null, null, false, null, restoredMode, snapshot.isStorageEncrypted(),
-                restoredPort, deletionProtection, tags);
+                restoredPort, deletionProtection, tags, null);
         if (!zones.isEmpty()) {
             cluster.setAvailabilityZones(zones);
             putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
@@ -3356,7 +3395,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 parameterGroupName, dbSubnetGroupName, null, false, effectiveRegion,
                 null, null, null, false, null,
                 !isBlank(engineMode) ? engineMode : source.getEngineMode(),
-                source.isStorageEncrypted(), port, deletionProtection, tags);
+                source.isStorageEncrypted(), port, deletionProtection, tags, null);
         if (!config.services().rds().mock()) {
             try {
                 if ((retained == null && source.getContainerId() == null) || cluster.getContainerId() == null) {
@@ -4477,28 +4516,40 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 : kmsService.describeKey(KmsResourceType.ALIAS.resource("aws/secretsmanager"), region).getArn();
     }
 
+    private static String managedSecretName(String resourceId) {
+        return "rds!" + resourceId;
+    }
+
+    /**
+     * RDS owns the secret it manages: it rotates the master password itself, so the secret carries no rotation Lambda.
+     * AWS marks that with OwningService and these two tags.
+     */
+    private static List<Secret.Tag> managedSecretTags(String ownerTag, String ownerArn) {
+        return List.of(new Secret.Tag(ownerTag, ownerArn),
+                new Secret.Tag("aws:secretsmanager:owningService", MANAGED_SECRET_OWNING_SERVICE));
+    }
+
+    /** Creates a secret RDS manages for {@code caller}; null where the request is made for none. */
+    private Secret createManagedSecret(Caller caller, String name, String value, String description, String kmsKeyId,
+                                       List<Secret.Tag> tags, String region) {
+        return caller == null
+                ? secretsManagerService.createSecret(name, value, null, description, kmsKeyId, tags,
+                        MANAGED_SECRET_OWNING_SERVICE, region)
+                : secretAccess.create(caller, name, value, description, kmsKeyId, tags,
+                        MANAGED_SECRET_OWNING_SERVICE, region);
+    }
+
     private void attachManagedMasterUserSecret(DbInstance instance, String region, String kmsKeyId,
-                                               String effectiveKmsKeyId) {
+                                               String effectiveKmsKeyId, Caller caller) {
         if (secretsManagerService == null) {
             throw new AwsException("InvalidParameterCombination",
                     "ManageMasterUserPassword requires Secrets Manager support.", 400);
         }
-        String secretName = "rds!" + instance.getDbiResourceId();
-        // RDS owns the secret it manages: it rotates the master password itself, so the secret
-        // carries no rotation Lambda. AWS marks that with OwningService and these two tags.
-        List<Secret.Tag> tags = List.of(
-                new Secret.Tag("aws:rds:primaryDBInstanceArn", instance.getDbInstanceArn()),
-                new Secret.Tag("aws:secretsmanager:owningService", MANAGED_SECRET_OWNING_SERVICE));
         instance.setManagedSecretCleanupRequired(true);
-        Secret secret = secretsManagerService.createSecret(
-                secretName,
+        Secret secret = createManagedSecret(caller, managedSecretName(instance.getDbiResourceId()),
                 managedMasterSecretString(instance),
-                null,
                 "Managed RDS master user secret for " + instance.getDbInstanceIdentifier(),
-                kmsKeyId,
-                tags,
-                MANAGED_SECRET_OWNING_SERVICE,
-                region);
+                kmsKeyId, managedSecretTags(DB_INSTANCE_ARN_TAG, instance.getDbInstanceArn()), region);
         instance.setMasterUserSecretArn(secret.getArn());
         instance.setMasterUserSecretStatus("active");
         instance.setMasterUserSecretKmsKeyId(effectiveKmsKeyId);
@@ -4523,26 +4574,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private void attachManagedMasterUserSecret(DbCluster cluster, String region, String kmsKeyId,
-                                               String effectiveKmsKeyId) {
+                                               String effectiveKmsKeyId, Caller caller) {
         if (secretsManagerService == null) {
             throw new AwsException("InvalidParameterCombination",
                     "ManageMasterUserPassword requires Secrets Manager support.", 400);
         }
-        String secretName = "rds!" + cluster.getDbClusterResourceId();
-        // RDS owns the secret it manages: it rotates the master password itself, so the secret
-        // carries no rotation Lambda. AWS marks that with OwningService and these two tags.
-        List<Secret.Tag> tags = List.of(
-                new Secret.Tag("aws:rds:primaryDBClusterArn", cluster.getDbClusterArn()),
-                new Secret.Tag("aws:secretsmanager:owningService", MANAGED_SECRET_OWNING_SERVICE));
-        Secret secret = secretsManagerService.createSecret(
-                secretName,
+        Secret secret = createManagedSecret(caller, managedSecretName(cluster.getDbClusterResourceId()),
                 managedMasterSecretString(cluster),
-                null,
                 "Managed RDS master user secret for " + cluster.getDbClusterIdentifier(),
-                kmsKeyId,
-                tags,
-                MANAGED_SECRET_OWNING_SERVICE,
-                region);
+                kmsKeyId, managedSecretTags(DB_CLUSTER_ARN_TAG, cluster.getDbClusterArn()), region);
         cluster.setMasterUserSecretArn(secret.getArn());
         cluster.setMasterUserSecretStatus("active");
         cluster.setMasterUserSecretKmsKeyId(effectiveKmsKeyId);
@@ -4610,8 +4650,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         if (instance.isManagedSecretCleanupRequired() && instance.getMasterUserSecretArn() == null) {
             instance.setMasterUserSecretArn(matchingManagedSecretArn(
-                    "rds!" + instance.getDbiResourceId(),
-                    new Secret.Tag("aws:rds:primaryDBInstanceArn", instance.getDbInstanceArn()), region));
+                    managedSecretName(instance.getDbiResourceId()),
+                    new Secret.Tag(DB_INSTANCE_ARN_TAG, instance.getDbInstanceArn()), region));
         }
         if (instance.getMasterUserSecretArn() != null) {
             instance.setManagedSecretCleanupRequired(true);
@@ -4627,8 +4667,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         if (cluster.isManagedSecretCleanupRequired() && cluster.getMasterUserSecretArn() == null) {
             cluster.setMasterUserSecretArn(matchingManagedSecretArn(
-                    "rds!" + cluster.getDbClusterResourceId(),
-                    new Secret.Tag("aws:rds:primaryDBClusterArn", cluster.getDbClusterArn()), region));
+                    managedSecretName(cluster.getDbClusterResourceId()),
+                    new Secret.Tag(DB_CLUSTER_ARN_TAG, cluster.getDbClusterArn()), region));
         }
         if (cluster.getMasterUserSecretArn() != null) {
             cluster.setManagedSecretCleanupRequired(true);
@@ -4643,8 +4683,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * secret in place on {@code ModifyDBCluster}; silently keeping the old key would make the call
      * report a success it did not perform.
      */
-    private void rekeyManagedMasterUserSecret(DbCluster cluster, String kmsKeyId, String region) {
+    private void rekeyManagedMasterUserSecret(DbCluster cluster, String kmsKeyId, String region, Caller caller) {
         if (secretsManagerService == null) {
+            return;
+        }
+        if (caller != null) {
+            secretAccess.changeKey(caller, cluster.getMasterUserSecretArn(), kmsKeyId, region,
+                    () -> cluster.setMasterUserSecretKmsKeyId(kmsKeyId));
             return;
         }
         secretsManagerService.updateSecret(cluster.getMasterUserSecretArn(), null, kmsKeyId, region);
@@ -5396,7 +5441,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return resolveKmsKeyArn(DEFAULT_RDS_KMS_KEY_ALIAS, region);
     }
 
-    private static AwsException kmsKeyNotAccessible(String kmsKeyId) {
+    static AwsException kmsKeyNotAccessible(String kmsKeyId) {
         return new AwsException("KMSKeyNotAccessibleFault", "The specified KMS key [" + kmsKeyId
                 + "] does not exist, is not enabled or you do not have permissions to access it.", 400);
     }
@@ -6781,11 +6826,30 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                      boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                      String engineMode, boolean storageEncrypted, Integer requestedPort,
                                      boolean deletionProtection, Map<String, String> tags) {
+        return createDbCluster(id, engineParam, engineVersion, masterUsername, masterPassword,
+                databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
+                multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
+                engineMode, storageEncrypted, requestedPort, deletionProtection, tags, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public DbCluster createDbCluster(String id, String engineParam, String engineVersion,
+                                     String masterUsername, String masterPassword,
+                                     String databaseName, boolean iamEnabled,
+                                     String paramGroupName, String dbSubnetGroupName,
+                                     String availabilityZone, boolean multiAz, String region,
+                                     Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                     Integer serverlessV2SecondsUntilAutoPause,
+                                     boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                     String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                     boolean deletionProtection, Map<String, String> tags,
+                                     Caller caller) {
         return createDbClusterWithPort(id, engineParam, engineVersion, masterUsername, masterPassword,
                 databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
                 multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                 serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
-                engineMode, storageEncrypted, requestedPort, deletionProtection, tags);
+                engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller);
     }
 
     private DbCluster createDbClusterWithPort(String id, String engineParam, String engineVersion,
@@ -6797,7 +6861,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                               Integer serverlessV2SecondsUntilAutoPause,
                                               boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                               String engineMode, boolean storageEncrypted, Integer requestedPort,
-                                              boolean deletionProtection, Map<String, String> tags) {
+                                              boolean deletionProtection, Map<String, String> tags, Caller caller) {
         String provisioningKey = RdsResourceType.DB_CLUSTER.prefix() + currentAccountId() + ":"
                 + dbResourceKey(effectiveRegion(region), id);
         if (!provisioningIds.add(provisioningKey)) {
@@ -6809,7 +6873,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
                     multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                     serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
-                    engineMode, storageEncrypted, requestedPort, deletionProtection, tags);
+                    engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller);
         } finally {
             provisioningIds.remove(provisioningKey);
         }
@@ -6824,7 +6888,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                         Integer serverlessV2SecondsUntilAutoPause,
                                         boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                         String engineMode, boolean storageEncrypted, Integer requestedPort,
-                                        boolean deletionProtection, Map<String, String> tags) {
+                                        boolean deletionProtection, Map<String, String> tags, Caller caller) {
         validatePasswordNotManaged(manageMasterUserPassword, masterPassword);
         validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId, false);
         String effectiveRegion = effectiveRegion(region);
@@ -6849,6 +6913,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         boolean mock = config.services().rds().mock();
         String effectiveSecretKmsKeyId = manageMasterUserPassword
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
+        if (manageMasterUserPassword && caller != null) {
+            secretAccess.requireCallerMayCreate(managedSecretName(clusterResourceId),
+                    managedSecretTags(DB_CLUSTER_ARN_TAG, clusterArn), masterUserSecretKmsKeyId, effectiveRegion);
+        }
         // Always reserve a unique port (even in mock) so endpoints stay distinct and usedPorts
         // is consistent; mock mode only skips starting the container and auth proxy. With endpoints in
         // their VPC, a cluster's instances serve its Port at their own addresses, so its proxy port is
@@ -6921,14 +6989,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             setClusterEndpoints(cluster, proxyPort);
         }
 
-        if (manageMasterUserPassword) {
-            attachManagedMasterUserSecret(cluster, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
-        }
-
         String clusterAccountId = currentAccountId();
         boolean clusterWriteStarted = false;
         boolean proxyStartupCleanupFailed = false;
         try {
+            if (manageMasterUserPassword) {
+                attachManagedMasterUserSecret(cluster, effectiveRegion, masterUserSecretKmsKeyId,
+                        effectiveSecretKmsKeyId, caller);
+            }
             if (!mock && hasBackend(cluster.getContainerHost(), cluster.getContainerPort())) {
                 String effectiveMasterUser = masterUsername != null ? masterUsername : "root";
                 final String accountId = accountIdFromArn(cluster.getDbClusterArn());
@@ -7363,6 +7431,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                      Boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                      String dbClusterParameterGroupName, boolean rotateMasterUserPassword,
                                      boolean applyImmediately, String region) {
+        return modifyDbCluster(id, newPassword, iamEnabled, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
+                dbClusterParameterGroupName, rotateMasterUserPassword, applyImmediately, region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public DbCluster modifyDbCluster(String id, String newPassword, Boolean iamEnabled,
+                                     Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                     Integer serverlessV2SecondsUntilAutoPause,
+                                     Boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                     String dbClusterParameterGroupName, boolean rotateMasterUserPassword,
+                                     boolean applyImmediately, String region, Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         validatePasswordNotManaged(manageMasterUserPassword, newPassword);
         while (true) {
@@ -7376,7 +7456,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     return doModifyDbCluster(id, newPassword, iamEnabled, serverlessV2MinCapacity,
                             serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                             manageMasterUserPassword, masterUserSecretKmsKeyId,
-                            dbClusterParameterGroupName, rotateMasterUserPassword, applyImmediately, region);
+                            dbClusterParameterGroupName, rotateMasterUserPassword, applyImmediately, region, caller);
                 }
             }
         }
@@ -7439,7 +7519,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                      Integer serverlessV2SecondsUntilAutoPause,
                                      Boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                      String dbClusterParameterGroupName, boolean rotateMasterUserPassword,
-                                     boolean applyImmediately, String region) {
+                                     boolean applyImmediately, String region, Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         DbCluster cluster = getDbCluster(id, effectiveRegion);
         validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId,
@@ -7494,6 +7574,16 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveSecretKmsKeyId = Boolean.TRUE.equals(manageMasterUserPassword)
                 && cluster.getMasterUserSecretArn() == null
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
+        if (caller != null) {
+            if (effectiveSecretKmsKeyId != null) {
+                secretAccess.requireCallerMayCreate(managedSecretName(cluster.getDbClusterResourceId()),
+                        managedSecretTags(DB_CLUSTER_ARN_TAG, cluster.getDbClusterArn()), masterUserSecretKmsKeyId,
+                        effectiveRegion);
+            }
+            if (rotateMasterUserPassword) {
+                secretAccess.requireCallerMayRotate(cluster.getMasterUserSecretArn());
+            }
+        }
         boolean hasNewPassword = newPassword != null && !newPassword.isBlank();
         String oldPassword = cluster.getMasterPassword();
         boolean rotateBackend = hasNewPassword && !config.services().rds().mock()
@@ -7509,6 +7599,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         };
         boolean releasesManagedSecret = Boolean.FALSE.equals(manageMasterUserPassword)
                 && cluster.getMasterUserSecretArn() != null;
+        if (!releasesManagedSecret && cluster.getMasterUserSecretArn() != null
+                && masterUserSecretKmsKeyId != null
+                && !masterUserSecretKmsKeyId.equals(cluster.getMasterUserSecretKmsKeyId())) {
+            // Before anything else changes, so that a refused key leaves the cluster as it was.
+            rekeyManagedMasterUserSecret(cluster, masterUserSecretKmsKeyId, effectiveRegion, caller);
+        }
         boolean credentialsChanged = true;
         if (rotateMasterUserPassword) {
             String rotatedValue = managedMasterSecretString(cluster, acceptedPassword);
@@ -7537,24 +7633,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (passwordAccepted) {
             cluster.setMasterPassword(newPassword);
         }
-        if (iamEnabled != null) {
-            cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
-        }
         if (Boolean.TRUE.equals(manageMasterUserPassword) && cluster.getMasterUserSecretArn() == null) {
             if (cluster.getMasterPassword() == null || cluster.getMasterPassword().isBlank()) {
                 cluster.setMasterPassword(generatedMasterPassword());
             }
-            attachManagedMasterUserSecret(cluster, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
+            attachManagedMasterUserSecret(cluster, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId,
+                    caller);
         } else if (releasesManagedSecret) {
             if (credentialsChanged) {
                 cluster.setMasterUserSecretArn(null);
                 cluster.setMasterUserSecretStatus(null);
                 cluster.setMasterUserSecretKmsKeyId(null);
             }
-        } else if (cluster.getMasterUserSecretArn() != null
-                && masterUserSecretKmsKeyId != null
-                && !masterUserSecretKmsKeyId.equals(cluster.getMasterUserSecretKmsKeyId())) {
-            rekeyManagedMasterUserSecret(cluster, masterUserSecretKmsKeyId, effectiveRegion);
+        }
+        if (iamEnabled != null) {
+            cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
         }
         if (changesParameterGroup) {
             cluster.setParameterGroupName(dbClusterParameterGroupName);
@@ -7843,6 +7936,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                     boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                                     String engineMode, boolean storageEncrypted, Integer requestedPort,
                                                     boolean deletionProtection, Map<String, String> tags) {
+        return createDbClusterInGlobalCluster(globalClusterIdentifier, id, engineParam, engineVersion,
+                masterUsername, masterPassword, databaseName, iamEnabled, paramGroupName, dbSubnetGroupName,
+                availabilityZone,
+                multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
+                engineMode, storageEncrypted, requestedPort, deletionProtection, tags, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public DbCluster createDbClusterInGlobalCluster(String globalClusterIdentifier, String id,
+                                                    String engineParam, String engineVersion,
+                                                    String masterUsername, String masterPassword,
+                                                    String databaseName, boolean iamEnabled,
+                                                    String paramGroupName, String dbSubnetGroupName,
+                                                    String availabilityZone, boolean multiAz, String region,
+                                                    Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                                    Integer serverlessV2SecondsUntilAutoPause,
+                                                    boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                                    String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                                    boolean deletionProtection, Map<String, String> tags,
+                                                    Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         GlobalCluster global = requireGlobalCluster(accountId, globalClusterIdentifier);
@@ -7863,7 +7977,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     paramGroupName, dbSubnetGroupName, availabilityZone, multiAz, effectiveRegion,
                     serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                     manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode,
-                    storageEncrypted || global.isStorageEncrypted(), requestedPort, deletionProtection, tags);
+                    storageEncrypted || global.isStorageEncrypted(), requestedPort, deletionProtection, tags, caller);
         } else {
             if (hasText(masterUsername) || hasText(masterPassword) || manageMasterUserPassword) {
                 throw new AwsException("InvalidParameterCombination",

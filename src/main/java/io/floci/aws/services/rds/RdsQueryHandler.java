@@ -16,6 +16,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.services.docdb.DocDbQueryHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.neptune.NeptuneQueryHandler;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
@@ -110,10 +111,19 @@ public class RdsQueryHandler {
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
+        return handle(action, params, region, (Caller) null);
+    }
+
+    /** Serves a request for the caller signing it, {@code authorization} as the enforcement filter reads it. */
+    public Response handle(String action, MultivaluedMap<String, String> params, String region, String authorization) {
+        return handle(action, params, region, Caller.signer(authorization));
+    }
+
+    private Response handle(String action, MultivaluedMap<String, String> params, String region, Caller caller) {
         LOG.infov("RDS action: {0}", action);
         try {
             return switch (action) {
-                case "CreateDBInstance" -> handleCreateDbInstance(params, region);
+                case "CreateDBInstance" -> handleCreateDbInstance(params, region, caller);
                 case "DescribeDBInstances" -> handleDescribeDbInstances(params, region);
                 case "DeleteDBInstance" -> handleDeleteDbInstance(params, region);
                 case "ModifyDBInstance" -> handleModifyDbInstance(params, region);
@@ -161,10 +171,10 @@ public class RdsQueryHandler {
                 case "DescribeDBSubnetGroups" -> handleDescribeDbSubnetGroups(params, region);
                 case "ModifyDBSubnetGroup" -> handleModifyDbSubnetGroup(params, region);
                 case "DeleteDBSubnetGroup" -> handleDeleteDbSubnetGroup(params, region);
-                case "CreateDBCluster" -> handleCreateDbCluster(params, region);
+                case "CreateDBCluster" -> handleCreateDbCluster(params, region, caller);
                 case "DescribeDBClusters" -> handleDescribeDbClusters(params, region);
                 case "DeleteDBCluster" -> handleDeleteDbCluster(params, region);
-                case "ModifyDBCluster" -> handleModifyDbCluster(params, region);
+                case "ModifyDBCluster" -> handleModifyDbCluster(params, region, caller);
                 case "CreateDBParameterGroup" -> handleCreateDbParameterGroup(params, region);
                 case "DescribeDBParameterGroups" -> handleDescribeDbParameterGroups(params, region);
                 case "DeleteDBParameterGroup" -> handleDeleteDbParameterGroup(params, region);
@@ -352,7 +362,8 @@ public class RdsQueryHandler {
 
     // ── DB Instances ──────────────────────────────────────────────────────────
 
-    private Response handleCreateDbInstance(MultivaluedMap<String, String> params, String region) {
+    private Response handleCreateDbInstance(MultivaluedMap<String, String> params, String region,
+                                            Caller caller) {
         String id = params.getFirst("DBInstanceIdentifier");
         if (id == null || id.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue",
@@ -412,7 +423,7 @@ public class RdsQueryHandler {
                     paramGroupName, dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
                     manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
                     optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
-                    requestedPort, deletionProtection);
+                    requestedPort, deletionProtection, caller);
             if (promotionTier != null) {
                 service.setInstancePromotionTier(region, id, promotionTier);
                 instance.setPromotionTier(promotionTier);
@@ -1448,7 +1459,8 @@ public class RdsQueryHandler {
 
     // ── DB Clusters ───────────────────────────────────────────────────────────
 
-    private Response handleCreateDbCluster(MultivaluedMap<String, String> params, String region) {
+    private Response handleCreateDbCluster(MultivaluedMap<String, String> params, String region,
+                                           Caller caller) {
         String id = params.getFirst("DBClusterIdentifier");
         if (id == null || id.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue", "DBClusterIdentifier is required.", AwsNamespaces.RDS, 400);
@@ -1515,14 +1527,14 @@ public class RdsQueryHandler {
                         iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone, multiAz, region,
                         serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
                         manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
-                        requestedPort, protectedCluster, tags);
+                        requestedPort, protectedCluster, tags, caller);
             } else {
                 cluster = service.createDbCluster(id, engine, engineVersion, masterUsername,
                         masterPassword, databaseName, iamEnabled, paramGroupName,
                         dbSubnetGroupName, availabilityZone, multiAz, region,
                         serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
                         manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
-                        requestedPort, protectedCluster, tags);
+                        requestedPort, protectedCluster, tags, caller);
             }
             String kmsKeyId = params.getFirst("KmsKeyId");
             if (kmsKeyId != null && !kmsKeyId.isBlank()) {
@@ -1661,7 +1673,7 @@ public class RdsQueryHandler {
     }
 
     private Response handleModifyDbCluster(
-            MultivaluedMap<String, String> params, String region) {
+            MultivaluedMap<String, String> params, String region, Caller caller) {
         String id = params.getFirst("DBClusterIdentifier");
         if (id == null || id.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue", "DBClusterIdentifier is required.", AwsNamespaces.RDS, 400);
@@ -1715,7 +1727,7 @@ public class RdsQueryHandler {
                     manageMasterUserPassword, masterUserSecretKmsKeyId,
                     params.getFirst("DBClusterParameterGroupName"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "RotateMasterUserPassword")),
-                    Boolean.TRUE.equals(parseOptionalBoolean(params, "ApplyImmediately")), region);
+                    Boolean.TRUE.equals(parseOptionalBoolean(params, "ApplyImmediately")), region, caller);
             if (enableHttpEndpoint != null) {
                 cluster = service.setHttpEndpoint(region, id, enableHttpEndpoint);
             }

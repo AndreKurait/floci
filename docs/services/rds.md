@@ -1196,6 +1196,22 @@ manages its password (`InvalidParameterCombination`, "You must specify MasterUse
 stop managing the master user password..."), and a supplied `MasterUserPassword` shorter than 8 characters
 (`InvalidParameterValue`, "not a valid password because it is shorter than 8 characters") before the managed secret is released; on an unmanaged resource `false` is accepted. Refusals happen before anything is created or changed.
 
+### Managed passwords under IAM enforcement
+
+With [IAM enforcement](iam.md) on, the caller of `CreateDBCluster`, `CreateDBInstance` or `ModifyDBCluster` needs
+[the permissions AWS documents](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html#rds-secrets-manager-permissions)
+for the secret RDS manages, next to those for RDS itself:
+
+- To have RDS manage the password: `secretsmanager:CreateSecret` and `secretsmanager:TagResource` on the secret, and
+  `kms:DescribeKey` on its key, `aws/secretsmanager` when the request names none.
+- To name a customer managed key, on creation or for a password RDS already manages: also `kms:Decrypt`,
+  `kms:GenerateDataKey` and `kms:CreateGrant` on that key.
+- To rotate the password with `RotateMasterUserPassword`: `secretsmanager:RotateSecret` on the secret.
+
+A missing Secrets Manager permission is refused with `AccessDenied` (403), and a key the caller may not use with
+`KMSKeyNotAccessibleFault` (400). A refused request creates and changes nothing. The checks do not cover databases
+CloudFormation creates.
+
 ## Aurora managed password rotation
 
 `ModifyDBCluster` supports `RotateMasterUserPassword=true` for an existing
