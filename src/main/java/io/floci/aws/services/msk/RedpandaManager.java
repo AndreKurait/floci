@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -74,6 +75,18 @@ public class RedpandaManager {
     private static final String ADMIN_READY_PATH = "/v1/status/ready";
     private static final String ADMIN_SCRAM_USERS_PATH = "/v1/security/users";
     private static final String ADMIN_SCRAM_USER_PATH_TEMPLATE = "/v1/security/users/%s";
+    /**
+     * Keeps Redpanda's listeners other than Kafka's, none of which checks who calls, on the loopback of a broker that
+     * checks its clients ({@link #takesScram}): the admin API, which makes and changes its SCRAM users, the brokers'
+     * own RPC, the HTTP proxy and the schema registry. Applied at every start, so to an existing cluster's data too.
+     */
+    private static final List<String> UNCHECKED_LISTENERS_ON_LOOPBACK = List.of(
+            "--set", "redpanda.admin=[{\"address\":\"127.0.0.1\",\"port\":" + ADMIN_PORT + "}]",
+            "--rpc-addr", "127.0.0.1:33145",
+            "--pandaproxy-addr", "127.0.0.1:8082",
+            "--schema-registry-addr", "127.0.0.1:8081");
+    /** The variable a request's body is in, for the command that sends it from inside the broker's container. */
+    private static final String ADMIN_BODY_VARIABLE = "FLOCI_ADMIN_BODY";
 
     /** Docker's default bridge, by the names a setting may give it: it resolves no container names. */
     private static final Set<String> DEFAULT_BRIDGE = Set.of("bridge", "default");
@@ -223,7 +236,8 @@ public class RedpandaManager {
         // in a container that network is internal and carries no published port, so a relay
         // publishes the host listener then, and forwards nothing else.
         // On a cluster that takes only SCRAM clients ({@link #requiresScram}), every listener a
-        // client is given asks for SASL.
+        // client is given asks for SASL. One that has SCRAM users keeps what could change them
+        // inside its container ({@link #UNCHECKED_LISTENERS_ON_LOOPBACK}).
         boolean inContainer = containerDetector.isRunningInContainer();
         String network = backendNetworks.network(SERVICE, dockerNetwork());
         StartedBroker started = hasHostListener(cluster)
@@ -415,18 +429,22 @@ public class RedpandaManager {
         return cluster.getContainerId() != null && cluster.getBootstrapBrokers() == null;
     }
 
+    /** Whether the cluster turns SASL/SCRAM on, so its broker has users whose credentials it checks. */
+    private static boolean takesScram(MskCluster cluster) {
+        ClientAuthentication authentication = cluster.getClientAuthentication();
+        return authentication != null && authentication.getSasl() != null
+                && authentication.getSasl().getScram() != null
+                && Boolean.TRUE.equals(authentication.getSasl().getScram().getEnabled());
+    }
+
     /**
      * Whether the cluster's clients must authenticate with SASL/SCRAM: it turns SCRAM on and does not turn
      * unauthenticated access on. AWS has the two together only on a cluster that asks for both, so an
      * {@code unauthenticated} left unset is off.
      */
     static boolean requiresScram(MskCluster cluster) {
-        ClientAuthentication authentication = cluster.getClientAuthentication();
-        return authentication != null && authentication.getSasl() != null
-                && authentication.getSasl().getScram() != null
-                && Boolean.TRUE.equals(authentication.getSasl().getScram().getEnabled())
-                && (authentication.getUnauthenticated() == null
-                        || !Boolean.TRUE.equals(authentication.getUnauthenticated().getEnabled()));
+        return takesScram(cluster) && (cluster.getClientAuthentication().getUnauthenticated() == null
+                || !Boolean.TRUE.equals(cluster.getClientAuthentication().getUnauthenticated().getEnabled()));
     }
 
     /**
@@ -488,6 +506,9 @@ public class RedpandaManager {
                 "--advertise-kafka-addr",
                 "internal://" + containerName + ":" + KAFKA_PORT + advertisedHostListener
                         + ",vpc://" + MskBrokerAddresses.brokerHost(cluster, 1) + ":" + KAFKA_PORT));
+        if (takesScram(cluster)) {
+            cmd.addAll(UNCHECKED_LISTENERS_ON_LOOPBACK);
+        }
 
         // Build container spec. The internal and VPC listeners stay on the Docker network and only
         // the host listener is published. The broker resolves the name it advertises itself, which
@@ -508,13 +529,16 @@ public class RedpandaManager {
         } else if (kafkaHostPort != null) {
             specBuilder.withExposedPort(KAFKA_HOST_LISTENER_PORT);
         }
-        if (inContainer) {
-            specBuilder.withExposedPort(ADMIN_PORT);
-        } else if (lifecycleManager.loopbackPortsOutOfReach()) {
-            specBuilder.withDynamicPort(ADMIN_PORT);
-        } else {
-            // The admin API asks for no credentials and only Floci uses it.
-            specBuilder.withLoopbackPortBinding(ADMIN_PORT, 0);
+        // The admin API asks for no credentials and only Floci uses it, from inside the container
+        // of a broker that has SCRAM users ({@link #execAdminRequest}).
+        if (!takesScram(cluster)) {
+            if (inContainer) {
+                specBuilder.withExposedPort(ADMIN_PORT);
+            } else if (lifecycleManager.loopbackPortsOutOfReach()) {
+                specBuilder.withDynamicPort(ADMIN_PORT);
+            } else {
+                specBuilder.withLoopbackPortBinding(ADMIN_PORT, 0);
+            }
         }
 
         // Handle persistence mounting
@@ -538,6 +562,9 @@ public class RedpandaManager {
         }
 
         try {
+            if (takesScram(cluster)) {
+                return execAdminRequest(cluster, ADMIN_READY_PATH, "GET", null, 1).status() == 200;
+            }
             String adminUrl = adminBaseUrl(cluster) + ADMIN_READY_PATH;
             HttpURLConnection conn = (HttpURLConnection) URI.create(adminUrl).toURL().openConnection();
             conn.setRequestMethod("GET");
@@ -620,7 +647,7 @@ public class RedpandaManager {
     }
 
     /**
-     * The broker's admin base URL, resolved from the persisted container id the same way
+     * The admin base URL of a broker without SCRAM users, resolved from the persisted container id the same way
      * container start resolves endpoints: the bound host port in native mode, the container's
      * reachable address in container mode. Nothing is kept in memory, so it still works for a
      * cluster left in CREATING by a Floci process that was killed and restarted, and an IP is
@@ -837,6 +864,9 @@ public class RedpandaManager {
         if (cluster.getContainerId() == null || cluster.getBootstrapBrokers() == null) {
             throw new AwsException("ServiceUnavailableException", "Cluster has no backing Kafka broker.", 503);
         }
+        if (takesScram(cluster)) {
+            return execAdminRequest(cluster, path, method, payload, 5);
+        }
         String adminUrl;
         try {
             adminUrl = adminBaseUrl(cluster);
@@ -876,5 +906,42 @@ public class RedpandaManager {
             // Do not include the broker response or exception text: either can contain credentials.
             throw new AwsException("ServiceUnavailableException", "Unable to contact the Kafka management API.", 503);
         }
+    }
+
+    /**
+     * Sends a request to the admin API of a broker that has SCRAM users from inside its container, the only place that
+     * API answers ({@link #UNCHECKED_LISTENERS_ON_LOOPBACK}). The payload, which can hold a password, is only in the
+     * environment of the command that sends it, so in no argument, which Docker reports in its events.
+     */
+    private AdminResponse execAdminRequest(MskCluster cluster, String path, String method, byte[] payload,
+                                           int timeoutSeconds) {
+        List<String> cmd = new ArrayList<>();
+        List<String> env = List.of();
+        if (payload != null) {
+            cmd.addAll(List.of("sh", "-c", "printf %s \"$" + ADMIN_BODY_VARIABLE + "\" | \"$@\"", "sh"));
+            env = List.of(ADMIN_BODY_VARIABLE + "=" + new String(payload, StandardCharsets.UTF_8));
+        }
+        cmd.addAll(List.of("curl", "--silent", "--noproxy", "*", "--max-time", String.valueOf(timeoutSeconds),
+                "--globoff", "--path-as-is", "--request", method, "--write-out", "\n%{http_code}"));
+        if (payload != null) {
+            cmd.addAll(List.of("--header", "Content-Type: application/json", "--data-binary", "@-"));
+        }
+        cmd.add("http://127.0.0.1:" + ADMIN_PORT + path);
+        ContainerExec.Result result;
+        try {
+            result = ContainerExec.run(lifecycleManager.getDockerClient(), cluster.getContainerId(),
+                    cmd.toArray(String[]::new), env, timeoutSeconds + 5);
+        } catch (RuntimeException e) {
+            // Its text is left out, as the other transport's is.
+            LOG.debugv("Could not run a command in container {0} of MSK cluster {1}: {2}", cluster.getContainerId(),
+                    cluster.getClusterName(), e.getClass().getSimpleName());
+            throw new AwsException("ServiceUnavailableException", "Cluster has no backing Kafka broker.", 503);
+        }
+        int status = result.stdout().lastIndexOf('\n') + 1;
+        if (result.exitCode() != 0 || status == 0) {
+            throw new AwsException("ServiceUnavailableException", "Unable to contact the Kafka management API.", 503);
+        }
+        return new AdminResponse(Integer.parseInt(result.stdout().substring(status).trim()),
+                result.stdout().substring(0, status - 1).getBytes(StandardCharsets.UTF_8));
     }
 }

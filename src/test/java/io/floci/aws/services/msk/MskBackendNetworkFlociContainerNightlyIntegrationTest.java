@@ -16,6 +16,7 @@ import com.github.dockerjava.api.model.Ports;
 import com.github.dockerjava.api.model.Volume;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.services.msk.MskNetworkChecks.Cluster;
+import io.floci.aws.services.msk.MskNetworkChecks.Credentials;
 import io.floci.aws.services.msk.MskNetworkChecks.Target;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
@@ -69,7 +70,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * listener, the one port a relay publishes, on loopback as Floci's own is.
  *
  * <p>A Floci whose container has a hostname of its own runs its brokers on the network MSK's {@code docker-network}
- * names, and starts them again after a restart.
+ * names, and starts them again after a restart. On a network workloads share, a broker that checks its clients keeps
+ * every listener that asks for no credentials inside its container.
  *
  * <p>A nightly check: it runs the image {@code nightly.checks.floci-image} names, which the nightly workflow builds
  * from the pull request's own code.
@@ -233,6 +235,33 @@ class MskBackendNetworkFlociContainerNightlyIntegrationTest {
         checks.awaitRestarted(cluster, created);
 
         checks.assertProducesAndConsumes(flociNetwork, List.of(), byName, "refunds", "sent");
+    }
+
+    @Test
+    void onANetworkWorkloadsShareAScramClustersBrokerAnswersOnlyItsUsers() throws Exception {
+        startFloci(null, "FLOCI_DOCKER_NETWORK=" + flociNetwork, "FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK=true");
+        MskNetworkChecks checks = new MskNetworkChecks(docker, endpoint);
+        Cluster cluster = checks.scramCluster(OWNER, "10.192");
+        InspectContainerResponse broker = checks.broker(cluster);
+        assertEquals(List.of(flociNetwork), MskNetworkChecks.networks(broker), "the broker's networks");
+        assertEquals(Set.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT), published(broker).keySet(),
+                "the ports the broker publishes");
+
+        // Floci makes the user through the admin API, which no other container reaches.
+        Credentials user = new Credentials("alice", "alice-secret");
+        checks.addScramUser(cluster, user);
+        String byName = checks.scramBootstrapBrokers(cluster).split(",")[0];
+        assertEquals(broker.getName().substring(1) + ":" + RedpandaManager.KAFKA_PORT, byName);
+        checks.assertProducesAndConsumes(flociNetwork, List.of(), byName, user, "orders", "paid");
+        checks.assertRefused(flociNetwork, List.of(), byName, null, "orders");
+        checks.assertRefused(flociNetwork, List.of(), byName, new Credentials("alice", "bob-secret"), "orders");
+
+        checks.assertConnects(false, flociNetwork, null, MskNetworkChecks.uncheckedListeners(broker, flociNetwork));
+        // The same probe reaches the listener that checks its clients, and the admin API of a cluster without SCRAM.
+        InspectContainerResponse open = checks.broker(checks.cluster(OWNER, "10.193"));
+        checks.assertConnects(true, flociNetwork, null,
+                List.of(MskNetworkChecks.internalListener(broker, flociNetwork),
+                        MskNetworkChecks.adminApi(open, flociNetwork)));
     }
 
     /** Asserts that a pipe from {@code topic} of the cluster to a queue delivers the record holding {@code value}. */

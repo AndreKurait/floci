@@ -207,9 +207,10 @@ true" (MSK API reference), so a cluster that does not ask for unauthenticated ac
   Floci's Kafka REST bridge, on a listener only the containers on MSK's backend network reach. With
   `FLOCI_SERVICES_MSK_DOCKER_NETWORK` or `FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK` workloads reach that
   listener, so it asks for SASL too, and pipes and streaming views cannot read the cluster.
-- **A shared network is no boundary.** With either setting the broker's admin API, which manages its users
-  and asks for no credentials, is on a network workloads share as well. Use them only where every
-  container on that network may use the cluster.
+- **What asks for no credentials.** A broker with SCRAM on keeps its admin API, which manages its users, on
+  its container's loopback, with Redpanda's HTTP proxy, schema registry and internal RPC, whichever network
+  it is on. Floci calls the admin API with `docker exec`, so an image set in
+  `FLOCI_SERVICES_MSK_DEFAULT_IMAGE` needs `sh` and `curl`, as Redpanda's own has.
 - **Not yet.** A cluster with both SCRAM and unauthenticated access on serves clients without credentials
   only. One that turns on IAM or mutual TLS without SCRAM still takes clients without credentials.
   `UpdateSecurity` is not implemented, so authentication is set when the cluster is created.
