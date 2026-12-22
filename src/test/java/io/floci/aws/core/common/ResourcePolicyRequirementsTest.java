@@ -53,7 +53,10 @@ class ResourcePolicyRequirementsTest {
         String invitation = "arn:aws:ram:us-east-1:111122223333:resource-share-invitation/1a2b";
         String snapshot = "arn:aws:redshift:us-east-1:111122223333:snapshot:cluster/snap";
         String handshake = "arn:aws:organizations::111122223333:handshake/o-a1b2c3d4e5/invite/h-a1b2c3d4e5";
+        String member = "arn:aws:account::111122223333:account/o-a1b2c3d4e5/444455556666";
 
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("account:GetRegionOptStatus", member));
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("account:EnableRegion", member));
         assertTrue(ResourcePolicyRequirements.givenByNoPolicy("ssm:CreateAssociation", document));
         assertTrue(ResourcePolicyRequirements.givenByNoPolicy("ram:AcceptResourceShareInvitation", invitation));
         assertTrue(ResourcePolicyRequirements.givenByNoPolicy("redshift:RestoreFromClusterSnapshot", snapshot));

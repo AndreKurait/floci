@@ -1,0 +1,22 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-permissions.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_guardrail_permissions.py",
+    "retrieved": "2026-12-21",
+    "note": "The title of the guardrail permissions page's section on invoking guardrails and its sentence saying what its statement allows, the inference actions the statement allows, and the one action it allows on a guardrail with the resource it allows it on, its placeholders as the page gives them."
+  },
+  "section": "Permissions for invoking guardrails to filter content",
+  "sentence": "Append the following statement to the Statement field in the policy for the role to allow for model inference and to invoke guardrails.",
+  "inference": [
+    "bedrock:InvokeModel",
+    "bedrock:InvokeModelWithResponseStream"
+  ],
+  "guardrail": {
+    "action": "bedrock:ApplyGuardrail",
+    "resources": [
+      "arn:aws:bedrock:us-east-1:123456789012:guardrail/guardrail-id"
+    ]
+  }
+}

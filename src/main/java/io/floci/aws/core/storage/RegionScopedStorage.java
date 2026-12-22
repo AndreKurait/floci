@@ -28,7 +28,8 @@ import java.util.function.Predicate;
  * as a regionless one, and a regionless key stored before this view under a name starting with a Region
  * reads as that Region's.
  */
-public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
+// Qualified because the core backend import and the compatibility extension share a name.
+public final class RegionScopedStorage<V> implements io.floci.aws.core.storage.StorageBackend<String, V> {
 
     private static final ScopeKeyCodec REGIONS = AwsRegionKeys.INSTANCE;
 
@@ -52,6 +53,25 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
         if (regionlessHere(key) && delegate.get(key).isPresent()) {
             delegate.delete(key);
         }
+    }
+
+    /** Publishes one regional batch; legacy values stay shadowed until normal deletion. */
+    @Override
+    public void putAllAtomically(Map<String, V> entries) {
+        Map<String, V> scoped = new LinkedHashMap<>();
+        String regionPrefix = prefix();
+        entries.forEach((key, value) -> scoped.put(regionPrefix + key, value));
+        delegate.putAllAtomically(scoped);
+    }
+
+    @Override
+    public void deleteAllAtomically(Set<String> keys) {
+        apply(StorageBatch.deletes(keys));
+    }
+
+    @Override
+    public void flushOrThrow() {
+        StorageOperations.flushOrThrow(delegate);
     }
 
     @Override
@@ -151,6 +171,9 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
             boolean prefixed = regionPrefixed(stored);
             String region = prefixed ? stored.substring(0, stored.indexOf('/')) : regions.getDefaultRegion();
             String key = prefixed ? stored.substring(region.length() + 1) : stored;
+            if (!prefixed && delegate.get(prefix(region) + key).isPresent()) {
+                continue;
+            }
             delegate.get(stored).ifPresent(value -> entries.add(new RegionEntry<>(region, key, value)));
         }
         return entries;

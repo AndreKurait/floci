@@ -245,6 +245,15 @@ public final class EnforcementFixtures {
         return "arn:aws:iam::" + account + ":role" + path + roleName;
     }
 
+    /**
+     * Creates, in {@code account}, a role Lambda can assume, as a function's execution role has to be under IAM
+     * enforcement, registering its {@link #removeRole} with {@code cleanup}, and returns its ARN.
+     */
+    public static String createLambdaRole(PartitionCleanup cleanup, int port, String account) {
+        return createRole(cleanup, port, account, "/", "lambda-exec-" + UUID.randomUUID().toString().substring(0, 8),
+                IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+    }
+
     /** The temporary credentials of a role session, which a request signs with and sends as its token. */
     public record Session(String accessKeyId, String sessionToken) {
     }

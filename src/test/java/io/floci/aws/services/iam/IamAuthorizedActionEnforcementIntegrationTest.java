@@ -348,6 +348,62 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
+    void anInferenceNamingAGuardrailNeedsApplyGuardrailOnThatGuardrail() {
+        // The user guide's guardrail permissions: "Append the following statement to the Statement field in the policy
+        // for the role to allow for model inference and to invoke guardrails", bedrock:ApplyGuardrail on the guardrail
+        // beside bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream. An ID names the caller's guardrail.
+        String guardrail = "arn:aws:bedrock:us-east-1:%s:guardrail/gr1".formatted(ACCOUNT_ID);
+        String model = "anthropic.claude-3-haiku-20240307-v1:0";
+        String denied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream",
+                   "bedrock:ApplyGuardrail"],"Resource":"*"},
+                  {"Effect":"Deny","Action":"bedrock:ApplyGuardrail","Resource":"%s"}
+                ]}""".formatted(guardrail));
+        for (String named : List.of("gr1", guardrail)) {
+            converse(denied, "converse", guardrailConfig(named, "1"))
+                    .statusCode(403)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body(containsString("bedrock:ApplyGuardrail"));
+            converse(denied, "converse-stream", guardrailConfig(named, "1"))
+                    .statusCode(403)
+                    .body(containsString("bedrock:ApplyGuardrail"));
+            invokeModel(denied, model, guardrailHeaders(named))
+                    .statusCode(403)
+                    .body(containsString("bedrock:ApplyGuardrail"));
+            invoke(denied, model, "invoke-with-response-stream", guardrailHeaders(named))
+                    .statusCode(403)
+                    .body(containsString("bedrock:ApplyGuardrail"));
+        }
+        // A request naming no guardrail applies none, and one naming another is checked on that one.
+        converse(denied, "converse").statusCode(200);
+        converse(denied, "converse-stream").statusCode(200);
+        invokeModel(denied, model, Map.of()).statusCode(200);
+        invoke(denied, model, "invoke-with-response-stream", Map.of()).statusCode(501);
+        converse(denied, "converse", guardrailConfig("gr2", "1")).statusCode(200);
+        invokeModel(denied, model, guardrailHeaders("gr2")).statusCode(200);
+
+        // An Allow on another guardrail grants nothing on this one.
+        String other = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
+                   "Resource":"*"},
+                  {"Effect":"Allow","Action":"bedrock:ApplyGuardrail",
+                   "Resource":"arn:aws:bedrock:us-east-1:%s:guardrail/gr2"}
+                ]}""".formatted(ACCOUNT_ID));
+        for (String named : List.of("gr1", guardrail)) {
+            converse(other, "converse", guardrailConfig(named, "1"))
+                    .statusCode(403)
+                    .body(containsString("bedrock:ApplyGuardrail"));
+            converse(other, "converse-stream", guardrailConfig(named, "1")).statusCode(403);
+            invokeModel(other, model, guardrailHeaders(named)).statusCode(403);
+            invoke(other, model, "invoke-with-response-stream", guardrailHeaders(named)).statusCode(403);
+        }
+        converse(other, "converse", guardrailConfig("gr2", "1")).statusCode(200);
+        invokeModel(other, model, guardrailHeaders("gr2")).statusCode(200);
+    }
+
+    @Test
     void aServiceTierIsCheckedAsInvokeModelsHeaderAndConversesServiceTierTypeName() {
         // InvokeModel sends its tier as its X-Amzn-Bedrock-Service-Tier header and Converse as its serviceTier's one
         // type, both authorized as bedrock:InvokeModel, whose bedrock:ServiceTier key takes it.
@@ -598,13 +654,21 @@ class IamAuthorizedActionEnforcementIntegrationTest {
         .then();
     }
 
-    /** A user allowed both inference actions only when the request's guardrail matches {@code value}. */
+    /**
+     * A user allowed both inference actions only when the request's guardrail matches {@code value}, and allowed to
+     * apply any guardrail.
+     */
     private String guardedBy(String operator, String value) {
         return userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
-                   "Resource":"*","Condition":{"%s":{"bedrock:GuardrailIdentifier":"%s"}}}
+                   "Resource":"*","Condition":{"%s":{"bedrock:GuardrailIdentifier":"%s"}}},
+                  {"Effect":"Allow","Action":"bedrock:ApplyGuardrail","Resource":"*"}
                 ]}""".formatted(operator, value));
+    }
+
+    private static Map<String, String> guardrailHeaders(String guardrail) {
+        return Map.of("X-Amzn-Bedrock-GuardrailIdentifier", guardrail, "X-Amzn-Bedrock-GuardrailVersion", "1");
     }
 
     private static String guardrailConfig(String guardrail, String version) {

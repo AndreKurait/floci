@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.TaggingApiActions;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
@@ -7,6 +8,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.ByteArrayInputStream;
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -38,6 +41,39 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(new IamAuthorizedActions.PerEntry("secretsmanager:GetSecretValue", "Secret")),
                 IamAuthorizedActions.perEntry("secretsmanager:BatchGetSecretValue"));
         assertEquals(List.of(), IamAuthorizedActions.perEntry("secretsmanager:GetSecretValue"));
+    }
+
+    /**
+     * Each Resource Groups Tagging API write needs, on each resource it names, the tagging permission of the service
+     * that owns it ("you must also have the tagging permission defined by the service that created the resource"),
+     * an action the entry's resource type chooses from a side of the tagging API action table.
+     */
+    @Test
+    void eachTaggingApiWriteNeedsTheOwningServicesActionChosenByEachEntrysType() {
+        assertEquals(List.of(IamAuthorizedActions.PerEntry.byResourceType("tag")),
+                IamAuthorizedActions.perEntry("tag:TagResources"));
+        assertEquals(List.of(IamAuthorizedActions.PerEntry.byResourceType("untag")),
+                IamAuthorizedActions.perEntry("tag:UntagResources"));
+        assertEquals(List.of(), IamAuthorizedActions.perEntry("tag:GetResources"));
+    }
+
+    /** The handler and the role path read a tagging write's sides of the tagging API action table from one place. */
+    @Test
+    void eachTaggingApiWriteChecksTheSideItsPerEntryRowNames() {
+        assertEquals(List.of(TaggingApiActions.Side.TAG), IamAuthorizedActions.taggingSides("tag:TagResources"));
+        assertEquals(List.of(TaggingApiActions.Side.UNTAG), IamAuthorizedActions.taggingSides("tag:UntagResources"));
+        assertEquals(List.of(), IamAuthorizedActions.taggingSides("tag:GetResources"));
+    }
+
+    /** A per-entry action chosen from no side of the tagging API action table, or with an action beside it, fails. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"byResourceType\": \"both\"}",
+            "{\"byResourceType\": \"tag\", \"action\": \"tag:TagResources\"}"})
+    void aMalformedPerEntryChoiceByResourceTypeIsRefused(String entry) {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                + "\"perEntry\": {\"tag\": {\"TagResources\": [" + entry + "]}}}")));
     }
 
     @Test
@@ -170,6 +206,30 @@ class IamAuthorizedActionsTest {
         assertTrue(render.readsPath());
     }
 
+    /**
+     * The Bedrock user guide's statement "to allow for model inference and to invoke guardrails" grants
+     * bedrock:ApplyGuardrail on the guardrail beside the inference actions: each inference operation the Service
+     * Reference authorizes with it needs it on the guardrail its request names, by its ID or its ARN, where the request
+     * condition key table reads the guardrail from, Converse's guardrailConfig and InvokeModel's header.
+     */
+    @Test
+    void anInferenceNamingAGuardrailNeedsApplyGuardrailOnItByItsIdOrArn() {
+        Map<String, String> named = Map.of("bedrock:Converse", "guardrailConfig.guardrailIdentifier",
+                "bedrock:ConverseStream", "guardrailConfig.guardrailIdentifier",
+                "bedrock:InvokeModel", "^X-Amzn-Bedrock-GuardrailIdentifier",
+                "bedrock:InvokeModelWithResponseStream", "^X-Amzn-Bedrock-GuardrailIdentifier");
+        named.forEach((operation, member) -> {
+            IamAuthorizedActions.Companion apply = only(operation, "bedrock:ApplyGuardrail");
+            assertEquals(member, apply.member(), operation);
+            assertEquals(List.of(member), apply.on(), operation);
+            assertEquals(List.of("guardrail"), apply.types(), operation);
+            assertTrue(apply.byId(), operation);
+            assertTrue(apply.readsPath(), operation);
+        });
+        assertTrue(IamAuthorizedActions.companions("bedrock:ApplyGuardrail").stream()
+                .noneMatch(companion -> companion.action().equals("bedrock:ApplyGuardrail")));
+    }
+
     @Test
     void apiGatewaysControlsAreReadFromTheRequestTheDefinitionItImportsAndTheRecordsItActsOn() {
         IamAuthorizedActions.Companion patch = only("apigateway:UpdateRestApi", "apigateway:UpdateRestApiPolicy");
@@ -244,16 +304,30 @@ class IamAuthorizedActionsTest {
                 + "\"bedrock:RenderPrompt\", \"member\": \"/modelId\", \"on\": [\"/modelId\"], "
                 + "\"types\": [\"prompt\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
         assertEquals(List.of("/modelId"), labelled.on());
+        assertFalse(labelled.byId());
         // Another namespace's action, on what the request names of that namespace's types.
         IamAuthorizedActions.Companion elsewhere = IamAuthorizedActions.parse(json(base + "{\"action\": "
                 + "\"secretsmanager:GetSecretValue\", \"member\": \"secretArn\", \"on\": [\"secretArn\"], "
                 + "\"types\": [\"Secret\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
         assertEquals("secretsmanager:GetSecretValue", elsewhere.action());
+        IamAuthorizedActions.Companion identified = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"bedrock:ApplyGuardrail\", \"member\": \"^X-A\", \"on\": [\"^X-A\"], "
+                + "\"types\": [\"guardrail\"], \"byId\": true}]}}}")).companions().get("bedrock:Rerank").getFirst();
+        assertTrue(identified.byId());
+        assertTrue(identified.readsPath());
         for (String companion : List.of(
                 // Another namespace's action of a type it does not give, or on no member's value.
                 "{\"action\": \"secretsmanager:GetSecretValue\", \"member\": \"a\", \"on\": [\"a\"], "
                         + "\"types\": [\"foundation-model\"]}",
                 "{\"action\": \"secretsmanager:GetSecretValue\", \"member\": \"a\", \"types\": [\"Secret\"]}",
+                // Named by ID, but of no one type, of a value that is no flag, or on no member.
+                "{\"action\": \"bedrock:ApplyGuardrail\", \"member\": \"a.b\", \"on\": [\"a.b\"], "
+                        + "\"types\": [\"guardrail\", \"guardrail-profile\"], \"byId\": true}",
+                "{\"action\": \"bedrock:ApplyGuardrail\", \"member\": \"a.b\", \"on\": [\"a.b\"], "
+                        + "\"types\": [\"guardrail\"], \"byId\": \"true\"}",
+                "{\"action\": \"bedrock:ApplyGuardrail\", \"member\": \"a.b\", \"types\": [\"guardrail\"], "
+                        + "\"byId\": true}",
+                "{\"action\": \"bedrock:ApplyGuardrail\", \"always\": true, \"byId\": true}",
                 // No types, a slash that is no label of the URI, a header, or no member.
                 "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"a.b\"]}",
                 "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"/a.b\"], "
@@ -412,6 +486,21 @@ class IamAuthorizedActionsTest {
         assertFalse(IamAuthorizedActions.needsNoPermission("sts:GetFederationToken"));
         assertFalse(IamAuthorizedActions.needsNoPermission("sts:AssumeRole"));
         assertFalse(IamAuthorizedActions.needsNoPermission(null));
+    }
+
+    /**
+     * No policy decides an action the file names as needing no permission, an explicit deny included, so the file
+     * names these two alone: one a regeneration adds is refused here until it is read and this set changed with it.
+     */
+    @Test
+    void theFileNamesNoOtherActionAsNeedingNoPermission() throws IOException {
+        Set<String> named = new TreeSet<>();
+        try (InputStream in = IamAuthorizedActions.class.getClassLoader()
+                .getResourceAsStream(IamAuthorizedActions.RESOURCE_NAME)) {
+            new ObjectMapper().readTree(in).path("withoutPermissions").properties()
+                    .forEach(action -> named.add(action.getKey()));
+        }
+        assertEquals(Set.of("sts:GetCallerIdentity", "sts:GetSessionToken"), named);
     }
 
     /**
