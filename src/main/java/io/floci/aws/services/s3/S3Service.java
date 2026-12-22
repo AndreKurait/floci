@@ -47,6 +47,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.RequestPrincipal;
+import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -2615,7 +2616,7 @@ public class S3Service implements Resettable, ResourceProvider {
         // The owner's root calls the operations botocore names past the bucket policy, which only a VPC endpoint's
         // policy, checked above, and Organizations policies, which IamEnforcementFilter checks when IAM enforcement is
         // on, can refuse it.
-        if (sameAccountAsOwner && caller != null && IamAuthorizedActions.rootPastPolicy(caller.callerArn(), action)) {
+        if (sameAccountAsOwner && rootPastPolicy(authorization.accessKeyId(), caller, action, resourceArn, context)) {
             return;
         }
 
@@ -2648,6 +2649,27 @@ public class S3Service implements Resettable, ResourceProvider {
             return;
         }
         throw accessDeniedException(bucketName, key);
+    }
+
+    /**
+     * Whether {@code caller} calls {@code action} past the bucket policy as its account's root
+     * ({@link IamAuthorizedActions#rootPastPolicy}). A session acting as the root does so only for what its own
+     * policies allow: AssumeRoot's TaskPolicyArn "scopes the session to the privileged tasks that can be performed".
+     * A session whose identity IAM no longer holds, which {@link #resolveCaller} takes for the root, has no policies
+     * and never does. The bucket policy decides for any caller this refuses.
+     */
+    private boolean rootPastPolicy(String accessKeyId, CallerArns caller, String action, String resourceArn,
+                                   Map<String, List<String>> context) {
+        if (caller == null || !IamAuthorizedActions.rootPastPolicy(caller.callerArn(), action)) {
+            return false;
+        }
+        if (iamService == null || LEGACY_ACCESS_KEY_ID.equals(accessKeyId)
+                || AccountResolver.isAccountId(accessKeyId)) {
+            return true; // the root's own key
+        }
+        CallerContext session = iamService.resolveCallerContext(accessKeyId);
+        return session != null && policyEvaluator.explain(session, action, resourceArn, context).decision()
+                == IamPolicyEvaluator.Decision.ALLOW;
     }
 
     /**
