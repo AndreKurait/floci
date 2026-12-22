@@ -1177,11 +1177,11 @@ are read as the [task execution role](https://docs.aws.amazon.com/AmazonECS/late
 the `executionRoleArn` a `RunTask` override gives, else the task definition's. The role must trust
 `ecs-tasks.amazonaws.com` and be allowed `secretsmanager:GetSecretValue` on the secret, or `ssm:GetParameters` on the
 parameter, by its own policies and by the resource policy of the secret or parameter. A parameter that references a
-Secrets Manager secret needs both. A secret under a customer managed key also needs `kms:Decrypt` on the key. A secret of
+Secrets Manager secret needs both. A secret or `SecureString` parameter under a customer managed key also needs
+`kms:Decrypt` on the key. One under the AWS managed key of the role's own account needs no permission on it. A secret of
 another account is named by its ARN and needs a policy there that allows the role, as its key does. A task whose role is
 missing, or may not read one of its secrets, stops before its containers start, with a `ResourceInitializationError` in
-`stoppedReason`. With enforcement off, no role is checked. Whether the role may use the KMS key of a `SecureString`
-parameter is not checked.
+`stoppedReason`. With enforcement off, no role is checked.
 
 ## Configuration
 

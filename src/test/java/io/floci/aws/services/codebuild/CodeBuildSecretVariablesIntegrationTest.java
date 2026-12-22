@@ -190,6 +190,31 @@ class CodeBuildSecretVariablesIntegrationTest {
     }
 
     @Test
+    void aSecureStringUnderACustomerManagedKeyNeedsThePermissionToDecryptWithIt() {
+        String key = RequestScopes.callAs(ACCOUNT, REGION, () -> kms.createKey("build parameter", REGION).getArn());
+        String name = "/" + uniqueName("secure-");
+        String parameter = fixture.secureParameter(ACCOUNT, name, "hidden", key);
+        String read = statement("Allow", GET_PARAMETERS, parameter);
+
+        assertRefused(fixture.role(CODEBUILD, read), parameterStore(name), "kms:Decrypt on resource: " + key);
+        assertRefused(fixture.role(CODEBUILD, read, statement("Allow", "kms:*", "*"),
+                statement("Deny", "kms:Decrypt", key)), parameterStore(name), "kms:Decrypt");
+        assertTrue(environment(fixture.role(CODEBUILD, read, statement("Allow", "kms:Decrypt", key)),
+                parameterStore(name)).contains("VALUE=hidden"));
+    }
+
+    @Test
+    void aSecureStringUnderTheAwsManagedKeyNeedsNoPermissionOnIt() {
+        String name = "/" + uniqueName("secure-");
+        String parameter = fixture.secureParameter(ACCOUNT, name, "hidden", "alias/aws/ssm");
+        String read = statement("Allow", GET_PARAMETERS, parameter);
+
+        assertTrue(environment(fixture.role(CODEBUILD, read), parameterStore(name)).contains("VALUE=hidden"));
+        assertRefused(fixture.role(CODEBUILD, read, statement("Deny", "kms:Decrypt", "*")), parameterStore(name),
+                "kms:Decrypt");
+    }
+
+    @Test
     void whatAnotherAccountSharesIsReadOnceItsPolicyAllowsTheServiceRole() {
         String name = "/" + uniqueName("shared-");
         String parameter = fixture.parameter(OTHER_ACCOUNT, name, "shared-parameter");
