@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -140,9 +141,23 @@ class TaskPermissionsTest {
 
     @Test
     void anEntryNamingNoBusNeedsThePermissionOnTheDefaultBus() throws Exception {
-        assertEquals(new TaskPermissions("EventBridge.AccessDeniedException", List.of(new Permission("events:PutEvents", bus("default")))),
+        assertEquals(new TaskPermissions("EventBridge.AccessDeniedException", List.of(new Permission("events:PutEvents",
+                        bus("default"), Map.of("events:source", List.of("a"))))),
                 TaskPermissions.of(integration("events:putEvents"), json("{\"Entries\":[{\"Source\":\"a\"}]}"),
                         machine("aws")).orElseThrow());
+    }
+
+    /** EventBridge authorizes each entry on its own: each carries its own source and detail type, never another's. */
+    @Test
+    void eachEntryNeedsThePermissionWithItsOwnSourceAndDetailType() throws Exception {
+        assertEquals(List.of(
+                        new Permission("events:PutEvents", bus("default"),
+                                Map.of("events:source", List.of("a"), "events:detail-type", List.of("created"))),
+                        new Permission("events:PutEvents", bus("default"), Map.of("events:source", List.of("b"))),
+                        new Permission("events:PutEvents", bus("orders"), Map.of("events:source", List.of("a"))),
+                        new Permission("events:PutEvents", bus("default"))),
+                eventsPermissions("{\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"created\"},{\"Source\":\"b\"},"
+                        + "{\"Source\":\"a\",\"EventBusName\":\"orders\"},{\"Source\":\"b\"},{}]}"));
     }
 
     /** Each form reaches the bus of that name where the call runs, whichever account and Region an ARN names. */
@@ -509,6 +524,7 @@ class TaskPermissionsTest {
         String workgroup = "arn:aws:redshift-serverless:eu-west-1:" + ACCOUNT + ":workgroup/1234";
         StoredResourceArns stored = mock(StoredResourceArns.class);
         // The reader asks with the members' paths too, which a service finding by the values alone leaves to them.
+        when(stored.findByMembers(any(), any(), any(), any(), any(), anyBoolean())).thenCallRealMethod();
         when(stored.findByMembers(any(), any(), any(), any())).thenCallRealMethod();
         when(stored.findByMembers(eq("workgroup"), eq(List.of("analytics")), eq("eu-west-1"))).thenReturn(Optional.of(workgroup));
         assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", workgroup),
@@ -976,7 +992,11 @@ class TaskPermissionsTest {
         List<Permission> permissions = control("aws-sdk:cloudformation:" + api, tagged.toString(), stacks(), null, null,
                 false).permissions();
 
-        assertEquals(new Permission("cloudformation:" + operation, arn, TAGGED), permissions.getFirst());
+        Map<String, List<String>> primary = new LinkedHashMap<>(TAGGED);
+        if ("CreateChangeSet".equals(operation)) {
+            primary.put("cloudformation:ChangeSetName", List.of("c"));
+        }
+        assertEquals(new Permission("cloudformation:" + operation, arn, primary), permissions.getFirst());
         assertEquals(new Permission("cloudformation:TagResource", taggedArn, tagged("cloudformation", operation)),
                 permissions.getLast());
         assertTrue(permissions.stream().noneMatch(permission -> permission.conditionKeys().isEmpty()
@@ -1178,7 +1198,7 @@ class TaskPermissionsTest {
                     null, false, new TaskPermissions.ControlServices(null, null, null, null, null)).isPresent(),
                 action.group(1));
         }
-        assertEquals(36, actions);
+        assertEquals(37, actions);
     }
 
     /** An API the handler does not serve is checked as the direct request is, and the handler answers it. */
@@ -1248,15 +1268,19 @@ class TaskPermissionsTest {
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "describeStacks|{}",
-            "getTemplateSummary|{}",
-            "describeChangeSet|{\"ChangeSetName\":\"arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1\"}",
-            "executeChangeSet|{\"ChangeSetName\":\"arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1\"}",
-            "deleteChangeSet|{\"ChangeSetName\":\"c\"}",
-            "describeStackResources|{\"PhysicalResourceId\":\"r-1\"}",
-            "listStackResources|{\"PhysicalResourceId\":\"r-1\"}"})
-    void aRequestNamingNoStackIsOnAnyResource(String api, String request) throws Exception {
-        assertEquals(List.of(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), "*")),
+            "describeStacks|{}|",
+            "getTemplateSummary|{}|",
+            "describeChangeSet|{\"ChangeSetName\":\"arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1\"}"
+                    + "|arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1",
+            "executeChangeSet|{\"ChangeSetName\":\"arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1\"}"
+                    + "|arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1",
+            "deleteChangeSet|{\"ChangeSetName\":\"c\"}|c",
+            "describeStackResources|{\"PhysicalResourceId\":\"r-1\"}|",
+            "listStackResources|{\"PhysicalResourceId\":\"r-1\"}|"})
+    void aRequestNamingNoStackIsOnAnyResource(String api, String request, String changeSet) throws Exception {
+        Map<String, List<String>> context = changeSet == null ? Map.of()
+                : Map.of("cloudformation:ChangeSetName", List.of(changeSet));
+        assertEquals(List.of(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), "*", context)),
                 control("aws-sdk:cloudformation:" + api, request, stacks(), null, null, false).permissions());
     }
 

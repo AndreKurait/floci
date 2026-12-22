@@ -112,6 +112,10 @@ public class ExecuteApiSigV4Authorizer {
      */
     public record Result(Failure failure, String detail, CallerIdentity identity, String credential) {
 
+        public Result(Failure failure, String detail, CallerIdentity identity) {
+            this(failure, detail, identity, null);
+        }
+
         public boolean authorized() {
             return failure == null;
         }
@@ -241,8 +245,9 @@ public class ExecuteApiSigV4Authorizer {
             return sessionToken;
         }
 
+        // API Gateway query signatures hash the request body, including an empty handshake body.
         String payloadHash = SigV4Canonicalization.payloadHash(header.apply("x-amz-content-sha256"),
-                signed.signedHeaders(), body, presigned);
+                signed.signedHeaders(), body, false);
         String canonicalHeaders = SigV4Canonicalization.canonicalHeaders(signed.signedHeaders(),
                 name -> "host".equals(name) ? request.host() : headerValue(header, name));
         String canonicalQueryString = SigV4Canonicalization.canonicalQueryString(request.rawQuery(), presigned);
