@@ -6,16 +6,20 @@ import io.floci.aws.services.applicationautoscaling.model.StepAdjustment;
 import io.floci.aws.services.applicationautoscaling.model.StepScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.testing.PartitionMatrix.PartitionCase;
 import io.floci.aws.testing.TestTime;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -51,6 +55,21 @@ class ScalingPolicyAlarmActionHandlerTest {
         when(adjuster.supports("ecs:service:DesiredCount")).thenReturn(true);
         when(adjuster.setCapacityForPolicy(anyString(), anyInt(), anyInt(), anyString())).thenCallRealMethod();
         handler = new ScalingPolicyAlarmActionHandler(service, adjusters, time.clock());
+    }
+
+    @ParameterizedTest
+    @MethodSource("io.floci.aws.testing.PartitionMatrix#cases")
+    void aScalingPolicyArnOfEveryPartitionIsSupported(PartitionCase partitionCase) {
+        assertTrue(handler.supports("arn:" + partitionCase.partition() + ":autoscaling:" + partitionCase.region()
+                + ":000000000000:scalingPolicy:x:resource/ecs/y:policyName/z"));
+    }
+
+    @Test
+    void anythingButAnAutoScalingScalingPolicyArnIsNotSupported() {
+        assertFalse(handler.supports(null));
+        assertFalse(handler.supports("arn:aws:sns:us-east-1:000000000000:topic"));
+        assertFalse(handler.supports("arn:aws-cn:autoscaling:cn-north-1:000000000000:autoScalingGroup:x:name/y"));
+        assertFalse(handler.supports("scalingPolicy"));
     }
 
     private static ScalingPolicy targetTrackingPolicy(double targetValue, Boolean disableScaleIn) {
@@ -114,6 +133,27 @@ class ScalingPolicyAlarmActionHandlerTest {
         when(service.findTarget(REGION, "ecs", RESOURCE_ID, "ecs:service:DesiredCount"))
                 .thenReturn(Optional.of(target));
         when(adjuster.getCurrentCapacity(RESOURCE_ID, REGION)).thenReturn(currentCapacity);
+    }
+
+    @Test
+    void lambdaDoesNotInheritTheEcsDefaultScaleInCooldown() {
+        ScalingPolicy policy = targetTrackingPolicy(0.5, null);
+        policy.setServiceNamespace("lambda");
+        policy.setScalableDimension("lambda:function:ProvisionedConcurrency");
+        policy.setResourceId("function:worker:live");
+        policy.setLastScaleInTime(time.now().getEpochSecond() - 1);
+        ScalableTarget target = target(1, 10);
+        target.setScalableDimension(policy.getScalableDimension());
+        target.setResourceId(policy.getResourceId());
+        when(service.findPolicyByArn(POLICY_ARN, REGION)).thenReturn(Optional.of(policy));
+        when(service.findTarget(REGION, "lambda", policy.getResourceId(), policy.getScalableDimension()))
+                .thenReturn(Optional.of(target));
+        when(adjuster.supports(policy.getScalableDimension())).thenReturn(true);
+        when(adjuster.getCurrentCapacity(policy.getResourceId(), REGION)).thenReturn(4);
+
+        handler.handle(POLICY_ARN, alarm("LessThanThreshold", 0.5), 0.2, REGION);
+
+        verify(adjuster).setCapacity(policy.getResourceId(), 2, REGION);
     }
 
     @Test
@@ -297,6 +337,27 @@ class ScalingPolicyAlarmActionHandlerTest {
         handler.handle(POLICY_ARN, alarm("LessThanThreshold", 50.0), 20.0, REGION);
         verify(adjuster).setCapacity(RESOURCE_ID, 2, REGION);
         assertEquals(time.now().getEpochSecond(), policy.getLastScaleInTime());
+    }
+
+    /** A cooldown is elapsed time, so the fraction of a second it started in counts. */
+    @Test
+    void aScaleInThatStartedLateInASecondStillWaitsOutTheWholeCooldown() {
+        time.advance(Duration.ofMillis(999));
+        ScalingPolicy policy = targetTrackingPolicy(50.0, null);
+        policy.getTargetTrackingConfiguration().setScaleInCooldown(300);
+        stub(policy, target(1, 10), 8);
+        handler.handle(POLICY_ARN, alarm("LessThanThreshold", 50.0), 20.0, REGION);
+        verify(adjuster).setCapacity(RESOURCE_ID, 4, REGION);
+        assertEquals(time.now().toEpochMilli() / 1000.0, policy.getLastScaleInTime());
+        when(adjuster.getCurrentCapacity(RESOURCE_ID, REGION)).thenReturn(4);
+
+        time.advance(Duration.ofSeconds(300).minusMillis(1));
+        handler.handle(POLICY_ARN, alarm("LessThanThreshold", 50.0), 20.0, REGION);
+        verify(adjuster, times(1)).setCapacity(anyString(), anyInt(), anyString());
+
+        time.advance(Duration.ofMillis(1));
+        handler.handle(POLICY_ARN, alarm("LessThanThreshold", 50.0), 20.0, REGION);
+        verify(adjuster).setCapacity(RESOURCE_ID, 2, REGION);
     }
 
     @Test
