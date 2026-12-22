@@ -29,6 +29,18 @@
 
 A pipe with a Kafka source (MSK or self-managed via `smk://`) starts a Karapace REST Proxy sidecar container on first use, one per distinct `bootstrap.servers` target shared across every pipe reading it, so Docker is required for those pipes even though it is not for the others. The bridge asks its callers for no credentials. One that fronts an MSK cluster is on MSK's [backend network](../configuration/docker.md#backend-networks) alone, where the cluster's broker is. One for a self-managed source is on `floci.docker.network`, where it reaches a broker you run.
 
+Known limits of Kafka sources:
+
+- **The bridge of a self-managed source is open to its network.** Every container on `floci.docker.network` can
+  call it, and pipes of all accounts and Regions that name the same brokers share it. With Floci on the host its
+  port is published as widely as Floci's own; see
+  [Published Port Address](../configuration/docker.md#published-port-address). AWS has no such endpoint. The bridge
+  signs in to no broker, so it gives access only to brokers that take clients without credentials.
+- **A self-managed source's `Credentials`, `ServerRootCaCertificate` and `Vpc` are ignored.** The pipe is created,
+  and reads the brokers without credentials or TLS, from Floci's own network. Brokers that ask for either refuse it.
+- **An MSK source's `Credentials` are ignored** too. A pipe reads a cluster that takes only SASL/SCRAM clients
+  without a secret, where AWS needs one; see [MSK](msk.md#client-authentication).
+
 ## Examples
 
 ```bash
