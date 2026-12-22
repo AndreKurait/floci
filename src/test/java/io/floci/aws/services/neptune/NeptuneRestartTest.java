@@ -135,7 +135,8 @@ class NeptuneRestartTest {
         restarted().restorePersistedRuntime().join();
 
         verify(containers).tryStart("c", GREMLIN_IMAGE, NeptuneDbType.GREMLIN, ACCOUNT, REGION, cluster.getVolumeId());
-        verify(proxies).startProxy(identity("c"), cluster.getProxyPort(), "localhost", 40002);
+        verify(proxies).startProxy(eq(identity("c")), eq(cluster.getProxyPort()), eq("localhost"), eq(40002),
+                eq(NeptuneDbType.GREMLIN), any());
         NeptuneCluster restored = service.getDbCluster("c");
         assertEquals("available", restored.getStatus());
         assertEquals("container-2", restored.getContainerId());
@@ -191,7 +192,7 @@ class NeptuneRestartTest {
         assertEquals("available", service.getDbCluster("c").getStatus());
         assertNull(service.getDbCluster("c").getContainerId());
         assertEquals("available", service.getDbInstance("c-1").getStatus());
-        verify(proxies, never()).startProxy(anyString(), anyInt(), anyString(), anyInt());
+        verify(proxies, never()).startProxy(anyString(), anyInt(), anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -222,7 +223,7 @@ class NeptuneRestartTest {
         service.createDbCluster("c", null, false);
         service.createDbInstance("c-1", "c", null, null, false);
         doThrow(new IllegalStateException("port in use"))
-                .when(proxies).startProxy(anyString(), anyInt(), anyString(), anyInt());
+                .when(proxies).startProxy(anyString(), anyInt(), anyString(), anyInt(), any(), any());
 
         assertThrows(CompletionException.class, () -> service.restorePersistedRuntime().join());
 
@@ -268,7 +269,7 @@ class NeptuneRestartTest {
             NeptuneCluster cluster = service.getDbCluster(id);
             assertEquals(cluster.getProxyPort(), cluster.getPort(), id);
             assertEquals(cluster.getProxyPort(), service.getDbInstance(id + "-1").getPort(), id);
-            verify(proxies).startProxy(eq(identity(id)), eq(cluster.getProxyPort()), anyString(), anyInt());
+            verify(proxies).startProxy(eq(identity(id)), eq(cluster.getProxyPort()), anyString(), anyInt(), any(), any());
         }
     }
 
@@ -281,7 +282,7 @@ class NeptuneRestartTest {
 
         assertThrows(CompletionException.class, () -> service.restorePersistedRuntime().join());
 
-        verify(proxies).startProxy(eq(identity("c")), anyInt(), anyString(), anyInt());
+        verify(proxies).startProxy(eq(identity("c")), anyInt(), anyString(), anyInt(), any(), any());
         verify(proxies).stopProxy(identity("c"));
         verify(containers).stopByClusterId(identity("c"));
         assertNull(service.getDbCluster("c").getContainerId());
@@ -371,7 +372,7 @@ class NeptuneRestartTest {
         assertFalse(service.hasCluster("c"));
         verify(containers).stop(argThat(handle -> "container-2".equals(handle.getContainerId())));
         verify(containers).removeStorage(cluster.getVolumeId());
-        verify(proxies, never()).startProxy(anyString(), anyInt(), anyString(), anyInt());
+        verify(proxies, never()).startProxy(anyString(), anyInt(), anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -484,7 +485,8 @@ class NeptuneRestartTest {
         service.restorePersistedRuntime().join();
 
         assertEquals(port, service.getDbCluster("c").getProxyPort());
-        verify(proxies).startProxy(identity("c"), port, "localhost", 40002);
+        verify(proxies).startProxy(eq(identity("c")), eq(port), eq("localhost"), eq(40002), eq(NeptuneDbType.GREMLIN),
+                any());
     }
 
     @Test

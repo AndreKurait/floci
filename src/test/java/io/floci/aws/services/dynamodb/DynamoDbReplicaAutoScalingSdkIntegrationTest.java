@@ -19,8 +19,8 @@ import software.amazon.awssdk.services.dynamodb.model.TableStatus;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Replica auto scaling through the AWS SDK for Java, which parses every response member strictly. */
 @QuarkusTest
@@ -46,7 +46,9 @@ class DynamoDbReplicaAutoScalingSdkIntegrationTest {
                                     c -> c.targetValue(80.0).scaleOutCooldown(30))))
                     .replicaUpdates(u -> u.regionName("eu-west-1")
                             .replicaProvisionedReadCapacityAutoScalingUpdate(rd -> rd.minimumUnits(5L)
-                                    .maximumUnits(40L))))
+                                    .maximumUnits(40L)
+                                    .scalingPolicyUpdate(p -> p.targetTrackingScalingPolicyConfiguration(
+                                            c -> c.targetValue(60.0))))))
                     .tableAutoScalingDescription();
             assertEquals(TableStatus.ACTIVE, updated.tableStatus());
 
@@ -69,7 +71,9 @@ class DynamoDbReplicaAutoScalingSdkIntegrationTest {
                         .scaleOutCooldown());
             }
             assertEquals(5L, replicas.getFirst().replicaProvisionedReadCapacityAutoScalingSettings().minimumUnits());
-            assertNull(replicas.get(1).replicaProvisionedReadCapacityAutoScalingSettings());
+            AutoScalingSettingsDescription unset = replicas.get(1).replicaProvisionedReadCapacityAutoScalingSettings();
+            assertTrue(unset.autoScalingDisabled(), "a dimension nobody configured is reported as turned off");
+            assertTrue(unset.scalingPolicies().isEmpty());
 
             assertThrows(ResourceNotFoundException.class,
                     () -> client.describeTableReplicaAutoScaling(r -> r.tableName("NoSuchReplicaAutoScalingTable")));
