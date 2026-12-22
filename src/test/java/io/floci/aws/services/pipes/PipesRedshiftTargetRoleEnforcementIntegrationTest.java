@@ -60,7 +60,7 @@ class PipesRedshiftTargetRoleEnforcementIntegrationTest {
     @BeforeEach
     void setUp() {
         clearInvocations(redshiftDataService);
-        when(redshiftDataService.batchExecuteStatement(any(), any(), any()))
+        when(redshiftDataService.batchExecuteStatement(any(), any(), any(String.class)))
                 .thenReturn(JsonNodeFactory.instance.objectNode());
     }
 
@@ -82,7 +82,7 @@ class PipesRedshiftTargetRoleEnforcementIntegrationTest {
 
         assertEquals("AccessDeniedException", failure.getErrorCode());
         assertTrue(failure.getMessage().contains("does not trust pipes.amazonaws.com"), failure.getMessage());
-        verify(redshiftDataService, never()).batchExecuteStatement(any(), any(), any());
+        verify(redshiftDataService, never()).batchExecuteStatement(any(), any(), any(String.class));
     }
 
     @Test
@@ -97,7 +97,7 @@ class PipesRedshiftTargetRoleEnforcementIntegrationTest {
 
         assertEquals(403, failure.getHttpStatus());
         assertTrue(failure.getMessage().contains("redshift-data:BatchExecuteStatement"), failure.getMessage());
-        verify(redshiftDataService, never()).batchExecuteStatement(any(), any(), any());
+        verify(redshiftDataService, never()).batchExecuteStatement(any(), any(), any(String.class));
     }
 
     @Test
@@ -116,7 +116,7 @@ class PipesRedshiftTargetRoleEnforcementIntegrationTest {
         clearInvocations(redshiftDataService);
         Pipe other = pipe("other-pipe", roleArn);
         assertThrows(AwsException.class, () -> invoker.invoke(other, "{\"messageId\":\"m2\"}", "us-east-1"));
-        verify(redshiftDataService, never()).batchExecuteStatement(any(), any(), any());
+        verify(redshiftDataService, never()).batchExecuteStatement(any(), any(), any(String.class));
     }
 
     private String role(String name, String trust, String policy) {

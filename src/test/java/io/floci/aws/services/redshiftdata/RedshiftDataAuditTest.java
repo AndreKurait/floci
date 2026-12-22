@@ -28,6 +28,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -69,7 +70,7 @@ class RedshiftDataAuditTest {
             } else {
                 sqls.add(command).add("SELECT 1");
             }
-            String id = fixture.service.batchExecuteStatement(request, "us-east-1").path("Id").asString();
+            String id = fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER).path("Id").asString();
             ObjectNode identifier = fixture.mapper.createObjectNode().put("Id", id);
             try {
                 assertTrue(committing.await(5, TimeUnit.SECONDS));
@@ -200,11 +201,11 @@ class RedshiftDataAuditTest {
         try (Fixture fixture = new Fixture()) {
             fixture.mockSuccessfulBackend();
             String session = fixture.service.executeStatement(fixture.request("BEGIN")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1", SIGNER).path("SessionId").asString();
             fixture.reuse(session, "CREATE USER kept");
             ObjectNode request = fixture.mapper.createObjectNode().put("SessionId", session).put("WaitTimeSeconds", 5);
             request.putArray("Sqls").add("SAVEPOINT s").add("CREATE USER discarded").add("ROLLBACK TO s");
-            fixture.assertFinished(fixture.service.batchExecuteStatement(request, "us-east-1"));
+            fixture.assertFinished(fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER));
             assertEquals(List.of("kept"), fixture.loggedUsers());
         }
     }
@@ -214,13 +215,13 @@ class RedshiftDataAuditTest {
         try (Fixture fixture = new Fixture()) {
             fixture.mockSuccessfulBackend();
             String session = fixture.service.executeStatement(fixture.request("BEGIN")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1", SIGNER).path("SessionId").asString();
             fixture.reuse(session, "CREATE USER kept");
             fixture.reuse(session, "SAVEPOINT s");
             fixture.reuse(session, "CREATE USER discarded");
             ObjectNode request = fixture.mapper.createObjectNode().put("SessionId", session).put("WaitTimeSeconds", 5);
             request.putArray("Sqls").add("ROLLBACK TO s");
-            fixture.assertFinished(fixture.service.batchExecuteStatement(request, "us-east-1"));
+            fixture.assertFinished(fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER));
             assertEquals(List.of("kept"), fixture.loggedUsers());
         }
     }
@@ -240,7 +241,7 @@ class RedshiftDataAuditTest {
     void retainedSessionPublishesUserChangesOnCommitAndDiscardsThemOnRollback() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("BEGIN")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1", SIGNER).path("SessionId").asString();
             fixture.reuse(session, "CREATE USER alice PASSWORD 'secret'");
             assertTrue(fixture.records("userlog").isEmpty());
             fixture.reuse(session, "COMMIT");
@@ -262,7 +263,7 @@ class RedshiftDataAuditTest {
     void retainedConnectionLogsAuthenticationOnceAndDisconnectionWhenRetired() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1", SIGNER).path("SessionId").asString();
             fixture.reuse(session, "SELECT 2");
             assertEquals(1, fixture.records("connectionlog").size(), fixture.events.toString());
             assertTrue(fixture.records("connectionlog").getFirst().startsWith("authenticated,"));
@@ -312,7 +313,8 @@ class RedshiftDataAuditTest {
             cluster.setLoggingDestinationType("cloudwatch");
             cluster.setUserActivityLoggingEnabled(true);
             RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-            when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+            when(resolver.resolve(any(), any(), any(), any()))
+                    .thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                     "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse", "localhost", 5439,
                     "analytics", "admin", "password", null, cluster, "analyst"));
             CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
@@ -357,12 +359,12 @@ class RedshiftDataAuditTest {
         }
 
         private void execute(String sql) {
-            service.executeStatement(request(sql), "us-east-1");
+            service.executeStatement(request(sql), "us-east-1", SIGNER);
         }
 
         private void reuse(String session, String sql) {
             service.executeStatement(mapper.createObjectNode().put("Sql", sql).put("SessionId", session)
-                    .put("WaitTimeSeconds", 5), "us-east-1");
+                    .put("WaitTimeSeconds", 5), "us-east-1", SIGNER);
         }
 
         private ObjectNode batch(String... sqls) {
@@ -372,7 +374,7 @@ class RedshiftDataAuditTest {
             for (String sql : sqls) {
                 statements.add(sql);
             }
-            return service.batchExecuteStatement(request, "us-east-1");
+            return service.batchExecuteStatement(request, "us-east-1", SIGNER);
         }
 
         @Override

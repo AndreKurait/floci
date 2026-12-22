@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -47,7 +49,7 @@ class StepFunctionsRdsDataIntegrationTest {
 
     @BeforeEach
     void stubExecuteStatement() {
-        when(rdsDataService.executeStatement(any(JsonNode.class), anyString())).thenAnswer(invocation -> {
+        when(rdsDataService.executeStatement(any(JsonNode.class), anyString(), any())).thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
             if ("fail".equals(request.path("sql").asString())) {
                 throw new AwsException("BadRequestException", "synthetic failure", 400);
@@ -101,7 +103,7 @@ class StepFunctionsRdsDataIntegrationTest {
         assertTrue(result.path("records").isMissingNode());
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(rdsDataService).executeStatement(request.capture(), anyString());
+        verify(rdsDataService).executeStatement(request.capture(), anyString(), any());
         assertEquals("select :id", request.getValue().path("sql").asString());
         assertEquals(7, request.getValue().path("parameters").path(0)
                 .path("value").path("longValue").asInt());
@@ -142,7 +144,7 @@ class StepFunctionsRdsDataIntegrationTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         ArgumentCaptor<String> region = ArgumentCaptor.forClass(String.class);
-        verify(rdsDataService).executeStatement(request.capture(), region.capture());
+        verify(rdsDataService).executeStatement(request.capture(), region.capture(), eq(Caller.role(ROLE_ARN)));
         assertEquals("select :id", request.getValue().path("sql").asString());
         assertEquals(11, request.getValue().path("parameters").path(0)
                 .path("value").path("longValue").asInt());
@@ -195,7 +197,7 @@ class StepFunctionsRdsDataIntegrationTest {
         Response describe = terminalExecution(definition, "{}");
         assertEquals("FAILED", describe.jsonPath().getString("status"));
         assertEquals("States.TaskFailed", describe.jsonPath().getString("error"));
-        verify(rdsDataService, never()).executeStatement(any(JsonNode.class), anyString());
+        verify(rdsDataService, never()).executeStatement(any(JsonNode.class), anyString(), any());
     }
 
     private static String succeedingOutput(String definition, String input) {

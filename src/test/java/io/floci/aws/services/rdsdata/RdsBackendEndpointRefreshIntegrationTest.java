@@ -20,6 +20,7 @@ import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.proxy.RdsAuthProxy;
 import io.floci.aws.services.rds.proxy.RdsProxyTlsCertificates;
 import io.floci.aws.services.rds.proxy.RdsSigV4Validator;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizers;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.testing.ParallelLocks;
@@ -51,6 +52,7 @@ import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -244,8 +246,8 @@ class RdsBackendEndpointRefreshIntegrationTest {
         when(secrets.getSecretValue(any(), any(), any(), any())).thenReturn(version);
         RdsBackendEndpointResolver endpointResolver = (runtimeId, engine) ->
                 lifecycleManager.resolveEndpoint(runtimeId, POSTGRES_PORT, networkName);
-        return new RdsDataService(resolver, secrets, objectMapper, new RdsDataConnectionFactory(),
-                Duration.ofSeconds(60), RdsBackendGate.OPEN, endpointResolver);
+        return new RdsDataService(resolver, SecretKeyAuthorizers.unchecked(secrets), objectMapper,
+                new RdsDataConnectionFactory(), Duration.ofSeconds(60), RdsBackendGate.OPEN, endpointResolver);
     }
 
     private static RdsDataResourceResolver.DatabaseTarget target(String resourceArn, String runtimeId) {
@@ -259,7 +261,7 @@ class RdsBackendEndpointRefreshIntegrationTest {
         request.put("secretArn", SECRET_ARN);
         request.put("database", DATABASE);
         request.put("sql", "SELECT system_identifier::text FROM pg_control_system()");
-        ObjectNode response = dataService.executeStatement(request, REGION);
+        ObjectNode response = dataService.executeStatement(request, REGION, SIGNER);
         String value = response.path("records").path(0).path(0).path("stringValue").asString();
         assertFalse(value.isBlank(), "PostgreSQL must return its system identifier");
         return value;

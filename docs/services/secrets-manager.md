@@ -115,6 +115,18 @@ where it gives none (`PutSecretValue`):
 - A new value of a replicated secret is copied to its replicas without checking the caller on their keys: AWS's pages do
   not say whose permission that copy needs.
 
+These services read a secret for their caller, or as a role they check `secretsmanager:GetSecretValue` for, and check
+that caller or role for `kms:Decrypt` on the secret's key too:
+
+- Parameter Store's [references](ssm.md#secrets-manager-references), for the signer or an API Gateway integration's role.
+- The [RDS Data API](rds-data.md) and the [Redshift Data API](redshift-data.md), for the signer of a request, the role
+  of a Step Functions task or AppSync data source, and the role an EventBridge rule, a pipe or a schedule delivers as.
+- DMS endpoints and Redshift federated queries, for the role they read the secret with.
+
+Not checked yet, for the secret or its key: the secrets of an ECS container definition and of a CodeBuild project's
+environment, CloudFormation's dynamic references and its secret resources, Firehose deliveries to Redshift, Glue JDBC
+crawlers, the SCRAM secrets of an MSK cluster, and the connection secret an EventBridge event source stores.
+
 A refusal is answered as `AccessDeniedException`, in the response's `Errors` for a secret of a `BatchGetSecretValue`.
 The message AWS gives was not measured; Floci gives KMS's, naming the action and the key. A replica the caller may not
 have encrypted is reported in its `ReplicationStatus` as `Failed`, "No permissions available on the KMS key to complete

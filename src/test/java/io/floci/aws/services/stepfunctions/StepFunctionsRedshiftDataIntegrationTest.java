@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -50,7 +52,8 @@ class StepFunctionsRedshiftDataIntegrationTest {
 
     @BeforeEach
     void stubService() {
-        when(redshiftDataService.executeStatement(any(JsonNode.class), anyString())).thenAnswer(invocation -> {
+        when(redshiftDataService.executeStatement(any(JsonNode.class), anyString(), any(Caller.class)))
+                .thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
             if ("fail".equals(request.path("Sql").asString())) {
                 throw new AwsException("ValidationException", "synthetic failure", 400);
@@ -103,7 +106,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         ArgumentCaptor<String> region = ArgumentCaptor.forClass(String.class);
-        verify(redshiftDataService).executeStatement(request.capture(), region.capture());
+        verify(redshiftDataService).executeStatement(request.capture(), region.capture(), eq(Caller.role(ROLE_ARN)));
         assertEquals("select 1", request.getValue().path("Sql").asString());
         assertEquals("analytics", request.getValue().path("ClusterIdentifier").asString());
         assertEquals("us-east-1", region.getValue());
@@ -129,7 +132,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
         succeedingOutput(definition, "{}");
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(redshiftDataService).executeStatement(request.capture(), anyString());
+        verify(redshiftDataService).executeStatement(request.capture(), anyString(), any(Caller.class));
         assertEquals("wg-1", request.getValue().path("WorkgroupName").asString());
         assertTrue(request.getValue().path("ClusterIdentifier").isMissingNode());
     }
@@ -240,7 +243,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
         Response describe = terminalExecution(definition, "{}");
         assertEquals("FAILED", describe.jsonPath().getString("status"));
         assertEquals("RedshiftData.ValidationException", describe.jsonPath().getString("error"));
-        verify(redshiftDataService, never()).executeStatement(any(JsonNode.class), anyString());
+        verify(redshiftDataService, never()).executeStatement(any(JsonNode.class), anyString(), any(Caller.class));
     }
 
     @ParameterizedTest

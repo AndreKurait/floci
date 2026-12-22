@@ -4,9 +4,11 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.aws.services.ssm.model.ParameterHistory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -36,14 +38,28 @@ public class SsmSecureStringReads {
     private final RoleResourceAccessAuthorizer roleAccess;
     private final KmsService kms;
     private final RegionResolver regionResolver;
+    private final SecretKeyAuthorizer secretKeys;
 
     @Inject
     public SsmSecureStringReads(IamEnforcementFilter iamEnforcementFilter, RoleResourceAccessAuthorizer roleAccess,
-                                KmsService kms, RegionResolver regionResolver) {
+                                KmsService kms, RegionResolver regionResolver, SecretKeyAuthorizer secretKeys) {
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.roleAccess = roleAccess;
         this.kms = kms;
         this.regionResolver = regionResolver;
+        this.secretKeys = secretKeys;
+    }
+
+    /**
+     * Checks {@code caller} for the key the value {@code reference} holds, of the secret {@code reference} was read
+     * from, is encrypted with, as Secrets Manager checks one reading the secret itself ({@link SecretKeyAuthorizer}).
+     */
+    void authorizeReferencedValue(SsmCaller caller, Parameter reference, String region) {
+        String selector = reference.getSelector();
+        Caller reader = caller.roleArn() == null ? Caller.signer(caller.authorization())
+                : Caller.role(caller.roleArn());
+        secretKeys.requireSecretReadable(reader, reference.getArn(), selector == null ? null : selector.substring(1),
+                region);
     }
 
     /**

@@ -34,7 +34,7 @@ class PipesRedshiftTargetIntegrationTest {
 
     @Test
     void sqsMessageReachesTheDataApiAsABatch() {
-        when(redshiftDataService.batchExecuteStatement(any(), any(), any()))
+        when(redshiftDataService.batchExecuteStatement(any(), any(), any(String.class)))
                 .thenReturn(JsonNodeFactory.instance.objectNode());
         given().contentType(SQS_CONTENT_TYPE).formParam("Action", "CreateQueue")
                 .formParam("QueueName", "pipe-redshift-source").when().post("/").then().statusCode(200);

@@ -2,8 +2,10 @@ package io.floci.aws.services.rdsdata;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -13,6 +15,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -38,8 +41,9 @@ public class RdsDataController {
 
     @POST
     @Path("/Execute")
-    public Response executeStatement(@Context HttpHeaders headers, String body) {
-        return handle(headers, body, (request, region) -> Response.ok(service.executeStatement(request, region)).build());
+    public Response executeStatement(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
+        return handle(headers, uriInfo, body, (request, region, caller) ->
+                Response.ok(service.executeStatement(request, region, caller)).build());
     }
 
     @POST
@@ -51,37 +55,40 @@ public class RdsDataController {
 
     @POST
     @Path("/BeginTransaction")
-    public Response beginTransaction(@Context HttpHeaders headers, String body) {
-        return handle(headers, body, (request, region) -> Response.ok(service.beginTransaction(request, region)).build());
+    public Response beginTransaction(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
+        return handle(headers, uriInfo, body, (request, region, caller) ->
+                Response.ok(service.beginTransaction(request, region, caller)).build());
     }
 
     @POST
     @Path("/BatchExecute")
-    public Response batchExecuteStatement(@Context HttpHeaders headers, String body) {
-        return handle(headers, body, (request, region) ->
-                Response.ok(service.batchExecuteStatement(request, region)).build());
+    public Response batchExecuteStatement(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
+        return handle(headers, uriInfo, body, (request, region, caller) ->
+                Response.ok(service.batchExecuteStatement(request, region, caller)).build());
     }
 
     @POST
     @Path("/CommitTransaction")
-    public Response commitTransaction(@Context HttpHeaders headers, String body) {
-        return handle(headers, body, (request, region) ->
-                Response.ok(service.commitTransaction(request, region)).build());
+    public Response commitTransaction(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
+        return handle(headers, uriInfo, body, (request, region, caller) ->
+                Response.ok(service.commitTransaction(request, region, caller)).build());
     }
 
     @POST
     @Path("/RollbackTransaction")
-    public Response rollbackTransaction(@Context HttpHeaders headers, String body) {
-        return handle(headers, body, (request, region) ->
-                Response.ok(service.rollbackTransaction(request, region)).build());
+    public Response rollbackTransaction(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
+        return handle(headers, uriInfo, body, (request, region, caller) ->
+                Response.ok(service.rollbackTransaction(request, region, caller)).build());
     }
 
-    private Response handle(HttpHeaders headers, String body, Handler handler) {
+    private Response handle(HttpHeaders headers, UriInfo uriInfo, String body, Handler handler) {
         try {
             JsonNode request = body == null || body.isBlank()
                     ? objectMapper.createObjectNode()
                     : objectMapper.readTree(body);
-            return handler.handle(request, regionResolver.resolveRegion(headers));
+            Caller caller = Caller.signer(IamEnforcementFilter.requestAuthorization(
+                    headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
+            return handler.handle(request, regionResolver.resolveRegion(headers), caller);
         } catch (AwsException e) {
             return error(e.getHttpStatus(), e.getErrorCode(), e.getMessage());
         } catch (JacksonException e) {
@@ -103,6 +110,6 @@ public class RdsDataController {
 
     @FunctionalInterface
     private interface Handler {
-        Response handle(JsonNode request, String region);
+        Response handle(JsonNode request, String region, Caller caller);
     }
 }

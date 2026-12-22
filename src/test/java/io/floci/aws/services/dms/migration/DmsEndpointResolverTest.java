@@ -19,6 +19,7 @@ import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizers;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -84,7 +85,7 @@ class DmsEndpointResolverTest {
                     return mock(Connection.class);
                 });
         resolver = new DmsEndpointResolver(new RdsEndpointLocator(rdsService), connector, redshiftTargets,
-                new RoleSecretReader(secretsManager, authorizer, JSON));
+                new RoleSecretReader(secretsManager, authorizer, JSON, SecretKeyAuthorizers.unchecked(secretsManager)));
     }
 
     private static ObjectNode endpoint(String json) {

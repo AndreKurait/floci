@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshiftdata;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -8,6 +9,7 @@ import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizers;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.AfterEach;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -65,7 +68,7 @@ class RedshiftDataServerlessAuditTest {
         when(connection.prepareStatement(anyString())).thenReturn(mock(PreparedStatement.class));
         when(factory.open(any())).thenReturn(connection);
         resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift-serverless:us-east-1:" + ACCOUNT_ID + ":workgroup/abc", "localhost", 5439,
                 "dev", "admin", "password", null, null, "analyst", "wg", null, ACCOUNT_ID + ":" + BACKEND_ID));
         service = new RedshiftDataService(resolver, factory, new RedshiftDataStatementStore(24, Clock.systemUTC()),
@@ -83,7 +86,7 @@ class RedshiftDataServerlessAuditTest {
     private void execute(String sql) {
         ObjectNode request = mapper.createObjectNode().put("Sql", sql).put("WaitTimeSeconds", 5)
                 .put("WorkgroupName", "wg").put("Database", "dev").put("DbUser", "analyst");
-        service.executeStatement(request, "us-east-1");
+        service.executeStatement(request, "us-east-1", SIGNER);
     }
 
     private static RedshiftAuditTarget namespaceTarget(List<String> exports) {
@@ -123,7 +126,7 @@ class RedshiftDataServerlessAuditTest {
 
     @Test
     void secretArnWorkgroupTargetPublishesNamespaceAuditLogs() {
-        SecretsManagerService secrets = mock(SecretsManagerService.class);
+        SecretsManagerService secrets = SecretKeyAuthorizers.describedSecrets();
         String secretArn = "arn:aws:secretsmanager:us-east-1:" + ACCOUNT_ID + ":secret:wg-secret";
         SecretVersion version = new SecretVersion();
         version.setSecretString("{\"username\":\"analyst\",\"password\":\"Secret123!\"}");
@@ -135,7 +138,8 @@ class RedshiftDataServerlessAuditTest {
                         "wg", "localhost", 5439, "dev",
                         "admin", "admin-pw", "admin", List.of(), null, null));
         RedshiftDataResourceResolver realResolver = new RedshiftDataResourceResolver(
-                null, secrets, mapper, null, new RegionResolver("us-east-1", ACCOUNT_ID), serverless);
+                null, secrets, mapper, null, new RegionResolver("us-east-1", ACCOUNT_ID), serverless,
+                SecretKeyAuthorizers.unchecked(secrets), mock(IamEnforcementFilter.class));
 
         ObjectNode request = mapper.createObjectNode()
                 .put("WorkgroupName", "wg")
@@ -143,15 +147,15 @@ class RedshiftDataServerlessAuditTest {
                 .put("SecretArn", secretArn)
                 .put("Sql", "CREATE USER bob PASSWORD 'Secret123!'")
                 .put("WaitTimeSeconds", 5);
-        RedshiftDataResourceResolver.DatabaseTarget resolved = realResolver.resolve(request, "us-east-1");
+        RedshiftDataResourceResolver.DatabaseTarget resolved = realResolver.resolve(request, "us-east-1", null, SIGNER);
         assertEquals(ACCOUNT_ID + ":" + BACKEND_ID, resolved.backendKey());
         assertNull(resolved.dbIdentity());
 
-        when(resolver.resolve(any(), any(), any())).thenReturn(resolved);
+        when(resolver.resolve(any(), any(), any(), any())).thenReturn(resolved);
         publisher.register(ACCOUNT_ID, "us-east-1",
                 namespaceTarget(List.of("connectionlog", "useractivitylog", "userlog")));
 
-        service.executeStatement(request, "us-east-1");
+        service.executeStatement(request, "us-east-1", SIGNER);
 
         assertTrue(groups.contains("/aws/redshift/analytics/connectionlog"), groups.toString());
         assertTrue(groups.contains("/aws/redshift/analytics/useractivitylog"), groups.toString());
@@ -165,7 +169,7 @@ class RedshiftDataServerlessAuditTest {
         cluster.setLoggingEnabled(true);
         cluster.setLoggingDestinationType("cloudwatch");
         cluster.setLoggingExports(Arrays.asList("connectionlog", null));
-        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:" + ACCOUNT_ID + ":cluster:broken-cluster",
                 "localhost", 5439, "dev", "admin", "password", null, cluster, "admin"));
 
@@ -175,7 +179,7 @@ class RedshiftDataServerlessAuditTest {
                 .put("DbUser", "admin")
                 .put("Sql", "SELECT 1")
                 .put("WaitTimeSeconds", 5);
-        ObjectNode response = service.executeStatement(request, "us-east-1");
+        ObjectNode response = service.executeStatement(request, "us-east-1", SIGNER);
         String status = service.describeStatement(
                 mapper.createObjectNode().put("Id", response.get("Id").asString())).get("Status").asString();
         assertEquals("FINISHED", status);

@@ -521,8 +521,26 @@ public class SsmJsonHandler {
         for (Parameter param : params) {
             if (param.getName().startsWith(reference.get().path())) {
                 authorizeSecretRead(caller, reference.get().action(), param.getArn(), region);
+                authorizeSecretKey(caller, param, region);
             }
         }
+    }
+
+    /** As {@link #authorizeSecretRead}, for the key the secret's value is encrypted with. */
+    private void authorizeSecretKey(SsmCaller caller, Parameter reference, String region) {
+        if (secureStrings == null) {
+            return;
+        }
+        try {
+            secureStrings.authorizeReferencedValue(caller, reference, region);
+        } catch (AwsException refused) {
+            throw failedDependencyCall();
+        }
+    }
+
+    private static AwsException failedDependencyCall() {
+        return new AwsException("ValidationException",
+                "An error occurred while calling one AWS dependency service.", 400);
     }
 
     /**
@@ -543,8 +561,7 @@ public class SsmJsonHandler {
                     && roleAccess.resourceRefusal(caller.roleArn(), action, secretArn, region).isPresent();
         }
         if (refused) {
-            throw new AwsException("ValidationException",
-                    "An error occurred while calling one AWS dependency service.", 400);
+            throw failedDependencyCall();
         }
     }
 

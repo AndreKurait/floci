@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.secretsmanager.RoleSecretReader.Failure;
@@ -39,6 +40,7 @@ class RoleSecretReaderTest {
 
     private SecretsManagerService secretsManager;
     private ServiceRoleAuthorizer authorizer;
+    private SecretKeyAuthorizer keys;
     private RoleSecretReader reader;
 
     @BeforeEach
@@ -46,7 +48,8 @@ class RoleSecretReaderTest {
         secretsManager = mock(SecretsManagerService.class);
         authorizer = mock(ServiceRoleAuthorizer.class);
         when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.empty());
-        reader = new RoleSecretReader(secretsManager, authorizer, JacksonConfig.jsonMapper());
+        keys = mock(SecretKeyAuthorizer.class);
+        reader = new RoleSecretReader(secretsManager, authorizer, JacksonConfig.jsonMapper(), keys);
     }
 
     private void secret(String secretId, String region, String value) {
@@ -55,7 +58,7 @@ class RoleSecretReaderTest {
         when(secretsManager.describeSecret(secretId, region)).thenReturn(described);
         SecretVersion version = new SecretVersion();
         version.setSecretString(value);
-        when(secretsManager.getSecretValue(SECRET, null, null, region)).thenReturn(version);
+        when(keys.getSecretValue(Caller.role(ROLE), SECRET, null, null, region)).thenReturn(version);
     }
 
     @Test
@@ -91,7 +94,7 @@ class RoleSecretReaderTest {
 
         assertEquals(Failure.ACCESS_DENIED, error.failure());
         assertEquals("not authorized", error.getMessage());
-        verify(secretsManager, never()).getSecretValue(any(), any(), any(), any());
+        verify(keys, never()).getSecretValue(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -123,5 +126,17 @@ class RoleSecretReaderTest {
         RoleSecret read = reader.read(ROLE, ACCOUNT, PRINCIPAL, "db", REGION);
 
         assertEquals(Failure.NO_CREDENTIALS, assertThrows(SecretReadException.class, read::credentials).failure());
+    }
+
+    @Test
+    void aRoleTheSecretsKeyRefusesIsDenied() {
+        secret("db", REGION, "{\"username\":\"svc\",\"password\":\"pw\"}");
+        when(keys.getSecretValue(Caller.role(ROLE), SECRET, null, null, REGION)).thenThrow(
+                new AwsException("AccessDeniedException", "not authorized to perform: kms:Decrypt", 400));
+
+        SecretReadException refused = assertThrows(SecretReadException.class,
+                () -> reader.read(ROLE, ACCOUNT, PRINCIPAL, "db", REGION));
+
+        assertEquals(Failure.ACCESS_DENIED, refused.failure());
     }
 }

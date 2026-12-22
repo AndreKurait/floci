@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -89,9 +90,9 @@ class StepFunctionsDataTaskIamIntegrationTest {
 
     @BeforeEach
     void stubDataApis() {
-        when(rdsDataService.executeStatement(any(JsonNode.class), anyString()))
+        when(rdsDataService.executeStatement(any(JsonNode.class), anyString(), any()))
                 .thenAnswer(call -> MAPPER.createObjectNode());
-        when(redshiftDataService.executeStatement(any(JsonNode.class), anyString()))
+        when(redshiftDataService.executeStatement(any(JsonNode.class), anyString(), any(Caller.class)))
                 .thenAnswer(call -> MAPPER.createObjectNode().put("Id", "statement"));
         when(redshiftDataService.describeStatement(any(JsonNode.class)))
                 .thenAnswer(call -> MAPPER.createObjectNode().put("Id", "statement"));
@@ -624,7 +625,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
 
         terminal(start(machine(task, role(STATES_TRUST, READ_ONLY)), "{}"));
 
-        verify(rdsDataService, timeout(5000)).executeStatement(any(JsonNode.class), anyString());
+        verify(rdsDataService, timeout(5000)).executeStatement(any(JsonNode.class), anyString(), any());
     }
 
     /** The Data API's statement operations act on no resource in the service reference. */
@@ -654,7 +655,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
 
         assertFailed(refused, "RedshiftData.AccessDeniedException");
         assertTrue(refused.jsonPath().getString("cause").contains("redshift:GetClusterCredentials"), refused.asString());
-        verify(redshiftDataService, never()).executeStatement(any(JsonNode.class), anyString());
+        verify(redshiftDataService, never()).executeStatement(any(JsonNode.class), anyString(), any(Caller.class));
 
         Response allowed = terminal(start(machine(task, role(STATES_TRUST, allowEachAction(Map.of(
                 "redshift-data:ExecuteStatement", REDSHIFT_CLUSTER, "redshift:GetClusterCredentials", "*")))), "{}"));
@@ -668,7 +669,8 @@ class StepFunctionsDataTaskIamIntegrationTest {
 
         terminal(start(machine(task, role(STATES_TRUST, READ_ONLY)), "{}"));
 
-        verify(redshiftDataService, timeout(5000)).executeStatement(any(JsonNode.class), anyString());
+        verify(redshiftDataService, timeout(5000))
+                .executeStatement(any(JsonNode.class), anyString(), any(Caller.class));
     }
 
     /**
@@ -794,11 +796,11 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 allowEachAction(Map.of("rds-data:ExecuteStatement", CLUSTER, "secretsmanager:GetSecretValue", SECRET)),
                 Map.of("ResourceArn", CLUSTER, "SecretArn", SECRET, "Sql", "select 1"),
                 Map.of("ResourceArn", CLUSTER, "SecretArn", SECRET, "Sql.$", "$$.Task.Token"),
-                () -> verify(rdsDataService, timeout(5000)).executeStatement(any(JsonNode.class), anyString()),
-                () -> verify(rdsDataService, never()).executeStatement(any(JsonNode.class), anyString()),
+                () -> verify(rdsDataService, timeout(5000)).executeStatement(any(JsonNode.class), anyString(), any()),
+                () -> verify(rdsDataService, never()).executeStatement(any(JsonNode.class), anyString(), any()),
                 () -> {
                     ArgumentCaptor<JsonNode> sent = ArgumentCaptor.forClass(JsonNode.class);
-                    verify(rdsDataService, timeout(5000)).executeStatement(sent.capture(), anyString());
+                    verify(rdsDataService, timeout(5000)).executeStatement(sent.capture(), anyString(), any());
                     return sent.getValue().path("sql").asString();
                 }, null);
     }
@@ -809,11 +811,14 @@ class StepFunctionsDataTaskIamIntegrationTest {
                         "secretsmanager:GetSecretValue", SECRET)),
                 Map.of("ClusterIdentifier", "orders", "SecretArn", SECRET, "Database", "dev", "Sql", "select 1"),
                 Map.of("ClusterIdentifier", "orders", "SecretArn", SECRET, "Database", "dev", "Sql.$", "$$.Task.Token"),
-                () -> verify(redshiftDataService, timeout(5000)).executeStatement(any(JsonNode.class), anyString()),
-                () -> verify(redshiftDataService, never()).executeStatement(any(JsonNode.class), anyString()),
+                () -> verify(redshiftDataService, timeout(5000))
+                        .executeStatement(any(JsonNode.class), anyString(), any(Caller.class)),
+                () -> verify(redshiftDataService, never())
+                        .executeStatement(any(JsonNode.class), anyString(), any(Caller.class)),
                 () -> {
                     ArgumentCaptor<JsonNode> sent = ArgumentCaptor.forClass(JsonNode.class);
-                    verify(redshiftDataService, timeout(5000)).executeStatement(sent.capture(), anyString());
+                    verify(redshiftDataService, timeout(5000))
+                            .executeStatement(sent.capture(), anyString(), any(Caller.class));
                     return sent.getValue().path("Sql").asString();
                 }, null);
     }

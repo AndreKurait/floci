@@ -5,11 +5,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
-import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PostConstruct;
@@ -70,7 +71,7 @@ public class RdsDataService implements Resettable {
     private static final Set<String> DML_KEYWORDS = Set.of("insert", "update", "delete", "merge", "replace");
 
     private final RdsDataResourceResolver resourceResolver;
-    private final SecretsManagerService secretsManagerService;
+    private final SecretKeyAuthorizer secrets;
     private final ObjectMapper objectMapper;
     private final Duration transactionTtl;
     private final Clock clock;
@@ -81,52 +82,52 @@ public class RdsDataService implements Resettable {
 
     @Inject
     public RdsDataService(RdsDataResourceResolver resourceResolver,
-                          SecretsManagerService secretsManagerService,
+                          SecretKeyAuthorizer secrets,
                           ObjectMapper objectMapper,
                           RdsDataConnectionFactory connectionFactory,
                           EmulatorConfig config,
                           RdsBackendGate backendGate,
                           RdsBackendEndpointResolver backendEndpointResolver) {
-        this(resourceResolver, secretsManagerService, objectMapper, connectionFactory,
+        this(resourceResolver, secrets, objectMapper, connectionFactory,
                 Duration.ofSeconds(config.services().rdsData().transactionTtlSeconds()), backendGate,
                 backendEndpointResolver, config.services().rdsData().databaseResumingExceptionEnabled());
     }
 
     RdsDataService(RdsDataResourceResolver resourceResolver,
-                   SecretsManagerService secretsManagerService,
+                   SecretKeyAuthorizer secrets,
                    ObjectMapper objectMapper,
                    RdsDataConnectionFactory connectionFactory,
                    Duration transactionTtl,
                    RdsBackendEndpointResolver backendEndpointResolver) {
-        this(resourceResolver, secretsManagerService, objectMapper, connectionFactory, transactionTtl,
+        this(resourceResolver, secrets, objectMapper, connectionFactory, transactionTtl,
                 RdsBackendGate.OPEN, backendEndpointResolver);
     }
 
     RdsDataService(RdsDataResourceResolver resourceResolver,
-                   SecretsManagerService secretsManagerService,
+                   SecretKeyAuthorizer secrets,
                    ObjectMapper objectMapper,
                    RdsDataConnectionFactory connectionFactory,
                    Duration transactionTtl,
                    RdsBackendGate backendGate,
                    RdsBackendEndpointResolver backendEndpointResolver) {
-        this(resourceResolver, secretsManagerService, objectMapper, connectionFactory, transactionTtl,
+        this(resourceResolver, secrets, objectMapper, connectionFactory, transactionTtl,
                 backendGate, backendEndpointResolver, false);
     }
 
     RdsDataService(RdsDataResourceResolver resourceResolver,
-                   SecretsManagerService secretsManagerService,
+                   SecretKeyAuthorizer secrets,
                    ObjectMapper objectMapper,
                    RdsDataConnectionFactory connectionFactory,
                    Duration transactionTtl,
                    RdsBackendGate backendGate,
                    RdsBackendEndpointResolver backendEndpointResolver,
                    boolean databaseResumingExceptionEnabled) {
-        this(resourceResolver, secretsManagerService, objectMapper, connectionFactory, transactionTtl,
+        this(resourceResolver, secrets, objectMapper, connectionFactory, transactionTtl,
                 backendGate, backendEndpointResolver, databaseResumingExceptionEnabled, Clock.systemUTC());
     }
 
     RdsDataService(RdsDataResourceResolver resourceResolver,
-                   SecretsManagerService secretsManagerService,
+                   SecretKeyAuthorizer secrets,
                    ObjectMapper objectMapper,
                    RdsDataConnectionFactory connectionFactory,
                    Duration transactionTtl,
@@ -134,7 +135,7 @@ public class RdsDataService implements Resettable {
                    RdsBackendEndpointResolver backendEndpointResolver,
                    boolean databaseResumingExceptionEnabled,
                    Clock clock) {
-        this(resourceResolver, secretsManagerService, objectMapper, connectionFactory, transactionTtl,
+        this(resourceResolver, secrets, objectMapper, connectionFactory, transactionTtl,
                 backendGate, backendEndpointResolver, databaseResumingExceptionEnabled, clock,
                 Executors.newSingleThreadScheduledExecutor(r -> {
                     Thread thread = new Thread(r, "rds-data-transaction-cleanup");
@@ -144,7 +145,7 @@ public class RdsDataService implements Resettable {
     }
 
     RdsDataService(RdsDataResourceResolver resourceResolver,
-                   SecretsManagerService secretsManagerService,
+                   SecretKeyAuthorizer secrets,
                    ObjectMapper objectMapper,
                    RdsDataConnectionFactory connectionFactory,
                    Duration transactionTtl,
@@ -154,7 +155,7 @@ public class RdsDataService implements Resettable {
                    Clock clock,
                    ScheduledExecutorService transactionCleanupExecutor) {
         this.resourceResolver = resourceResolver;
-        this.secretsManagerService = secretsManagerService;
+        this.secrets = secrets;
         this.objectMapper = objectMapper;
         this.transactionTtl = transactionTtl;
         this.clock = clock;
@@ -201,7 +202,7 @@ public class RdsDataService implements Resettable {
         transactions.clear();
     }
 
-    public ObjectNode executeStatement(JsonNode request, String region) {
+    public ObjectNode executeStatement(JsonNode request, String region, Caller caller) {
         validateRequestDatabase(request);
         rejectUnsupportedOptions(request);
 
@@ -210,34 +211,34 @@ public class RdsDataService implements Resettable {
         boolean includeMetadata = JsonNodes.asBoolean(request.path("includeResultMetadata"), false);
 
         try {
-            return onTargetConnection(request, region, (connection, engine) ->
+            return onTargetConnection(request, region, caller, (connection, engine) ->
                     executeOnConnection(connection, engine, sql, parameters, includeMetadata));
         } catch (SQLException e) {
             throw databaseError(e);
         }
     }
 
-    public ObjectNode batchExecuteStatement(JsonNode request, String region) {
+    public ObjectNode batchExecuteStatement(JsonNode request, String region, Caller caller) {
         validateRequestDatabase(request);
         String sql = requiredText(request, "sql");
         List<Map<String, JsonNode>> parameterSets = parseParameterSets(request);
 
         try {
-            return onTargetConnection(request, region, (connection, engine) ->
+            return onTargetConnection(request, region, caller, (connection, engine) ->
                     batchOnConnection(connection, engine, sql, parameterSets));
         } catch (SQLException e) {
             throw databaseError(e);
         }
     }
 
-    public ObjectNode beginTransaction(JsonNode request, String region) {
+    public ObjectNode beginTransaction(JsonNode request, String region, Caller caller) {
         validateRequestDatabase(request);
         cleanupExpiredTransactions();
         String resourceArn = requiredText(request, "resourceArn");
         requiredText(request, "secretArn");
         RdsDataResourceResolver.DatabaseTarget target =
                 resourceResolver.resolve(resourceArn, region);
-        DatabaseSecretCredentials credentials = credentials(request, target, region);
+        DatabaseSecretCredentials credentials = credentials(request, target, region, caller);
         String database = databaseName(request, target);
 
         // The transaction's connection keeps the cluster awake until it commits, rolls back or expires.
@@ -266,13 +267,13 @@ public class RdsDataService implements Resettable {
         }
     }
 
-    public ObjectNode commitTransaction(JsonNode request, String region) {
+    public ObjectNode commitTransaction(JsonNode request, String region, Caller caller) {
         String transactionId = requiredText(request, "transactionId");
         String resourceArn = requiredText(request, "resourceArn");
         String secretArn = requiredText(request, "secretArn");
         TransactionContext tx = transaction(transactionId);
         validateTransactionResource(tx, resourceArn, region);
-        secretCredentials(secretArn, region);
+        secretCredentials(secretArn, region, caller);
         acquireTransaction(tx);
         try {
             requireActiveTransaction(transactionId, tx);
@@ -294,13 +295,13 @@ public class RdsDataService implements Resettable {
         return response;
     }
 
-    public ObjectNode rollbackTransaction(JsonNode request, String region) {
+    public ObjectNode rollbackTransaction(JsonNode request, String region, Caller caller) {
         String transactionId = requiredText(request, "transactionId");
         String resourceArn = requiredText(request, "resourceArn");
         String secretArn = requiredText(request, "secretArn");
         TransactionContext tx = transaction(transactionId);
         validateTransactionResource(tx, resourceArn, region);
-        secretCredentials(secretArn, region);
+        secretCredentials(secretArn, region, caller);
         acquireTransaction(tx);
         try {
             requireActiveTransaction(transactionId, tx);
@@ -322,7 +323,7 @@ public class RdsDataService implements Resettable {
         return response;
     }
 
-    private ObjectNode onTargetConnection(JsonNode request, String region, ConnectionWork work)
+    private ObjectNode onTargetConnection(JsonNode request, String region, Caller caller, ConnectionWork work)
             throws SQLException {
         String resourceArn = requiredText(request, "resourceArn");
         String secretArn = requiredText(request, "secretArn");
@@ -331,7 +332,7 @@ public class RdsDataService implements Resettable {
         if (transactionId != null && !transactionId.isBlank()) {
             TransactionContext tx = transaction(transactionId);
             validateTransactionIdentity(tx, request, region);
-            secretCredentials(secretArn, region);
+            secretCredentials(secretArn, region, caller);
             acquireTransaction(tx);
             try {
                 requireActiveTransaction(transactionId, tx);
@@ -344,7 +345,7 @@ public class RdsDataService implements Resettable {
 
         RdsDataResourceResolver.DatabaseTarget target =
                 resourceResolver.resolve(resourceArn, region);
-        DatabaseSecretCredentials credentials = credentials(request, target, region);
+        DatabaseSecretCredentials credentials = credentials(request, target, region, caller);
         String database = databaseName(request, target);
         try (RdsBackendConnector.BackendConnection backend = connectBackend(target, credentials, database)) {
             return work.execute(backend.connection(), target.engine());
@@ -667,10 +668,11 @@ public class RdsDataService implements Resettable {
         };
     }
 
-    private DatabaseSecretCredentials credentials(JsonNode request, RdsDataResourceResolver.DatabaseTarget target, String region) {
+    private DatabaseSecretCredentials credentials(JsonNode request, RdsDataResourceResolver.DatabaseTarget target,
+                                                  String region, Caller caller) {
         String secretArn = textOrNull(request, "secretArn");
         if (secretArn != null && !secretArn.isBlank()) {
-            return secretCredentials(secretArn, region);
+            return secretCredentials(secretArn, region, caller);
         }
         String username = target.username() != null && !target.username().isBlank() ? target.username() : "root";
         return new DatabaseSecretCredentials(username, target.password());
@@ -679,12 +681,14 @@ public class RdsDataService implements Resettable {
     /**
      * The credentials the secret holds. Every call reads its request's secret, a commit, a rollback and a statement
      * inside a transaction too, which run on the connection the transaction opened: one Secrets Manager cannot read
-     * is refused ({@code SecretsErrorException}), as is one holding no username and password.
+     * is refused ({@code SecretsErrorException}), as is one holding no username and password. It is read as
+     * {@code caller}, whose {@code secretsmanager:GetSecretValue} whoever dispatches the request has checked: "Data
+     * API transparently calls Secrets Manager, which allows (or denies) the user's request for the secret".
      */
-    private DatabaseSecretCredentials secretCredentials(String secretArn, String region) {
+    private DatabaseSecretCredentials secretCredentials(String secretArn, String region, Caller caller) {
         SecretVersion secret;
         try {
-            secret = secretsManagerService.getSecretValue(secretArn, null, null, region);
+            secret = secrets.getSecretValue(caller, secretArn, null, null, region);
         } catch (AwsException e) {
             throw new AwsException("SecretsErrorException", e.getMessage(), 400);
         }

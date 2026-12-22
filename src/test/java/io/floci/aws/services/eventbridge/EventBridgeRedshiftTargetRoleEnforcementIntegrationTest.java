@@ -63,7 +63,7 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
     @BeforeEach
     void setUp() {
         clearInvocations(redshiftDataService);
-        when(redshiftDataService.executeStatement(any(), any(), any()))
+        when(redshiftDataService.executeStatement(any(), any(), any(String.class)))
                 .thenReturn(JsonNodeFactory.instance.objectNode());
     }
 
@@ -85,7 +85,7 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
 
         assertEquals("AccessDeniedException", failure.getErrorCode());
         assertTrue(failure.getMessage().contains("does not trust events.amazonaws.com"), failure.getMessage());
-        verify(redshiftDataService, never()).executeStatement(any(), any(), any());
+        verify(redshiftDataService, never()).executeStatement(any(), any(), any(String.class));
     }
 
     @Test
@@ -99,7 +99,7 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
 
         assertEquals(403, failure.getHttpStatus());
         assertTrue(failure.getMessage().contains("redshift:GetClusterCredentials"), failure.getMessage());
-        verify(redshiftDataService, never()).executeStatement(any(), any(), any());
+        verify(redshiftDataService, never()).executeStatement(any(), any(), any(String.class));
     }
 
     @Test
@@ -118,7 +118,7 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
         clearInvocations(redshiftDataService);
         dispatcher.dispatch("arn:aws:events:us-east-1:" + ACCOUNT + ":rule/other", target,
                 "{\"id\":\"event-2\"}", "us-east-1", () -> List.of(target));
-        verify(redshiftDataService, never()).executeStatement(any(), any(), any());
+        verify(redshiftDataService, never()).executeStatement(any(), any(), any(String.class));
     }
 
     private String role(String name, String trust, String policy) {

@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -288,7 +289,7 @@ class RedshiftExternalFunctionDockerNightlyIntegrationTest {
         request.put("Database", "dev");
         request.put("DbUser", "admin");
         request.put("Sql", sameNow);
-        String statementId = redshiftDataService.executeStatement(request, "us-east-1").get("Id").asString();
+        String statementId = redshiftDataService.executeStatement(request, "us-east-1", SIGNER).get("Id").asString();
         ObjectNode described = awaitDataStatement(statementId);
         assertEquals("FINISHED", described.get("Status").asString(), described.toString());
         ObjectNode result = redshiftDataService.getStatementResult(JSON.createObjectNode().put("Id", statementId));
@@ -414,7 +415,7 @@ class RedshiftExternalFunctionDockerNightlyIntegrationTest {
         params.addObject().put("name", "a").put("value", "4");
         params.addObject().put("name", "b").put("value", "6");
 
-        String statementId = redshiftDataService.executeStatement(request, "us-east-1").get("Id").asString();
+        String statementId = redshiftDataService.executeStatement(request, "us-east-1", SIGNER).get("Id").asString();
         ObjectNode described = awaitDataStatement(statementId);
         assertEquals("FINISHED", described.get("Status").asString(), described.toString());
 

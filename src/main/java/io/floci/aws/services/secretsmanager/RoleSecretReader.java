@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -20,8 +21,9 @@ import java.util.Optional;
  * Reads a Secrets Manager secret the way a service does when it assumes a customer's role to read one: Redshift
  * for a federated query's {@code SECRET_ARN}, DMS for an endpoint's {@code SecretsManagerSecretId}. A secret named
  * by its name or a partial ARN is first resolved to its full ARN, against which the role's
- * {@code secretsmanager:GetSecretValue} permission is checked before the value is read. A failure carries its
- * {@link Failure} so each caller reports it in its own terms.
+ * {@code secretsmanager:GetSecretValue} permission is checked, and its {@code kms:Decrypt} on the key the value is
+ * encrypted with ({@link SecretKeyAuthorizer}), before the value is read. A failure carries its {@link Failure} so
+ * each caller reports it in its own terms.
  */
 @ApplicationScoped
 public class RoleSecretReader {
@@ -72,16 +74,21 @@ public class RoleSecretReader {
         }
     }
 
+    /** The error Secrets Manager answers a role the secret's key refuses with. */
+    private static final String KEY_REFUSED = "AccessDeniedException";
+
     private final SecretsManagerService secretsManager;
     private final ServiceRoleAuthorizer authorizer;
     private final ObjectMapper mapper;
+    private final SecretKeyAuthorizer keys;
 
     @Inject
     public RoleSecretReader(SecretsManagerService secretsManager, ServiceRoleAuthorizer authorizer,
-                            ObjectMapper mapper) {
+                            ObjectMapper mapper, SecretKeyAuthorizer keys) {
         this.secretsManager = secretsManager;
         this.authorizer = authorizer;
         this.mapper = mapper;
+        this.keys = keys;
     }
 
     /**
@@ -104,8 +111,11 @@ public class RoleSecretReader {
                 throw new SecretReadException(Failure.ACCESS_DENIED, refusal.get());
             }
             version = RequestScopes.callAsService(accountId, region,
-                    () -> secretsManager.getSecretValue(secretArn, null, null, region));
+                    () -> keys.getSecretValue(Caller.role(roleArn), secretArn, null, null, region));
         } catch (AwsException e) {
+            if (KEY_REFUSED.equals(e.getErrorCode())) {
+                throw new SecretReadException(Failure.ACCESS_DENIED, e.getMessage());
+            }
             throw new SecretReadException(Failure.UNREADABLE,
                     "Failed to read secret '" + secretId + "': " + e.getMessage());
         }

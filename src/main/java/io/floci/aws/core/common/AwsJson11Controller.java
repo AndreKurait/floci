@@ -374,7 +374,8 @@ public class AwsJson11Controller {
             case "ecr" -> ecrJsonHandler.handle(action, request, region);
             case "glue" -> glueJsonHandler.handle(action, request, region, authorization);
             case "athena" -> athenaJsonHandler.handle(action, request, region);
-            case "redshift-data" -> redshiftDataJsonHandler.handle(action, request, region);
+            case "redshift-data" -> redshiftDataJsonHandler.handle(action, request, region,
+                    Caller.signer(authorization));
             case "redshift-serverless" -> redshiftServerlessJsonHandler.handle(
                     action, request, region, authorization);
             case "firehose" -> firehoseJsonHandler.handle(action, request, region);
