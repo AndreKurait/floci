@@ -294,7 +294,8 @@ class CodeBuildRunnerImagePullTest {
                 .thenReturn(new CodeBuildRoleCredentials.BuildCredentials(Map.of(), null));
         CodeBuildRunner runner = spy(new CodeBuildRunner(docker, docker, containerBuilder, lifecycle, logStreamer,
                 null, null, null, config, mock(ContainerDetector.class), regionResolver,
-                mock(ContainerReachableEndpoint.class), mock(Ec2Service.class), roleCredentials, imagePulls));
+                mock(ContainerReachableEndpoint.class), mock(Ec2Service.class), roleCredentials, imagePulls,
+                null));
         doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
         return runner;
