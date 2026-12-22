@@ -3293,6 +3293,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     throw new AwsException("InvalidLoggingConfiguration",
                             "Each logging destination must include a CloudWatch Logs logGroupArn.", 400);
                 }
+                // The API reference: "The ARN must end with :*". The message is the one AWS's evaluation suite records.
+                if (!logGroupArn.endsWith(":*")) {
+                    throw new AwsException("InvalidLoggingConfiguration", "Invalid Logging Configuration: "
+                            + "Log Group ARN must be provided with '*' qualifier.", 400);
+                }
             }
         }
     }

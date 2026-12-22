@@ -165,6 +165,35 @@ class StepFunctionsExecutionLogsIntegrationTest {
                 .path("stateMachineVersionArn").asString());
     }
 
+    /** CloudWatchLogsLogGroup in the API reference: "The ARN must end with :*". */
+    @Test
+    void aLogGroupArnWithoutItsWildcardIsRefusedAndChangesNothing() {
+        String unqualified = "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + group;
+        String name = "logged-" + UUID.randomUUID();
+
+        assertUnqualified(states.request(ACCOUNT, "CreateStateMachine", Map.of("name", name, "definition", PASS,
+                "roleArn", ROLE, "loggingConfiguration", logging("ALL", true, unqualified))));
+        assertEquals(400, states.request(ACCOUNT, "DescribeStateMachine", Map.of("stateMachineArn",
+                "arn:aws:states:us-east-1:" + ACCOUNT + ":stateMachine:" + name)).statusCode());
+
+        String machine = machine("EXPRESS", PASS, "ERROR", true);
+        assertUnqualified(states.request(ACCOUNT, "UpdateStateMachine", Map.of("stateMachineArn", machine,
+                "definition", FAIL, "loggingConfiguration", logging("ALL", true, unqualified))));
+        Response unchanged = states.request(ACCOUNT, "DescribeStateMachine", Map.of("stateMachineArn", machine));
+        assertEquals(PASS, unchanged.jsonPath().getString("definition"));
+        assertEquals("ERROR", unchanged.jsonPath().getString("loggingConfiguration.level"));
+        assertEquals(unqualified + ":*", unchanged.jsonPath().getString(
+                "loggingConfiguration.destinations[0].cloudWatchLogsLogGroup.logGroupArn"));
+    }
+
+    private static void assertUnqualified(Response response) {
+        assertEquals(400, response.statusCode(), response.asString());
+        assertTrue(response.jsonPath().getString("__type").endsWith("InvalidLoggingConfiguration"),
+                response.asString());
+        assertEquals("Invalid Logging Configuration: Log Group ARN must be provided with '*' qualifier.",
+                response.jsonPath().getString("message"));
+    }
+
     @Test
     void anExecutionRunsWhereItsLogGroupIsGone() {
         String machine = machine("EXPRESS", PASS, "ALL", true);
@@ -181,11 +210,14 @@ class StepFunctionsExecutionLogsIntegrationTest {
     private String machine(String type, String definition, String level, boolean includeExecutionData) {
         String machine = states.createMachine(ACCOUNT, "logged-", definition, type, ROLE);
         states.request(ACCOUNT, "UpdateStateMachine", Map.of("stateMachineArn", machine, "definition", definition,
-                "loggingConfiguration", Map.of("level", level, "includeExecutionData", includeExecutionData,
-                        "destinations", List.of(Map.of("cloudWatchLogsLogGroup", Map.of("logGroupArn",
-                                "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + group + ":*"))))))
-                .then().statusCode(200);
+                "loggingConfiguration", logging(level, includeExecutionData,
+                        "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + group + ":*"))).then().statusCode(200);
         return machine;
+    }
+
+    private static Map<String, Object> logging(String level, boolean includeExecutionData, String logGroupArn) {
+        return Map.of("level", level, "includeExecutionData", includeExecutionData, "destinations",
+                List.of(Map.of("cloudWatchLogsLogGroup", Map.of("logGroupArn", logGroupArn))));
     }
 
     /** The lines of the log group once one of type {@code last} is among them. */

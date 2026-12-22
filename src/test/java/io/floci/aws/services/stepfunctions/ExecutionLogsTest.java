@@ -180,7 +180,7 @@ class ExecutionLogsTest {
     }
 
     @Test
-    void aLogGroupArnMayLeaveOutItsWildcard() {
+    void aStateMachineStoredWithAnArnWithoutItsWildcardGoesOnLogging() {
         record(execution("ALL", true, GROUP_ARN.substring(0, GROUP_ARN.length() - 2)),
                 event(1, "ExecutionStarted", TIME, null));
 

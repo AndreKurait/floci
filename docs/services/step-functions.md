@@ -337,6 +337,10 @@ not say what fails without them: Floci checks them at delivery, and refuses no r
 `MapStateAborted` or `ParallelStateAborted`, and no events of the child executions of a Distributed `Map`, so none are
 logged.
 
+`CreateStateMachine` and `UpdateStateMachine` refuse a `logGroupArn` that does not end in `:*` with
+`InvalidLoggingConfiguration` and AWS's message. A state machine an earlier Floci version stored with one goes on
+logging until its logging configuration is updated.
+
 With IAM enforcement on, `CreateStateMachine` and `UpdateStateMachine` check the role of a state machine whose `level`
 is not `OFF`, and answer `AccessDeniedException` when Step Functions may not assume it for that state machine
 (`aws:SourceArn` holding its ARN), or when it is not allowed all of `logs:CreateLogDelivery`, `logs:GetLogDelivery`,
