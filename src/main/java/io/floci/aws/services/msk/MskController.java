@@ -110,7 +110,10 @@ public class MskController {
             // Its brokers have not started yet, or did not start.
             return Response.ok(Map.of()).build();
         }
-        return Response.ok(Map.of("bootstrapBrokerString", bootstrapBrokers)).build();
+        // AWS names the string by how its clients sign in, and returns none for a way the cluster does not take.
+        String member = mskService.requiresScram(clusterArn) ? "bootstrapBrokerStringSaslScram"
+                : "bootstrapBrokerString";
+        return Response.ok(Map.of(member, bootstrapBrokers)).build();
     }
 
     @GET

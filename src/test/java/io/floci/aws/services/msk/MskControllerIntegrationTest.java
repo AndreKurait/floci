@@ -173,6 +173,43 @@ class MskControllerIntegrationTest {
             .body("clusterInfo.loggingInfo.brokerLogs.s3.prefix", equalTo("kafka"));
     }
 
+    // Catches: the brokers of a cluster that takes only SCRAM clients reported as ones a client without credentials
+    // uses, or not under the member a SCRAM client reads.
+    @Test
+    void getBootstrapBrokersNamesTheStringByHowTheClustersClientsSignIn() {
+        String scramOnly = createClusterWithAuthentication("bootstrap-scram-only",
+                "{\"sasl\": {\"scram\": {\"enabled\": true}}}");
+        String both = createClusterWithAuthentication("bootstrap-scram-and-open",
+                "{\"sasl\": {\"scram\": {\"enabled\": true}}, \"unauthenticated\": {\"enabled\": true}}");
+
+        given()
+        .when()
+            .get("/v1/clusters/{clusterArn}/bootstrap-brokers", scramOnly)
+        .then()
+            .statusCode(200)
+            .body("bootstrapBrokerStringSaslScram", equalTo("localhost:9092"))
+            .body("$", not(hasKey("bootstrapBrokerString")));
+        given()
+        .when()
+            .get("/v1/clusters/{clusterArn}/bootstrap-brokers", both)
+        .then()
+            .statusCode(200)
+            .body("bootstrapBrokerString", equalTo("localhost:9092"))
+            .body("$", not(hasKey("bootstrapBrokerStringSaslScram")));
+    }
+
+    private static String createClusterWithAuthentication(String name, String clientAuthentication) {
+        return given()
+            .contentType("application/json")
+            .body("{\"clusterName\": \"" + name + "\", \"kafkaVersion\": \"3.6.0\", \"numberOfBrokerNodes\": 1, "
+                    + "\"clientAuthentication\": " + clientAuthentication + "}")
+        .when()
+            .post("/v1/clusters")
+        .then()
+            .statusCode(200)
+            .extract().path("clusterArn");
+    }
+
     // configurationInfo is a CreateCluster request member with no matching response member:
     // AWS reports the cluster's configuration on currentBrokerSoftwareInfo instead, which is
     // where terraform-provider-aws reads it back from.

@@ -706,6 +706,11 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         return cluster.getBootstrapBrokers();
     }
 
+    /** Whether the cluster's bootstrap brokers take only SASL/SCRAM clients ({@link RedpandaManager#requiresScram}). */
+    public boolean requiresScram(String clusterArn) {
+        return RedpandaManager.requiresScram(describeCluster(clusterArn));
+    }
+
     /** The broker's listener for a container on the brokers' network ({@link RedpandaManager#internalBootstrap}). */
     public Optional<String> internalBootstrap(MskCluster cluster) {
         return redpandaManager.internalBootstrap(cluster);
