@@ -19,7 +19,6 @@ import java.util.Optional;
 @ApplicationScoped
 public class VerifiedPermissionsStoredResourceArns implements StoredResourceArns {
 
-    private static final String POLICY_STORE = "policy-store";
     private static final String POLICY_STORE_ID = "policyStoreId";
 
     private final VerifiedPermissionsService verifiedPermissions;
@@ -45,7 +44,7 @@ public class VerifiedPermissionsStoredResourceArns implements StoredResourceArns
     /** The policy store a {@code policyStoreId} names, by its id or by an alias of it, as its handlers find it. */
     @Override
     public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
-        return POLICY_STORE.equals(type) && names.size() == 1
+        return VerifiedPermissionsResourceType.POLICY_STORE.stem().equals(type) && names.size() == 1
                 ? verifiedPermissions.storeArnInAccount(names.getFirst(), account, region)
                 : Optional.empty();
     }

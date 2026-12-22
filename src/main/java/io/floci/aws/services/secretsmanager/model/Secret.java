@@ -24,7 +24,7 @@ public class Secret {
     private Instant lastChangedDate;
     private Instant lastAccessedDate;
     private Instant deletedDate;
-    private List<Tag> tags;
+    private volatile List<Tag> tags;
     private Map<String, SecretVersion> versions;
     private String currentVersionId;
     private String rotationLambdaArn;
@@ -35,7 +35,7 @@ public class Secret {
     /** The AWS service that owns this secret and rotates it itself, such as {@code rds}. */
     private String owningService;
     /** Resource-based policy JSON attached via PutResourcePolicy, or null when none is attached. */
-    private String resourcePolicy;
+    private volatile String resourcePolicy;
     /** Replicas of this secret in other regions. Only a primary carries these. */
     private List<ReplicaStatus> replicationStatus;
     /**
