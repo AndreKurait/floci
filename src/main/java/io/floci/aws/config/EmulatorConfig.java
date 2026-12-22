@@ -4545,7 +4545,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
-        @WithDefault("registry:2")
+        /** Backing OCI registry image: the {@code registry:2} tag pinned to its multi-architecture index digest. */
+        @WithDefault("registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373")
         String registryImage();
 
         /** Optional positive memory limit for the registry container. Env: FLOCI_SERVICES_ECR_REGISTRY_MEMORY_MB. */

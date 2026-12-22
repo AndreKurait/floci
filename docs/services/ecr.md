@@ -239,7 +239,7 @@ controls do not promise that all queued proxy bytes are rejected after recreatio
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ECR_ENABLED` | `true` | Enable the ECR control plane and lazy registry start |
-| `FLOCI_SERVICES_ECR_REGISTRY_IMAGE` | `registry:2` | Backing OCI registry image |
+| `FLOCI_SERVICES_ECR_REGISTRY_IMAGE` | `registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373` | Backing OCI registry image. The default keeps the `registry:2` tag and pins the multi-architecture index digest (amd64 and arm64), so a newly created registry container never runs a moved tag or an older cached `registry:2`. A value you set is used as given. |
 | `FLOCI_SERVICES_ECR_REGISTRY_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for the backing registry container; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_ECR_REGISTRY_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for the backing registry container; 1024 is one CPU; unset preserves the Docker daemon default. A surviving registry whose limits differ from a configured one is recreated on its existing data volume; with no limit configured it is adopted as is. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_ECR_REGISTRY_CONTAINER_NAME` | `floci-ecr-registry` | Container name used for idempotent reuse across restarts |
