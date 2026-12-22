@@ -136,6 +136,8 @@ class EmrClusterStorageTest {
     private static final String HOST = "ip-10-0-0-1.ec2.internal";
     // What the storage says about a container of its own whose instance-metadata requests no relay answers.
     private static final LaunchedContainerAwsEnv.Launch EMR_LAUNCH = LaunchedContainerAwsEnv.Launch.of("EMR");
+    // What a container with no AWS environment has under IAM enforcement, where no relay answers its metadata.
+    private static final List<String> NO_METADATA = List.of(LaunchedContainerAwsEnv.NO_INSTANCE_METADATA);
     private static final String READY = "test -f /tmp/floci-hdfs-ready";
     // Where a node's daemons listen, as its script reads it once written.
     private static final String BIND = "$(cat /tmp/floci-hdfs-bind)";
@@ -1743,6 +1745,48 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void nodesWithoutAnAwsEnvironmentAreKeptFromInstanceMetadataUnderEnforcement() {
+        nodesStart(coreName, taskName);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+
+        // The primary node, the core node and the task node.
+        verify(spec, times(3)).withEnv(NO_METADATA);
+    }
+
+    @Test
+    void nodesWithoutAnAwsEnvironmentGetNoEntryWithEnforcementOff() {
+        nodesStart(coreName, taskName);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+
+        verify(spec, never()).withEnv(NO_METADATA);
+    }
+
+    @Test
+    void aNodeWhoseRelayAnswersItsInstanceMetadataMayAskForItUnderEnforcement() {
+        nodesStart(coreName, taskName);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        // The relay knows the primary and core nodes' instances only, so it gives the task node no address.
+        Map<String, Instance> instances = Map.of("0-1", nodeInstance("i-00000000000000001"),
+                "1-1", nodeInstance("i-00000000000000002"));
+        EmrMetadataRelays relays = mock(EmrMetadataRelays.class);
+        when(relays.give("j-1", instances.get("0-1"))).thenReturn("169.254.0.1");
+        when(relays.give("j-1", instances.get("1-1"))).thenReturn("169.254.0.2");
+        when(relays.serves("j-1")).thenReturn(true);
+        EmrClusterStorage storage = withRelays(relays);
+        storage.identify("j-1", instances::get);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+
+        verify(spec, times(1)).withEnv(NO_METADATA);
+    }
+
+    @Test
     void eachNodeIsGivenAnAddressItsRelayAnswersAsThatNodeAndItGoesWithIt() {
         nodesStart(coreName, taskName);
         EmrMetadataRelays relays = mock(EmrMetadataRelays.class);
@@ -2276,6 +2320,20 @@ class EmrClusterStorageTest {
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 1L, "", "get: Connection refused");
 
         assertFalse(storage.keepHistory("j-1"));
+    }
+
+    @Test
+    void aKeptHistorysContainerIsKeptFromInstanceMetadataUnderEnforcement() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(lifecycle.probeContainer(ContainerStorageHelper.dockerName(config, "emr-j-1-history-ui")))
+                .thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(docker.inspectVolumeCmd(historyName)).thenReturn(mock(InspectVolumeCmd.class));
+
+        storage.historyInterface("j-1", "123456789012", "us-east-1", () -> IMAGE, image -> { }, HOST,
+                new ClusterStorage.Yarn(4096, 4).withSparkHistory(true),
+                EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT);
+
+        verify(spec).withEnv(NO_METADATA);
     }
 
     @Test

@@ -307,6 +307,15 @@ class LaunchedContainerAwsEnvTest {
     }
 
     @Test
+    void aContainerWithNoAwsEnvironmentIsKeptFromUnservedInstanceMetadataUnderIamEnforcement() {
+        assertEquals(List.of("AWS_EC2_METADATA_DISABLED=true"),
+                LaunchedContainerAwsEnv.instanceMetadataEnv(true, false));
+        assertEquals(List.of(), LaunchedContainerAwsEnv.instanceMetadataEnv(true, true));
+        assertEquals(List.of(), LaunchedContainerAwsEnv.instanceMetadataEnv(false, false));
+        assertEquals(List.of(), LaunchedContainerAwsEnv.instanceMetadataEnv(false, true));
+    }
+
+    @Test
     void theWarningForAWorkloadLeftWithoutCredentialsNamesTheLauncherAndNoKey() {
         LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566",
                 Map.of("AWS_ACCESS_KEY_ID", "AKIAFLOCISOWNKEY", "AWS_SECRET_ACCESS_KEY", "flocis-own-secret",

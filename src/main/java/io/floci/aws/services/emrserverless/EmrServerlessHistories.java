@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -185,6 +186,8 @@ public class EmrServerlessHistories {
         lifecycleManager.createAndStart(containerBuilder.newContainer(image)
                 .withName(name)
                 .withEntrypoint(List.of("/bin/bash", "-c", SERVER_SCRIPT))
+                .withEnv(LaunchedContainerAwsEnv.instanceMetadataEnv(LaunchedContainerAwsEnv.iamEnforced(config),
+                        false))
                 .withNamedVolume(volume(runId), EVENT_LOGS)
                 .withLoopbackPortBinding(SPARK_HISTORY_PORT, 0)
                 .withDockerNetwork(Optional.ofNullable(network))

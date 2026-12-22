@@ -133,9 +133,18 @@ public class LaunchedContainerAwsEnv {
     public static List<String> placeholderCredentials(boolean iamEnforced, boolean metadataServed,
                                                       String sessionToken) {
         if (iamEnforced) {
-            return metadataServed ? List.of() : List.of(NO_INSTANCE_METADATA);
+            return instanceMetadataEnv(true, metadataServed);
         }
         return List.of("AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=" + sessionToken);
+    }
+
+    /**
+     * The entry for a container that gets no AWS environment, as it calls no AWS service of its own: with IAM
+     * enforcement on its SDK is kept from asking for instance metadata, unless Floci serves it
+     * ({@code metadataServed}); none otherwise.
+     */
+    public static List<String> instanceMetadataEnv(boolean iamEnforced, boolean metadataServed) {
+        return iamEnforced && !metadataServed ? List.of(NO_INSTANCE_METADATA) : List.of();
     }
 
     /**

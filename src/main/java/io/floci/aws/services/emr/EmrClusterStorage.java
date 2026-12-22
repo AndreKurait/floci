@@ -1008,6 +1008,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return LaunchedContainerAwsEnv.Launch.of("EMR").withMetadataServed(metadataServed);
     }
 
+    // What a container that gets no AWS environment has instead: under IAM enforcement it is kept from asking for
+    // instance metadata, unless its cluster's relay serves it.
+    private List<String> withoutAwsEnv(boolean metadataServed) {
+        return LaunchedContainerAwsEnv.instanceMetadataEnv(LaunchedContainerAwsEnv.iamEnforced(config),
+                metadataServed);
+    }
+
     private void releaseNodeAddress(String containerName) {
         String address = nodeAddresses.remove(containerName);
         if (address != null && relays != null) {
@@ -1356,6 +1363,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         newSession(name, yarn.hbase().role(), request.accountId(), endpoint), request.accountId(),
                         emrLaunch(address != null)));
             }
+        }
+        if (!core || !hbaseOnS3(yarn)) {
+            spec.withEnv(withoutAwsEnv(address != null));
         }
         if (yarn.hadoopFolder() != null) {
             spec.withEnv(HADOOP_FOLDER_VARIABLE, yarn.hadoopFolder());
@@ -1963,6 +1973,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                             .withEnv(HIVE_METASTORE_SITE_VARIABLE, String.join("\n",
                                     EmrServerlessSparkRunner.hiveSettings(hiveMetastore.settings())));
                 }
+            } else {
+                spec.withEnv(withoutAwsEnv(metadataServed));
             }
             containerId = lifecycleManager.createAndStart(spec.build()).containerId();
         } catch (RuntimeException e) {
@@ -3016,6 +3028,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     .withEntrypoint(List.of("/bin/bash", "-c", HISTORY_SCRIPT))
                     .withEnv("FLOCI_HDFS_HOST", primaryHost)
                     .withEnv("HADOOP_LOG_DIR", "/tmp/floci-history-logs")
+                    .withEnv(withoutAwsEnv(false))
                     .withNamedVolume(historyName(clusterId), HISTORY_PATH)
                     .withDockerNetwork(Optional.of(network))
                     .withLogRotation()

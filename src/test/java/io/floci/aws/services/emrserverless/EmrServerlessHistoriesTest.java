@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -75,6 +76,7 @@ class EmrServerlessHistoriesTest {
                 && EmrServerlessHistories.SERVER_COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
                 && ContainerStorageHelper.ownerIdentity(config).equals(
                         labels.get(ContainerStorageHelper.OWNER_LABEL))));
+        verify(spec, never()).withEnv(List.of(LaunchedContainerAwsEnv.NO_INSTANCE_METADATA));
         verify(lifecycle).createAndStart(any());
         verify(lifecycle, never()).removeVolume(anyString());
 
@@ -88,6 +90,24 @@ class EmrServerlessHistoriesTest {
         assertEquals(Optional.of(endpoint),
                 histories.server(RUN, "000000000000", "us-east-1", IMAGE, "floci-network"));
         assertTrue(asked.getFirst().getLast().endsWith("/api/v1/version"), asked.toString());
+    }
+
+    @Test
+    void aHistorysServerIsKeptFromInstanceMetadataUnderEnforcement() {
+        String volume = EmrServerlessHistories.volume(config, RUN);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(builder.newContainer(IMAGE)).thenReturn(spec);
+        when(lifecycle.volumeExists(volume)).thenReturn(true);
+        when(lifecycle.probeContainer(ContainerStorageHelper.dockerName(config,
+                "emr-serverless-" + RUN + "-history-ui"))).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        labelled(volume);
+
+        histories.server(RUN, "000000000000", "us-east-1", IMAGE, "floci-network");
+        starts.removeFirst().run();
+
+        verify(spec).withEnv(List.of(LaunchedContainerAwsEnv.NO_INSTANCE_METADATA));
+        verify(lifecycle).createAndStart(any());
     }
 
     @Test

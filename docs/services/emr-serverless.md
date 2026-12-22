@@ -208,7 +208,8 @@ runner mode a Spark run executes; see [Running Spark job runs](#running-spark-jo
     EMR managed storage for a maximum of 30 days". The run's driver writes its event logs where the release's image
     says (`spark.eventLog.dir`, `file:///var/log/spark/apps`), on a Docker volume of the run's own, every attempt's
     there, and the server runs in a container of the release's image that starts as its link is first opened, the host
-    answering with a `503` page until it answers, and stops once no link to it is valid. The server lists the run's
+    answering with a `503` page until it answers, and stops once no link to it is valid. With IAM enforcement on, that
+    container is kept from asking for instance metadata, which Floci doesn't serve there. The server lists the run's
     applications, one per attempt, rather than opening the attempt's. A history goes 30 days after its run ended, or
     once its run has gone, which Floci checks as it starts and every hour; a restart keeps the histories, and a reset
     removes them all. Each history and its server carry the owner label of the Floci that keeps them, so another
