@@ -287,9 +287,14 @@ public class ResourceGroupsTaggingService implements Resettable {
         return failures;
     }
 
+    /** The caller's account, none for a service built without a {@link RegionResolver}. */
+    private String callerAccountId() {
+        return regionResolver != null ? regionResolver.getAccountId() : null;
+    }
+
     // ponytail: AWS returns the owner's own error code per ARN; Floci uses AccessDeniedException 403 for all.
     private void rejectOtherAccounts(List<String> resourceArns, Map<String, AwsException> failures) {
-        String accountId = regionResolver != null ? regionResolver.getAccountId() : null;
+        String accountId = callerAccountId();
         if (accountId == null) {
             return;
         }
@@ -380,7 +385,7 @@ public class ResourceGroupsTaggingService implements Resettable {
     private Map<String, TagHandler> listedOwners(List<String> resourceArns, String region,
                                                  Map<String, AwsException> failures) {
         Map<String, TagHandler> owners = new HashMap<>();
-        String accountId = regionResolver != null ? regionResolver.getAccountId() : null;
+        String accountId = callerAccountId();
         Set<String> listed = null;
         Set<String> unreadServices = Set.of();
         for (String arn : resourceArns) {
@@ -531,7 +536,7 @@ public class ResourceGroupsTaggingService implements Resettable {
      * key. Entries are copies, so the stored mappings are never mutated.
      */
     private List<ViewEntry> visibleEntries(String region) {
-        String accountId = regionResolver != null ? regionResolver.getAccountId() : null;
+        String accountId = callerAccountId();
         // TreeMap keeps the ARN order offset pagination depends on
         Map<String, ViewEntry> byArn = new TreeMap<>();
         synchronized (this) {
