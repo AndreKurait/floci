@@ -47,6 +47,9 @@ CONSUMERS=(
     's3:/services/(redshift/RedshiftS3AutoCopy|emrserverless/EmrServerlessHive)DockerNightlyIntegrationTest$'
     # These CUR checks assert S3's per-account storage through its REST API.
     's3:/services/cur/Cur(DailyEmissionAccountIsolation|NonDefaultAccountEmission)DockerNightlyIntegrationTest$'
+    # A function reaches the AppConfig agent through the Lambda launcher's relay, and this check drives it only
+    # through the Lambda API.
+    'lambda:/services/appconfig/AppConfigAgentTlsDockerNightlyIntegrationTest$'
 )
 
 work="$(mktemp -d)"

@@ -29,6 +29,7 @@ SOURCES = {
     'services/cur/CurNonDefaultAccountEmissionDockerNightlyIntegrationTest': '',
     'services/cur/ParquetEmitterDockerNightlyIntegrationTest': 'import io.floci.aws.services.s3.S3Service;\n',
     'services/emrserverless/EmrServerlessHiveDockerNightlyIntegrationTest': '',
+    'services/appconfig/AppConfigAgentTlsDockerNightlyIntegrationTest': '',
     'services/emr/EmrDockerRunnerNightlyIntegrationTest': '',
     'services/eks/EksEcrMirrorNightlyIntegrationTest': '',
 }
@@ -110,6 +111,10 @@ class SelectNightlyChecksTest(unittest.TestCase):
                           'io/floci/aws/services/emrserverless/EmrServerlessHiveDockerNightlyIntegrationTest',
                           'io/floci/aws/services/redshift/RedshiftS3AutoCopyDockerNightlyIntegrationTest'],
                          self.e2e({MAIN + '/services/s3/S3Service.java': '+x'}))
+
+    def test_aLambdaLauncherChangeSelectsTheAppConfigAgentCheck(self):
+        self.assertEqual(['io/floci/aws/services/appconfig/AppConfigAgentTlsDockerNightlyIntegrationTest'],
+                         self.e2e({MAIN + '/services/lambda/launcher/ContainerLauncher.java': '+x'}))
 
     def test_anImagePinSelectsEveryContainerCheck(self):
         pins = (('src/main/resources/application.yml',
