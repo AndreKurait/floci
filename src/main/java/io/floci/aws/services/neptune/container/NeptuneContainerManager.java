@@ -2,7 +2,10 @@ package io.floci.aws.services.neptune.container;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -25,18 +28,31 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Manages backend Docker container lifecycle for Neptune DB clusters.
  * Spins up one graph database container per cluster — a TinkerPop Gremlin Server
  * ({@code db-type=gremlin}) or Neo4j ({@code db-type=neo4j}, openCypher over Bolt).
+ *
+ * <p>Neither authenticates anyone (Gremlin Server runs without an authenticator, Neo4j with {@code NEO4J_AUTH=none}),
+ * and Floci's proxy in front of them relays each client without checking its credentials. So the backend joins
+ * Neptune's own backend network ({@link BackendNetworks}), which only the backends and Floci are on, never the network
+ * Lambda functions, ECS tasks or EC2 instances share. Every cluster's backend shares that network: it keeps workloads
+ * off them, not one cluster's backend off another's. {@code floci.services.neptune.docker-network} puts it on another
+ * network instead.
  */
 @ApplicationScoped
 public class NeptuneContainerManager implements ShutdownHook {
 
+    static final String SERVICE = "neptune";
     private static final Logger LOG = Logger.getLogger(NeptuneContainerManager.class);
     private static final int BACKEND_READY_DEADLINE_MS = 60_000;
     private static final int BACKEND_READY_RETRY_MS = 200;
@@ -52,6 +68,17 @@ public class NeptuneContainerManager implements ShutdownHook {
     /** The Gremlin Server image's data directory, owned by the user it runs as, so a fresh volume there is too. */
     private static final String GREMLIN_DATA_PATH = "/opt/gremlin-server/data";
     private static final String GREMLIN_CONF_PATH = "/opt/gremlin-server/conf";
+    private static final String GREMLIN_SERVER_CONF_NAME = "gremlin-server.yaml";
+    /** The configuration the image's entrypoint starts Gremlin Server with. */
+    private static final String GREMLIN_SERVER_CONF = GREMLIN_CONF_PATH + "/" + GREMLIN_SERVER_CONF_NAME;
+    private static final int GREMLIN_SERVER_CONF_MAX_BYTES = 1_048_576;
+    /** The opening of the flow-style {@code scriptEngines} map Gremlin Server's own configuration files use. */
+    private static final Pattern SCRIPT_ENGINES = Pattern.compile("(?m)^scriptEngines:[ \\t]*\\{");
+    /** The default configuration's channelizer, which serves WebSocket only. */
+    private static final Pattern WEBSOCKET_CHANNELIZER = Pattern.compile("(?m)^channelizer:[ \\t]*"
+            + "org\\.apache\\.tinkerpop\\.gremlin\\.server\\.channel\\.WebSocketChannelizer[ \\t]*$");
+    /** A {@code gremlin-lang} key, the engine already listed. */
+    private static final Pattern GREMLIN_LANG_ENGINE = Pattern.compile("(?m)^[ \\t{]*gremlin-lang[ \\t]*:");
     /** The graph properties the image's {@code gremlin-server.yaml} opens its one graph with. */
     private static final String GREMLIN_GRAPH_PROPERTIES = "tinkergraph-empty.properties";
     /**
@@ -71,6 +98,7 @@ public class NeptuneContainerManager implements ShutdownHook {
     private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
+    private final BackendNetworks backendNetworks;
     private final Map<String, NeptuneContainerHandle> activeContainers = new ConcurrentHashMap<>();
     private volatile boolean dockerUnavailableLogged;
     private volatile boolean shuttingDown;
@@ -81,13 +109,15 @@ public class NeptuneContainerManager implements ShutdownHook {
                                    ContainerLogStreamer logStreamer,
                                    ContainerDetector containerDetector,
                                    EmulatorConfig config,
-                                   RegionResolver regionResolver) {
+                                   RegionResolver regionResolver,
+                                   BackendNetworks backendNetworks) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.containerDetector = containerDetector;
         this.config = config;
         this.regionResolver = regionResolver;
+        this.backendNetworks = backendNetworks;
     }
 
     /**
@@ -144,23 +174,32 @@ public class NeptuneContainerManager implements ShutdownHook {
         int backendPort = dbType.backendPort();
         String identity = resourceIdentity(accountId, region, clusterId);
         String containerName = containerName(identity);
+        Optional<Integer> memoryMb = config.services().neptune().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().neptune().containerCpuUnits();
+        ContainerStorageHelper.requirePositiveLimits("floci.services.neptune", memoryMb, cpuUnits);
         // A container left under the name, by a Floci that exited without stopping it, stops as shutdown stops one,
-        // so Gremlin Server saves its graph to the volume the new container opens rather than losing it.
-        lifecycleManager.stopAndRemove(containerName, null, STOP_TIMEOUT_SECONDS);
+        // so Gremlin Server saves its graph to the volume the new container opens rather than losing it. Only one
+        // this Floci created goes, by its ID and with its anonymous volumes, as stop removes one; a name held by
+        // anything else fails the start and is kept.
+        ContainerStorageHelper.stopAndRemoveStaleExactNameStrict(config, lifecycleManager, containerName,
+                STOP_TIMEOUT_SECONDS, true);
 
+        String network = backendNetworks.network(SERVICE, config.services().neptune().dockerNetwork());
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withEnv(backendEnv(dbType))
-                .withDockerNetwork(config.services().neptune().dockerNetwork())
+                .withNetworkMode(network)
                 .withLogRotation()
                 .withPushedLogs()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "neptune", clusterId, accountId, region));
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(
+                        config, SERVICE, clusterId, accountId, region))
+                .withLabels(BackendNetworks.memberLabels(SERVICE));
+        ContainerStorageHelper.applyLimits(specBuilder, memoryMb, cpuUnits);
 
         if (volumeId != null) {
             String dataPath = dbType == NeptuneDbType.NEO4J ? NEO4J_DATA_PATH : GREMLIN_DATA_PATH;
             if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-                ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager, volumeName(volumeId), dataPath);
+                ContainerStorageHelper.applyOwnedNamedVolume(specBuilder, lifecycleManager, volumeName(volumeId), dataPath);
             } else {
                 String path = ContainerStorageHelper.hostResourcePath(config, "neptune", volumeId).toString();
                 ContainerStorageHelper.ensureHostDir(containerDetector, path);
@@ -174,15 +213,18 @@ public class NeptuneContainerManager implements ShutdownHook {
         }
 
         if (!containerDetector.isRunningInContainer()) {
-            specBuilder.withDynamicPort(backendPort);
+            // Only Floci's proxy dials the backend: its port never leaves the host's loopback address.
+            specBuilder.withLoopbackPortBinding(backendPort, 0);
         } else {
             specBuilder.withExposedPort(backendPort);
         }
 
         ContainerSpec spec = specBuilder.build();
-        ContainerInfo info = volumeId != null && dbType == NeptuneDbType.GREMLIN
-                ? lifecycleManager.createAndStart(spec, containerId -> persistGraph(containerId, clusterId))
-                : lifecycleManager.createAndStart(spec);
+        ContainerInfo info = dbType == NeptuneDbType.GREMLIN
+                // A start that fails removes the container with its anonymous volumes, as stop does.
+                ? lifecycleManager.createAndStartEphemeral(spec, null,
+                        containerId -> prepareGremlinServer(containerId, clusterId, volumeId != null))
+                : lifecycleManager.createAndStartEphemeral(spec);
         EndpointInfo endpoint = info.getEndpoint(backendPort);
 
         LOG.infov("Neptune {0} backend for cluster {1}: {2}", dbType, clusterId, endpoint);
@@ -211,6 +253,72 @@ public class NeptuneContainerManager implements ShutdownHook {
     }
 
     /**
+     * Readies the created container's Gremlin Server: its configuration gains the {@code gremlin-lang} script engine,
+     * the one language Floci's proxy passes scripts on in, and serves HTTP as well as WebSocket, and, with a volume,
+     * its TinkerGraph gets the properties that keep it there.
+     */
+    private void prepareGremlinServer(String containerId, String clusterId, boolean persistent) {
+        offerGremlinLang(containerId, clusterId);
+        if (persistent) {
+            persistGraph(containerId, clusterId);
+        }
+    }
+
+    /**
+     * Adds the {@code gremlin-lang} script engine to the image's own {@code gremlin-server.yaml}, which its entrypoint
+     * edits and starts the server with. A configuration Floci cannot find, or add the engine to, is left as it is:
+     * the server then runs no script Floci's proxy passes on.
+     */
+    private void offerGremlinLang(String containerId, String clusterId) {
+        try {
+            Optional<String> configuration = ContainerFiles.read(lifecycleManager.getDockerClient(), containerId,
+                            GREMLIN_SERVER_CONF, GREMLIN_SERVER_CONF_MAX_BYTES)
+                    .map(bytes -> new String(bytes, StandardCharsets.UTF_8));
+            Optional<String> offered = configuration.flatMap(NeptuneContainerManager::withGremlinLang)
+                    .map(NeptuneContainerManager::servingHttp);
+            if (offered.isEmpty()) {
+                LOG.warnv("Neptune cluster {0} runs no Gremlin script: its image has no {1} with a scriptEngines map "
+                        + "to add gremlin-lang to, the one language Floci passes scripts on in", clusterId,
+                        GREMLIN_SERVER_CONF);
+                return;
+            }
+            if (!offered.equals(configuration)) {
+                RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId, GREMLIN_CONF_PATH,
+                        GREMLIN_SERVER_CONF_NAME, offered.get().getBytes(StandardCharsets.UTF_8), 0644);
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Neptune cluster {0} runs no Gremlin script: gremlin-lang could not be added to its {1} ({2})",
+                    clusterId, GREMLIN_SERVER_CONF, e.getMessage());
+        }
+    }
+
+    /**
+     * {@code configuration} serving Gremlin over HTTP as well as WebSocket, on the one port, as Neptune does, where it
+     * names the image's default WebSocket-only channelizer; as it is otherwise.
+     */
+    static String servingHttp(String configuration) {
+        return WEBSOCKET_CHANNELIZER.matcher(configuration).replaceFirst(
+                "channelizer: org.apache.tinkerpop.gremlin.server.channel.WsAndHttpChannelizer");
+    }
+
+    /**
+     * {@code configuration}, a Gremlin Server YAML file, with the {@code gremlin-lang} script engine among those its
+     * {@code scriptEngines} map lists: as it is where it lists the engine, empty where it has no such map Floci can
+     * find. The engine is in gremlin-core, on every Gremlin Server's class path, and needs no settings.
+     */
+    static Optional<String> withGremlinLang(String configuration) {
+        if (GREMLIN_LANG_ENGINE.matcher(configuration).find()) {
+            return Optional.of(configuration);
+        }
+        Matcher engines = SCRIPT_ENGINES.matcher(configuration);
+        if (!engines.find()) {
+            return Optional.empty();
+        }
+        return Optional.of(configuration.substring(0, engines.end()) + "\n  gremlin-lang: {},"
+                + configuration.substring(engines.end()));
+    }
+
+    /**
      * Gives the created container's TinkerGraph the properties that keep it in the data directory. An image laid
      * out otherwise than the default one keeps its graph in memory, as it did before, rather than failing to start.
      */
@@ -230,7 +338,7 @@ public class NeptuneContainerManager implements ShutdownHook {
      */
     public void removeStorage(String volumeId) {
         if (volumeId != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, volumeName(volumeId),
+            ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, volumeName(volumeId),
                     storageMode(config));
         }
     }
@@ -243,7 +351,7 @@ public class NeptuneContainerManager implements ShutdownHook {
     /** Removes the data volume of a cluster that never reached its caller, whatever the storage policy. */
     public void discardStorage(String volumeId) {
         if (volumeId != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
-            lifecycleManager.removeVolume(volumeName(volumeId));
+            lifecycleManager.removeOwnedVolume(volumeName(volumeId));
         }
     }
 
@@ -252,15 +360,19 @@ public class NeptuneContainerManager implements ShutdownHook {
     }
 
     /**
-     * Environment for the backend container. Neo4j's Bolt endpoint requires auth to be
-     * explicitly disabled so the transparent proxy can relay openCypher sessions without
-     * brokering credentials — matching Neptune, which authenticates at the AWS edge (IAM),
-     * not at the graph protocol.
+     * The backend's environment. Neo4j runs with no authentication, since Floci's proxy relays each session without
+     * brokering credentials, as Neptune authenticates at the AWS edge and not at the graph protocol, and with
+     * Cypher's {@code LOAD CSV} kept from fetching anything: no address may be dialled and no file URL read,
+     * so a client cannot make the backend reach another cluster's backend, the Docker host at its network's gateway,
+     * or the container's own files. Neptune's openCypher has no {@code LOAD CSV} at all. No plugin, APOC included, is
+     * installed.
      */
-    private static List<String> backendEnv(NeptuneDbType dbType) {
+    static List<String> backendEnv(NeptuneDbType dbType) {
         return switch (dbType) {
             case GREMLIN -> List.of();
-            case NEO4J -> List.of("NEO4J_AUTH=none");
+            case NEO4J -> List.of("NEO4J_AUTH=none",
+                    "NEO4J_dbms_cypher_ip__blocklist=0.0.0.0/0,::/0",
+                    "NEO4J_dbms_security_allow__csv__import__from__file__urls=false");
         };
     }
 
@@ -269,25 +381,34 @@ public class NeptuneContainerManager implements ShutdownHook {
             return;
         }
         activeContainers.remove(handle.getClusterId());
-        lifecycleManager.stopAndRemove(handle.getContainerId(), handle.getLogStream(), STOP_TIMEOUT_SECONDS);
+        // With the image's anonymous volumes: nothing else would ever remove them.
+        lifecycleManager.stopAndConfirmRemoved(handle.getContainerId(), handle.getLogStream(), STOP_TIMEOUT_SECONDS,
+                true);
     }
 
     /**
-     * Stops and removes the backend container for a cluster by id, if one exists.
-     * Used by the service's provisioning rollback: {@link #start} registers the container in
-     * {@code activeContainers} <em>before</em> {@link #waitForBackendReady}, so a readiness
-     * timeout throws without ever returning the handle to the caller. In that case rollback
-     * can't go through {@link #stop} (it has no handle), so it cleans up by id instead. Falls
-     * back to the deterministic container name to catch a container that failed before it was
-     * registered. Idempotent — a no-op when nothing is running for the id.
+     * Stops and removes the backend container for a cluster by its identity, if one exists. {@code identity} is
+     * the account, Region and cluster id {@link #start} registered the container under and named it after, which is
+     * what the service's rollback passes. Used by that rollback: {@link #start} registers the container in
+     * {@code activeContainers} <em>before</em> {@link #waitForBackendReady}, so a readiness timeout throws without
+     * ever returning the handle to the caller. In that case rollback can't go through {@link #stop} (it has no
+     * handle), so it cleans up by identity instead. Falls back to the container name the start used, to catch a
+     * container that failed before it was registered, removing it with its anonymous volumes only when this Floci
+     * created it. Idempotent: a no-op when nothing is running for the identity.
      */
-    public void stopByClusterId(String clusterId) {
-        NeptuneContainerHandle handle = activeContainers.get(clusterId);
+    public void stopByClusterId(String identity) {
+        NeptuneContainerHandle handle = activeContainers.get(identity);
         if (handle != null) {
             stop(handle);
             return;
         }
-        lifecycleManager.removeIfExists(containerName(clusterId));
+        try {
+            ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName(identity), true);
+        } catch (RuntimeException kept) {
+            // A rollback must not fail on a container it may not remove: one Floci did not create is kept.
+            LOG.warnv("Neptune rollback for cluster {0} left its container name alone: {1}", identity,
+                    kept.getMessage());
+        }
     }
 
     private static String resourceIdentity(String accountId, String region, String clusterId) {
@@ -330,6 +451,61 @@ public class NeptuneContainerManager implements ShutdownHook {
         }
         for (NeptuneContainerHandle handle : handles) {
             stop(handle);
+        }
+    }
+
+    /** Writes a GraphSON archive through the backend's Gremlin WebSocket protocol. */
+    public String snapshotGraph(NeptuneContainerHandle handle) {
+        String directory = archiveDirectory();
+        try {
+            runArchiveCommand(handle, "mkdir", "-m", "700", directory);
+            String path = directory + "/snapshot.graphson";
+            GremlinArchiveClient.write(handle.getHost(), handle.getPort(), path);
+            long size = Long.parseLong(runArchiveCommand(handle, "stat", "-c", "%s", path).trim());
+            if (size < 0 || size > 67_108_864) {
+                throw new IllegalStateException("Neptune GraphSON snapshots are limited to 64 MiB");
+            }
+            return runArchiveCommand(handle, "base64", "-w0", path).trim();
+        } finally {
+            removeArchiveDirectory(handle, directory);
+        }
+    }
+
+    /** Loads a stored archive into a newly provisioned, unpublished Gremlin backend. */
+    public void restoreGraph(NeptuneContainerHandle handle, String archiveBase64) {
+        byte[] archive = Base64.getDecoder().decode(archiveBase64);
+        if (archive.length > 67_108_864) {
+            throw new IllegalStateException("Neptune GraphSON snapshots are limited to 64 MiB");
+        }
+        String directory = archiveDirectory();
+        try {
+            runArchiveCommand(handle, "mkdir", "-m", "700", directory);
+            RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), handle.getContainerId(), directory,
+                    "snapshot.graphson", archive, 0644, RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, 500);
+            GremlinArchiveClient.read(handle.getHost(), handle.getPort(), directory + "/snapshot.graphson");
+        } finally {
+            removeArchiveDirectory(handle, directory);
+        }
+    }
+
+    private static String archiveDirectory() {
+        return "/tmp/floci-neptune-snapshot-" + UUID.randomUUID();
+    }
+
+    private String runArchiveCommand(NeptuneContainerHandle handle, String... command) {
+        ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(),
+                handle.getContainerId(), command, 120);
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("Neptune archive command failed: " + result.stderr());
+        }
+        return result.stdout();
+    }
+
+    private void removeArchiveDirectory(NeptuneContainerHandle handle, String directory) {
+        try {
+            runArchiveCommand(handle, "rm", "-rf", directory);
+        } catch (RuntimeException exception) {
+            LOG.warnv(exception, "Could not remove owned Neptune archive directory {0}", directory);
         }
     }
 
