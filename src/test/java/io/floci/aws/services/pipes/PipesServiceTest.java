@@ -461,6 +461,57 @@ class PipesServiceTest {
         assertEquals("ValidationException", ex.getErrorCode());
     }
 
+    // Catches: a pipe created or updated with credentials, a certificate or a VPC that nothing applies.
+    @Test
+    void aSelfManagedSourceIsRefusedTheAccessSettingsNothingApplies() {
+        JsonNode plain = sourceParameters("{\"SelfManagedKafkaParameters\":{\"TopicName\":\"orders\"}}");
+        JsonNode secured = sourceParameters("""
+                {"SelfManagedKafkaParameters":{"TopicName":"orders",
+                 "Credentials":{"BasicAuth":"arn:aws:secretsmanager:us-east-1:000000000000:secret:kafka-AbCdEf"},
+                 "ServerRootCaCertificate":"arn:aws:secretsmanager:us-east-1:000000000000:secret:ca-AbCdEf",
+                 "Vpc":{"Subnets":["subnet-1"],"SecurityGroup":["sg-1"]}}}""");
+
+        AwsException created = assertThrows(AwsException.class, () -> createSelfManagedPipe(secured));
+        assertEquals("ValidationException", created.getErrorCode());
+        assertEquals(List.of("Credentials", "ServerRootCaCertificate", "Vpc"), refusedFields(created));
+        assertThrows(AwsException.class, () -> pipesService.describePipe("smk-pipe", "us-east-1"));
+
+        createSelfManagedPipe(plain);
+        AwsException updated = assertThrows(AwsException.class, () -> updateSelfManagedPipe(null, secured));
+        assertEquals(List.of("Credentials", "ServerRootCaCertificate", "Vpc"), refusedFields(updated));
+        assertEquals(plain, pipesService.describePipe("smk-pipe", "us-east-1").getSourceParameters());
+    }
+
+    // Catches: a pipe stored before those settings were refused that can no longer be changed at all.
+    @Test
+    void aStoredSelfManagedSourceWithAccessSettingsCanStillBeUpdated() {
+        createSelfManagedPipe(sourceParameters("{\"SelfManagedKafkaParameters\":{\"TopicName\":\"orders\"}}"));
+        JsonNode stored = sourceParameters("""
+                {"SelfManagedKafkaParameters":{"TopicName":"orders","Vpc":{"Subnets":["subnet-1"]}}}""");
+        pipesService.describePipe("smk-pipe", "us-east-1").setSourceParameters(stored);
+
+        assertEquals("orders", updateSelfManagedPipe("orders", null).getDescription());
+        assertEquals(stored, pipesService.describePipe("smk-pipe", "us-east-1").getSourceParameters());
+    }
+
+    private Pipe createSelfManagedPipe(JsonNode sourceParameters) {
+        return pipesService.createPipe("smk-pipe", "smk://localhost:9092", "arn:aws:sqs:us-east-1:000000000000:target",
+                "arn:aws:iam::000000000000:role/role", null, DesiredState.STOPPED, null, sourceParameters, null, null,
+                null, "us-east-1");
+    }
+
+    private Pipe updateSelfManagedPipe(String description, JsonNode sourceParameters) {
+        return pipesService.updatePipe("smk-pipe", null, null, description, null, null, sourceParameters, null, null,
+                "us-east-1");
+    }
+
+    private static List<String> refusedFields(AwsException refusal) {
+        List<String> names = new ArrayList<>();
+        JacksonConfig.jsonMapper().readTree(refusal.getMessage()).path("ValidationErrorFields")
+                .forEach(field -> names.add(field.path("Name").stringValue()));
+        return names;
+    }
+
     @Test
     void describePipe() {
         pipesService.createPipe("my-pipe",

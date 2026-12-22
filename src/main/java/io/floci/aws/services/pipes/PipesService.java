@@ -55,6 +55,8 @@ public class PipesService implements TagHandler, ResourceProvider {
     private static final int MIN_REDSHIFT_SQLS = 1;
     private static final int MAX_REDSHIFT_SQLS = 40;
     private static final int MAX_REDSHIFT_SQL_LENGTH = 100_000;
+    // How AWS reaches and signs in to a self-managed Kafka source's brokers, which the Kafka REST bridge cannot.
+    private static final List<String> UNAPPLIED_KAFKA_ACCESS = List.of("Credentials", "ServerRootCaCertificate", "Vpc");
     // ListPipes models Limit as 1-100 and NextToken as 1-2048 characters.
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_TOKEN_LENGTH = 2048;
@@ -113,6 +115,7 @@ public class PipesService implements TagHandler, ResourceProvider {
         }
 
         validateSourceConfiguration(source, sourceParameters);
+        refuseUnappliedKafkaAccess(source, sourceParameters);
         validateTargetConfiguration(target, targetParameters);
 
         String key = region + "::" + name;
@@ -210,6 +213,8 @@ public class PipesService implements TagHandler, ResourceProvider {
         if (!clearUnsetProperties) {
             validateSourceConfiguration(pipe.getSource(),
                     sourceParameters != null ? sourceParameters : pipe.getSourceParameters());
+            // Only what the request brings: a pipe stored before this rule can still be changed otherwise.
+            refuseUnappliedKafkaAccess(pipe.getSource(), sourceParameters);
             validateTargetConfiguration(target != null ? target : pipe.getTarget(),
                     targetParameters != null ? targetParameters : pipe.getTargetParameters());
         }
@@ -645,6 +650,27 @@ public class PipesService implements TagHandler, ResourceProvider {
         if (found.compareTo(BigInteger.valueOf(minimum)) < 0) {
             throw new AwsException("ValidationException", "[numeric instance is lower than the required minimum "
                     + "(minimum: " + minimum + ", found: " + found + ")]", 400);
+        }
+    }
+
+    /**
+     * Refuses the members that say how a self-managed source's brokers are reached and signed in to. The Kafka REST
+     * bridge has none of them, so a pipe that kept them would read the brokers without credentials or TLS while its
+     * description says otherwise.
+     */
+    private static void refuseUnappliedKafkaAccess(String source, JsonNode sourceParameters) {
+        if (sourceParameters == null || !source.startsWith("smk://")) {
+            return;
+        }
+        List<ValidationField> errors = new ArrayList<>();
+        for (String member : UNAPPLIED_KAFKA_ACCESS) {
+            if (sourceParameters.path("SelfManagedKafkaParameters").hasNonNull(member)) {
+                errors.add(new ValidationField(member, "Floci does not support " + member + " for a self-managed "
+                        + "Apache Kafka source: it reads the brokers without credentials or TLS, from its own network."));
+            }
+        }
+        if (!errors.isEmpty()) {
+            throw validationFields(errors);
         }
     }
 

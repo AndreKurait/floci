@@ -36,8 +36,9 @@ Known limits of Kafka sources:
   port is published on the host's loopback address only, whatever Floci's own port is published on, except with
   Docker over SSH. AWS has no such endpoint. The bridge signs in to no broker, so it gives access only to brokers
   that take clients without credentials.
-- **A self-managed source's `Credentials`, `ServerRootCaCertificate` and `Vpc` are ignored.** The pipe is created,
-  and reads the brokers without credentials or TLS, from Floci's own network. Brokers that ask for either refuse it.
+- **A self-managed source cannot have `Credentials`, `ServerRootCaCertificate` or `Vpc`.** Floci reads the brokers
+  without credentials or TLS, from its own network, so `CreatePipe` and `UpdatePipe` refuse these members with a
+  `ValidationException` that names each. A pipe that an earlier version stored with them keeps reading without them.
 - **An MSK source's `Credentials` count only for a cluster that takes no clients without credentials.** A pipe
   that reads one names a SASL/SCRAM secret associated with the cluster; see
   [MSK](msk.md#client-authentication). For any other cluster they are ignored, as Floci checks no client of
