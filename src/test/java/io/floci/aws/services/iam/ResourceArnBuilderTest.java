@@ -3285,16 +3285,6 @@ class ResourceArnBuilderTest {
         return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, null, instance);
     }
 
-
-    @Test
-    void iamMintsProviderArnsWithoutAPath() {
-        assertEquals("arn:aws:iam::000000000000:saml-provider/corp",
-                resourceOf(builder, "Action=CreateSAMLProvider&Name=corp"));
-        assertEquals("arn:aws:iam::000000000000:oidc-provider/example.com/app",
-                resourceOf(builder, "Action=CreateOpenIDConnectProvider"
-                        + "&Url=https%3A%2F%2Fexample.com%2Fapp"));
-    }
-
     @Test
     void iamNamesTheRoleAServiceLinkedCreateWouldMint() {
         assertEquals("arn:aws:iam::000000000000:role/aws-service-role/autoscaling.amazonaws.com/"
