@@ -38,9 +38,11 @@ final class CloudWatchLogsHandlerTestSupport {
         CloudWatchLogsHandler handler = new CloudWatchLogsHandler(
                 service,
                 new CloudWatchLogsCrossAccountService(
-                        new InMemoryStorage<>(), new InMemoryStorage<>(), resolver, MAPPER),
+                        new InMemoryStorage<>(), new InMemoryStorage<>(), resolver, MAPPER,
+                        mock(CloudWatchLogsDestinationTargetService.class)),
                 new CloudWatchLogsMetricFilterService(service, mock(CloudWatchMetricsService.class), resolver),
-                MAPPER
+                MAPPER,
+                mock(CloudWatchLogsSubscriptionAdmissionService.class)
         );
         return new Fixture(service, handler, MAPPER);
     }
