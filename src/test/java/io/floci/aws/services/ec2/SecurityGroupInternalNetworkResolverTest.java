@@ -65,12 +65,43 @@ class SecurityGroupInternalNetworkResolverTest {
     }
 
     @Test
-    void ordinaryNetworkRetainsThePrimaryResolver() {
+    void anOrdinaryNetworkFlociIsNotOnRetainsThePrimaryResolver() {
         when(network.getInternal()).thenReturn(false);
+        when(inspected.getNetworkSettings().getNetworks()).thenReturn(Map.of());
 
         assertEquals("172.20.0.2", manager.namespaceResolver("control"));
         verify(dns, never()).resolverOnLocalAddress(anyString());
-        verify(docker, never()).inspectContainerCmd(anyString());
+    }
+
+    /**
+     * Docker keeps user-defined bridges apart, so a namespace on a network Floci joins besides its own, an EC2
+     * instance's VPC network, is given Floci's address on that network, where a listener is opened on that one
+     * address and never a wildcard (EmbeddedDnsServer refuses one), rather than an address it cannot reach.
+     */
+    @Test
+    void anOrdinaryNetworkFlociJoinedUsesFlocisAddressThere() {
+        when(network.getInternal()).thenReturn(false);
+        ContainerNetwork vpc = mock(ContainerNetwork.class);
+        when(vpc.getNetworkID()).thenReturn("control-id");
+        when(vpc.getIpAddress()).thenReturn("10.0.0.2");
+        when(inspected.getNetworkSettings().getNetworks()).thenReturn(Map.of("vpc", vpc));
+        when(dns.resolverOnLocalAddress("10.0.0.2")).thenReturn("10.0.0.2");
+
+        assertEquals("10.0.0.2", manager.namespaceResolver("vpc"));
+        verify(dns).resolverOnLocalAddress("10.0.0.2");
+        verify(dns, never()).resolverOnLocalAddress("0.0.0.0");
+    }
+
+    @Test
+    void flocisOwnNetworkRetainsThePrimaryResolver() {
+        when(network.getInternal()).thenReturn(false);
+        ContainerNetwork own = mock(ContainerNetwork.class);
+        when(own.getNetworkID()).thenReturn("control-id");
+        when(own.getIpAddress()).thenReturn("172.20.0.2");
+        when(inspected.getNetworkSettings().getNetworks()).thenReturn(Map.of("floci", own));
+
+        assertEquals("172.20.0.2", manager.namespaceResolver("floci"));
+        verify(dns, never()).resolverOnLocalAddress(anyString());
     }
 
     @Test

@@ -979,7 +979,11 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     .withNetworkId(spec.networkMode())
                     .exec();
         }
-        ContainerNetwork endpoint = new ContainerNetwork().withIpamConfig(new LinkLocalIpam(spec.linkLocalIps()));
+        ContainerNetwork.Ipam ipam = new LinkLocalIpam(spec.linkLocalIps() == null ? List.of() : spec.linkLocalIps());
+        if (spec.endpointIpv4Address() != null) {
+            ipam.withIpv4Address(spec.endpointIpv4Address());
+        }
+        ContainerNetwork endpoint = new ContainerNetwork().withIpamConfig(ipam);
         if (spec.dnsName() != null) {
             endpoint.withAliases(spec.dnsName());
         }
@@ -2927,7 +2931,11 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         return !(nativeRouting && protectedNamespace) && isDockerDesktop();
     }
 
-    private boolean isDockerDesktop() {
+    /**
+     * Whether the daemon is Docker Desktop, where a container that publishes ports is created on the default bridge
+     * ({@code connectsAfterStart}). A daemon that cannot be asked counts as Docker Desktop; the first answer is kept.
+     */
+    public boolean isDockerDesktop() {
         Boolean known = dockerDesktop.get();
         if (known != null) {
             return known;

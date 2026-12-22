@@ -5707,6 +5707,158 @@ class Ec2ContainerManagerTest {
         verify(harness.builder).withLabels(Map.of(Ec2ContainerManager.LABEL_OWNER, "4680"));
     }
 
+    /**
+     * An instance in a VPC whose network Floci runs is created on that network alone, at the address it leased, before
+     * it starts: never first on the network Floci's containers share. Its SSH stays published on the host address it
+     * always was, loopback by default.
+     */
+    @Test
+    void aVpcInstanceIsCreatedOnItsOwnNetworkAtItsLeasedAddress() throws Exception {
+        LaunchHarness harness = ownNetworkHarness(false);
+        Instance instance = ownNetworkInstance();
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(harness.builder).withDockerNetwork(Optional.of("floci-vpc-a"));
+        verify(harness.builder).withEndpointIpv4Address("10.0.1.12");
+        // Only the guest's own spec names the shared network, and the guest then joins its helper's namespace.
+        verify(harness.builder, times(1)).withDockerNetwork(Optional.empty());
+        verify(harness.builder).withNetworkMode("container:" + TEST_HELPER_ID);
+        verify(harness.builder).withPortBinding(22, 2201, "127.0.0.1");
+        assertEquals(2201, instance.getSshHostPort());
+    }
+
+    /**
+     * Docker publishes no port from an internal network, so there the instance is allocated no SSH host port and
+     * stays on its own network rather than joining a shared one to get one.
+     */
+    @Test
+    void aVpcInstanceOnAnInternalNetworkIsAllocatedNoSshPortAndStaysOnItsOwnNetwork() throws Exception {
+        LaunchHarness harness = ownNetworkHarness(true);
+        Instance instance = ownNetworkInstance();
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(harness.builder).withDockerNetwork(Optional.of("floci-vpc-a"));
+        verify(harness.builder).withEndpointIpv4Address("10.0.1.12");
+        // Only the guest's own spec names the shared network, and the guest then joins its helper's namespace.
+        verify(harness.builder, times(1)).withDockerNetwork(Optional.empty());
+        verify(harness.builder).withNetworkMode("container:" + TEST_HELPER_ID);
+        verify(harness.builder, never()).withPortBinding(anyInt(), anyInt(), anyString());
+        verify(harness.portAllocator, never()).allocate(anyInt(), anyInt());
+        assertEquals(0, instance.getSshHostPort());
+    }
+
+    /**
+     * Docker Desktop publishes a port only for a container created on its default bridge, so there publishing the
+     * instance's SSH would put it on that bridge as well: only with the opt-in.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void onDockerDesktopAVpcInstancePublishesSshOnlyWithTheOptIn(boolean optIn) throws Exception {
+        LaunchHarness harness = ownNetworkHarness(false, true, optIn);
+        Instance instance = ownNetworkInstance();
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(harness.builder).withDockerNetwork(Optional.of("floci-vpc-a"));
+        verify(harness.builder).withEndpointIpv4Address("10.0.1.12");
+        if (optIn) {
+            verify(harness.builder).withPortBinding(22, 2201, "127.0.0.1");
+            assertEquals(2201, instance.getSshHostPort());
+        } else {
+            verify(harness.builder, never()).withPortBinding(anyInt(), anyInt(), anyString());
+            verify(harness.portAllocator, never()).allocate(anyInt(), anyInt());
+            assertEquals(0, instance.getSshHostPort());
+        }
+    }
+
+    /**
+     * An internal VPC network has no route off it, so an instance on it alone reaches Floci only when Floci is on it,
+     * which it is only when it runs in a container. Natively the instance keeps its attachment to the network Floci's
+     * containers share, its way to Floci, as before: created there, attached to its VPC network after, with its SSH
+     * published as before.
+     */
+    @Test
+    void onAnInternalNetworkFlociIsNotOnAVpcInstanceKeepsTheSharedNetwork() throws Exception {
+        LaunchHarness harness = ownNetworkHarness(true);
+        when(harness.dockerHostResolver.attachedAddressOn("floci-vpc-a")).thenReturn(Optional.empty());
+        Instance instance = ownNetworkInstance();
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(harness.builder, never()).withDockerNetwork(Optional.of("floci-vpc-a"));
+        verify(harness.builder, never()).withEndpointIpv4Address(anyString());
+        verify(harness.vpcNetworkManager).attach("000000000000", "us-west-2", "vpc-a", "subnet-a", TEST_HELPER_ID,
+                "10.0.1.12", false);
+        verify(harness.builder).withPortBinding(22, 2201, "127.0.0.1");
+    }
+
+    /**
+     * Under native public routing an instance's public address is its address on its namespace's primary Docker
+     * network, which its security groups filter there: it keeps that attachment, as before, rather than starting on
+     * its VPC network alone, where its public and private addresses would be one.
+     */
+    @Test
+    void underNativePublicRoutingAVpcInstanceKeepsItsPrimaryAttachment() throws Exception {
+        LaunchHarness harness = ownNetworkHarness(false);
+        when(harness.vpcNetworkManager.enabled()).thenReturn(true);
+        EmulatorConfig.NetworkConfig network = mock(EmulatorConfig.NetworkConfig.class, RETURNS_DEEP_STUBS);
+        when(network.securityGroupEnforcement().enabled()).thenReturn(true);
+        when(network.vpcRouting().enabled()).thenReturn(true);
+        when(harness.config.network()).thenReturn(network);
+        Instance instance = ownNetworkInstance();
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(harness.vpcNetworkManager, never()).prepare(anyString(), anyString(), anyString(), anyString(),
+                anyString());
+        verify(harness.builder, never()).withDockerNetwork(Optional.of("floci-vpc-a"));
+        verify(harness.builder, never()).withEndpointIpv4Address(anyString());
+    }
+
+    private static LaunchHarness ownNetworkHarness(boolean internal) {
+        return ownNetworkHarness(internal, false, false);
+    }
+
+    private static LaunchHarness ownNetworkHarness(boolean internal, boolean dockerDesktop,
+                                                   boolean dockerDesktopSshPublishing) {
+        LaunchHarness harness = launchHarness();
+        EmulatorConfig.VpcNetworksConfig networks = mock(EmulatorConfig.VpcNetworksConfig.class);
+        when(networks.internal()).thenReturn(internal);
+        when(networks.dockerDesktopSshHostPublishing()).thenReturn(dockerDesktopSshPublishing);
+        when(harness.config.services().ec2().vpcNetworks()).thenReturn(networks);
+        when(harness.lifecycleManager.isDockerDesktop()).thenReturn(dockerDesktop);
+        // Floci is on the VPC network, as it joins each one when it runs in a container.
+        when(harness.dockerHostResolver.attachedAddressOn("floci-vpc-a")).thenReturn(Optional.of("10.0.1.2"));
+        when(harness.vpcNetworkManager.prepare("000000000000", "us-west-2", "vpc-a", "subnet-a", "10.0.1.12"))
+                .thenReturn(Optional.of("floci-vpc-a"));
+        when(harness.vpcNetworkManager.attach("000000000000", "us-west-2", "vpc-a", "subnet-a", TEST_HELPER_ID,
+                "10.0.1.12", false)).thenReturn(Optional.of("floci-vpc-a"));
+        // Created there, the namespace has that network alone.
+        InspectContainerResponse onItsNetwork = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(onItsNetwork.getNetworkSettings().getNetworks())
+                .thenReturn(Map.of("floci-vpc-a", new ContainerNetwork().withIpv4Address("10.0.1.12")));
+        when(onItsNetwork.getHostConfig().getNetworkMode()).thenReturn("floci-vpc-a");
+        InspectContainerCmd inspectHelper = mock(InspectContainerCmd.class);
+        when(inspectHelper.exec()).thenReturn(onItsNetwork);
+        when(harness.dockerClient.inspectContainerCmd(TEST_HELPER_ID)).thenReturn(inspectHelper);
+        return harness;
+    }
+
+    private static Instance ownNetworkInstance() {
+        Instance instance = instance("i-own-network");
+        instance.setVpcId("vpc-a");
+        instance.setSubnetId("subnet-a");
+        instance.setPrivateIpAddress("10.0.1.12");
+        return instance;
+    }
+
     @Test
     void reconcileOrphanedContainersRemovesOnlyThisProcessesUnrecordedContainers() {
         LaunchHarness harness = reconcileHarness(true, 4680);
@@ -7269,7 +7421,7 @@ class Ec2ContainerManagerTest {
         when(firewall.enabled()).thenReturn(protectedNamespace);
         when(firewall.createNamespace(eq("ec2"), eq("i-spec-limits"), eq("000000000000"),
                 eq("us-west-2"), eq(Optional.empty()), eq(sshPorts), eq(Map.of()), eq(sshHostAddress),
-                isNull(), eq(false)))
+                isNull(), eq(false), eq(List.of()), eq(List.of()), isNull()))
                 .thenReturn(new SecurityGroupFirewallManager.Namespace("firewall-helper", "172.18.0.12"));
 
         Ec2ContainerManager manager = new Ec2ContainerManager(
@@ -7317,14 +7469,15 @@ class Ec2ContainerManagerTest {
             if (refused) {
                 verify(portAllocator, never()).allocate(anyInt(), anyInt());
                 verify(firewall, never()).createNamespace(anyString(), anyString(), anyString(), anyString(),
-                        any(), any(), any(), any(), any(), anyBoolean());
+                        any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any());
                 verify(lifecycleManager, never()).create(any());
                 verify(lifecycleManager, never()).create(any(), anyString());
                 return null;
             }
             if (protectedNamespace) {
                 verify(firewall).createNamespace("ec2", "i-spec-limits", "000000000000",
-                        "us-west-2", Optional.empty(), sshPorts, Map.of(), sshHostAddress, null, false);
+                        "us-west-2", Optional.empty(), sshPorts, Map.of(), sshHostAddress, null, false, List.of(),
+                        List.of(), null);
                 if (image.dockerPlatform() == null) {
                     verify(lifecycleManager, times(1)).create(any());
                 } else {

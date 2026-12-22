@@ -144,6 +144,32 @@ class ContainerLifecycleManagerNetworkTest {
                 + "\"net.ipv6.conf.IFNAME.disable_ipv6=0\"}"), serialized);
     }
 
+    /** An endpoint address is set before the container starts, so it never holds another one on its network. */
+    @Test
+    void createGivesAnEndpointItsAddressBeforeTheContainerStarts() {
+        manager().create(specAtAddress("test-network", "10.0.1.25"));
+
+        InOrder order = inOrder(createCmd, disconnectCmd, connectCmd);
+        order.verify(createCmd).exec();
+        order.verify(disconnectCmd).exec();
+        order.verify(connectCmd).exec();
+        ArgumentCaptor<ContainerNetwork> endpoint = ArgumentCaptor.forClass(ContainerNetwork.class);
+        verify(connectCmd).withContainerNetwork(endpoint.capture());
+        assertEquals("10.0.1.25", endpoint.getValue().getIpamConfig().getIpv4Address());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bridge", "host", "container:helper"})
+    void anEndpointAddressNeedsAUserDefinedNetwork(String networkMode) {
+        assertThrows(IllegalArgumentException.class, () -> specAtAddress(networkMode, "10.0.1.25"));
+    }
+
+    @Test
+    void anEndpointAddressIsAnIpv4Address() {
+        assertThrows(IllegalArgumentException.class, () -> specAtAddress("test-network", "10.0.1.256"));
+        assertThrows(IllegalArgumentException.class, () -> specAtAddress("test-network", "fd00::1"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"bridge", "host", "container:helper"})
     void createLeavesAnEndpointItCannotConfigureAlone(String networkMode) {
@@ -933,6 +959,15 @@ class ContainerLifecycleManagerNetworkTest {
                 List.of(), "test-network", List.of(), List.of(), List.of(), List.of(), Map.of(), null,
                 false, null, List.of(), null, null, List.of(), List.of(), null, null, false,
                 List.of(LINK_LOCAL_IP), Map.of(), false, LinuxOptions.NONE, false, dnsName, List.of());
+    }
+
+    // A container on networkMode whose endpoint there holds address.
+    private static ContainerSpec specAtAddress(String networkMode, String address) {
+        return new ContainerSpec(
+                "busybox:stable", null, List.of(), null, null, null, Map.of(), List.of(),
+                List.of(), networkMode, List.of(), List.of(), List.of(), List.of(), Map.of(), null,
+                false, null, List.of(), null, null, List.of(), List.of(), null, null, false,
+                List.of(), Map.of(), false, LinuxOptions.NONE, false, null, List.of(), Map.of(), null, null, address);
     }
 
     // A container on networkMode whose interface there has IPv6 turned on.

@@ -1159,6 +1159,9 @@ floci:
         isolate-address-spaces: false              # FLOCI_SERVICES_EC2_VPC_NETWORKS_ISOLATE_ADDRESS_SPACES
         hot-attach-enabled: false                  # FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ENABLED
         hot-attach-across-address-spaces: false     # FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ACROSS_ADDRESS_SPACES
+        # On Docker Desktop, publish the SSH host port of an instance on its own VPC network, which puts
+        # it on Docker's default bridge as well, reachable from every container there.
+        docker-desktop-ssh-host-publishing: false   # FLOCI_SERVICES_EC2_VPC_NETWORKS_DOCKER_DESKTOP_SSH_HOST_PUBLISHING
         # Used only when a declared VPC CIDR cannot be honoured: absent, malformed, outside
         # RFC 1918, or already claimed on this Docker daemon. Substitutions are logged at WARN;
         # a reported private IP that does not match the declared CIDR is never silent.

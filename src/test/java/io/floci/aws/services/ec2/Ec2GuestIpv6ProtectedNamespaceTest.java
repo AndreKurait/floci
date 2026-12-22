@@ -92,7 +92,7 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
     void aProtectedDualStackGuestGetsItsIpv6BeforeItsWorkloadStarts() throws Exception {
         Launch launch = launch(false, true);
 
-        assertEquals(Boolean.TRUE, lastArgument(only(launch.firewall(), "createNamespace")),
+        assertEquals(Boolean.TRUE, ipv6Argument(only(launch.firewall(), "createNamespace")),
                 "the protected namespace must start with IPv6 enabled");
         Exec guest = only(launch.beforeStart(), HELPER, "guest-ipv6");
         assertEquals(List.of(PRIVATE_IP, IPV6, VPC_IPV6), guest.command().subList(4, 7));
@@ -122,7 +122,7 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
     void aProtectedGuestWithoutIpv6KeepsAnIpv4OnlyNamespace() throws Exception {
         Launch launch = launch(true, false);
 
-        assertNotEquals(Boolean.TRUE, lastArgument(only(launch.firewall(), "createNamespace")));
+        assertNotEquals(Boolean.TRUE, ipv6Argument(only(launch.firewall(), "createNamespace")));
         assertNotEquals(Boolean.TRUE, lastArgument(only(launch.networks(), "attach")));
         for (Invocation verification : calls(launch.networks(), "requireNativePrivateAddress")) {
             assertFalse(Arrays.asList(verification.getArguments()).contains(IPV6));
@@ -327,6 +327,13 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
     private static Object lastArgument(Invocation invocation) {
         Object[] arguments = invocation.getArguments();
         return arguments[arguments.length - 1];
+    }
+
+    /** The IPv6 switch of a {@code createNamespace} overload: its only {@code boolean} parameter. */
+    private static Object ipv6Argument(Invocation invocation) {
+        List<Class<?>> types = Arrays.asList(invocation.getMethod().getParameterTypes());
+        assertEquals(1, types.stream().filter(boolean.class::equals).count(), types.toString());
+        return invocation.getArgument(types.indexOf(boolean.class));
     }
 
     private static Exec only(List<Exec> execs, String containerId, String tag) {

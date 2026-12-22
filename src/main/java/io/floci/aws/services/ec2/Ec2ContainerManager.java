@@ -265,6 +265,10 @@ public class Ec2ContainerManager {
     /** The latest service-network lookup started per instance; only that one may publish. */
     private final Map<String, Long> serviceNetworkLookups = new ConcurrentHashMap<>();
     private final Set<String> serviceNetworkRetriesRunning = ConcurrentHashMap.newKeySet();
+    /** Instances already told that their internal VPC network publishes no SSH host port. */
+    private final Set<String> unpublishedSshWarnings = ConcurrentHashMap.newKeySet();
+    /** Instances already told that they keep the shared network, as Floci is not on their internal VPC network. */
+    private final Set<String> sharedNetworkNotices = ConcurrentHashMap.newKeySet();
     /** Runs IO retries and lifecycle submissions that must not block a launch worker. */
     private final ExecutorService serviceNetworkRetryExecutor;
     private final Map<String, String> networkHelpers = new ConcurrentHashMap<>();
@@ -1226,6 +1230,13 @@ public class Ec2ContainerManager {
             throw new IllegalStateException("EC2 image data-volume mounts were not prepared");
         }
         String serviceEndpoint = guestServiceEndpoint(options);
+        // An instance in a VPC whose network Floci runs starts on that network alone, at its own address: the network
+        // Floci's containers share holds every other workload, outside the instance's VPC. Under native public
+        // routing the instance's public address is its address on its namespace's primary Docker network, which its
+        // security groups filter there, so it keeps that attachment.
+        Optional<String> ownNetwork = nativePublicRoutingEnabled() ? Optional.empty()
+                : vpcNetworkManager.prepare(instance.getOwnerId(), region, instance.getVpcId(), instance.getSubnetId(),
+                        leasedPrivateIp).filter(network -> reachesFlociOn(instanceId, network));
 
         // An sshHostPort of 0 publishes no host port: with disable-ssh-host-publishing, none is allocated.
         IntFunction<StartedContainer> start = sshHostPort -> {
@@ -1248,12 +1259,15 @@ public class Ec2ContainerManager {
                     InstanceNetworkInterface eni = instance.getNetworkInterfaces().getFirst();
                     eniId = eni.getNetworkInterfaceId();
                     instance.setLogicalPrivateIpAddress(eni.getPrivateIpAddress());
-                    namespace = firewallManager.createNamespace("ec2", instanceId,
-                            accountId, region, Optional.empty(), sshHostPort > 0 ? Map.of(22, sshHostPort) : Map.of(),
-                            Map.of(), metadataNamespaces.sshHostBindAddress(), null, ipv6);
+                    namespace = firewallManager.createNamespace("ec2", instanceId, accountId, region, ownNetwork,
+                            sshHostPort > 0 ? Map.of(22, sshHostPort) : Map.of(), Map.of(),
+                            metadataNamespaces.sshHostBindAddress(), null, ipv6, List.of(), List.of(),
+                            ownNetwork.map(network -> leasedPrivateIp).orElse(null));
                     helperId = namespace.helperId();
                 } else {
-                    helperId = metadataNamespaces.create(instanceId, accountId, region, sshHostPort, ipv6);
+                    helperId = metadataNamespaces.create(instanceId, accountId, region, sshHostPort, ipv6,
+                            ownNetwork.orElse(null), ownNetwork.map(network -> leasedPrivateIp).orElse(null),
+                            ownNetwork.map(this::resolverOn).orElse(null));
                 }
                 networkHelpers.put(instanceId, helperId);
                 Optional<String> vpcNetwork = vpcNetworkManager.attach(instance.getOwnerId(), region, instance.getVpcId(),
@@ -1408,12 +1422,76 @@ public class Ec2ContainerManager {
                         : new IllegalStateException("Interrupted while preparing EC2 metadata", e);
             }
         };
-        if (config.services().ec2().disableSshHostPublishing()) {
+        if (config.services().ec2().disableSshHostPublishing() || sshUnpublishable(instanceId, ownNetwork)) {
             return start.apply(0);
         }
         return portAllocator.allocateAndStart(
                 config.services().ec2().sshPortRangeStart(),
                 config.services().ec2().sshPortRangeEnd(), start);
+    }
+
+    /**
+     * Whether an instance on {@code network} alone still reaches Floci: an internal network has no route off it, so
+     * only when Floci is on it, which it joins only when it runs in a container. Otherwise the instance keeps its
+     * attachment to the network Floci's containers share, its way to Floci, as before; logged once per instance.
+     */
+    private boolean reachesFlociOn(String instanceId, String network) {
+        if (!config.services().ec2().vpcNetworks().internal() || dockerHostResolver.attachedAddressOn(network)
+                .isPresent()) {
+            return true;
+        }
+        if (sharedNetworkNotices.add(instanceId)) {
+            LOG.warnv("EC2 instance {0} keeps its attachment to the network Floci''s containers share: its VPC network"
+                    + " {1} is internal, and Floci, which is not on it, has no other way to the instance there. Run"
+                    + " Floci in a container, which joins its VPC networks, to start instances on those alone",
+                    instanceId, network);
+        }
+        return false;
+    }
+
+    /**
+     * Whether the guest's SSH gets no host port, so that the instance stays on its own network alone, with no port
+     * allocated, rather than joining one Floci's other containers share to get one: on an internal VPC network, from
+     * which Docker publishes none, and on Docker Desktop, which publishes a port only for a container created on its
+     * default bridge, unless that is opted into. Logged once per instance.
+     */
+    private boolean sshUnpublishable(String instanceId, Optional<String> ownNetwork) {
+        if (ownNetwork.isEmpty()) {
+            return false;
+        }
+        EmulatorConfig.VpcNetworksConfig networks = config.services().ec2().vpcNetworks();
+        if (networks.internal()) {
+            if (unpublishedSshWarnings.add(instanceId)) {
+                LOG.warnv("EC2 instance {0} publishes no SSH host port: its VPC network {1} is internal, and Docker "
+                        + "publishes no port from an internal network. Set "
+                        + "FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL=false for VPC networks that can publish one",
+                        instanceId, ownNetwork.get());
+            }
+            return true;
+        }
+        if (networks.dockerDesktopSshHostPublishing() || !lifecycleManager.isDockerDesktop()) {
+            return false;
+        }
+        if (unpublishedSshWarnings.add(instanceId)) {
+            LOG.warnv("EC2 instance {0} publishes no SSH host port: Docker Desktop publishes one only from its default "
+                    + "bridge, which would let every container there reach the instance, outside its VPC network {1}. "
+                    + "Set FLOCI_SERVICES_EC2_VPC_NETWORKS_DOCKER_DESKTOP_SSH_HOST_PUBLISHING=true to publish it at "
+                    + "that cost", instanceId, ownNetwork.get());
+        }
+        return true;
+    }
+
+    /**
+     * The resolver a container on {@code network} reaches Floci's DNS at: Floci's own address there, where Floci runs
+     * in a container ({@link SecurityGroupFirewallManager#namespaceResolver}); empty for Floci's resolver as every
+     * container gets it.
+     */
+    private String resolverOn(String network) {
+        if (firewallManager == null) {
+            return null;
+        }
+        String resolver = firewallManager.namespaceResolver(network);
+        return resolver == null || resolver.equals(firewallManager.primaryResolver()) ? null : resolver;
     }
 
     /** The AWS endpoint a guest is handed, as launch and root-volume replacement both build it. */
@@ -3962,6 +4040,8 @@ public class Ec2ContainerManager {
             // In-flight lookups no longer match and publish nothing; later ones see the state.
             serviceNetworkRetries.remove(instance.getInstanceId());
             serviceNetworkLookups.remove(instance.getInstanceId());
+            unpublishedSshWarnings.remove(instance.getInstanceId());
+            sharedNetworkNotices.remove(instance.getInstanceId());
         }
         // Capture ownership before asynchronous Docker cleanup permits a replacement registration.
         Runnable firewallCleanup = firewallManager != null && firewallManager.enabled() && firewallEniId != null

@@ -667,6 +667,19 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
                                      Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
                                      Map<String, String> extraLabels, String hostIp, List<String> workloadHosts,
                                      boolean ipv6, List<String> linkLocalIps, List<String> extraHosts) {
+        return createNamespace(service, resourceId, accountId, region, dockerNetwork, portBindings, extraLabels,
+                hostIp, workloadHosts, ipv6, linkLocalIps, extraHosts, null);
+    }
+
+    /**
+     * As above, the helper's endpoint on {@code dockerNetwork} holding {@code endpointIpv4Address} from before it
+     * starts, so it is never on that network, or any other, at another address (null = the network's IPAM picks).
+     */
+    public Namespace createNamespace(String service, String resourceId, String accountId, String region,
+                                     Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
+                                     Map<String, String> extraLabels, String hostIp, List<String> workloadHosts,
+                                     boolean ipv6, List<String> linkLocalIps, List<String> extraHosts,
+                                     String endpointIpv4Address) {
         if (!enabled()) {
             throw new IllegalStateException("Security-group enforcement is disabled");
         }
@@ -684,6 +697,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
         ContainerBuilder.Builder builder = containerBuilder.newContainer(config.network().securityGroupEnforcement().helperImage())
                 .withName(name)
                 .withDockerNetwork(dockerNetwork)
+                .withEndpointIpv4Address(endpointIpv4Address)
                 // Workloads join this network namespace and use its resolver and hosts file.
                 .withEmbeddedDns()
                 .withEntrypoint(List.of("sh", "-c"))
@@ -2117,6 +2131,11 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
         return List.copyOf(resolvers);
     }
 
+    /** The resolver every container Floci launches is given ({@code withEmbeddedDns}); null while it isn't serving. */
+    String primaryResolver() {
+        return embeddedDnsServer.getServerIp().orElse(null);
+    }
+
     String namespaceResolver(String networkMode) {
         String primary = embeddedDnsServer.getServerIp().orElse(null);
         if (primary == null || currentContainer == null || networkMode == null || networkMode.isBlank()
@@ -2129,9 +2148,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             return primary;
         }
         Network network = dockerClient.inspectNetworkCmd().withNetworkId(networkMode).exec();
-        if (!Boolean.TRUE.equals(network.getInternal())) {
-            return primary;
-        }
+        boolean internal = Boolean.TRUE.equals(network.getInternal());
         Map<String, ContainerNetwork> connected = dockerClient.inspectContainerCmd(self.orElseThrow()).exec()
                 .getNetworkSettings().getNetworks();
         String address = connected == null ? null : connected.values().stream()
@@ -2140,9 +2157,15 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
                 .filter(ip -> ip != null && !ip.isBlank())
                 .findFirst().orElse(null);
         if (address == null) {
-            throw new IllegalStateException("Floci has no owned resolver address on internal network " + networkMode);
+            if (internal) {
+                throw new IllegalStateException("Floci has no owned resolver address on internal network "
+                        + networkMode);
+            }
+            return primary;
         }
-        return embeddedDnsServer.resolverOnLocalAddress(address);
+        // Docker keeps user-defined bridges apart, so a namespace on a network Floci joins besides its own (an EC2
+        // instance's VPC network) reaches Floci's resolver at Floci's address on that network, internal or not.
+        return address.equals(primary) ? primary : embeddedDnsServer.resolverOnLocalAddress(address);
     }
 
     private void quarantineAll(List<String> helperIds) {

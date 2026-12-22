@@ -2905,6 +2905,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_RECONCILE_ON_STARTUP` | `true` | Remove VPC networks left behind by a previous run of this same emulator. Whatever its value, the network a previous run created for a VPC that still exists is kept, and goes when that VPC is deleted |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_DRIVER` | `bridge` | Docker network driver used for VPC networks |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL` | `false` | Create internal Docker VPC networks without external connectivity through that network |
+| `FLOCI_SERVICES_EC2_VPC_NETWORKS_DOCKER_DESKTOP_SSH_HOST_PUBLISHING` | `false` | On Docker Desktop, publish the SSH host port of an instance on its own VPC network, which puts it on Docker's default bridge as well, where every container on that bridge, instances of other VPCs included, can reach it |
 | `FLOCI_NETWORK_VPC_ROUTING_ENABLED` | `false` | Enforce native IPv4 routes and public NAT for protected workloads reaching managed Classic frontends |
 | `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API` | `false` | Route spoofed AWS API destinations from private workloads through their native public NAT and internet gateway |
 | `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_UPSTREAM_HOST` | unset | Optional exact IPv4 front door for the public TCP bridge; unset retains Floci's API listener |
@@ -2919,6 +2920,30 @@ Each VPC is backed by a real Docker network, created lazily when the first insta
 launches. An instance's reported private IP is then an address its container actually holds, drawn
 from the subnet CIDR the caller declared, not a plausible-looking number. Instances in the same
 VPC reach each other at those addresses; instances in different VPCs sit on different bridges.
+
+An instance's container starts on its VPC's network alone, at its private address, with the default shared
+address spaces: it is never on the network Floci's other containers share (`floci.docker.network`, or Floci's own),
+whose other containers are outside the instance's VPC. It reaches Floci on its VPC network, at Floci's own address
+there, for instance metadata, the AWS endpoint and DNS; natively, at the host's Docker bridge address, as before.
+Instances launched before this keep the attachment they have until they are replaced. With VPC routing
+(`FLOCI_NETWORK_VPC_ROUTING_ENABLED=true`, which needs security-group enforcement), an instance keeps its attachment
+to that shared network, since its public address is its address there, where its security groups filter it. With
+`FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL=true`, Docker publishes no port from the network, so the instance gets no SSH
+host port, which Floci logs once per instance, rather than joining a shared network to get one; leave the setting
+`false` for VPC networks that publish it. An internal network has no route off it either, so only Floci running in a
+container, which joins it, is on the instance's way out; with Floci running natively the instance keeps its attachment
+to the shared network, as before, its way to Floci, which Floci logs once per instance. The SSH host port binds the address it always does (`127.0.0.1` unless
+`FLOCI_SERVICES_EC2_SSH_HOST_BIND_ADDRESS` sets another). Floci's DNS listens on its own address on each VPC network
+it joins, never on every address. Docker Desktop drops a port published on another network at creation, so there
+the instance gets no SSH host port either, which Floci logs once per instance, unless
+`FLOCI_SERVICES_EC2_VPC_NETWORKS_DOCKER_DESKTOP_SSH_HOST_PUBLISHING=true`. Docker Desktop users who SSH to an instance
+through its host port now need that setting. On Docker Desktop, host SSH publishing puts
+the instance on Docker's default bridge as well, where every container on that bridge, instances of other VPCs
+included, can reach it. An EC2 Instance Connect Endpoint reaches the instance at its private address on its VPC
+network, without the host port, when Floci runs in a container, which joins that network, or natively on Linux. Floci
+running natively on Docker Desktop, where container addresses do not answer from the host, needs the host port for
+it. With isolated address spaces,
+the instance's namespace keeps its control attachment, described below.
 
 If a Docker network-attach request fails, Floci checks the guest's actual endpoint on the
 requested VPC network. A confirmed match at the requested private address recovers a lost
@@ -3046,7 +3071,8 @@ Limits worth knowing before reading a passing test as evidence:
   it. This is why SSH keeps its published host port.
 
 Set `FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED=false` to go back to synthesised private addresses
-and the shared default bridge. It is also off whenever `mock` is on.
+and the shared default bridge. It is also off whenever `mock` is on. Instances are then on the network
+Floci's containers share, beside every other container there, as there is no VPC network to put them on.
 
 Synthesised addresses come from the subnet's own CIDR block, skipping the first four addresses
 and the last one as AWS reserves them, and skipping every address a persisted instance, network
