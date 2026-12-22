@@ -161,6 +161,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final BoundedWaits waits;
     // null in unit tests that run without IAM enforcement
     private final EmulatorConfig config;
+    // null in unit tests whose executions log nothing
+    private final ExecutionLogs executionLogs;
     private final SignedMarkers listExecutionTokens = new SignedMarkers();
     private final SignedMarkers listVersionTokens = new SignedMarkers();
 
@@ -238,7 +240,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                                 KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
                                 Clock clock) {
         this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher, kmsService,
-                keyAuthorizer, clock, null);
+                keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING);
     }
 
     @Inject
@@ -246,9 +248,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
                                 SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
                                 KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
-                                Clock clock, EmulatorConfig config) {
+                                Clock clock, EmulatorConfig config, ExecutionLogs executionLogs) {
         this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
-                kmsService, keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING, config);
+                kmsService, keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING, config, executionLogs);
     }
 
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -279,15 +281,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                          KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
                          Clock clock, LongSupplier nanoTime, BoundedWaits waits) {
         this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
-                kmsService, keyAuthorizer, clock, nanoTime, waits, null);
+                kmsService, keyAuthorizer, clock, nanoTime, waits, null, null);
     }
 
     StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                          AslExecutor aslExecutor, ObjectMapper objectMapper,
                          SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
                          KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
-                         Clock clock, LongSupplier nanoTime, BoundedWaits waits, EmulatorConfig config) {
+                         Clock clock, LongSupplier nanoTime, BoundedWaits waits, EmulatorConfig config,
+                         ExecutionLogs executionLogs) {
         this.config = config;
+        this.executionLogs = executionLogs;
         this.stateMachineStore = storageFactory.create("stepfunctions", "sfn-state-machines.json",
                 new TypeReference<Map<String, StateMachine>>() {});
         this.executionStore = storageFactory.create("stepfunctions", "sfn-executions.json",
@@ -1101,17 +1105,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 if (eventCount % HISTORY_PERSIST_CHECKPOINT == 0) {
                     executionStore.put(arn, exec);
                 }
-            });
-            HistoryEvent startEvent = new HistoryEvent();
-            startEvent.setTimestamp(startedAt);
-            startEvent.setId(1L);
-            startEvent.setPreviousEventId(0L);
-            startEvent.setType("ExecutionStarted");
-            startEvent.setDetails(Map.of("input", executionInput,
-                                         "roleArn", sm.getRoleArn() != null ? sm.getRoleArn() : "",
-                                         "inputDetails", Map.of("truncated", false)));
+            }, logged(exec));
             exec.setHistory(history);
-            history.add(startEvent);
+            history.add(startedEvent(exec, sm));
             executionStore.put(arn, exec);
             historyCache.put(arn, history);
         }
@@ -1226,16 +1222,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         exec.setInput(executionInput);
         exec.setStatus("RUNNING");
 
-        ArrayList<HistoryEvent> history = new ArrayList<>();
-        HistoryEvent startEvent = new HistoryEvent();
-        startEvent.setTimestamp(exec.getStartDate());
-        startEvent.setId(1L);
-        startEvent.setPreviousEventId(0L);
-        startEvent.setType("ExecutionStarted");
-        startEvent.setDetails(Map.of("input", executionInput,
-                                     "roleArn", sm.getRoleArn() != null ? sm.getRoleArn() : "",
-                                     "inputDetails", Map.of("truncated", false)));
-        history.add(startEvent);
+        ExecutionHistory history = new ExecutionHistory(eventCount -> { }, logged(exec));
+        history.add(startedEvent(exec, sm));
 
         SyncExecutionKey key = new SyncExecutionKey(AwsArnUtils.parse(resolved.baseArn()).accountId(), arn);
         synchronized (this) {
@@ -1266,6 +1254,31 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
 
         return exec;
+    }
+
+    private static HistoryEvent startedEvent(Execution execution, StateMachine stateMachine) {
+        HistoryEvent started = new HistoryEvent();
+        started.setTimestamp(execution.getStartDate());
+        started.setId(1L);
+        started.setPreviousEventId(0L);
+        started.setType("ExecutionStarted");
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("input", execution.getInput());
+        details.put("inputDetails", Map.of("truncated", false));
+        details.put("roleArn", stateMachine.getRoleArn() != null ? stateMachine.getRoleArn() : "");
+        if (execution.getStateMachineAliasArn() != null) {
+            details.put("stateMachineAliasArn", execution.getStateMachineAliasArn());
+        }
+        if (execution.getStateMachineVersionArn() != null) {
+            details.put("stateMachineVersionArn", execution.getStateMachineVersionArn());
+        }
+        started.setDetails(details);
+        return started;
+    }
+
+    /** What takes the events {@code execution} records to its state machine's log group, where it has one. */
+    private Consumer<HistoryEvent> logged(Execution execution) {
+        return executionLogs == null ? event -> { } : executionLogs.of(execution);
     }
 
     private record TestCaseSelection(String stateMachineArn, String testCaseName) {
@@ -1743,7 +1756,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         // A restart can leave a RUNNING execution without its worker and token future. Preserve all
         // persisted events, then append the terminal event that explains the deterministic recovery.
         ExecutionHistory history = historyCache.computeIfAbsent(arn,
-                key -> new ExecutionHistory(exec.getHistory(), () -> { }, false));
+                key -> new ExecutionHistory(exec.getHistory(), logged(exec), false));
         exec.setHistory(history);
         history.sealWith("ExecutionAborted", details, stoppedAt);
         return true;
@@ -1752,7 +1765,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     public List<HistoryEvent> getExecutionHistory(String arn) {
         Execution exec = describeExecution(arn);
         return historyCache.computeIfAbsent(arn,
-                key -> new ExecutionHistory(exec.getHistory(), () -> { }, isTerminal(exec.getStatus())));
+                key -> new ExecutionHistory(exec.getHistory(), logged(exec), isTerminal(exec.getStatus())));
     }
 
     private static boolean isTerminal(String status) {
@@ -1773,23 +1786,28 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         private static final long serialVersionUID = 1L;
 
         private final IntConsumer onAppend;
+        private final Consumer<HistoryEvent> log;
         private boolean sealed;
 
         ExecutionHistory() {
             this(eventCount -> { });
         }
 
-        ExecutionHistory(Runnable onAppend) {
-            this(eventCount -> onAppend.run());
-        }
-
         ExecutionHistory(IntConsumer onAppend) {
-            this.onAppend = onAppend;
+            this(onAppend, event -> { });
         }
 
-        ExecutionHistory(List<HistoryEvent> events, Runnable onAppend, boolean sealed) {
+        /** {@code log} takes each event appended, under the history's lock, so it must not wait. */
+        ExecutionHistory(IntConsumer onAppend, Consumer<HistoryEvent> log) {
+            this.onAppend = onAppend;
+            this.log = log;
+        }
+
+        /** The history of an execution read back from storage, whose {@code events} were logged as they happened. */
+        ExecutionHistory(List<HistoryEvent> events, Consumer<HistoryEvent> log, boolean sealed) {
             super(events != null ? events : List.of());
-            this.onAppend = eventCount -> onAppend.run();
+            this.onAppend = eventCount -> { };
+            this.log = log;
             this.sealed = sealed;
         }
 
@@ -1800,6 +1818,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             }
             boolean added = super.add(event);
             if (added) {
+                log.accept(event);
                 onAppend.accept(size());
             }
             return added;

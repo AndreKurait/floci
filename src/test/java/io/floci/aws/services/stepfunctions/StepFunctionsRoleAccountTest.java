@@ -55,7 +55,7 @@ class StepFunctionsRoleAccountTest {
                 .when(factory).create(anyString(), anyString(), any());
         service = new StepFunctionsService(factory, new RegionResolver(REGION, ACCOUNT), null, JacksonConfig.jsonMapper(),
                 mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
-                mock(StepFunctionsKeyAuthorizer.class), Clock.systemUTC(), config);
+                mock(StepFunctionsKeyAuthorizer.class), Clock.systemUTC(), config, null);
     }
 
     @Test

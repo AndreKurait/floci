@@ -8,6 +8,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,9 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
 
     @TestHTTPResource
     URI endpoint;
+
+    @Inject
+    ExecutionLogs executionLogs;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -152,6 +156,38 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
         assertEquals(400, response.statusCode());
         String message = response.jsonPath().getString("message");
         assertTrue(message.contains("with an explicit deny in a resource-based policy"), message);
+    }
+
+    /**
+     * "When you enable server-side encryption for your state machine using your own KMS key and enable CloudWatch Log
+     * integration, you must allow delivery.logs.amazonaws.com to do kms:Decrypt action from your AWS KMS key policy".
+     */
+    @Test
+    void theKeysPolicyDecidesWhetherItsExecutionsAreLogged() {
+        String group = "/aws/vendedlogs/states/" + UUID.randomUUID();
+        logs("CreateLogGroup", Map.of("logGroupName", group)).then().statusCode(200);
+        cleanup.register(() -> logs("DeleteLogGroup", Map.of("logGroupName", group)));
+        String machine = encryptedMachine("EXPRESS", role(allow(key, "kms:Decrypt", "kms:GenerateDataKey")));
+        states.request(ACCOUNT, "UpdateStateMachine", Map.of("stateMachineArn", machine, "loggingConfiguration",
+                Map.of("level", "FATAL", "destinations", List.of(Map.of("cloudWatchLogsLogGroup", Map.of("logGroupArn",
+                        "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + group + ":*")))),
+                "definition", """
+                        {"StartAt":"Stop","States":{"Stop":{"Type":"Fail","Error":"Orders.Rejected"}}}"""))
+                .then().statusCode(200);
+
+        assertEquals(200, start("StartSyncExecution", machine).statusCode());
+        executionLogs.deliver();
+        assertEquals(List.of(), logs("DescribeLogStreams", Map.of("logGroupName", group))
+                .jsonPath().getList("logStreams"));
+
+        states.kms(ACCOUNT, "PutKeyPolicy", Map.of("KeyId", key, "PolicyName", "default", "Policy", policy(List.of(
+                Map.of("Effect", "Allow", "Principal", Map.of("AWS", "arn:aws:iam::" + ACCOUNT + ":root"),
+                        "Action", "kms:*", "Resource", "*"),
+                Map.of("Effect", "Allow", "Principal", Map.of("Service", "delivery.logs.amazonaws.com"),
+                        "Action", "kms:Decrypt", "Resource", "*")))));
+        assertEquals(200, start("StartSyncExecution", machine).statusCode());
+        executionLogs.deliver();
+        assertEquals(1, logs("FilterLogEvents", Map.of("logGroupName", group)).jsonPath().getList("events").size());
     }
 
     @Test
@@ -332,5 +368,9 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
     private String allowIf(String operator, Map<String, String> conditions) {
         return policy(List.of(Map.of("Effect", "Allow", "Action", List.of("kms:Decrypt", "kms:GenerateDataKey"),
                 "Resource", key, "Condition", Map.of(operator, conditions))));
+    }
+
+    private Response logs(String operation, Map<String, ?> request) {
+        return states.json(ACCOUNT, "logs", "Logs_20140328." + operation, "application/x-amz-json-1.1", request);
     }
 }

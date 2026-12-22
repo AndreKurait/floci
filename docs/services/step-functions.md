@@ -304,7 +304,7 @@ A JSONata expression that fails also records an `EvaluationFailed` event with `e
 `LambdaFunctionScheduled`/`ActivityScheduled`. `outputDetails` appears on
 `stateExitedEventDetails`, on `executionSucceededEventDetails`, and on
 `taskSucceededEventDetails`/`lambdaFunctionSucceededEventDetails`. Both are always
-`{"truncated": false}`. Floci never truncates a payload, so the value never changes.
+`{"truncated": false}`. Floci never truncates a payload in the history, so the value never changes there.
 When the request sets `includeExecutionData` to false, the details objects stay but lose
 `input`, `inputDetails`, `output`, and `outputDetails`. Every other field stays, including
 `taskScheduledEventDetails.parameters`. This matches AWS.
@@ -315,6 +315,23 @@ the three `.sync` integrations above and not yet for a `.waitForTaskToken` one, 
 records it for. A Distributed `Map` that declares no tolerance reports a failed item's own error
 rather than AWS's `States.ExceedToleratedFailureThreshold`, and emits `MapRunFailed` with that
 error. A `Map` that declares one reports `States.ExceedToleratedFailureThreshold`, as AWS does.
+
+### Execution logs
+
+A state machine's `loggingConfiguration` sends the events of its executions, Standard or Express, started with
+`StartExecution` or `StartSyncExecution`, to its CloudWatch Logs log group, in the format of the lines AWS publishes: one
+JSON object per event, with `id`, `type`, `details`, `previous_event_id`, `event_timestamp`, `execution_arn` and
+`redrive_count`. No AWS page describes the streams: `states/<state machine>/2024-04-24-11-50/00000000`, one per ten
+minutes, is Floci's reading of the names AWS's samples show. `level` picks the events as the table of
+[Logging execution history](https://docs.aws.amazon.com/step-functions/latest/dg/cw-logs.html) does, and events the
+table does not list (`Activity*`, `EvaluationFailed`, `MapRunStarted`, `MapRunSucceeded`) are logged at `ALL` alone.
+Without `includeExecutionData` a line has no `input`, `output` or `parameters`, and the cause of a failed `.sync` task
+no input of its child; with it, an `input` or `output` over 248 KiB is cut and its `truncated` flag is `true`. Lines are
+written once a second and never delay or fail an execution: those for a log group that is gone, or that belongs to
+another account, are dropped. With IAM enforcement on, so are those of a state machine whose customer managed key does
+not allow `delivery.logs.amazonaws.com` to `kms:Decrypt`. Floci records no `LambdaFunctionScheduleFailed`,
+`LambdaFunctionStartFailed`, `TaskStartFailed`, `TaskSubmitFailed`, `MapRunAborted`, `MapStateAborted` or
+`ParallelStateAborted`, and no events of the child executions of a Distributed `Map`, so none are logged.
 
 ### Pages of history
 

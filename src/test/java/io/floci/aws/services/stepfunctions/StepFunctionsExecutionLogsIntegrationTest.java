@@ -1,0 +1,215 @@
+package io.floci.aws.services.stepfunctions;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StepFunctionsTestClient;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
+import jakarta.inject.Inject;
+import org.awaitility.Awaitility;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** The CloudWatch Logs log group of a state machine's logging configuration receives its executions' events. */
+@QuarkusTest
+class StepFunctionsExecutionLogsIntegrationTest {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String ACCOUNT = "527318460932";
+    private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/states";
+    private static final String INPUT = "{\"marker\":\"payload\"}";
+    private static final String PASS = """
+            {"StartAt":"Keep","States":{"Keep":{"Type":"Pass","Next":"Done"},"Done":{"Type":"Succeed"}}}""";
+    private static final String FAIL = """
+            {"StartAt":"Keep","States":{"Keep":{"Type":"Pass","Next":"Stop"},
+             "Stop":{"Type":"Fail","Error":"Orders.Rejected","Cause":"no stock"}}}""";
+    private static final int SECONDS = 20;
+
+    @TestHTTPResource
+    URI endpoint;
+
+    @Inject
+    ExecutionLogs executionLogs;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private StepFunctionsTestClient states;
+    private String group;
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @BeforeEach
+    void createLogGroup() {
+        states = new StepFunctionsTestClient(endpoint.getPort(), cleanup);
+        group = "/aws/vendedlogs/states/" + UUID.randomUUID();
+        logs("CreateLogGroup", Map.of("logGroupName", group)).then().statusCode(200);
+        cleanup.register(() -> logs("DeleteLogGroup", Map.of("logGroupName", group)));
+    }
+
+    /** At level ALL the log is the history, event for event. */
+    @Test
+    void aStandardExecutionLogsItsHistory() {
+        String machine = machine("STANDARD", FAIL, "ALL", true);
+        String execution = states.start(ACCOUNT, machine, INPUT);
+        states.terminal(ACCOUNT, execution, SECONDS);
+
+        List<JsonNode> lines = lines("ExecutionFailed");
+
+        JsonNode history = MAPPER.readTree(states.request(ACCOUNT, "GetExecutionHistory",
+                Map.of("executionArn", execution)).asString()).path("events");
+        assertEquals(history.size(), lines.size());
+        for (int i = 0; i < lines.size(); i++) {
+            JsonNode event = history.get(i);
+            ObjectNode expected = MAPPER.createObjectNode();
+            expected.put("id", event.path("id").asString());
+            expected.put("type", event.path("type").asString());
+            expected.set("details", event.path(
+                    StepFunctionsJsonHandler.historyEventDetailsField(event.path("type").asString())));
+            expected.put("previous_event_id", event.path("previousEventId").asString());
+            expected.put("event_timestamp", Long.toString(Math.round(event.path("timestamp").asDouble() * 1000)));
+            expected.put("execution_arn", execution);
+            expected.put("redrive_count", "0");
+            assertEquals(expected, lines.get(i));
+        }
+        String stream = logs("DescribeLogStreams", Map.of("logGroupName", group))
+                .jsonPath().getString("logStreams[0].logStreamName");
+        assertTrue(stream.startsWith("states/" + machine.substring(machine.lastIndexOf(':') + 1) + "/"), stream);
+    }
+
+    /** An Express execution's log is the only record AWS keeps of it, however it is started. */
+    @ParameterizedTest
+    @CsvSource({"StartExecution", "StartSyncExecution"})
+    void anExpressExecutionLogsItsEvents(String operation) {
+        Response started = states.request(ACCOUNT, operation, Map.of("input", INPUT,
+                "stateMachineArn", machine("EXPRESS", PASS, "ALL", true)));
+        started.then().statusCode(200);
+
+        List<JsonNode> lines = lines("ExecutionSucceeded");
+
+        assertEquals(List.of("ExecutionStarted", "PassStateEntered", "PassStateExited", "SucceedStateEntered",
+                "SucceedStateExited", "ExecutionSucceeded"), types(lines));
+        lines.forEach(line -> assertEquals(started.jsonPath().getString("executionArn"),
+                line.path("execution_arn").asString()));
+        assertEquals(INPUT, lines.getFirst().path("details").path("input").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ERROR,FailStateEntered ExecutionFailed", "FATAL,ExecutionFailed"})
+    void aLevelBelowAllLogsOnlyItsEvents(String level, String types) {
+        states.request(ACCOUNT, "StartSyncExecution", Map.of("input", INPUT,
+                "stateMachineArn", machine("EXPRESS", FAIL, level, false))).then().statusCode(200);
+
+        List<JsonNode> lines = lines("ExecutionFailed");
+
+        assertEquals(List.of(types.split(" ")), types(lines));
+        assertFalse(lines.toString().contains("payload"), lines::toString);
+        assertEquals("Orders.Rejected", lines.getLast().path("details").path("error").asString());
+        assertEquals("no stock", lines.getLast().path("details").path("cause").asString());
+    }
+
+    @Test
+    void anExecutionWithNothingToLogMakesNoStream() {
+        states.request(ACCOUNT, "StartSyncExecution", Map.of("input", INPUT,
+                "stateMachineArn", machine("EXPRESS", PASS, "ERROR", true))).then().statusCode(200);
+        executionLogs.deliver();
+
+        assertEquals(List.of(), logs("DescribeLogStreams", Map.of("logGroupName", group))
+                .jsonPath().getList("logStreams"));
+    }
+
+    @Test
+    void anExecutionStoppedFromOutsideLogsThat() {
+        String execution = states.start(ACCOUNT, machine("STANDARD", """
+                {"StartAt":"Hold","States":{"Hold":{"Type":"Wait","Seconds":25,"End":true}}}""", "FATAL", true), INPUT);
+
+        states.request(ACCOUNT, "StopExecution", Map.of("executionArn", execution, "error", "Operator",
+                "cause", "stopped")).then().statusCode(200);
+
+        assertEquals(MAPPER.readTree("{\"error\":\"Operator\",\"cause\":\"stopped\"}"),
+                lines("ExecutionAborted").getFirst().path("details"));
+    }
+
+    /** The start of an execution made through a version names it, in the log as in the history. */
+    @Test
+    void anExecutionOfAVersionNamesIt() {
+        String version = states.request(ACCOUNT, "PublishStateMachineVersion",
+                Map.of("stateMachineArn", machine("EXPRESS", PASS, "ALL", true)))
+                .jsonPath().getString("stateMachineVersionArn");
+        states.request(ACCOUNT, "StartSyncExecution", Map.of("stateMachineArn", version)).then().statusCode(200);
+
+        assertEquals(version, lines("ExecutionSucceeded").getFirst().path("details")
+                .path("stateMachineVersionArn").asString());
+    }
+
+    @Test
+    void anExecutionRunsWhereItsLogGroupIsGone() {
+        String machine = machine("EXPRESS", PASS, "ALL", true);
+        logs("DeleteLogGroup", Map.of("logGroupName", group)).then().statusCode(200);
+
+        assertEquals("SUCCEEDED", states.request(ACCOUNT, "StartSyncExecution", Map.of("stateMachineArn", machine))
+                .jsonPath().getString("status"));
+        executionLogs.deliver();
+
+        assertEquals(List.of(), logs("DescribeLogGroups", Map.of("logGroupNamePrefix", group))
+                .jsonPath().getList("logGroups"));
+    }
+
+    private String machine(String type, String definition, String level, boolean includeExecutionData) {
+        String machine = states.createMachine(ACCOUNT, "logged-", definition, type, ROLE);
+        states.request(ACCOUNT, "UpdateStateMachine", Map.of("stateMachineArn", machine, "definition", definition,
+                "loggingConfiguration", Map.of("level", level, "includeExecutionData", includeExecutionData,
+                        "destinations", List.of(Map.of("cloudWatchLogsLogGroup", Map.of("logGroupArn",
+                                "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + group + ":*"))))))
+                .then().statusCode(200);
+        return machine;
+    }
+
+    /** The lines of the log group once one of type {@code last} is among them. */
+    private List<JsonNode> lines(String last) {
+        return Awaitility.await("a log line of type " + last).atMost(Duration.ofSeconds(SECONDS))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25))
+                .until(() -> {
+                    executionLogs.deliver();
+                    return lines();
+                }, lines -> types(lines).contains(last));
+    }
+
+    private List<JsonNode> lines() {
+        List<JsonNode> lines = new ArrayList<>();
+        logs("FilterLogEvents", Map.of("logGroupName", group)).jsonPath().<String>getList("events.message")
+                .forEach(message -> lines.add(MAPPER.readTree(message)));
+        return lines;
+    }
+
+    private static List<String> types(List<JsonNode> lines) {
+        return lines.stream().map(line -> line.path("type").asString()).toList();
+    }
+
+    private Response logs(String operation, Map<String, ?> request) {
+        return states.json(ACCOUNT, "logs", "Logs_20140328." + operation, "application/x-amz-json-1.1", request);
+    }
+}
