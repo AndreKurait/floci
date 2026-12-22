@@ -259,6 +259,7 @@ class LambdaImageConfigTest {
             lenient().when(config.baseUrl()).thenReturn("http://localhost:4566");
             lenient().when(config.port()).thenReturn(4566);
             lenient().when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
+            lenient().when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
             lenient().when(config.hostname()).thenReturn(Optional.empty());
             when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
 
