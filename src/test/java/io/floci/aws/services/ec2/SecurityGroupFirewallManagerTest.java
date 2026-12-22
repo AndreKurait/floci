@@ -6,6 +6,8 @@ import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectImageResponse;
 import com.github.dockerjava.api.command.ListContainersCmd;
+import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ContainerNetworkSettings;
@@ -37,6 +39,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -639,6 +642,83 @@ class SecurityGroupFirewallManagerTest {
         assertTrue(helper.getValue().dnsServers().contains("172.18.0.2"), "the helper uses Floci's DNS");
         assertTrue(helper.getValue().extraHosts().contains("host.docker.internal:host-gateway"),
                 "the helper resolves host.docker.internal");
+    }
+
+    @Test
+    void aTransientDockerFailurePreparingANamespaceIsRetriedWithBackoffUntilItSucceedsOrRunsOut() {
+        List<Long> sleeps = new ArrayList<>();
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.createAndStart(any()))
+                .thenThrow(new InternalServerErrorException("daemon hiccup"))
+                .thenThrow(new RuntimeException("exec timed out in container helper"))
+                .thenThrow(new IllegalStateException("stop after the third attempt"));
+        SecurityGroupFirewallManager manager = namespaceManager(lifecycleManager, sleeps);
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> createNamespace(manager));
+
+        verify(lifecycleManager, times(3)).createAndStart(any());
+        assertEquals("stop after the third attempt", failure.getCause().getMessage());
+        assertEquals(2, sleeps.size(), sleeps.toString());
+        assertTrue(sleeps.get(0) >= 125 && sleeps.get(0) <= 250, sleeps.toString());
+        assertTrue(sleeps.get(1) >= 500 && sleeps.get(1) <= 1000, sleeps.toString());
+    }
+
+    @Test
+    void aNamespaceThatKeepsFailingTransientlyIsAttemptedFourTimesAndThenFails() {
+        List<Long> sleeps = new ArrayList<>();
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.createAndStart(any())).thenThrow(new ConflictException("name in use"));
+        SecurityGroupFirewallManager manager = namespaceManager(lifecycleManager, sleeps);
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> createNamespace(manager));
+
+        verify(lifecycleManager, times(4)).createAndStart(any());
+        assertTrue(failure.getMessage().startsWith("Cannot prepare protected network namespace"), failure.getMessage());
+        assertEquals(3, sleeps.size(), sleeps.toString());
+        assertTrue(sleeps.get(2) >= 2000 && sleeps.get(2) <= 4000, sleeps.toString());
+    }
+
+    @Test
+    void aFailureNoRetryCanCureIsNotRetried() {
+        List<Long> sleeps = new ArrayList<>();
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("no such helper image"));
+        SecurityGroupFirewallManager manager = namespaceManager(lifecycleManager, sleeps);
+
+        assertThrows(IllegalStateException.class, () -> createNamespace(manager));
+
+        verify(lifecycleManager, times(1)).createAndStart(any());
+        assertEquals(List.of(), sleeps);
+    }
+
+    private static void createNamespace(SecurityGroupFirewallManager manager) {
+        manager.createNamespace("ec2", "i-retry", "000000000000", "us-east-1", Optional.empty(), Map.of(),
+                Map.of(), null);
+    }
+
+    private static SecurityGroupFirewallManager namespaceManager(ContainerLifecycleManager lifecycleManager,
+                                                                  List<Long> sleeps) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
+        when(config.network().securityGroupEnforcement().helperImage()).thenReturn("example/network-helper:test");
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.docker().imageRegistryBase()).thenReturn(Optional.empty());
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        Info linux = mock(Info.class);
+        when(linux.getOsType()).thenReturn("linux");
+        when(linux.getArchitecture()).thenReturn("amd64");
+        when(dockerClient.infoCmd().exec()).thenReturn(linux);
+        InspectImageResponse image = mock(InspectImageResponse.class);
+        when(image.getOs()).thenReturn("linux");
+        when(image.getArch()).thenReturn("amd64");
+        when(dockerClient.inspectImageCmd(anyString()).exec()).thenReturn(image);
+        EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.18.0.2"));
+        SecurityGroupFirewallManager manager = SecurityGroupDnsFixture.rawManager(dockerClient,
+                new ContainerBuilder(config, mock(DockerHostResolver.class), embeddedDnsServer), lifecycleManager,
+                config, embeddedDnsServer);
+        manager.namespaceRetrySleeper = sleeps::add;
+        return manager;
     }
 
     // Catches: a namespace runner created from the raw configured name, which misses an image registry base and an

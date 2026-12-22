@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.concurrent.KeyedWorkQueue;
+import io.floci.aws.core.common.docker.TransientDockerFailure;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
@@ -628,12 +629,40 @@ public class ProvisionedConcurrencyPool implements Resettable {
         }
     }
 
+    /** Launch attempts for one environment: a Docker hiccup that fails one is cured by another, not by failing all. */
+    private static final int LAUNCH_ATTEMPTS = 3;
+
+    /**
+     * Launches one execution environment, again, after a short pause, while the launcher fails for a reason another
+     * attempt can cure (a Docker server error, a conflict, a timeout), so one environment's hiccup neither fails the
+     * allocation nor disturbs the others, which are launched on their own.
+     */
+    private ContainerHandle launchProvisionedEnvironment(LambdaFunction fn) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return launcher.launchProvisioned(fn);
+            } catch (RuntimeException failure) {
+                if (attempt >= LAUNCH_ATTEMPTS || !TransientDockerFailure.in(failure)) {
+                    throw failure;
+                }
+                LOG.warnv("Retrying a provisioned Lambda environment launch (attempt {0}) after: {1}", attempt + 1,
+                        failure.toString());
+                try {
+                    Thread.sleep(250L * attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw failure;
+                }
+            }
+        }
+    }
+
     private void initialize(Allocation allocation, LambdaFunction fn) {
         ContainerHandle handle = null;
         boolean retained = false;
         List<ContainerHandle> retired = List.of();
         try {
-            handle = launcher.launchProvisioned(fn);
+            handle = launchProvisionedEnvironment(fn);
             synchronized (lock) {
                 owned.put(handle, allocation.configuration);
                 finishedLaunching(allocation);
