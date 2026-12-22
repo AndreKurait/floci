@@ -16,7 +16,7 @@ public class IotPolicy {
     private String defaultVersionId;
     private Instant creationDate;
     private List<PolicyVersion> versions = new ArrayList<>();
-    private Map<String, String> tags = new TreeMap<>();
+    private volatile Map<String, String> tags = new TreeMap<>();
 
     public String getPolicyName() { return policyName; }
     public void setPolicyName(String policyName) { this.policyName = policyName; }

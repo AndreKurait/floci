@@ -92,7 +92,7 @@ public class IotPackageService {
             }
             Instant now = Instant.now();
             IotPackage created = new IotPackage(packageName,
-                    regionResolver.buildArn("iot", region, "package/" + packageName), description, null, now, now,
+                    regionResolver.buildArn("iot", region, IotResourceType.PACKAGE.resource(packageName)), description, null, now, now,
                     tags == null ? Map.of() : tags);
             packageStore.put(packageKey(region, packageName), created);
             return created;
@@ -169,7 +169,8 @@ public class IotPackageService {
             }
             Instant now = Instant.now();
             IotPackageVersion created = new IotPackageVersion(packageName, versionName,
-                    regionResolver.buildArn("iot", region, "package/" + packageName + "/version/" + versionName),
+                    regionResolver.buildArn("iot", region,
+                            IotResourceType.PACKAGE.resource(packageName) + IotArnSegment.PACKAGE_VERSION.resource(versionName)),
                     description, attributes == null ? Map.of() : attributes, artifact, recipe, DRAFT, now, now,
                     tags == null ? Map.of() : tags);
             versionStore.put(versionKey(region, packageName, versionName), created);
@@ -275,7 +276,7 @@ public class IotPackageService {
 
     /** Whether an ARN names a package or one of its versions. */
     static boolean isPackageArn(String arn) {
-        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith("package/");
+        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith(IotResourceType.PACKAGE.prefix());
     }
 
     public Map<String, String> listTagsForResource(String arn) {
@@ -307,14 +308,14 @@ public class IotPackageService {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] segments = parsed.resource().split("/");
-        if (segments.length == 2 && "package".equals(segments[0])) {
+        if (segments.length == 2 && IotResourceType.PACKAGE.stem().equals(segments[0])) {
             return AccountAwareStorageBackend.readInAccount(packageStore, parsed.accountId(),
                             packageKey(parsed.region(), segments[1]))
                     .filter(stored -> arn.equals(stored.packageArn()))
                     .<Map<String, String>>map(stored -> new LinkedHashMap<>(stored.tags()))
                     .orElse(Map.of());
         }
-        if (segments.length == 4 && "package".equals(segments[0]) && "version".equals(segments[2])) {
+        if (segments.length == 4 && IotResourceType.PACKAGE.stem().equals(segments[0]) && "version".equals(segments[2])) {
             return AccountAwareStorageBackend.readInAccount(versionStore, parsed.accountId(),
                             versionKey(parsed.region(), segments[1], segments[3]))
                     .filter(stored -> arn.equals(stored.packageVersionArn()))

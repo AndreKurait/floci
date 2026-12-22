@@ -35,7 +35,7 @@ public class IotJobTemplateService {
     private static final String ID_REGEX = "[a-zA-Z0-9_-]+";
     private static final Pattern ID_PATTERN = Pattern.compile(ID_REGEX);
     private static final Pattern DESCRIPTION_PATTERN = Pattern.compile("[^\\p{C}]+");
-    private static final String RESOURCE_PREFIX = "jobtemplate/";
+    private static final String RESOURCE_PREFIX = IotResourceType.JOB_TEMPLATE.prefix();
     private static final int MAX_PAGE = 250;
     /**
      * The settings a template stores, each with the JSON types the CreateJobTemplate model gives it: a
@@ -176,7 +176,7 @@ public class IotJobTemplateService {
     }
 
     private IotJob job(String jobArn, String region) {
-        IotJob job = iotService.describeJob(resourceName(jobArn, "job/", "jobArn"), region);
+        IotJob job = iotService.describeJob(resourceName(jobArn, IotResourceType.JOB.prefix(), "jobArn"), region);
         if (!job.getJobArn().equals(jobArn)) {
             throw notFound("Job " + jobArn + " not found");
         }

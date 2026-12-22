@@ -27,7 +27,7 @@ public class IotTopicRule {
     private String awsIotSqlVersion;
     private String errorActionJson;
     private Instant createdAt;
-    private Map<String, String> tags = new TreeMap<>();
+    private volatile Map<String, String> tags = new TreeMap<>();
 
     public String getRuleName() {
         return ruleName;

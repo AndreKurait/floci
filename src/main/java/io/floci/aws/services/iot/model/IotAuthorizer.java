@@ -20,7 +20,7 @@ public class IotAuthorizer {
     private Instant creationDate;
     private Instant lastModifiedDate;
     private boolean defaultAuthorizer;
-    private Map<String, String> tags = new TreeMap<>();
+    private volatile Map<String, String> tags = new TreeMap<>();
 
     public String getAuthorizerName() { return authorizerName; }
     public void setAuthorizerName(String authorizerName) { this.authorizerName = authorizerName; }
