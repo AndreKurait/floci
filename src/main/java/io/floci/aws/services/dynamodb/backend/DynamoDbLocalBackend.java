@@ -570,6 +570,12 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         return table(call(scope, "DescribeTable", body(tableName)).path("Table"));
     }
 
+    /** DynamoDB Local encrypts nothing, and describes every table without the setting it was created with. */
+    @Override
+    public boolean keepsEncryption() {
+        return false;
+    }
+
     @Override
     public Optional<TableDefinition> findTable(Scope scope, String tableName) {
         try {

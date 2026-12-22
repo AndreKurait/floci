@@ -6,6 +6,7 @@ import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.DynamoDbRequestShapes;
 import io.floci.aws.services.dynamodb.DynamoDbStreamsJsonHandler;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Handler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kinesis.KinesisJsonHandler;
 import io.floci.aws.services.marketplace.MarketplaceEntitlementController;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingJsonHandler;
@@ -482,7 +483,8 @@ public class AwsJsonCborController {
                         yield dynamoDbStreamsJsonHandler.handle(action, request, region);
                     }
                     DynamoDbRequestShapes.check(action, request);
-                    yield dynamoDbJsonHandler.handle(action, request, region);
+                    yield dynamoDbJsonHandler.handle(action, request, region,
+                            Caller.signer(AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo)));
                 }
                 case "sqs" -> sqsJsonHandler.handle(action, request, region);
                 case "sns" -> snsJsonHandler.handle(action, request, region);
@@ -557,7 +559,8 @@ public class AwsJsonCborController {
                     yield dynamoDbStreamsJsonHandler.handle(operation, request, region);
                 }
                 DynamoDbRequestShapes.check(operation, request);
-                yield dynamoDbJsonHandler.handle(operation, request, region);
+                yield dynamoDbJsonHandler.handle(operation, request, region,
+                        Caller.signer(AwsJson11Controller.requestAuthorization(headers, uriInfo)));
             }
             case "sqs" -> sqsJsonHandler.handle(operation, request, region);
             case "sns" -> snsJsonHandler.handle(operation, request, region);
