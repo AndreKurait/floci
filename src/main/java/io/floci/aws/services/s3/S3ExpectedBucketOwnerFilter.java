@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ResteasyRequests;
 import jakarta.annotation.Priority;
 import jakarta.inject.Inject;
@@ -49,7 +50,13 @@ public class S3ExpectedBucketOwnerFilter implements ContainerRequestFilter {
                         ResteasyRequests.queryParameters(ctx))) {
             return;
         }
-        s3Service.requireExpectedBucketOwner(bucket, expectedOwner);
+        try {
+            s3Service.requireExpectedBucketOwner(bucket, pathParameters.getFirst("key"), expectedOwner);
+        } catch (AwsException refused) {
+            // S3Controller never takes this request, so it records none of the events it records itself.
+            ctx.setProperty(S3CloudTrailFilter.REFUSED_BEFORE_CONTROLLER_PROPERTY, Boolean.TRUE);
+            throw refused;
+        }
     }
 
     /** CreateBucket is a PUT of the bucket's own path with no subresource, as the other bucket PUTs have one. */

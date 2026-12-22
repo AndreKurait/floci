@@ -147,6 +147,22 @@ class S3ExpectedBucketOwnerIntegrationTest {
         .then().statusCode(200);
     }
 
+    @Test
+    void refusal_namesTheObjectOrBucketAsItsResource() {
+        String bucket = createBucket("owner-resource");
+        putObject(bucket, "k.txt", "body");
+
+        given().header(EXPECTED, OTHER).body("new").when().put("/" + bucket + "/new.txt")
+        .then().statusCode(403).body("Error.Message", equalTo("Access Denied"))
+                .body("Error.Resource", equalTo("/" + bucket + "/new.txt"));
+        given().header(EXPECTED, OTHER).when().get("/" + bucket + "/k.txt")
+        .then().statusCode(403).body("Error.Resource", equalTo("/" + bucket + "/k.txt"));
+        given().header(EXPECTED, OTHER).queryParam("tagging").when().get("/" + bucket)
+        .then().statusCode(403).body("Error.Resource", equalTo("/" + bucket));
+        copy(bucket, "k.txt").header(SOURCE_EXPECTED, OTHER).when().put("/" + bucket + "/dst.txt")
+        .then().statusCode(403).body("Error.Resource", equalTo("/" + bucket + "/k.txt"));
+    }
+
     private static RequestSpecification copy(String bucket, String sourceKey) {
         return given().header("x-amz-copy-source", "/" + bucket + "/" + sourceKey);
     }

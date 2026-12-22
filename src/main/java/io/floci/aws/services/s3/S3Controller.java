@@ -1244,7 +1244,6 @@ public class S3Controller {
                             .withClientChecksum(extractChecksum(httpHeaders))
                             .withIfMatch(ifMatch)
                             .withIfNoneMatch(ifNoneMatch)
-                            .withExpectedBucketOwner(httpHeaders.getHeaderString("x-amz-expected-bucket-owner"))
                             .withTagging(inlineTags),
                     declaredSize);
             var resp = Response.ok().header("ETag", obj.getETag());
@@ -3770,7 +3769,7 @@ public class S3Controller {
                 httpHeaders.getHeaderString("x-amz-website-redirect-location"));
         CopySourceRef sourceObject = parseCopySource(copySource);
         String sourceBucket = sourceObject.bucket();
-        s3Service.requireExpectedBucketOwner(sourceBucket,
+        s3Service.requireExpectedBucketOwner(sourceBucket, sourceObject.objectKey(),
                 httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER));
         // The AWS SDK (and real S3) marshal the copy annotation directive as
         // x-amz-object-annotation-directive, which the API reference says a presigned URL may send as a query
@@ -3875,7 +3874,7 @@ public class S3Controller {
                                           UriInfo uriInfo, S3Service.RequestAuthorization authorization) {
         CopySourceRef sourceObject = parseCopySource(copySource);
         String sourceBucket = sourceObject.bucket();
-        s3Service.requireExpectedBucketOwner(sourceBucket,
+        s3Service.requireExpectedBucketOwner(sourceBucket, sourceObject.objectKey(),
                 httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER));
         authorizeCopySourceRead(httpHeaders, uriInfo, "s3:UploadPartCopy", sourceObject, authorization);
         authorizeKmsKeys(httpHeaders, uriInfo, "s3:UploadPartCopy",
