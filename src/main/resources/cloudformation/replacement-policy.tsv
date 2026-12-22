@@ -115,7 +115,7 @@ AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::VPC	engine
 AWS::EC2::VPCCidrBlock	provisioner
 AWS::EC2::VPCDHCPOptionsAssociation	provisioner
-AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
+AWS::EC2::VPCEndpoint	provisioner
 AWS::EC2::VPCEndpointService	own:Every property updates in place, so no resource is displaced.
 AWS::EC2::VPCEndpointServicePermissions	inline:Provision revokes the previous service's permissions when ServiceId changes.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
