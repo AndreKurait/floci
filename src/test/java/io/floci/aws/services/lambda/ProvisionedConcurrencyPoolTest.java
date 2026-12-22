@@ -556,6 +556,8 @@ class ProvisionedConcurrencyPoolTest {
         pool = new ProvisionedConcurrencyPool(launcher, functions, aliases, storage, moving, 4, 8, false, 15);
         put(1);
         Environment first = launched();
+        // The pool reads the start time before it waits for the initialization; the window runs from there.
+        verify(first.runtime, timeout(5000)).awaitInitialization(anyLong());
         moving.advance(Duration.ofMillis(ProvisionedConcurrencyPool.EARLY_EXIT_WINDOW_MS + 1));
         first.initialized.completeExceptionally(new IllegalStateException("Lambda runtime exited: 1"));
 
