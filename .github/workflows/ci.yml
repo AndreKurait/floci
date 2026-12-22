@@ -56,8 +56,10 @@ permissions:
 # Without cancelling, the concurrency group still holds at most one pending run: a newer
 # merge replaces the waiting one before it starts, so a burst of merges is tested once, at
 # its newest commit, and no run is stopped halfway.
+# The fork's dev image run calls this workflow, and each of its commits has a run of its own to finish. This group
+# applies inside that call, so it is per commit there too: one per ref would drop the tests of a commit still waiting.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.workflow == 'Fork dev image' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
