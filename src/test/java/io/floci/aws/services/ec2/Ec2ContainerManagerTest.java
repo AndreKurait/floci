@@ -63,6 +63,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
@@ -5943,6 +5944,102 @@ class Ec2ContainerManagerTest {
                 anyString());
         verify(harness.builder, never()).withDockerNetwork(Optional.of("floci-vpc-a"));
         verify(harness.builder, never()).withEndpointIpv4Address(anyString());
+    }
+
+    private static final String CONTROL_NETWORK = "floci-aws-ec2-control";
+    private static final String CONTROL_GATEWAY = "172.31.0.1";
+
+    /**
+     * On an internal VPC network Floci running natively is not on, an instance without a firewall starts on the EC2
+     * control network alone, with its gateway as resolver and IMDS's target, then joins its VPC network: it is never
+     * on the network Floci's other containers share, and gets no SSH host port, as Docker publishes none from either.
+     */
+    @Test
+    void onAnInternalNetworkFlociIsNotOnAVpcInstanceStartsOnTheControlNetworkNeverTheSharedOne() throws Exception {
+        LaunchHarness harness = controlNetworkHarness();
+        Ec2ControlNetwork control = controlNetwork(harness);
+        Instance instance = ownNetworkInstance();
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(control).require();
+        verify(harness.builder).withDockerNetwork(Optional.of(CONTROL_NETWORK));
+        verify(harness.builder).withDnsServer(CONTROL_GATEWAY);
+        verify(harness.builder, never()).withEndpointIpv4Address(anyString());
+        // Only the guest's own spec names the shared network, and the guest then joins its helper's namespace.
+        verify(harness.builder, times(1)).withDockerNetwork(Optional.empty());
+        verify(harness.builder).withNetworkMode("container:" + TEST_HELPER_ID);
+        verify(harness.vpcNetworkManager).attach("000000000000", "us-west-2", "vpc-a", "subnet-a", TEST_HELPER_ID,
+                "10.0.1.12", false);
+        verify(harness.builder, never()).withPortBinding(anyInt(), anyInt(), anyString());
+        verify(harness.portAllocator, never()).allocate(anyInt(), anyInt());
+        assertEquals(0, instance.getSshHostPort());
+        // IMDS knows the instance by its control address, which its requests come from, and is reached at the gateway.
+        verify(harness.metadataServer).registerContainer("172.31.0.12", instance.getInstanceId(), instance);
+        assertTrue(harness.executedCommands.stream().anyMatch(command -> String.join(" ", command)
+                .contains(CONTROL_GATEWAY)), "IMDS is relayed to the control network's gateway");
+    }
+
+    @Test
+    void aVpcInstanceIsNotLaunchedWhenItsControlNetworkCannotBeHad() throws Exception {
+        LaunchHarness harness = controlNetworkHarness();
+        Ec2ControlNetwork control = controlNetwork(harness);
+        when(control.require()).thenThrow(new IllegalStateException("This host does not hold 172.31.0.1"));
+        Instance instance = ownNetworkInstance();
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(harness.lifecycleManager, never()).createAndStart(any());
+        verify(harness.builder, never()).withDockerNetwork(Optional.empty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"enforcement", "docker-desktop", "floci-on-the-network"})
+    void elsewhereAVpcInstanceIsNeverPlacedOnTheControlNetwork(String reason) throws Exception {
+        LaunchHarness harness = controlNetworkHarness();
+        Ec2ControlNetwork control = controlNetwork(harness);
+        switch (reason) {
+            // Ec2ControlNetwork.applies() is false under security-group enforcement.
+            case "enforcement" -> when(control.applies()).thenReturn(false);
+            case "docker-desktop" -> when(harness.lifecycleManager.isDockerDesktop()).thenReturn(true);
+            default -> when(harness.dockerHostResolver.attachedAddressOn("floci-vpc-a"))
+                    .thenReturn(Optional.of("10.0.1.2"));
+        }
+        Instance instance = ownNetworkInstance();
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(control, never()).require();
+        verify(harness.builder, never()).withDockerNetwork(Optional.of(CONTROL_NETWORK));
+    }
+
+    /** As {@link #ownNetworkHarness}, on an internal VPC network Floci, running natively, is not on. */
+    private static LaunchHarness controlNetworkHarness() {
+        LaunchHarness harness = ownNetworkHarness(true);
+        when(harness.dockerHostResolver.attachedAddressOn("floci-vpc-a")).thenReturn(Optional.empty());
+        // Created on the control network, the namespace then joins its VPC network.
+        InspectContainerResponse onBoth = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        Map<String, ContainerNetwork> networks = new LinkedHashMap<>();
+        networks.put(CONTROL_NETWORK, new ContainerNetwork().withIpv4Address("172.31.0.12"));
+        networks.put("floci-vpc-a", new ContainerNetwork().withIpv4Address("10.0.1.12"));
+        when(onBoth.getNetworkSettings().getNetworks()).thenReturn(networks);
+        when(onBoth.getHostConfig().getNetworkMode()).thenReturn(CONTROL_NETWORK);
+        InspectContainerCmd inspectHelper = mock(InspectContainerCmd.class);
+        when(inspectHelper.exec()).thenReturn(onBoth);
+        when(harness.dockerClient.inspectContainerCmd(TEST_HELPER_ID)).thenReturn(inspectHelper);
+        return harness;
+    }
+
+    private static Ec2ControlNetwork controlNetwork(LaunchHarness harness) {
+        Ec2ControlNetwork control = mock(Ec2ControlNetwork.class);
+        when(control.applies()).thenReturn(true);
+        when(control.networkName()).thenReturn(CONTROL_NETWORK);
+        when(control.require()).thenReturn(new Ec2ControlNetwork.Placement(CONTROL_NETWORK, CONTROL_GATEWAY));
+        harness.manager.controlNetwork(control);
+        return control;
     }
 
     private static LaunchHarness ownNetworkHarness(boolean internal) {

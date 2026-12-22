@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Ports;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
@@ -84,6 +85,7 @@ class Ec2OwnVpcNetworkDockerNightlyIntegrationTest {
     @Inject VpcNetworkManager networks;
     @Inject DockerClient docker;
     @Inject ContainerDetector containerDetector;
+    @Inject Ec2ControlNetwork controlNetwork;
     @InjectMock AmiImageResolver images;
 
     /** Whether this deployment's VPC networks are internal. */
@@ -125,19 +127,19 @@ class Ec2OwnVpcNetworkDockerNightlyIntegrationTest {
                     .exec();
             Map<String, ContainerNetwork> joined = helper.getNetworkSettings().getNetworks();
             String network = networks.networkNameFor(ACCOUNT, REGION, vpc).orElseThrow();
-            // An internal VPC network has no route off it: natively, where Floci is not on it, the instance keeps the
-            // shared attachment, its way to Floci.
+            // An internal VPC network has no route off it: natively, where Floci is not on it, the instance reaches
+            // Floci on the EC2 control network beside it, never on the shared network.
             boolean alone = !internalNetworks() || containerDetector.isRunningInContainer();
             if (alone) {
                 assertEquals(Set.of(network), joined.keySet(), "the instance is on its VPC network alone");
             } else {
-                assertTrue(joined.containsKey(network) && joined.size() > 1,
-                        "natively an instance keeps the shared network beside an internal one: " + joined.keySet());
+                assertEquals(Set.of(network, controlNetwork.networkName()), joined.keySet(),
+                        "natively an instance on an internal network is on it and the EC2 control network alone");
             }
             assertEquals(instance.getPrivateIpAddress(), joined.get(network).getIpAddress());
             Ports.Binding[] ssh = helper.getHostConfig().getPortBindings() == null ? null
                     : helper.getHostConfig().getPortBindings().getBindings().get(ExposedPort.tcp(22));
-            if (internalNetworks() && alone) {
+            if (internalNetworks()) {
                 assertEquals(0, instance.getSshHostPort(), "an internal network publishes no port");
                 assertTrue(ssh == null || ssh.length == 0, Arrays.toString(ssh));
             } else {
