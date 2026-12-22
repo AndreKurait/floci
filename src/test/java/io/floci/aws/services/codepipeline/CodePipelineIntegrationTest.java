@@ -1,19 +1,29 @@
 package io.floci.aws.services.codepipeline;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.codebuild.CodeBuildService;
+import io.floci.aws.services.codedeploy.CodeDeployService;
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.TestTime;
+import io.quarkus.arc.Arc;
+import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
-import jakarta.inject.Inject;
 import org.awaitility.core.ConditionFactory;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -39,28 +49,67 @@ class CodePipelineIntegrationTest {
     private static final String MINIMUM_BATCH_SIZE_MESSAGE = "1 validation error detected: "
             + "Value at 'maxBatchSize' failed to satisfy constraint: Member must have value greater than or equal to 1";
 
-    @Inject
-    EmulatorConfig config;
+    /** floci.services.codepipeline.source-poll-interval-ms as shipped in the main application.yml. */
+    private static final Duration SOURCE_POLL_INTERVAL =
+            Duration.ofMillis(CodePipelineService.DEFAULT_SOURCE_POLL_INTERVAL_MS);
+    private static final TestTime time = TestTime.create();
+    private static CodePipelineService service;
 
     /**
-     * Sleeps for {@code cycles} times the configured source poll interval. The assertions that
-     * follow these waits check that no execution, or no additional execution, was started, and they
-     * are only meaningful if the poller actually ran and declined, so the wait scales with the
-     * interval instead of hard-coding milliseconds that stop covering enough cycles when the
-     * interval changes.
-     *
-     * <p>This is wall clock, not a handshake with the scheduler. The poller runs on a fixed delay,
-     * so its period is the interval plus however long a pass takes, and fewer than {@code cycles}
-     * passes may complete within the sleep. Several cycles are requested to leave margin for that,
-     * not to guarantee a number of completed passes.
+     * Runs {@code cycles} passes of the S3 source poller, each on the calling thread, by letting that
+     * many poll intervals pass. Every pass has completed when this returns, so an assertion that no
+     * execution, or no additional execution, was started holds for passes that ran and declined.
      */
-    private void awaitSourcePollCycles(int cycles) throws InterruptedException {
-        Thread.sleep(config.services().codepipeline().sourcePollIntervalMs() * cycles);
+    private static void runSourcePollCycles(int cycles) {
+        time.advance(SOURCE_POLL_INTERVAL.multipliedBy(cycles));
     }
 
+    /**
+     * Requires that a source change made since the last poll is not picked up one millisecond before
+     * the next poll is due, lets that millisecond pass, and returns the executions listed right after.
+     */
+    private static Response executionsStartedByTheNextSourcePoll(String pipelineName, int alreadyStarted) {
+        time.advance(SOURCE_POLL_INTERVAL.minusMillis(1));
+        post("ListPipelineExecutions", """
+                {"pipelineName": "%s"}
+                """.formatted(pipelineName))
+                .then()
+                .statusCode(200)
+                .body("pipelineExecutionSummaries", hasSize(alreadyStarted));
+        time.advance(Duration.ofMillis(1));
+        Response executions = post("ListPipelineExecutions", """
+                {"pipelineName": "%s"}
+                """.formatted(pipelineName));
+        executions.then().statusCode(200).body("pipelineExecutionSummaries", hasSize(alreadyStarted + 1));
+        return executions;
+    }
+
+    /**
+     * Serves the HTTP API from the real service with its S3 source poller on the test's timeline, at
+     * the production interval. It keeps its own stores: the injected service shares the runtime
+     * stores and polls them in real time, which would start the executions these tests time.
+     * {@code CodePipelineSourcePollerWiringIntegrationTest} covers that real poller.
+     */
     @BeforeAll
-    static void configureRestAssured() {
+    static void pollSourcesOnAControlledTimeline() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+        service = new CodePipelineService(new InMemoryStorageFactory("000000000000"), bean(ObjectMapper.class),
+                bean(CodeBuildService.class), bean(CodeDeployService.class), bean(LambdaService.class),
+                bean(S3Service.class), bean(CodePipelineEventPublisher.class),
+                SOURCE_POLL_INTERVAL.toMillis(),
+                bean(EmulatorConfig.class).services().codepipeline().workerPollIntervalMs(),
+                CodePipelineService.DEFAULT_RUN_FINISH_WAIT_NANOS, () -> { }, time.scheduler());
+        service.resumePersistedExecutions();
+        QuarkusMock.installMockForType(service, CodePipelineService.class);
+    }
+
+    @AfterAll
+    static void stopTheControlledService() {
+        service.shutdown();
+    }
+
+    private static <T> T bean(Class<T> type) {
+        return Arc.container().instance(type).get();
     }
 
     @Test
@@ -434,7 +483,7 @@ class CodePipelineIntegrationTest {
                 """))
                 .then().statusCode(200);
 
-        awaitSourcePollCycles(5);
+        runSourcePollCycles(5);
         post("ListPipelineExecutions", """
                 {"pipelineName": "%s"}
                 """.formatted(pipelineName))
@@ -444,7 +493,7 @@ class CodePipelineIntegrationTest {
 
         putObject("codepipeline-poll-source", "source.zip", "changed artifact");
 
-        Response executions = waitForPipelineExecutionCount(pipelineName, 1);
+        Response executions = executionsStartedByTheNextSourcePoll(pipelineName, 0);
         String executionId = executions.jsonPath().getString("pipelineExecutionSummaries[0].pipelineExecutionId");
         waitForExecution(pipelineName, executionId, "Succeeded");
 
@@ -463,7 +512,7 @@ class CodePipelineIntegrationTest {
                 .statusCode(200)
                 .body(equalTo("changed artifact"));
 
-        awaitSourcePollCycles(5);
+        runSourcePollCycles(5);
         post("ListPipelineExecutions", """
                 {"pipelineName": "%s"}
                 """.formatted(pipelineName))
@@ -520,7 +569,7 @@ class CodePipelineIntegrationTest {
                 """))
                 .then().statusCode(200);
 
-        awaitSourcePollCycles(3);
+        runSourcePollCycles(3);
         post("ListPipelineExecutions", """
                 {"pipelineName": "%s"}
                 """.formatted(pipelineName))
@@ -530,7 +579,7 @@ class CodePipelineIntegrationTest {
 
         putObject("codepipeline-poll-missing-source", "source.zip", "first available artifact");
 
-        Response executions = waitForPipelineExecutionCount(pipelineName, 1);
+        Response executions = executionsStartedByTheNextSourcePoll(pipelineName, 0);
         String executionId = executions.jsonPath().getString("pipelineExecutionSummaries[0].pipelineExecutionId");
         waitForExecution(pipelineName, executionId, "Succeeded");
         post("GetPipelineExecution", """
@@ -591,7 +640,7 @@ class CodePipelineIntegrationTest {
                 .then().statusCode(200);
 
         putObject("codepipeline-poll-disabled-source", "source.zip", "changed artifact");
-        awaitSourcePollCycles(5);
+        runSourcePollCycles(5);
 
         post("ListPipelineExecutions", """
                 {"pipelineName": "%s"}
@@ -963,7 +1012,7 @@ class CodePipelineIntegrationTest {
         ExecutorService callers = Executors.newFixedThreadPool(callersPerBurst);
         try {
             await("one retry to be admitted once the stopped run has finished").atMost(Duration.ofSeconds(5))
-                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                     .until(() -> {
                         List<Response> completed = retryConcurrently(callers, callersPerBurst,
                                 pipelineName, "Approve", executionId, "ALL_ACTIONS");
@@ -2598,7 +2647,7 @@ class CodePipelineIntegrationTest {
 
     private void waitForStageStatus(String pipelineName, String stageName, String expected) {
         await("stage " + stageName + " to reach " + expected).atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> post("GetPipelineState", """
                         {"name": "%s"}
                         """.formatted(pipelineName))
@@ -2609,7 +2658,7 @@ class CodePipelineIntegrationTest {
     private void waitForActionExecutionCount(String pipelineName, String executionId, String actionName,
                                              int expected) {
         await(actionName + " to run " + expected + " times").atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> post("ListActionExecutions", """
                         {"pipelineName": "%s", "filter": {"pipelineExecutionId": "%s"}}
                         """.formatted(pipelineName, executionId))
@@ -2639,7 +2688,7 @@ class CodePipelineIntegrationTest {
 
     private static ConditionFactory awaitApiResult(String description) {
         return await(description).atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(50));
+                .pollInterval(Duration.ofMillis(10));
     }
 
     private static String approvalPipeline(String name, String executionMode) {
@@ -2700,7 +2749,7 @@ class CodePipelineIntegrationTest {
                                        String retryMode) {
         AtomicReference<Response> response = new AtomicReference<>();
         await("the previous run of " + executionId + " to finish").atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> {
                     response.set(post("RetryStageExecution",
                             retryBody(pipelineName, stageName, executionId, retryMode)));
