@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -331,18 +332,13 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         String eni;
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
             vpc = ec2.createVpc(r -> r.cidrBlock("10.207.0.0/16")).vpc().vpcId();
+            registerEc2Delete(owner -> owner.deleteVpc(r -> r.vpcId(vpc)));
             other = ec2.createVpc(r -> r.cidrBlock("10.208.0.0/16")).vpc().vpcId();
+            registerEc2Delete(owner -> owner.deleteVpc(r -> r.vpcId(other)));
             String subnet = ec2.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.207.1.0/24")).subnet().subnetId();
+            registerEc2Delete(owner -> owner.deleteSubnet(r -> r.subnetId(subnet)));
             eni = ec2.createNetworkInterface(r -> r.subnetId(subnet)).networkInterface().networkInterfaceId();
-            cleanup.register(() -> {
-                try (Ec2Client owner = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1,
-                        baseUri)) {
-                    owner.deleteNetworkInterface(r -> r.networkInterfaceId(eni));
-                    owner.deleteSubnet(r -> r.subnetId(subnet));
-                    owner.deleteVpc(r -> r.vpcId(vpc));
-                    owner.deleteVpc(r -> r.vpcId(other));
-                }
-            });
+            registerEc2Delete(owner -> owner.deleteNetworkInterface(r -> r.networkInterfaceId(eni)));
         }
         String arn = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":network-interface/" + eni;
         String grant = """
@@ -595,6 +591,15 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
     private S3Client s3() {
         return AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT, Region.US_EAST_1, baseUri);
+    }
+
+    /** One EC2 delete, run after the test on a client of its own, so a failed delete skips no other. */
+    private void registerEc2Delete(Consumer<Ec2Client> delete) {
+        cleanup.register(() -> {
+            try (Ec2Client owner = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
+                delete.accept(owner);
+            }
+        });
     }
 
     private String glueJob() {
