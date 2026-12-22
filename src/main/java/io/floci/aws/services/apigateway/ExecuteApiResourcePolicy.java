@@ -1,19 +1,26 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -37,6 +44,10 @@ import java.util.function.Supplier;
  *
  * <p>A refusal is worded as API Gateway words it: the caller, the action and the method's ARN with all but the last
  * four digits of its account masked, then the policy type that refused it.
+ *
+ * <p>The legacy {@code test} key, which {@link IamEnforcementFilter} lets act unchecked, is decided by
+ * {@link CallerCallAuthorizer} instead, as its account's root: the API's resource policy and the account's service
+ * control policies still bind it, an explicit deny in either refusing it.
  */
 @ApplicationScoped
 public class ExecuteApiResourcePolicy {
@@ -45,14 +56,23 @@ public class ExecuteApiResourcePolicy {
     private static final String ANONYMOUS = "anonymous";
     private static final String ACCOUNT_MASK = "********";
     private static final int ACCOUNT_DIGITS_SHOWN = 4;
+    private static final String LEGACY_CREDENTIAL = AccountResolver.SIGV4_SCHEME + " Credential="
+            + SigV4RequestValidator.LEGACY_ACCESS_KEY_ID + "/";
 
     private final IamEnforcementFilter iamEnforcement;
     private final ApiGatewayService apiGatewayService;
+    private final CallerCallAuthorizer callers;
+
+    public ExecuteApiResourcePolicy(IamEnforcementFilter iamEnforcement, ApiGatewayService apiGatewayService) {
+        this(iamEnforcement, apiGatewayService, null);
+    }
 
     @Inject
-    public ExecuteApiResourcePolicy(IamEnforcementFilter iamEnforcement, ApiGatewayService apiGatewayService) {
+    public ExecuteApiResourcePolicy(IamEnforcementFilter iamEnforcement, ApiGatewayService apiGatewayService,
+                                    CallerCallAuthorizer callers) {
         this.iamEnforcement = iamEnforcement;
         this.apiGatewayService = apiGatewayService;
+        this.callers = callers;
     }
 
     /**
@@ -63,6 +83,21 @@ public class ExecuteApiResourcePolicy {
      * signature covers. A failure inside Floci is thrown rather than taken for a refusal.
      */
     public String refusal(String methodArn, String verifiedCaller) {
+        return refusal(methodArn, verifiedCaller, Map.of());
+    }
+
+    public String refusal(String methodArn, String verifiedCaller, String sourceIp) {
+        Map<String, List<String>> conditions = sourceIp == null ? Map.of()
+                : Map.of("aws:SourceIp", List.of(sourceIp));
+        return refusal(methodArn, verifiedCaller, conditions);
+    }
+
+    /** Adds the secure-transport fact observed by the entry point, rather than a request header. */
+    public String refusal(String methodArn, String verifiedCaller, String sourceIp, boolean secureTransport) {
+        return refusal(methodArn, verifiedCaller, transportConditions(sourceIp, secureTransport));
+    }
+
+    private String refusal(String methodArn, String verifiedCaller, Map<String, List<String>> conditions) {
         if (!iamEnforcement.enforces()) {
             return null;
         }
@@ -73,7 +108,7 @@ public class ExecuteApiResourcePolicy {
             if (apiGatewayService.findRestApiPolicy(method.accountId(), method.region(), apiId).isEmpty()) {
                 return null;
             }
-            ResourcePolicyDecision decision = iamEnforcement.anonymousCallerDecision(invoke, methodArn, Map.of());
+            ResourcePolicyDecision decision = iamEnforcement.anonymousCallerDecision(invoke, methodArn, conditions);
             if (decision == ResourcePolicyDecision.ALLOW) {
                 return null;
             }
@@ -81,8 +116,58 @@ public class ExecuteApiResourcePolicy {
                     decision == ResourcePolicyDecision.EXPLICIT_DENY ? PolicyType.RESOURCE_BASED_POLICY.explicitDeny()
                             : PolicyType.RESOURCE_BASED_POLICY.noAllow(invoke));
         }
+        if (signedByLegacyKey(verifiedCaller)) {
+            return legacyKeyRefusal(invoke, method, methodArn, conditions);
+        }
         return callerRefusal(method, methodArn, invoke, () ->
-                iamEnforcement.signedCallerRefusal(verifiedCaller, invoke, methodArn, Map.of()));
+                iamEnforcement.signedCallerRefusal(verifiedCaller, invoke, methodArn, conditions));
+    }
+
+    /**
+     * The transport facts the entry point observed, {@code aws:SourceIp} where it read an address and
+     * {@code aws:SecureTransport}, given to the check ahead of the keys the request's connection gives it.
+     */
+    private static Map<String, List<String>> transportConditions(String sourceIp, boolean secureTransport) {
+        Map<String, List<String>> conditions = new HashMap<>();
+        if (sourceIp != null) {
+            conditions.put("aws:SourceIp", List.of(sourceIp));
+        }
+        conditions.put("aws:SecureTransport", List.of(Boolean.toString(secureTransport)));
+        return conditions;
+    }
+
+    /** Whether {@code verifiedCaller} is a credential of the legacy {@code test} key. */
+    private static boolean signedByLegacyKey(String verifiedCaller) {
+        return verifiedCaller != null && verifiedCaller.startsWith(LEGACY_CREDENTIAL);
+    }
+
+    /** The legacy key's refusal, with the transport facts the entry point put in {@code conditions}. */
+    private String legacyKeyRefusal(String action, AwsArnUtils.Arn parsed, String arn,
+                                    Map<String, List<String>> conditions) {
+        List<String> sourceIp = conditions.get("aws:SourceIp");
+        List<String> secure = conditions.get("aws:SecureTransport");
+        return legacyKeyRefusal(action, parsed, arn,
+                sourceIp == null || sourceIp.isEmpty() ? null : sourceIp.getFirst(),
+                secure != null && !secure.isEmpty() && Boolean.parseBoolean(secure.getFirst()));
+    }
+
+    /**
+     * The message the legacy {@code test} key's call for {@code action} on {@code arn} is refused with, or null when
+     * it may run. The key acts as the root of the account {@code arn} names, decided by {@link CallerCallAuthorizer}
+     * with the transport facts the entry point observed, as Floci decided it before these checks were the generated
+     * tables': the root's allow on its own account still meets the API's resource policy and the account's service
+     * control policies. Without a {@link CallerCallAuthorizer}, the key is refused.
+     */
+    private String legacyKeyRefusal(String action, AwsArnUtils.Arn parsed, String arn, String sourceIp,
+                                    boolean secureTransport) {
+        String root = AwsArnUtils.Arn.global(parsed.partition(), "iam", parsed.accountId(),
+                IamResourceType.ROOT.prefix()).toString();
+        if (callers != null && callers.authorizeRequest(SigV4RequestValidator.LEGACY_ACCESS_KEY_ID,
+                parsed.accountId(), root, action, arn, parsed.partition(), sourceIp, secureTransport)
+                == Decision.ALLOW) {
+            return null;
+        }
+        return AccessDeniedMessages.notAuthorized(root, action, masked(parsed), null);
     }
 
     /**
@@ -93,12 +178,24 @@ public class ExecuteApiResourcePolicy {
      * a REST API with the same id holds: the route's ARN has the form of a method's.
      */
     public String routeRefusal(String routeArn, String verifiedCaller) {
+        return routeRefusal(routeArn, verifiedCaller, Map.of());
+    }
+
+    /** As {@link #routeRefusal(String, String)}, with the transport facts the entry point observed. */
+    public String routeRefusal(String routeArn, String verifiedCaller, String sourceIp, boolean secureTransport) {
+        return routeRefusal(routeArn, verifiedCaller, transportConditions(sourceIp, secureTransport));
+    }
+
+    private String routeRefusal(String routeArn, String verifiedCaller, Map<String, List<String>> conditions) {
         if (!iamEnforcement.enforces()) {
             return null;
         }
         String invoke = IamAuthorizedActions.executeApiInvocation();
+        if (signedByLegacyKey(verifiedCaller)) {
+            return legacyKeyRefusal(invoke, AwsArnUtils.parse(routeArn), routeArn, conditions);
+        }
         return callerRefusal(AwsArnUtils.parse(routeArn), routeArn, invoke, () ->
-                iamEnforcement.signedCallerRefusalWithoutResourcePolicy(verifiedCaller, invoke, routeArn, Map.of()));
+                iamEnforcement.signedCallerRefusalWithoutResourcePolicy(verifiedCaller, invoke, routeArn, conditions));
     }
 
     /**
@@ -123,6 +220,10 @@ public class ExecuteApiResourcePolicy {
                     + "and key.";
         }
         String invoke = IamAuthorizedActions.executeApiInvocation();
+        if (signedByLegacyKey(verifiedCaller)) {
+            return legacyKeyRefusal(invoke, AwsArnUtils.parse(routeArn.get()), routeArn.get(),
+                    upgrade == null ? null : upgrade.sourceIp(), upgrade != null && upgrade.secure());
+        }
         return callerRefusal(AwsArnUtils.parse(routeArn.get()), routeArn.get(), invoke, () -> iamEnforcement
                 .signedCallerRefusalWithoutResourcePolicy(verifiedCaller, invoke, routeArn.get(), Map.of(), upgrade));
     }
@@ -160,6 +261,17 @@ public class ExecuteApiResourcePolicy {
      */
     public String connectionsRefusal(String partition, String region, String accountId, String apiId,
                                      String stageName, String method, String resourcePath, String verifiedCaller) {
+        return connectionsRefusal(partition, region, accountId, apiId, stageName, method, resourcePath,
+                verifiedCaller, null, false);
+    }
+
+    /**
+     * As {@link #connectionsRefusal(String, String, String, String, String, String, String, String)}, with the
+     * transport facts the entry point observed, which the legacy {@code test} key's check reads.
+     */
+    public String connectionsRefusal(String partition, String region, String accountId, String apiId,
+                                     String stageName, String method, String resourcePath, String verifiedCaller,
+                                     String sourceIp, boolean secureTransport) {
         if (!iamEnforcement.enforces()) {
             return null;
         }
@@ -170,6 +282,10 @@ public class ExecuteApiResourcePolicy {
                     + "stage, method and path.";
         }
         String manage = IamAuthorizedActions.executeApiConnections().action();
+        if (signedByLegacyKey(verifiedCaller)) {
+            return legacyKeyRefusal(manage, AwsArnUtils.parse(callArn.get()), callArn.get(), sourceIp,
+                    secureTransport);
+        }
         return callerRefusal(AwsArnUtils.parse(callArn.get()), callArn.get(), manage, () -> iamEnforcement
                 .signedCallerRefusalWithoutResourcePolicy(verifiedCaller, manage, callArn.get(), Map.of()));
     }

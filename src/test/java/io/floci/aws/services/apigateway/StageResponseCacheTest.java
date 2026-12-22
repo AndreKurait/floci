@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -29,16 +30,17 @@ class StageResponseCacheTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
+    private static final StageResponseCache.Key KEY = new StageResponseCache.Key("namespace", List.of());
     private static final CachedResponse RESPONSE = new CachedResponse(200, "{}", Map.of(), Long.MAX_VALUE);
 
     @Test
     void aResponseStoredAfterADropDoesNotReachTheNewCache() {
         StageResponseCache cache = new StageResponseCache();
         Scope stage = new Scope(ACCOUNT, "us-east-1", "api", "test");
-        Map<String, CachedResponse> taken = cache.entries(stage);
+        Map<StageResponseCache.Key, CachedResponse> taken = cache.entries(stage);
 
         cache.drop(stage);
-        taken.put("key", RESPONSE);
+        taken.put(KEY, RESPONSE);
 
         assertTrue(cache.entries(stage).isEmpty());
     }
@@ -52,16 +54,16 @@ class StageResponseCacheTest {
         Scope otherRegion = new Scope(ACCOUNT, "eu-west-1", "api", "test");
         Scope otherAccount = new Scope("111111111111", "us-east-1", "api", "test");
         for (Scope scope : new Scope[] {test, prod, otherApi, otherRegion, otherAccount}) {
-            cache.entries(scope).put("key", RESPONSE);
+            cache.entries(scope).put(KEY, RESPONSE);
         }
 
         cache.dropApi(ACCOUNT, "us-east-1", "api");
 
         assertTrue(cache.entries(test).isEmpty());
         assertTrue(cache.entries(prod).isEmpty());
-        assertEquals(RESPONSE, cache.entries(otherApi).get("key"));
-        assertEquals(RESPONSE, cache.entries(otherRegion).get("key"));
-        assertEquals(RESPONSE, cache.entries(otherAccount).get("key"));
+        assertEquals(RESPONSE, cache.entries(otherApi).get(KEY));
+        assertEquals(RESPONSE, cache.entries(otherRegion).get(KEY));
+        assertEquals(RESPONSE, cache.entries(otherAccount).get(KEY));
     }
 
     /**
@@ -93,11 +95,11 @@ class StageResponseCacheTest {
             // The request read its stage fewer times: the write lands after its last read.
             recreate.get().run();
         }
-        inFlight.responseCache().put("key", RESPONSE);
+        inFlight.responseCache().put(KEY, RESPONSE);
 
         StageWithResponseCache next = service.stageWithResponseCache(REGION, apiId, "test");
         assertEquals("2", next.stage().getVariables().get("v"));
-        if (next.responseCache().containsKey("key")) {
+        if (next.responseCache().containsKey(KEY)) {
             assertEquals("2", inFlight.stage().getVariables().get("v"), "an old stage's response reached the new cache");
         }
     }

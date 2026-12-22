@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaArnUtils;
@@ -246,7 +247,7 @@ public class PipesTargetInvoker {
     }
 
     private void invokeEventBridge(String arn, String payload, String region, JsonNode tp, String event) {
-        String busName = AwsArnUtils.resourceIfArnFor(arn, "events", "event-bus").orElse(arn);
+        String busName = AwsArnUtils.resourceIfArnFor(arn, "events", EventBridgeResourceType.EVENT_BUS.stem()).orElse(arn);
         String ebRegion = AwsArnUtils.regionOrDefault(arn, region);
         String source = "aws.pipes";
         String detailType = "PipeForwarded";

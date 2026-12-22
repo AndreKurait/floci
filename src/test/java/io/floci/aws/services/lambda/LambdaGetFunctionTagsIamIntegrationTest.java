@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -49,7 +48,7 @@ class LambdaGetFunctionTagsIamIntegrationTest {
         String function = "arn:aws:lambda:" + REGION.id() + ":" + ACCOUNT + ":function:" + name;
         try (LambdaClient owner = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, REGION, endpoint)) {
             owner.createFunction(r -> r.functionName(name).runtime("nodejs22.x").handler("index.handler")
-                    .role(AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/tags").toString())
+                    .role(EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT))
                     .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(
                             "exports.handler = async () => 'ok';"))))
                     .tags(Map.of("team", "blue")));

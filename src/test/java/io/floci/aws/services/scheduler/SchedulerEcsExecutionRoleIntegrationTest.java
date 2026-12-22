@@ -23,6 +23,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.DescribeTasksResponse;
+import software.amazon.awssdk.services.ecs.model.Resource;
 import software.amazon.awssdk.services.ecs.model.Task;
 import software.amazon.awssdk.services.iam.IamClient;
 
@@ -197,6 +198,14 @@ class SchedulerEcsExecutionRoleIntegrationTest {
                 ecs.stopTask(r -> r.cluster(cluster).task(taskArn));
             }
         });
+        // An EC2 task needs registered capacity: on an empty cluster RunTask fails, as on AWS, with "No Container
+        // Instances were found in your cluster."
+        String containerInstanceArn = ecs.registerContainerInstance(r -> r.cluster(clusterArn).totalResources(
+                        Resource.builder().name("CPU").type("INTEGER").integerValue(2048).build(),
+                        Resource.builder().name("MEMORY").type("INTEGER").integerValue(4096).build()))
+                .containerInstance().containerInstanceArn();
+        cleanup.register(() -> ecs.deregisterContainerInstance(r -> r.cluster(cluster)
+                .containerInstance(containerInstanceArn).force(true)));
 
         String taskRoleName = "sched-task-" + suffix;
         String taskRoleArn = iam.createRole(r -> r.roleName(taskRoleName)
