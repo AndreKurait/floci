@@ -106,6 +106,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -168,11 +169,12 @@ class EmrClusterStorageTest {
     private final EmrClusterStorage storage = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
             roleCredentials, currentContainer, config, s3, Duration.ofSeconds(120), System::nanoTime);
     // A storage whose clock moves on five seconds each time it is read, so Trino's ten seconds of answering pass
-    // at once.
+    // at once. It does not sleep between its looks either: its clock, not the wall's, is what they wait on.
     private final AtomicLong fiveSecondTicks = new AtomicLong();
     private final EmrClusterStorage ticking = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
             roleCredentials, currentContainer, config, s3, Duration.ofSeconds(120),
-            () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)));
+            () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, null,
+            interval -> { });
     private final String hdfsName = ContainerStorageHelper.dockerName(config, "emr-j-1-hdfs");
     private final String historyName = ContainerStorageHelper.dockerName(config, "emr-j-1-history");
     private final String coreName = ContainerStorageHelper.dockerName(config, "emr-j-1-node-1-1");
@@ -199,6 +201,18 @@ class EmrClusterStorageTest {
         // No node's volume is there without its container, and Docker removes the volumes it is asked to.
         nodeVolumes();
         when(lifecycle.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
+    }
+
+    /** Only a test passes its own pause: the storage Floci injects, and one built with a clock alone, sleep. */
+    @Test
+    void outsideATestEachLookAtAStartingHdfsOrEngineWaitsBySleeping() throws InterruptedException {
+        EmrClusterStorage injected = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
+                currentContainer, config, s3, null);
+        assertSame(EmrClusterStorage.Pause.SLEEP, injected.pause());
+        assertSame(EmrClusterStorage.Pause.SLEEP, storage.pause());
+        long start = System.nanoTime();
+        EmrClusterStorage.Pause.SLEEP.between(Duration.ofMillis(50));
+        assertTrue(System.nanoTime() - start >= Duration.ofMillis(50).toNanos());
     }
 
     @Test
