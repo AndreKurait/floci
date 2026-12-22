@@ -35,6 +35,35 @@ class CloudFormationExecutionScopeTest {
         assertTrue(CloudFormationExecutionScope.current().isEmpty());
     }
 
+    /** An unverified identity limits a read, and gives a provider no authority. */
+    @Test
+    void anUnverifiedIdentityIsCheckedButNeverCurrent() {
+        ExecutionIdentity unverified = identity(false);
+        ExecutionIdentity verified = identity(true);
+        assertTrue(CloudFormationExecutionScope.checked().isEmpty());
+        CloudFormationExecutionScope.run(unverified, () -> {
+            assertEquals(unverified, CloudFormationExecutionScope.checked().orElseThrow());
+            assertTrue(CloudFormationExecutionScope.current().isEmpty());
+            CloudFormationExecutionScope.run(verified, () -> {
+                assertEquals(verified, CloudFormationExecutionScope.checked().orElseThrow());
+                assertEquals(verified, CloudFormationExecutionScope.current().orElseThrow());
+            });
+            assertEquals(unverified, CloudFormationExecutionScope.checked().orElseThrow());
+            assertTrue(CloudFormationExecutionScope.current().isEmpty());
+        });
+        assertTrue(CloudFormationExecutionScope.checked().isEmpty());
+    }
+
+    @Test
+    void aScopeWithNoIdentityLeavesNothingCheckedAndRestoresTheOuterOne() {
+        ExecutionIdentity outer = identity(false);
+        CloudFormationExecutionScope.run(outer, () -> {
+            CloudFormationExecutionScope.run(null,
+                    () -> assertTrue(CloudFormationExecutionScope.checked().isEmpty()));
+            assertEquals(outer, CloudFormationExecutionScope.checked().orElseThrow());
+        });
+    }
+
     @Test
     void executorReuseAfterFailureDoesNotRetainAuthority() throws Exception {
         try (ExecutorService executor = Executors.newSingleThreadExecutor()) {

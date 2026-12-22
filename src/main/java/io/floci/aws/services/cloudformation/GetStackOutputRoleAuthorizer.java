@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
@@ -31,7 +32,10 @@ import jakarta.inject.Inject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+
+import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 /**
  * Decides whether CloudFormation may read another stack's outputs through the role a
@@ -48,9 +52,17 @@ public class GetStackOutputRoleAuthorizer {
     private static final String ROOT_ALLOW =
             "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}}";
 
+    /**
+     * What the identity was made from. {@code NO_KEY}: the operation names no credential, so its caller is made up
+     * as the account's root and is no one to read as. {@code LEGACY_KEY}: the credential is the default
+     * {@code test} key, which request enforcement lets through unchecked as the account's root stand-in.
+     */
+    public enum Basis { RESOLVED, NO_KEY, LEGACY_KEY }
+
     /** An operation carries its principal and permission ceilings, never the request's credentials. */
-    public record ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified) {
+    public record ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified, Basis basis) {
         public ExecutionIdentity {
+            Objects.requireNonNull(basis, "basis");
             if (policies != null) {
                 policies = new CallerContext(
                         policies.identityPolicies() == null ? null : List.copyOf(policies.identityPolicies()),
@@ -61,6 +73,10 @@ public class GetStackOutputRoleAuthorizer {
                                 : List.copyOf(policies.identityPolicySources()),
                         policies.managedSessionPolicyDocuments(), policies.verifiedIdentityContext());
             }
+        }
+
+        public ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified) {
+            this(caller, policies, signatureVerified, Basis.RESOLVED);
         }
 
         public ExecutionIdentity(CallerArns caller, CallerContext policies) {
@@ -102,6 +118,8 @@ public class GetStackOutputRoleAuthorizer {
         CallerContext policies = accessKey == null ? null : iamService.resolveCallerContext(accessKey);
         boolean signatureVerified = caller != null && policies != null
                 && requestContext.isSignatureVerifiedFor(accessKey);
+        Basis basis = accessKey == null ? Basis.NO_KEY
+                : caller == null && LEGACY_ACCESS_KEY_ID.equals(accessKey) ? Basis.LEGACY_KEY : Basis.RESOLVED;
         if (caller == null) {
             caller = CallerArns.accountRoot(
                     AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.ROOT.prefix()).toString(), accountId);
@@ -114,7 +132,42 @@ public class GetStackOutputRoleAuthorizer {
             policies = policies.withScpLevels(iamService.effectiveScpLevels(
                     AwsArnUtils.parse(caller.principalArn()).accountId()));
         }
-        return new ExecutionIdentity(caller, policies, signatureVerified);
+        return new ExecutionIdentity(caller, policies, signatureVerified, basis);
+    }
+
+    /**
+     * The identity a read CloudFormation makes for a stack is checked as, such as that of a dynamic reference or of a
+     * parameter of an SSM type: the execution role or the caller of the operation being run, else the caller of the
+     * request being served. Empty where neither is known, as on a thread that serves no request and runs no stack
+     * operation, or where the operation was started with no credential (a service-managed stack set's automatic
+     * deployment): such a read is refused, never made as the account's root. The default {@code test} key is
+     * read as the account's root, as request enforcement lets it through unchecked, under the account's service
+     * control policies.
+     */
+    public Optional<Caller.Session> reader(String accountId, String partition) {
+        ExecutionIdentity identity = CloudFormationExecutionScope.checked().orElse(null);
+        if (identity == null && requestSignedBy() != null) {
+            identity = captureCaller(accountId, partition);
+        }
+        if (identity == null) {
+            return Optional.empty();
+        }
+        return switch (identity.basis()) {
+            case NO_KEY -> Optional.empty();
+            case LEGACY_KEY -> Optional.of(new Caller.Session(
+                    policies(new ExecutionIdentity(identity.caller(), CallerContext.accountRoot())), identity.caller()));
+            case RESOLVED -> Optional.of(new Caller.Session(policies(identity), identity.caller()));
+        };
+    }
+
+    /** The access key of the request this thread serves, null where it serves none or the request carries none. */
+    private String requestSignedBy() {
+        try {
+            return requestContext.getAccessKeyId();
+        } catch (ContextNotActiveException expected) {
+            // No request is being served: the caller is that of the stack operation, if any.
+            return null;
+        }
     }
 
     /** RoleARN belongs to this stack's account and must be assumable by CloudFormation. */

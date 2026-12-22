@@ -103,8 +103,34 @@ public class SsmSecureStringReads {
      *         Store returns an InvalidKeyId exception with a detailed error message from AWS KMS"
      */
     String plaintext(String operation, JsonNode request, SsmCaller caller, Stored stored, String region) {
+        KeyAccess access = caller.nobody() ? null : (use, key, kmsRequest) -> caller.roleArn() == null
+                ? iamEnforcementFilter.forwardedRefusal(caller.authorization(), use, key, null, region, kmsRequest)
+                : roleAccess.forwardedRefusal(caller.roleArn(), use, key,
+                        AwsArnUtils.parse(stored.parameterArn()).accountId(), region, kmsRequest);
+        return plaintext(operation, request, access, stored, region);
+    }
+
+    /**
+     * As {@link #plaintext(String, JsonNode, SsmCaller, Stored, String)}, for {@code reader}, a session IAM resolved
+     * rather than the signer of a request or a role: what a CloudFormation stack reads a parameter as.
+     */
+    String plaintext(String operation, JsonNode request, Caller.Session reader, Stored stored, String region) {
+        KeyAccess access = (use, key, kmsRequest) -> reader == null || reader.policies() == null
+                || reader.session() == null ? Optional.of("The request names no caller.")
+                : roleAccess.forwardedSessionRefusal(reader.policies(), reader.session(), use, key,
+                        AwsArnUtils.parse(stored.parameterArn()).accountId(), region, kmsRequest);
+        return plaintext(operation, request, access, stored, region);
+    }
+
+    /** Why a caller may not make a request KMS is sent for a read, as the policies of the caller and the key give it. */
+    @FunctionalInterface
+    private interface KeyAccess {
+        Optional<String> refusal(IamAuthorizedActions.Forwarded use, String key, JsonNode kmsRequest);
+    }
+
+    private String plaintext(String operation, JsonNode request, KeyAccess access, Stored stored, String region) {
         String key = key(stored, region);
-        authorize(operation, request, caller, stored, key, region);
+        authorize(operation, request, access, stored, key);
         AwsException refused = keyRefusal(stored, key, region);
         if (refused != null) {
             throw refused;
@@ -127,9 +153,8 @@ public class SsmSecureStringReads {
         return stored.keyId();
     }
 
-    private void authorize(String operation, JsonNode request, SsmCaller caller, Stored stored, String key,
-                           String region) {
-        if (caller.nobody() || !iamEnforcementFilter.enforces()) {
+    private void authorize(String operation, JsonNode request, KeyAccess access, Stored stored, String key) {
+        if (access == null || !iamEnforcementFilter.enforces()) {
             return;
         }
         for (IamAuthorizedActions.Forwarded use : IamAuthorizedActions.forwarded("ssm:" + operation)) {
@@ -137,11 +162,7 @@ public class SsmSecureStringReads {
                 continue;
             }
             JsonNode kmsRequest = use.request(stored.parameterArn(), Map.of());
-            Optional<String> refused = caller.roleArn() == null
-                    ? iamEnforcementFilter.forwardedRefusal(caller.authorization(), use, key, null, region, kmsRequest)
-                    : roleAccess.forwardedRefusal(caller.roleArn(), use, key,
-                            AwsArnUtils.parse(stored.parameterArn()).accountId(), region, kmsRequest);
-            refused.ifPresent(refusal -> {
+            access.refusal(use, key, kmsRequest).ifPresent(refusal -> {
                 throw new AwsException("AccessDeniedException", refusal, REFUSAL_STATUS);
             });
         }

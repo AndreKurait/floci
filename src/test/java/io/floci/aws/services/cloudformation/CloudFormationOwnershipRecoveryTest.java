@@ -13,7 +13,6 @@ import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.ssm.SsmService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -207,7 +206,7 @@ class CloudFormationOwnershipRecoveryTest {
         when(factory.<Stack>create(eq("cloudformation"), eq("cloudformation-stacks.json"), any())).thenReturn(storage);
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(
                 List.of(new ApiGatewayV2CfnProvisioner(api, s3, mapper))), mock(CfnDynamicReferences.class), config);
-        return new CloudFormationService(dispatcher, s3, mock(SsmService.class),
+        return new CloudFormationService(dispatcher, s3, mock(CfnReadAccess.class),
                 mock(GetStackOutputRoleAuthorizer.class), mock(CfnDynamicReferences.class), mapper,
                 config, mock(RegionResolver.class), Clock.systemUTC(), factory);
     }

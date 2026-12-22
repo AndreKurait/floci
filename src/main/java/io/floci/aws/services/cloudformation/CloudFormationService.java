@@ -38,7 +38,6 @@ import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisi
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
-import io.floci.aws.services.ssm.SsmService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -203,7 +202,7 @@ public class CloudFormationService implements ResourceProvider {
 
     private final CfnResourceDispatcher dispatcher;
     private final S3Service s3Service;
-    private final SsmService ssmService;
+    private final CfnReadAccess reads;
     private final GetStackOutputRoleAuthorizer stackOutputRoles;
     private final CfnDynamicReferences dynamicReferences;
     private final ObjectMapper objectMapper;
@@ -223,29 +222,29 @@ public class CloudFormationService implements ResourceProvider {
 
 
     public CloudFormationService(CfnResourceDispatcher dispatcher, S3Service s3Service,
-                                 SsmService ssmService, GetStackOutputRoleAuthorizer stackOutputRoles,
+                                 CfnReadAccess reads, GetStackOutputRoleAuthorizer stackOutputRoles,
                                  CfnDynamicReferences dynamicReferences,
                                  ObjectMapper objectMapper, EmulatorConfig config,
                                  RegionResolver regionResolver, Clock clock,
                                  StorageFactory storageFactory) {
-        this(dispatcher, s3Service, ssmService, stackOutputRoles, dynamicReferences, objectMapper, config,
+        this(dispatcher, s3Service, reads, stackOutputRoles, dynamicReferences, objectMapper, config,
                 regionResolver, clock, storageFactory, null, new WaitConditionSignals());
     }
 
     public CloudFormationService(CfnResourceDispatcher dispatcher, S3Service s3Service,
-                                 SsmService ssmService, GetStackOutputRoleAuthorizer stackOutputRoles,
+                                 CfnReadAccess reads, GetStackOutputRoleAuthorizer stackOutputRoles,
                                  CfnDynamicReferences dynamicReferences,
                                  ObjectMapper objectMapper, EmulatorConfig config,
                                  RegionResolver regionResolver, Clock clock,
                                  StorageFactory storageFactory,
                                  CloudFormationEventPublisher eventPublisher) {
-        this(dispatcher, s3Service, ssmService, stackOutputRoles, dynamicReferences, objectMapper, config,
+        this(dispatcher, s3Service, reads, stackOutputRoles, dynamicReferences, objectMapper, config,
                 regionResolver, clock, storageFactory, eventPublisher, new WaitConditionSignals());
     }
 
     @Inject
     public CloudFormationService(CfnResourceDispatcher dispatcher, S3Service s3Service,
-                                 SsmService ssmService, GetStackOutputRoleAuthorizer stackOutputRoles,
+                                 CfnReadAccess reads, GetStackOutputRoleAuthorizer stackOutputRoles,
                                  CfnDynamicReferences dynamicReferences,
                                  ObjectMapper objectMapper, EmulatorConfig config,
                                  RegionResolver regionResolver, Clock clock,
@@ -256,7 +255,7 @@ public class CloudFormationService implements ResourceProvider {
         this.waitConditionSignals = waitConditionSignals;
         waitConditionSignals.setWaitListener(executor);
         this.s3Service = s3Service;
-        this.ssmService = ssmService;
+        this.reads = reads;
         this.stackOutputRoles = stackOutputRoles;
         this.dynamicReferences = dynamicReferences;
         this.objectMapper = objectMapper;
@@ -3810,7 +3809,7 @@ public class CloudFormationService implements ResourceProvider {
                 return;
             }
             try {
-                resolved.put(e.getKey(), ssmService.getParameter(parameterName, false, region).getValue());
+                resolved.put(e.getKey(), reads.parameter(parameterName, false, region).value());
             } catch (AwsException ex) {
                 LOG.debugv("Omitting unreadable SSM parameter {0} from AWS::Include context: {1}",
                         e.getKey(), ex.getMessage());
@@ -3863,7 +3862,7 @@ public class CloudFormationService implements ResourceProvider {
             }
             try {
                 // A plaintext type: a Secrets Manager reference needs decryption, so it is refused.
-                resolved.put(e.getKey(), ssmService.getParameter(parameterName, false, region).getValue());
+                resolved.put(e.getKey(), reads.parameter(parameterName, false, region).value());
             } catch (AwsException ex) {
                 missing.add(parameterName);
             }

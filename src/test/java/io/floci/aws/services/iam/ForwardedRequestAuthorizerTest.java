@@ -8,6 +8,8 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.iam.IamAuthorizedActions.ForwardedContext;
+import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -27,6 +29,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -45,7 +49,10 @@ class ForwardedRequestAuthorizerTest {
     private static final String SIGNED = "AWS4-HMAC-SHA256 Credential=AKIA/20260101/" + REGION
             + "/secretsmanager/aws4_request";
     private static final String ROLE = "arn:aws:iam::111111111111:role/caller";
-    private static final Forwarded GENERATE = new Forwarded("kms:GenerateDataKey", "key", "kms:ViaService",
+    private static final CallerContext POLICIES = CallerContext.of(List.of("{\"Statement\":[]}"));
+    private static final CallerArns SESSION_ARNS = CallerArns.accountRoot(
+            "arn:aws:sts::111111111111:assumed-role/stack/AWSCloudFormation", "111111111111");
+    private static final Forwarded GENERATE =new Forwarded("kms:GenerateDataKey", "key", "kms:ViaService",
             "secretsmanager", false, null, null, null);
     private static final Forwarded DECRYPT = new Forwarded("kms:Decrypt", "key", "kms:ViaService", "secretsmanager",
             false, null, null, new ForwardedContext("EncryptionContext", null, null, null, false,
@@ -91,6 +98,25 @@ class ForwardedRequestAuthorizerTest {
 
         assertEquals(REFUSED, authorizer.decide(Caller.role(ROLE), List.of(DECRYPT), ALIAS, HOLDER, VERSION));
         assertEquals(ALLOWED, authorizer.decide(Caller.role(ROLE), List.of(GENERATE), ALIAS, HOLDER));
+    }
+
+    /** A session IAM resolved, as a stack acts, is decided by its own policies and not by a signature or a role name. */
+    @Test
+    void aSessionIsCheckedForEachRequestOnTheHoldersKeyWithItsOwnPolicies() {
+        when(roles.forwardedSessionRefusal(eq(POLICIES), eq(SESSION_ARNS), eq(DECRYPT), eq(KEY), eq(REGION), any()))
+                .thenReturn(Optional.of("refused"));
+        Caller session = Caller.session(POLICIES, SESSION_ARNS);
+
+        assertEquals(REFUSED, authorizer.decide(session, List.of(GENERATE, DECRYPT), ALIAS, HOLDER, VERSION));
+        assertEquals(ALLOWED, authorizer.decide(session, List.of(GENERATE), ALIAS, HOLDER));
+
+        verify(roles, times(2)).forwardedSessionRefusal(eq(POLICIES), eq(SESSION_ARNS), eq(GENERATE), eq(KEY),
+                eq(REGION), isNull());
+        verify(roles).forwardedSessionRefusal(eq(POLICIES), eq(SESSION_ARNS), eq(DECRYPT), eq(KEY), eq(REGION),
+                eq(DECRYPT.context().request(HOLDER, VERSION)));
+        verify(roles, never()).forwardedRefusal(any(), any(), any(), any(), any());
+        verifyNoInteractions(services);
+        verify(filter, never()).forwardedRefusal(any(), any(), any(), any(), any());
     }
 
     /** The key's policy alone decides a service's own request, with the encryption context and the source it names. */
@@ -161,7 +187,8 @@ class ForwardedRequestAuthorizerTest {
     @Test
     void aCallerNamingNobodyIsRefused() {
         for (Caller caller : Arrays.asList(null, Caller.signer(null), Caller.signer(" "), Caller.role(null),
-                Caller.role(""), Caller.service(null, HOLDER, OWNER))) {
+                Caller.role(""), Caller.session(null, SESSION_ARNS), Caller.session(POLICIES, null),
+                Caller.service(null, HOLDER, OWNER))) {
             assertInstanceOf(Decision.Refused.class,
                     authorizer.decide(caller, List.of(DECRYPT), ALIAS, HOLDER, VERSION), String.valueOf(caller));
         }

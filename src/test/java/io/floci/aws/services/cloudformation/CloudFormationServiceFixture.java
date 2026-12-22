@@ -7,7 +7,6 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import tools.jackson.databind.ObjectMapper;
 
@@ -41,8 +40,8 @@ public final class CloudFormationServiceFixture {
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
-        return new CloudFormationService(dispatcher, s3Service, mock(SsmService.class),
-                mock(GetStackOutputRoleAuthorizer.class), new CfnDynamicReferences(null, null, objectMapper),
+        return new CloudFormationService(dispatcher, s3Service, mock(CfnReadAccess.class),
+                mock(GetStackOutputRoleAuthorizer.class), new CfnDynamicReferences(null, objectMapper),
                 objectMapper, config, regionResolver, clock, storageFactory, eventPublisher,
                 new WaitConditionSignals());
     }

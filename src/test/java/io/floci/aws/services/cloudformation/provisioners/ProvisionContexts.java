@@ -58,7 +58,7 @@ public final class ProvisionContexts {
                                          ProvisionContext ctx) {
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
                 new CloudFormationResourceRegistry(List.of(owner)),
-                new CfnDynamicReferences(null, null, MAPPER), null);
+                new CfnDynamicReferences(null, MAPPER), null);
         return dispatcher.provision(previous.getLogicalId(), previous.getResourceType(), props, ctx.engine(),
                 ctx.region(), ctx.accountId(), ctx.stackName(), previous.getPhysicalId(), previous.getAttributes(),
                 ctx.progress(), ctx.priorProperties(), ctx.changes(), ctx.delegatedRoleBoundaryArn(),

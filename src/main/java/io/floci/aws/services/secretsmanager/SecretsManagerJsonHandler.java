@@ -773,6 +773,14 @@ public class SecretsManagerJsonHandler {
                     });
                 }
             }
+            case Caller.Session session -> {
+                if (iamEnforcementFilter.enforces()) {
+                    roleAccess.sessionRefusal(session.policies(), session.session(), action, arn, region,
+                            conditions.withResourceContext(Map.of(), action, arn), null).ifPresent(refusal -> {
+                                throw denied(refusal);
+                            });
+                }
+            }
             case Caller.Service service -> {
                 if (iamEnforcementFilter.enforces() && serviceCalls.authorize(service.principal(), action, arn,
                         service.sourceArn(), service.sourceAccount(),

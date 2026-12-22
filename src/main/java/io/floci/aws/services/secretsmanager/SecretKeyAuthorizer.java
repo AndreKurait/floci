@@ -190,6 +190,8 @@ public class SecretKeyAuthorizer {
             case Caller.Signer signer -> iamEnforcementFilter.entryRefusal(signer.authorization(), action, resource,
                     conditions).map(CallerRefusal::message);
             case Caller.Role role -> roleAccess.refusal(role.roleArn(), action, resource, region, conditions, request);
+            case Caller.Session session -> roleAccess.sessionRefusal(session.policies(), session.session(), action,
+                    resource, region, conditions, request);
             case Caller.Service own -> serviceCalls.authorize(own.principal(), action, resource, own.sourceArn(),
                     own.sourceAccount(), conditions) == IamPolicyEvaluator.Decision.ALLOW ? Optional.empty()
                     : Optional.of("No resource policy allows " + own.principal() + " to perform " + action + " on "

@@ -1290,6 +1290,31 @@ This authorization applies to stack-role selection and output reads. Individual
 resource provisioners do not yet evaluate every downstream AWS action against the
 execution role. It is not full CloudFormation service-role IAM enforcement.
 
+The reads a template names are the exception. With IAM enforcement enabled, a dynamic reference
+(`{{resolve:secretsmanager:...}}`, `{{resolve:ssm:...}}` or `{{resolve:ssm-secure:...}}`) and the value
+of a parameter of an SSM type (`AWS::SSM::Parameter::Value<...>`) are read as the stack's execution role,
+or as the identity of the operation's caller when the stack has none, and a refusal fails the operation
+as `AccessDeniedException`. The read needs:
+
+- `ssm:GetParameters` on the parameter, and `kms:Decrypt` on the key of a `SecureString` that is read
+  decrypted (a `{{resolve:ssm:...}}` or `{{resolve:ssm-secure:...}}` reference, but not a parameter of an
+  SSM type, which is read as stored);
+- `secretsmanager:GetSecretValue` on a secret, and `kms:Decrypt` on its key. A `SecureString` that
+  holds a Secrets Manager reference needs the same on that secret.
+
+An identity whose signature was not verified is checked in the same way, not refused. A read that names no
+identity at all is refused with "The request names no caller.", never made as the account's root. That
+includes an operation started with no access key and no execution role, such as the automatic deployment of
+a service-managed stack set. The default `test` key is read as the account's root, as request enforcement
+lets it through unchecked, under the account's service control policies. With enforcement off nothing is
+checked and the read is made as before.
+
+Two reads are decided by the caller where AWS decides them by the execution role. A parameter read, or a
+change set previewed, while the request is served is decided as the request's caller even when the stack has
+an execution role. A stack set instance in another account is deployed with the caller of the stack set
+operation, not with the execution role of the target account, so a read there needs a grant that reaches
+the target account's resource.
+
 `Fn::GetStackOutput` reads an output of another stack, which needs no `Export`. It is what the CDK
 synthesizes for a weak cross-stack reference. The value is read when the consuming resource is created
 or updated. Floci follows what CloudFormation does, measured against it, where that departs from the

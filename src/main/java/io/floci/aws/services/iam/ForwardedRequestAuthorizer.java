@@ -9,6 +9,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
+import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -50,6 +51,14 @@ public class ForwardedRequestAuthorizer {
         }
 
         /**
+         * A session IAM already resolved, as a caller IAM holds it with its policies: the identity a CloudFormation
+         * stack acts as, which is its role's session or the principal who made the request, and which no request is
+         * signed by here. One with no policies or no ARN is refused.
+         */
+        record Session(CallerContext policies, IamService.CallerArns session) implements Caller {
+        }
+
+        /**
          * A service acting on its own behalf, {@code principal}, which the resource's policy alone decides, with the
          * resource whose configuration triggered the call and its account as {@code aws:SourceArn} and
          * {@code aws:SourceAccount}, each null where the service sends none.
@@ -65,6 +74,10 @@ public class ForwardedRequestAuthorizer {
             return new Role(roleArn);
         }
 
+        static Caller session(CallerContext policies, IamService.CallerArns session) {
+            return new Session(policies, session);
+        }
+
         static Caller service(String principal, String sourceArn, String sourceAccount) {
             return new Service(principal, sourceArn, sourceAccount);
         }
@@ -73,6 +86,8 @@ public class ForwardedRequestAuthorizer {
             String name = switch (this) {
                 case Signer signer -> signer.authorization();
                 case Role role -> role.roleArn();
+                case Session session -> session.policies() == null || session.session() == null ? null
+                        : session.session().callerArn();
                 case Service service -> service.principal();
             };
             return name == null || name.isBlank();
@@ -162,6 +177,8 @@ public class ForwardedRequestAuthorizer {
                         target.get(), holder.region(), request);
                 case Caller.Role role -> roleAccess.forwardedRefusal(role.roleArn(), use, target.get(),
                         holder.region(), request);
+                case Caller.Session session -> roleAccess.forwardedSessionRefusal(session.policies(),
+                        session.session(), use, target.get(), holder.region(), request);
                 case Caller.Service service -> serviceRefusal(service, use, target.get(), holder, request);
             };
             if (refusal.isPresent()) {

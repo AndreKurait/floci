@@ -10,7 +10,6 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
@@ -168,7 +167,7 @@ class CloudFormationDriftLifetimeTest {
             when(config.defaultAccountId()).thenReturn(ACCOUNT);
             when(config.defaultRegion()).thenReturn(REGION);
             service = new CloudFormationService(mock(CfnResourceDispatcher.class), mock(S3Service.class),
-                    mock(SsmService.class), mock(GetStackOutputRoleAuthorizer.class), mock(CfnDynamicReferences.class),
+                    mock(CfnReadAccess.class), mock(GetStackOutputRoleAuthorizer.class), mock(CfnDynamicReferences.class),
                     JacksonConfig.jsonMapper(), config, new RegionResolver(REGION, ACCOUNT), Clock.systemUTC(), factory);
         }
 

@@ -322,6 +322,31 @@ public class RoleResourceAccessAuthorizer {
                 request);
     }
 
+    /**
+     * As {@link #forwardedRefusal(String, IamAuthorizedActions.Forwarded, String, String, JsonNode)}, for the request of
+     * {@code session}, whose policies are {@code caller} ({@link #sessionRefusal}).
+     */
+    public Optional<String> forwardedSessionRefusal(CallerContext caller, IamService.CallerArns session,
+                                                    IamAuthorizedActions.Forwarded use, String target, String region,
+                                                    JsonNode request) {
+        return sessionRefusal(caller, session, use.action(), target, region,
+                conditionContext.forwardedConditions(use, target, region, AwsArnUtils.parse(target).partition(),
+                        AwsArnUtils.parse(session.principalArn()).accountId(), request), request);
+    }
+
+    /**
+     * As the overload on the ARN of a resource, on the resource the service holds under {@code name} in the account
+     * and Region given. A name the service holds nothing under is not decided.
+     */
+    public Optional<String> forwardedSessionRefusal(CallerContext caller, IamService.CallerArns session,
+                                                    IamAuthorizedActions.Forwarded use, String name, String account,
+                                                    String region, JsonNode request) {
+        StoredResourceArns service = resourceArns.storedResourceArns(
+                use.action().substring(0, use.action().indexOf(':')));
+        return service == null ? Optional.empty() : service.findInAccount(use.type(), List.of(name), account, region)
+                .flatMap(target -> forwardedSessionRefusal(caller, session, use, target, region, request));
+    }
+
     private Map<String, List<String>> forwardedKeys(String roleArn, IamAuthorizedActions.Forwarded use, String target,
                                                     String region, JsonNode request) {
         return conditionContext.forwardedConditions(use, target, region, AwsArnUtils.parse(target).partition(),

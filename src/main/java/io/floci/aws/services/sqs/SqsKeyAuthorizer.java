@@ -239,6 +239,7 @@ public class SqsKeyAuthorizer {
                     : "role:" + role.roleArn();
             case Caller.Signer signer -> signer.authorization() == null || signer.authorization().isBlank() ? null
                     : signerKey(signer.authorization());
+            case Caller.Session session -> null;
             case Caller.Service service -> null;
         };
     }

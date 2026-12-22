@@ -1267,7 +1267,7 @@ final class CfnProvisionerFixture {
         private void ensureDynamicReferences() {
             if (dynamicReferences == null) {
                 dynamicReferences = new CfnDynamicReferences(
-                        secretsManagerService, ssmService, objectMapper);
+                        CfnReadAccesses.unchecked(secretsManagerService, ssmService), objectMapper);
             }
         }
 

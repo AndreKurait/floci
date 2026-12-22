@@ -58,7 +58,7 @@ class CloudFormationReplacementPreviewTest {
         when(dispatcher.referenceValue(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(1));
         when(dynamic.resolveDynamicReferences(anyString(), anyString(), anyBoolean()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
-        service = new CloudFormationService(dispatcher, mock(S3Service.class), mock(SsmService.class),
+        service = new CloudFormationService(dispatcher, mock(S3Service.class), mock(CfnReadAccess.class),
                 mock(GetStackOutputRoleAuthorizer.class), dynamic, mapper, config, resolver, Clock.systemUTC(),
                 new InMemoryStorageFactory(ACCOUNT));
     }

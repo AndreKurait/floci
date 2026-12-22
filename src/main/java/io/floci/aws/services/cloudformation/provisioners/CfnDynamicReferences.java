@@ -3,11 +3,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnReadAccess;
 import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
-import io.floci.aws.services.secretsmanager.SecretsManagerService;
-import io.floci.aws.services.ssm.SsmService;
-import io.floci.aws.services.ssm.model.Parameter;
-import io.floci.aws.services.ssm.model.ParameterHistory;
+import io.floci.aws.services.ssm.SessionParameterReader.ParameterValue;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -26,19 +24,19 @@ import java.util.regex.Pattern;
  * needs both Secrets Manager and SSM. Keeping it here rather than inside a per-service provisioner
  * lets {@code RdsCfnProvisioner} inject one collaborator instead of two unrelated services, and
  * lets any later provisioner reuse it without copying ~190 lines.
+ *
+ * <p>Each secret and parameter is read through {@link CfnReadAccess}, as the stack's execution role or the caller of
+ * the operation, so a reference reads only what that identity may.
  */
 @ApplicationScoped
 public class CfnDynamicReferences {
 
-    private final SecretsManagerService secretsManagerService;
-    private final SsmService ssmService;
+    private final CfnReadAccess reads;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public CfnDynamicReferences(SecretsManagerService secretsManagerService, SsmService ssmService,
-                                ObjectMapper objectMapper) {
-        this.secretsManagerService = secretsManagerService;
-        this.ssmService = ssmService;
+    public CfnDynamicReferences(CfnReadAccess reads, ObjectMapper objectMapper) {
+        this.reads = reads;
         this.objectMapper = objectMapper;
     }
 
@@ -120,8 +118,7 @@ public class CfnDynamicReferences {
                         "version-stage and version-id cannot both be specified", 400);
             }
             String secretRegion = AwsArnUtils.regionOrDefault(secretId, region);
-            String secretString = secretsManagerService
-                    .getSecretValue(secretId, versionId, versionStage, secretRegion).getSecretString();
+            String secretString = reads.secretString(secretId, versionId, versionStage, secretRegion);
             if (secretString == null) {
                 // A binary-only secret has no SecretString to substitute, so resource creation fails.
                 throw new IllegalStateException(
@@ -169,18 +166,11 @@ public class CfnDynamicReferences {
                     throw new AwsException("ValidationError",
                             "SSM parameter version must be a positive integer: " + version, 400);
                 }
-                ParameterHistory parameter = ssmService.getParameterHistory(parameterName, region).stream()
-                        .filter(h -> h.getVersion() == wantedVersion)
-                        .findFirst()
-                        .orElseThrow(() -> new AwsException(
-                                "ParameterVersionNotFound",
-                                "Parameter version " + wantedVersion + " not found.", 400));
-                return validatedSsmParameterValue(
-                        service, parameterName, parameter.getType(), parameter.getValue());
+                ParameterValue parameter = reads.parameterVersion(parameterName, wantedVersion, region);
+                return validatedSsmParameterValue(service, parameterName, parameter.type(), parameter.value());
             }
-            Parameter parameter = ssmService.getParameter(parameterName, region);
-            return validatedSsmParameterValue(
-                    service, parameterName, parameter.getType(), parameter.getValue());
+            ParameterValue parameter = reads.parameter(parameterName, true, region);
+            return validatedSsmParameterValue(service, parameterName, parameter.type(), parameter.value());
         }
         // Other dynamic-reference services are not resolved here; leave verbatim.
         return "{{resolve:" + service + ":" + body + "}}";

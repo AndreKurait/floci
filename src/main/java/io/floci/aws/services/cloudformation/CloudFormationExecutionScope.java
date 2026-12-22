@@ -15,14 +15,23 @@ public final class CloudFormationExecutionScope {
 
     private CloudFormationExecutionScope() {}
 
+    /** The signature-verified identity of the operation being run, which a provider may act with. */
     public static Optional<ExecutionIdentity> current() {
+        return checked().filter(ExecutionIdentity::signatureVerified);
+    }
+
+    /**
+     * The identity of the operation being run whether or not its signature was verified, for a read that is only to
+     * be limited by what the identity may do. Where signatures are not validated IAM decides a request by its access
+     * key, so this identity is what limits the read there; it gives a provider no authority ({@link #current}).
+     */
+    public static Optional<ExecutionIdentity> checked() {
         return Optional.ofNullable(CURRENT.get());
     }
 
     static void run(ExecutionIdentity identity, Runnable operation) {
         ExecutionIdentity previous = CURRENT.get();
-        if (identity != null && identity.signatureVerified()
-                && identity.caller() != null && identity.policies() != null) {
+        if (identity != null && identity.caller() != null && identity.policies() != null) {
             CURRENT.set(identity);
         } else {
             CURRENT.remove();
