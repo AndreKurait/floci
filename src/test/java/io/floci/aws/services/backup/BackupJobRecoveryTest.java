@@ -590,7 +590,7 @@ class BackupJobRecoveryTest {
     @Test
     void listBackupJobsBoundsTheListByCreationAndCompletionTime() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            long base = Instant.now().getEpochSecond();
+            long base = fixture.time.now().getEpochSecond();
             BackupJob finished = fixture.startRunning();
             finished.setCreationDate(base - 3600);
             fixture.jobs.put(finished.getBackupJobId(), finished);
@@ -625,7 +625,7 @@ class BackupJobRecoveryTest {
     @Test
     void aBoundedListPagesThroughTheWindowItWasGiven() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            long base = Instant.now().getEpochSecond();
+            long base = fixture.time.now().getEpochSecond();
             List<String> inside = new ArrayList<>();
             String excluded = null;
             for (int ageHours = 2; ageHours >= 0; ageHours--) {
