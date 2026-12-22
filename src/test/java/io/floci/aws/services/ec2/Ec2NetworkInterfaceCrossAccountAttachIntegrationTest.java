@@ -173,6 +173,32 @@ class Ec2NetworkInterfaceCrossAccountAttachIntegrationTest {
     }
 
     @Test
+    void theInstanceOwnerDetachesAnotherAccountsInterfaceAndAStrangerCannot() {
+        String eni = ownersInterface();
+        grantInstanceAttach(eni, GRANTEE);
+        String attachmentId = attach(GRANTEE, eni, runningInstance(GRANTEE));
+
+        call(STRANGER, "DetachNetworkInterface", "AttachmentId", attachmentId)
+                .statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidAttachmentID.NotFound"));
+
+        call(GRANTEE, "DetachNetworkInterface", "AttachmentId", attachmentId)
+                .statusCode(200)
+                .body("DetachNetworkInterfaceResponse.return", equalTo("true"));
+
+        call(OWNER, "DescribeNetworkInterfaces", "NetworkInterfaceId.1", eni)
+                .statusCode(200)
+                .body("DescribeNetworkInterfacesResponse.networkInterfaceSet.item.status", equalTo("available"));
+        // The interface is the owner's again, so the grantee's instance no longer lists it.
+        assertThat(values(call(GRANTEE, "DescribeInstances"), INSTANCE_INTERFACES + ".networkInterfaceId"),
+                not(hasItem(eni)));
+        // Detached once: the attachment is gone for the grantee too.
+        call(GRANTEE, "DetachNetworkInterface", "AttachmentId", attachmentId)
+                .statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidAttachmentID.NotFound"));
+    }
+
+    @Test
     void theGrantIsForTheAccountItNames() {
         String eni = ownersInterface();
         grantInstanceAttach(eni, GRANTEE);
