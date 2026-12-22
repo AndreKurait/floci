@@ -2839,86 +2839,115 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             return;
         }
-        ensureDefaultDhcpOptions(region, ownerAccountId);
         LOG.debugv("Seeding default EC2 resources for region {0}", region);
+        putDefaultVpc(region, ownerAccountId, DefaultVpcIds.derived(region, ownerAccountId));
+    }
 
-        // Default VPC (#7307: derive default resource ids from both ownerAccountId and region)
-        String vpcId = defaultVpcId(region, ownerAccountId);
+    /**
+     * The ids of a default VPC and of what AWS makes with it. The subnets' and their network ACL associations' are in
+     * the order of {@link #MODELLED_ZONE_SUFFIXES}.
+     */
+    private record DefaultVpcIds(String vpc, String cidrAssociation, List<String> subnets, String securityGroup,
+                                 String internetGateway, String routeTable, String routeTableAssociation,
+                                 String networkAcl, List<String> networkAclAssociations) {
+
+        /** The ids of the Region's first default VPC, derived from the owning account and the Region (#7307). */
+        static DefaultVpcIds derived(String region, String ownerAccountId) {
+            List<String> subnets = Arrays.stream(MODELLED_ZONE_SUFFIXES)
+                    .map(suffix -> defaultSubnetId(region, suffix, ownerAccountId)).toList();
+            return new DefaultVpcIds(defaultVpcId(region, ownerAccountId),
+                    "vpc-cidr-assoc-" + Ec2Ids.stableHex(
+                            "vpc-cidr-assoc::" + accountIdOrDefault(ownerAccountId) + "::" + region),
+                    subnets, defaultSecurityGroupId(region, ownerAccountId),
+                    defaultInternetGatewayId(region, ownerAccountId), defaultRouteTableId(region, ownerAccountId),
+                    defaultRouteTableAssociationId(region, ownerAccountId),
+                    defaultNetworkAclId(region, ownerAccountId),
+                    subnets.stream().map(id -> defaultNetworkAclAssociationId(region, id, ownerAccountId)).toList());
+        }
+
+        /** New ids, for a default VPC made after the Region's first was deleted. */
+        static DefaultVpcIds random() {
+            return new DefaultVpcIds("vpc-" + randomHex(17), "vpc-cidr-assoc-" + randomHex(17),
+                    perZone("subnet-"), "sg-" + randomHex(17), "igw-" + randomHex(17), "rtb-" + randomHex(17),
+                    "rtbassoc-" + randomHex(17), "acl-" + randomHex(17), perZone("aclassoc-"));
+        }
+
+        private static List<String> perZone(String prefix) {
+            return Arrays.stream(MODELLED_ZONE_SUFFIXES).map(suffix -> prefix + randomHex(17)).toList();
+        }
+    }
+
+    private static final String DEFAULT_VPC_CIDR = "172.31.0.0/16";
+
+    /** The default subnets' blocks, in the order of {@link #MODELLED_ZONE_SUFFIXES}. */
+    private static final List<String> DEFAULT_SUBNET_CIDRS =
+            List.of("172.31.0.0/20", "172.31.16.0/20", "172.31.32.0/20");
+
+    /**
+     * Stores a default VPC as AWS makes one: its default security group, an attached internet gateway, a main route
+     * table with a route to it, its default network ACL and a default subnet in each zone. The VPC is stored after
+     * its group, gateway, table and ACL, and the subnets after the VPC, so that no reader finds one without what it
+     * looks for in it.
+     */
+    private Vpc putDefaultVpc(String region, String ownerAccountId, DefaultVpcIds ids) {
+        ensureDefaultDhcpOptions(region, ownerAccountId);
+        String vpcId = ids.vpc();
         Vpc defaultVpc = new Vpc();
         defaultVpc.setVpcId(vpcId);
-        defaultVpc.setCidrBlock("172.31.0.0/16");
+        defaultVpc.setCidrBlock(DEFAULT_VPC_CIDR);
         defaultVpc.setState("available");
         defaultVpc.setDefault(true);
         defaultVpc.setOwnerId(ownerAccountId);
         defaultVpc.setRegion(region);
         defaultVpc.getCidrBlockAssociationSet().add(
-                new VpcCidrBlockAssociation(
-                        "vpc-cidr-assoc-" + Ec2Ids.stableHex(
-                                "vpc-cidr-assoc::" + accountIdOrDefault(ownerAccountId) + "::" + region),
-                        "172.31.0.0/16"));
-        vpcs.put(key(region, vpcId), defaultVpc);
-        declareVpcNetwork(region, vpcId, "172.31.0.0/16");
+                new VpcCidrBlockAssociation(ids.cidrAssociation(), DEFAULT_VPC_CIDR));
 
-        // Default subnets (a/b/c)
-        String[] azSuffixes = MODELLED_ZONE_SUFFIXES;
-        String[] cidrBlocks = {"172.31.0.0/20", "172.31.16.0/20", "172.31.32.0/20"};
-        String[] subnetIds = {
-                defaultSubnetId(region, azSuffixes[0], ownerAccountId),
-                defaultSubnetId(region, azSuffixes[1], ownerAccountId),
-                defaultSubnetId(region, azSuffixes[2], ownerAccountId)};
-        for (int i = 0; i < 3; i++) {
+        createDefaultSecurityGroup(region, vpcId, ids.securityGroup());
+
+        InternetGateway igw = new InternetGateway();
+        igw.setInternetGatewayId(ids.internetGateway());
+        igw.setOwnerId(ownerAccountId);
+        igw.setRegion(region);
+        igw.getAttachments().add(new InternetGatewayAttachment(vpcId, "available"));
+        internetGateways.put(key(region, ids.internetGateway()), igw);
+
+        createMainRouteTable(region, defaultVpc, ids.routeTable(), ids.routeTableAssociation(),
+                List.of(new Route("0.0.0.0/0", ids.internetGateway(), "CreateRoute")));
+
+        List<NetworkAclAssociation> aclAssociations = new ArrayList<>();
+        for (int i = 0; i < ids.subnets().size(); i++) {
+            NetworkAclAssociation assoc = new NetworkAclAssociation();
+            assoc.setNetworkAclAssociationId(ids.networkAclAssociations().get(i));
+            assoc.setNetworkAclId(ids.networkAcl());
+            assoc.setSubnetId(ids.subnets().get(i));
+            aclAssociations.add(assoc);
+        }
+        createDefaultNetworkAcl(region, vpcId, ids.networkAcl(), aclAssociations);
+
+        vpcs.put(key(region, vpcId), defaultVpc);
+        declareVpcNetwork(region, vpcId, DEFAULT_VPC_CIDR);
+
+        for (int i = 0; i < ids.subnets().size(); i++) {
+            String subnetId = ids.subnets().get(i);
+            String zone = region + MODELLED_ZONE_SUFFIXES[i];
             Subnet subnet = new Subnet();
-            subnet.setSubnetId(subnetIds[i]);
+            subnet.setSubnetId(subnetId);
             subnet.setVpcId(vpcId);
-            subnet.setCidrBlock(cidrBlocks[i]);
+            subnet.setCidrBlock(DEFAULT_SUBNET_CIDRS.get(i));
             subnet.setState("available");
-            subnet.setAvailabilityZone(region + azSuffixes[i]);
-            subnet.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, region + azSuffixes[i]));
+            subnet.setAvailabilityZone(zone);
+            subnet.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, zone));
             subnet.setAvailableIpAddressCount(4091);
             subnet.setDefaultForAz(true);
             subnet.setMapPublicIpOnLaunch(true);
             subnet.setOwnerId(ownerAccountId);
             subnet.setRegion(region);
-            subnet.setSubnetArn(AwsArnUtils.Arn.of("ec2", region, ownerAccountId, Ec2ResourceType.SUBNET.prefix() + subnetIds[i]).toString());
-            subnets.put(key(region, subnetIds[i]), subnet);
-            declareSubnetNetwork(region, vpcId, subnetIds[i], cidrBlocks[i]);
+            subnet.setSubnetArn(AwsArnUtils.Arn.of("ec2", region, ownerAccountId,
+                    Ec2ResourceType.SUBNET.prefix() + subnetId).toString());
+            subnets.put(key(region, subnetId), subnet);
+            declareSubnetNetwork(region, vpcId, subnetId, DEFAULT_SUBNET_CIDRS.get(i));
         }
-
-        createDefaultSecurityGroup(region, vpcId, defaultSecurityGroupId(region, ownerAccountId));
-
-        // Default internet gateway
-        String igwId = defaultInternetGatewayId(region, ownerAccountId);
-        InternetGateway igw = new InternetGateway();
-        igw.setInternetGatewayId(igwId);
-        igw.setOwnerId(ownerAccountId);
-        igw.setRegion(region);
-        igw.getAttachments().add(new InternetGatewayAttachment(vpcId, "available"));
-        internetGateways.put(key(region, igwId), igw);
-
-        String rtId = defaultRouteTableId(region, ownerAccountId);
-        String rtAssocId = defaultRouteTableAssociationId(region, ownerAccountId);
-        createMainRouteTable(region, defaultVpc, rtId, rtAssocId);
-
-        RouteTable mainRt = routeTables.get(key(region, rtId)).orElse(null);
-        if (mainRt != null) {
-            mainRt.getRoutes().add(new Route("0.0.0.0/0", igwId, "CreateRoute"));
-        }
-
-        // Default NACL - create and associate with default subnets
-        String defaultAclId = defaultNetworkAclId(region, ownerAccountId);
-        createDefaultNetworkAcl(region, vpcId, defaultAclId);
-        NetworkAcl defaultAcl = networkAcls.get(key(region, defaultAclId)).orElse(null);
-        if (defaultAcl != null) {
-            for (String subnetId : subnetIds) {
-                String assocId = defaultNetworkAclAssociationId(region, subnetId, ownerAccountId);
-                NetworkAclAssociation assoc = new NetworkAclAssociation();
-                assoc.setNetworkAclAssociationId(assocId);
-                assoc.setNetworkAclId(defaultAclId);
-                assoc.setSubnetId(subnetId);
-                defaultAcl.getAssociations().add(assoc);
-            }
-            networkAcls.put(key(region, defaultAclId), defaultAcl);
-        }
+        return defaultVpc;
     }
 
     private void createDefaultSecurityGroup(String region, String vpcId, String securityGroupId) {
@@ -2974,13 +3003,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 && (only.getPrefixListIds() == null || only.getPrefixListIds().isEmpty());
     }
 
-    private String createMainRouteTable(String region, Vpc vpc, String routeTableId, String associationId) {
+    private String createMainRouteTable(String region, Vpc vpc, String routeTableId, String associationId,
+                                        List<Route> routes) {
         RouteTable mainRt = new RouteTable();
         mainRt.setRouteTableId(routeTableId);
         mainRt.setVpcId(vpc.getVpcId());
         mainRt.setOwnerId(callerAccountId());
         mainRt.setRegion(region);
         mainRt.getRoutes().add(new Route(vpc.getCidrBlock(), "local", "CreateRouteTable"));
+        mainRt.getRoutes().addAll(routes);
 
         RouteTableAssociation mainAssoc = new RouteTableAssociation();
         mainAssoc.setRouteTableAssociationId(associationId);
@@ -3005,7 +3036,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     // The default NACL allows all traffic (rule 100) and ends with the implicit deny (32767),
     // for both ingress and egress — matching what AWS provisions with every VPC.
-    private String createDefaultNetworkAcl(String region, String vpcId, String networkAclId) {
+    private String createDefaultNetworkAcl(String region, String vpcId, String networkAclId,
+                                           List<NetworkAclAssociation> associations) {
         NetworkAcl acl = new NetworkAcl();
         acl.setNetworkAclId(networkAclId);
         acl.setVpcId(vpcId);
@@ -3016,6 +3048,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         acl.getEntries().add(naclEntry(32767, "-1", "deny", false, "0.0.0.0/0"));
         acl.getEntries().add(naclEntry(100, "-1", "allow", true, "0.0.0.0/0"));
         acl.getEntries().add(naclEntry(32767, "-1", "deny", true, "0.0.0.0/0"));
+        acl.getAssociations().addAll(associations);
         networkAcls.put(key(region, networkAclId), acl);
         return networkAclId;
     }
@@ -3733,7 +3766,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 return legacy;
             }
         }
-        return scoped;
+        // The group of a default VPC made again by CreateDefaultVpc has an id of its own, and is found by its name.
+        return defaultVpcGroupIdByName(region, DEFAULT_SECURITY_GROUP_NAME).orElse(scoped);
     }
 
     // Per-resource mutation locks (#1464): storage get() returns the live stored object, so
@@ -11312,8 +11346,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         declareVpcNetwork(region, vpcId, cidrBlock);
 
         createDefaultSecurityGroup(region, vpcId, "sg-" + randomHex(17));
-        createMainRouteTable(region, vpc, "rtb-" + randomHex(17), "rtbassoc-" + randomHex(17));
-        createDefaultNetworkAcl(region, vpcId, "acl-" + randomHex(17));
+        createMainRouteTable(region, vpc, "rtb-" + randomHex(17), "rtbassoc-" + randomHex(17), List.of());
+        createDefaultNetworkAcl(region, vpcId, "acl-" + randomHex(17), List.of());
         return vpc;
     }
 
@@ -11678,13 +11712,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return vpc;
     }
 
+    /** The caller's default VPC in {@code region}: the one it holds, else a new one ({@link #putDefaultVpc}). */
     public Vpc createDefaultVpc(String region) {
         ensureDefaultResources(region);
-        // Return existing default or create one
-        return vpcs.scan(k -> true).stream()
-                .filter(v -> v.getRegion().equals(region) && v.isDefault())
-                .findFirst()
-                .orElseGet(() -> createVpc(region, "172.31.0.0/16", true));
+        DefaultVpcIds ids = DefaultVpcIds.random();
+        Vpc vpc;
+        // One step, so that two calls in flight together make one VPC, and none of its parts is deleted meanwhile.
+        synchronized (attachmentTopologyLock(region)) {
+            Optional<Vpc> held = vpcs.scan(k -> k.startsWith(region + "::")).stream()
+                    .filter(Vpc::isDefault).findFirst();
+            if (held.isPresent()) {
+                return held.get();
+            }
+            vpc = putDefaultVpc(region, callerAccountId(), ids);
+        }
+        notifyPacketTopologyChanged();
+        notifyCurrentRouteTable(region, ids.routeTable());
+        return vpc;
     }
 
     public VpcCidrBlockAssociation associateVpcCidrBlock(String region, String vpcId, String cidrBlock) {

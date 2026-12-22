@@ -18,7 +18,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -138,15 +140,17 @@ class MemoryDbSubnetGroupsTest {
                 groups.vpcOf(ACCOUNT, REGION, "cache", "default"));
 
         String again = Ec2ServiceFixtures.replaceDefaultVpc(ec2, REGION);
-        assertEquals(VpcResource.in(new VpcNetworkOwner(ACCOUNT, REGION, again), List.of()),
-                groups.vpcOf(ACCOUNT, REGION, "cache", "default"));
-        assertFault("SubnetGroupNotFoundFault", () -> groups.get("default", REGION));
-
-        Subnet subnet = ec2.createSubnet(REGION, again, "172.31.0.0/20", REGION + "a");
-        subnet.setDefaultForAz(true);
+        VpcNetworkOwner owner = new VpcNetworkOwner(ACCOUNT, REGION, again);
+        assertEquals(VpcResource.in(owner, List.of()), groups.vpcOf(ACCOUNT, REGION, "cache", "default"));
+        Set<String> subnets = ec2.describeSubnets(REGION, List.of(), Map.of("vpc-id", List.of(again))).stream()
+                .map(Subnet::getSubnetId).collect(Collectors.toSet());
         SubnetGroup now = groups.get("default", REGION);
         assertEquals(again, now.getVpcId());
-        assertEquals(List.of(subnet.getSubnetId()), List.copyOf(now.getSubnetAvailabilityZones().keySet()));
+        assertEquals(3, subnets.size());
+        assertEquals(subnets, now.getSubnetAvailabilityZones().keySet());
+        groups.save(now, REGION);
+        assertEquals(VpcResource.in(owner, List.copyOf(now.getSubnetAvailabilityZones().keySet())),
+                groups.vpcOf(ACCOUNT, REGION, "cache", "default"));
         assertEquals("ours", now.getDescription());
         assertEquals(Map.of("team", "a"), now.getTags());
     }

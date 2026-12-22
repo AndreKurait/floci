@@ -115,13 +115,18 @@ public final class Ec2ServiceFixtures {
 
     /** Deletes the calling account's default VPC in {@code region} and makes it again; the new one's id. */
     public static String replaceDefaultVpc(Ec2Service service, String region) {
+        deleteDefaultVpc(service, region);
+        return service.createDefaultVpc(region).getVpcId();
+    }
+
+    /** Deletes the calling account's default VPC in {@code region}, its default subnets first. */
+    public static void deleteDefaultVpc(Ec2Service service, String region) {
         String before = service.createDefaultVpc(region).getVpcId();
         service.describeSubnets(region, List.of(), Map.of("vpc-id", List.of(before)))
                 .forEach(subnet -> service.deleteSubnet(region, subnet.getSubnetId()));
         service.describeInternetGateways(region, List.of(), Map.of("attachment.vpc-id", List.of(before)))
                 .forEach(gateway -> service.detachInternetGateway(region, gateway.getInternetGatewayId(), before));
         service.deleteVpc(region, before);
-        return service.createDefaultVpc(region).getVpcId();
     }
 
     /** Security group {@code groupId} named {@code groupName} in {@code vpcId}, with no rules. */

@@ -1356,7 +1356,7 @@ address behavior.
 | DeleteVpcEndpointServiceConfigurations | Deletes endpoint services and their tags, listing unknown IDs under `unsuccessful`. |
 | DescribeVpcEndpointServicePermissions | Lists the principals recorded as allowed on an endpoint service. |
 | ModifyVpcEndpointServicePermissions | Records or removes allowed principals (`*`, or an account root, user, role or organizational unit ARN). |
-| CreateDefaultVpc | Creates or returns the default VPC for the region. |
+| CreateDefaultVpc | Returns the default VPC of the region, or makes one again after it was deleted, with new IDs and the resources listed under [Default Resources](#default-resources): a default subnet in each zone, the default security group and network ACL, and an attached internet gateway with a route to it in the main route table. |
 | AssociateVpcCidrBlock | Adds a secondary CIDR block association to a VPC. |
 | DisassociateVpcCidrBlock | Removes a secondary CIDR block association from a VPC. |
 
