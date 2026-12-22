@@ -3255,6 +3255,26 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * An object's creation sent as a role carries the keys its other header members do as a direct request's headers
+     * would: {@code ACL} its {@code s3:x-amz-acl}, {@code ServerSideEncryption} its
+     * {@code s3:x-amz-server-side-encryption} and {@code StorageClass} its {@code s3:x-amz-storage-class}, each read
+     * from the SDK input member the table maps it to ({@link IamConditionContextResolver#requestConditionsOfBody}).
+     */
+    @Test
+    void aJsonObjectCreationCarriesTheKeysItsHeadersWould() {
+        JsonNode put = json("""
+                {"Bucket":"orders","Key":"2026/report.csv","ACL":"public-read","ServerSideEncryption":"AES256",
+                 "StorageClass":"GLACIER"}""");
+
+        Map<String, List<String>> carried = IamConditionContextResolver.requestConditionsOfBody("s3:PutObject", put,
+                null);
+
+        assertEquals(List.of("public-read"), carried.get("s3:x-amz-acl"));
+        assertEquals(List.of("AES256"), carried.get(IamConditionContextResolver.SERVER_SIDE_ENCRYPTION));
+        assertEquals(List.of("GLACIER"), carried.get("s3:x-amz-storage-class"));
+    }
+
+    /**
      * A PutObjectRetention or PutObjectLegalHold sent as JSON carries the Object Lock keys its {@code Retention} or
      * {@code LegalHold} sets, as a direct one's XML body does, its remaining retention days counted from now.
      */

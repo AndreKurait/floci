@@ -1564,6 +1564,12 @@ def test_the_generated_input_table_also_maps_generically_discovered_headers():
         "^X-Amzn-Bedrock-Service-Tier": "serviceTier"}
 
 
+def test_a_table_giving_a_member_no_sdk_input_path_is_refused():
+    document = json.loads(OUTPUT.read_text())
+    document["inputMembers"]["s3:PutObject"]["^x-amz-acl"] = ""
+    assert validate(document) == ["inputMembers is not a map of wire names to SDK input paths"]
+
+
 FORMULAS = [{"member": "KeyCreationDate", "used": False, "created": "on or after", "than": "TrackingStartDate"},
             {"member": "TrackingStartDate", "used": False, "created": "before", "than": "TrackingStartDate"},
             {"member": "KeyLastUsage.Timestamp", "used": True}]
