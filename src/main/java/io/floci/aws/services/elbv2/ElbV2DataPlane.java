@@ -1415,9 +1415,10 @@ public class ElbV2DataPlane implements Resettable {
         ownedListeners.put(arn, selected);
         server.connectHandler(socket -> {
             socket.pause();
-            PortState state = portStates.get(binding.port());
-            RoutedListener listener = binding.nodeTls() ? routedListener(arn)
-                    : state == null ? null : state.routing.listeners().get(arn);
+            socket.exceptionHandler(err -> socket.close());
+            // A load balancer has addresses of its own: its TCP listener serves them also while another one's holds
+            // the port of Floci's address.
+            RoutedListener listener = routedListener(arn);
             if (listener == null || ownedListeners.get(arn) != selected) {
                 socket.close();
                 return;

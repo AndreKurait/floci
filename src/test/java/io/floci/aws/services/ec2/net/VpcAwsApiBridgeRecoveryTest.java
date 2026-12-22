@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.core.common.docker.SocatTcpRelay.listen;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -143,17 +144,17 @@ class VpcAwsApiBridgeRecoveryTest {
         String script = VpcAwsApiBridge.listenerScript(
                 "192.0.2.1", "172.18.0.3", 8080, "TCP4:172.18.0.3:8443", true);
         for (int port : List.of(80, 443)) {
-            assertTrue(script.contains("TCP4-LISTEN:" + port
-                    + ",bind=192.0.2.2,reuseaddr,fork EXEC:'sh /tmp/floci-alb-proxy.sh',pipes"));
+            assertTrue(script.contains(listen(port, "192.0.2.2")
+                    + " EXEC:'sh /tmp/floci-alb-proxy.sh',nofork"));
         }
         assertTrue(script.contains("kill -0 \"$third\""));
         assertTrue(script.contains("kill -0 \"$fourth\""));
         assertTrue(script.contains("${third:+\"$third\"} ${fourth:+\"$fourth\"}"));
         String connector = VpcAwsApiBridge.httpsConnector("172.18.0.2", 443);
-        assertTrue(connector.contains("\"$SOCAT_SOCKADDR\""));
-        assertTrue(connector.contains("\"$SOCAT_SOCKPORT\""));
-        assertTrue(connector.contains("socat - TCP4:172.18.0.2:443"));
-        assertFalse(script.contains("TCP4:172.18.0.2:80"));
+        assertTrue(connector.contains("$SOCAT_SOCKADDR"));
+        assertTrue(connector.contains("$SOCAT_SOCKPORT"));
+        assertTrue(connector.contains("socat TCP:172.18.0.2:443,"));
+        assertFalse(script.contains("TCP:172.18.0.2:80"));
     }
 
     private String owner() {

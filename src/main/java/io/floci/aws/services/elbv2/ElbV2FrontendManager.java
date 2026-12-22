@@ -10,6 +10,8 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.SocatProxyPreface;
+import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elbv2.ElbV2VpcNetworkManager.Attachment;
@@ -401,37 +403,15 @@ public class ElbV2FrontendManager {
                 || new Destination(source, port).address().contains(":")) {
             throw new IllegalArgumentException("The controller transport requires IPv4");
         }
-        return """
-                set -eu
-                peer=$SOCAT_PEERADDR
-                local=$SOCAT_SOCKADDR
-                family=TCP4
-                case "$local" in
-                    *:*)
-                        family=TCP6
-                        peer=${peer#\\[}
-                        peer=${peer%%\\]}
-                        local=${local#\\[}
-                        local=${local%%\\]}
-                        ;;
-                esac
-                {
-                    printf 'PROXY %%s %%s %%s %%s %%s\\r\\n' "$family" "$peer" "$local" \
-                "$SOCAT_PEERPORT" "$SOCAT_SOCKPORT"
-                    cat
-                } | socat - TCP4:%s:%d,bind=%s
-                """.formatted(controller, port, source);
+        return SocatProxyPreface.script(SocatTcpRelay.connect(controller, port) + ",bind=" + source);
     }
 
     static String listenerScript(int port, Set<String> addresses) {
         String stem = stem(port);
         StringBuilder script = new StringBuilder("set -eu\npids=''\n");
         for (String address : addresses.stream().sorted().toList()) {
-            String literal = new Destination(address, port).address();
-            boolean ipv6 = literal.contains(":");
-            script.append("socat -d -d ").append(ipv6 ? "TCP6-LISTEN:" : "TCP4-LISTEN:").append(port)
-                    .append(",bind=").append(socketHost(literal)).append(ipv6 ? ",ipv6only=1" : "")
-                    .append(",reuseaddr,fork EXEC:'sh /tmp/").append(stem).append("-connect.sh',pipes &\n")
+            script.append("socat -d -d ").append(SocatTcpRelay.listen(port, new Destination(address, port).address()))
+                    .append(" ").append(SocatProxyPreface.run("/tmp/" + stem + "-connect.sh")).append(" &\n")
                     .append("pids=\"$pids $!\"\n");
         }
         return script.append("printf '%s %s\\n' \"$$\" \"$(awk '{print $22}' /proc/$$/stat)\" > /tmp/")

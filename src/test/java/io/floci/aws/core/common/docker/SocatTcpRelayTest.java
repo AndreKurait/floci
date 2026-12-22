@@ -23,6 +23,12 @@ class SocatTcpRelayTest {
     }
 
     @Test
+    void aListenerBoundToAnIpv6AddressTakesNoIpv4Clients() {
+        assertEquals("TCP6-LISTEN:443,bind=[fd00:d0c::5],ipv6only=1,fork,reuseaddr,nodelay,backlog=4096",
+                listen(443, "fd00:d0c::5"));
+    }
+
+    @Test
     void aDualStackListenerTakesIpv4ClientsOnItsIpv6Socket() {
         assertEquals("TCP6-LISTEN:443,ipv6only=0,fork,reuseaddr,nodelay,backlog=4096", listenDualStack(443));
     }

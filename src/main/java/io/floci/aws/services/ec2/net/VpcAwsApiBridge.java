@@ -15,6 +15,8 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.SocatProxyPreface;
+import io.floci.aws.core.common.docker.SocatTcpRelay;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -267,9 +269,9 @@ final class VpcAwsApiBridge {
                 RetryingTarCopier.copyBytes(docker, namespace.id(), "/tmp", "floci-alb-proxy.sh",
                         httpsConnector(albBackend, 443).getBytes(StandardCharsets.UTF_8), 0600);
             }
-            String start = listenerScript(address, backend, httpBackendPort, nativeHttps
-                    ? "EXEC:'sh /tmp/floci-api-https.sh',pipes" : "TCP4:" + httpsBackend + ":" + httpsBackendPort,
-                    albBackend != null);
+            String start = listenerScript(address, backend, httpBackendPort,
+                    nativeHttps ? SocatProxyPreface.run("/tmp/floci-api-https.sh")
+                            : SocatTcpRelay.connect(httpsBackend, httpsBackendPort), albBackend != null);
             RetryingTarCopier.copyBytes(docker, namespace.id(), "/tmp", "floci-api-start.sh",
                     start.getBytes(StandardCharsets.UTF_8), 0600);
             execute("touch", "/tmp/floci-api-ready");
@@ -285,18 +287,20 @@ final class VpcAwsApiBridge {
     static String listenerScript(String address, String backend, int httpPort, String httpsTarget, boolean publicAlb) {
         // Connection subprocesses may outlive their parent; Docker init owns their reaping.
         // Supervise every listener explicitly, independent of the helper shell's wait -n behavior.
+        String balancers = EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS;
+        String balancer = SocatProxyPreface.run("/tmp/floci-alb-proxy.sh");
         String nativeListeners = publicAlb ? """
-                socat -d -d TCP4-LISTEN:443,bind=%s,reuseaddr,fork EXEC:'sh /tmp/floci-alb-proxy.sh',pipes &
+                socat -d -d %s %s &
                 third=$!
-                socat -d -d TCP4-LISTEN:80,bind=%s,reuseaddr,fork EXEC:'sh /tmp/floci-alb-proxy.sh',pipes &
+                socat -d -d %s %s &
                 fourth=$!
-                """.formatted(EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS,
-                EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS) : "third=\nfourth=\n";
+                """.formatted(SocatTcpRelay.listen(443, balancers), balancer, SocatTcpRelay.listen(80, balancers), balancer)
+                : "third=\nfourth=\n";
         return """
                 set -eu
-                socat -d -d TCP4-LISTEN:80,bind=%s,reuseaddr,fork TCP4:%s:%d &
+                socat -d -d %s %s &
                 first=$!
-                socat -d -d TCP4-LISTEN:443,bind=%s,reuseaddr,fork %s &
+                socat -d -d %s %s &
                 second=$!
                 %s\
                 trap 'kill "$first" "$second" ${third:+"$third"} ${fourth:+"$fourth"} 2>/dev/null || true' EXIT TERM INT
@@ -306,7 +310,8 @@ final class VpcAwsApiBridge {
                     sleep 0.1
                 done
                 exit 1
-                """.formatted(address, backend, httpPort, address, httpsTarget, nativeListeners);
+                """.formatted(SocatTcpRelay.listen(80, address), SocatTcpRelay.connect(backend, httpPort),
+                SocatTcpRelay.listen(443, address), httpsTarget, nativeListeners);
     }
 
     static String httpsConnector(String backend, int port) {
@@ -314,14 +319,7 @@ final class VpcAwsApiBridge {
         if (port < 1 || port > 65535) {
             throw new IllegalArgumentException("Invalid native HTTPS backend port");
         }
-        return """
-                set -eu
-                {
-                    printf 'PROXY TCP4 %%s %%s %%s %%s\\r\\n' "$SOCAT_PEERADDR" "$SOCAT_SOCKADDR" \
-                "$SOCAT_PEERPORT" "$SOCAT_SOCKPORT"
-                    cat
-                } | socat - TCP4:%s:%d
-                """.formatted(address, port);
+        return SocatProxyPreface.script(SocatTcpRelay.connect(address, port));
     }
 
     private String sourceAddressFor(String target) {
