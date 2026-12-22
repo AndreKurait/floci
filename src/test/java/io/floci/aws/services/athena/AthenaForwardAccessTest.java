@@ -172,6 +172,28 @@ class AthenaForwardAccessTest {
         verify(s3).createBucket(eq("athena-results"), any());
     }
 
+    /** A location that names no S3 bucket leaves the caller's permission nothing to decide on: Athena refuses it. */
+    @Test
+    void underEnforcementAResultLocationThatIsNotAnS3PathFailsTheStatementBeforeAnythingIsDone() {
+        String refusal = "The query results location must be an S3 path such as s3://path/to/query/bucket/";
+        for (String location : List.of("s3a://athena-results/", "athena-results/", "s3:///results/", "s3://")) {
+            for (String statement : List.of("SELECT * FROM events", "CREATE DATABASE sales")) {
+                String id = service.startQueryExecution(statement, "primary", null, new ResultConfiguration(location));
+                awaitState(id, QueryExecutionState.FAILED);
+
+                assertEquals(refusal, reason(id), location + " " + statement);
+            }
+        }
+
+        verify(enforcement, never()).forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any());
+        verify(enforcement, never()).serviceRequestRefusal(anyString(), anyString(), anyString());
+        verify(duck, never()).execute(anyString(), any(), any(), any(), any());
+        verify(duck, never()).execute(anyString(), any(), any(), any(), any(), any(), any());
+        verify(glue, never()).createDatabase(any());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putObject(anyString(), anyString(), any(), any(), any());
+    }
+
     @Test
     void aVacuumReadsAndDeletesAsItsCallerUnderEnforcementAndAsTheAccountWithout() {
         String id = service.startQueryExecution("VACUUM events", "primary", null, null);

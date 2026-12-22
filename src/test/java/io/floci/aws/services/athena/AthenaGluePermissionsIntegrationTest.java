@@ -210,6 +210,28 @@ class AthenaGluePermissionsIntegrationTest {
         glue("GetTable", "{\"DatabaseName\":\"" + existing + "\",\"Name\":\"orders\"}").statusCode(400);
     }
 
+    /** A location that names no S3 bucket is refused before any permission is decided, for a statement or a query. */
+    @Test
+    void aResultLocationThatIsNotAnS3PathFailsTheStatementAndTheQueryAndChangesNothing() {
+        String existing = database();
+        String database = "perm_db_" + suffix();
+        User user = user("athena-perm-path");
+        user.policy(ATHENA + ",{\"Effect\":\"Allow\",\"Action\":[\"glue:*\",\"s3:*\"],\"Resource\":\"*\"}");
+
+        for (String location : List.of("s3a://athena-perm-path/ddl/", "athena-perm-path/ddl/", "s3:///ddl/", "s3://")) {
+            for (String statement : List.of("CREATE DATABASE " + database, "SELECT 1",
+                    "CREATE EXTERNAL TABLE " + existing + ".orders (id string) "
+                            + "LOCATION 's3://athena-perm-path/orders/'")) {
+                JsonPath failed = user.run(statement, null, location);
+                assertEquals("FAILED", failed.getString("QueryExecution.Status.State"), location + " " + statement);
+                assertEquals("The query results location must be an S3 path such as s3://path/to/query/bucket/",
+                        failed.getString("QueryExecution.Status.StateChangeReason"));
+            }
+        }
+        glue("GetDatabase", "{\"Name\":\"" + database + "\"}").statusCode(400);
+        glue("GetTable", "{\"DatabaseName\":\"" + existing + "\",\"Name\":\"orders\"}").statusCode(400);
+    }
+
     /** Athena writes the result with the caller's identity, so its write carries {@code aws:CalledVia} as Athena's. */
     @Test
     void aDenyOnWhatAthenaIsCalledForHoldsForDdlAndItsResult() {

@@ -2708,9 +2708,10 @@ public class IamConditionContextResolver {
      * sessions").
      */
     public static void putCalledVia(Map<String, List<String>> conditions, String service) {
-        conditions.put("aws:CalledVia", List.of(service));
-        conditions.put("aws:CalledViaFirst", List.of(service));
-        conditions.put("aws:CalledViaLast", List.of(service));
+        List<String> principal = List.of(service);
+        IamGlobalConditionKeys.put(conditions, ValueSource.CALLED_VIA, principal);
+        IamGlobalConditionKeys.put(conditions, ValueSource.CALLED_VIA_FIRST, principal);
+        IamGlobalConditionKeys.put(conditions, ValueSource.CALLED_VIA_LAST, principal);
     }
 
     /**

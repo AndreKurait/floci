@@ -68,6 +68,9 @@ class IamGlobalConditionKeysTest {
         assertEquals("aws:EpochTime", IamGlobalConditionKeys.key(ValueSource.REQUEST_EPOCH_TIME));
         assertEquals("aws:TagKeys", IamGlobalConditionKeys.key(ValueSource.REQUEST_TAG_KEYS));
         assertEquals("aws:ResourceAccount", IamGlobalConditionKeys.key(ValueSource.RESOURCE_ACCOUNT));
+        assertEquals("aws:CalledVia", IamGlobalConditionKeys.key(ValueSource.CALLED_VIA));
+        assertEquals("aws:CalledViaFirst", IamGlobalConditionKeys.key(ValueSource.CALLED_VIA_FIRST));
+        assertEquals("aws:CalledViaLast", IamGlobalConditionKeys.key(ValueSource.CALLED_VIA_LAST));
         assertTrue(Arrays.stream(ValueSource.values())
                 .allMatch(source -> IamGlobalConditionKeys.keys(source).size() == 1));
     }

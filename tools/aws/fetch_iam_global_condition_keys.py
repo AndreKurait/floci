@@ -163,7 +163,8 @@ ENDPOINT_VALUE_SOURCES = (("endpointId", ENDPOINT_ID), ("endpointVpc", ENDPOINT_
                           ("endpointOwner", ENDPOINT_OWNER), ("endpointOwnerOrganization", ENDPOINT_OWNER_ORGANIZATION),
                           ("endpointOwnerOrganizationPath", ENDPOINT_OWNER_ORGANIZATION_PATH))
 # What a key's entry says the principal that made the request gives its value, the service principal calling on a
-# resource's behalf and that resource, the temporary credentials of the request, and the resource it acts on.
+# resource's behalf and that resource, the services that made a call on the principal's behalf, the temporary
+# credentials of the request, and the resource it acts on.
 PRINCIPAL_VALUE_SOURCES = (
     ("principalArn", "Use this key to compare the Amazon Resource Name (ARN) of the principal that made the request "
                      "with "),
@@ -185,7 +186,13 @@ SERVICE_CALL_VALUE_SOURCES = (
     ("sourceAccount", "Use this key to compare the account ID of the resource making a service-to-service request "
                       "with "),
     ("sourceArn", "Use this key to compare the Amazon Resource Name (ARN) of the resource making a service-to-service "
-                  "request with "))
+                  "request with "),
+    ("calledVia", "When the request is made using forward access sessions (FAS), this key is set with the value of "
+                  "the service principal."),
+    ("calledViaFirst", "Use this key to compare the services in the policy with the first service that made a request "
+                       "on behalf of the IAM principal"),
+    ("calledViaLast", "Use this key to compare the services in the policy with the last service that made a request "
+                      "on behalf of the IAM principal"))
 SESSION_VALUE_SOURCES = (
     ("tokenIssueTime", "Use this key to compare the date and time that temporary security credentials were issued "
                        "with "),
