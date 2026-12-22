@@ -25,7 +25,7 @@ class MavenCompileTest(unittest.TestCase):
             return status, log
 
         result = maven_compile.compile_with_retry(
-            runner=runner, sleeper=delays.append, output=output
+            runner=runner, sleeper=delays.append, output=output, rng=lambda: 0.0
         )
         return result, calls, delays, output.getvalue()
 
@@ -42,7 +42,7 @@ class MavenCompileTest(unittest.TestCase):
                 result, calls, delays, output = self.run_responses([(1, log), (0, "compiled\n")])
                 self.assertEqual(0, result)
                 self.assertEqual(2, len(calls))
-                self.assertEqual([15], delays)
+                self.assertEqual([30], delays)
                 self.assertIn(log, output)
                 self.assertIn("compiled", output)
                 self.assertTrue(all(call == calls[0] for call in calls))
@@ -54,7 +54,7 @@ class MavenCompileTest(unittest.TestCase):
         ])
         self.assertEqual(0, result)
         self.assertEqual(2, len(calls))
-        self.assertEqual([15], delays)
+        self.assertEqual([30], delays)
 
     def test_a_permanently_missing_artifact_fails_without_retry(self):
         for log in (
@@ -84,10 +84,46 @@ class MavenCompileTest(unittest.TestCase):
 
     def test_exhausted_transfers_preserve_the_final_failure(self):
         log = "Could not transfer artifact example:jar:1: HTTP Status: 429\n"
-        result, calls, delays, _ = self.run_responses([(3, log), (5, log), (71, log)])
+        result, calls, delays, _ = self.run_responses([(3, log), (5, log), (7, log), (9, log), (71, log)])
         self.assertEqual(71, result)
-        self.assertEqual(3, len(calls))
-        self.assertEqual([15, 45], delays)
+        self.assertEqual(5, len(calls))
+        self.assertEqual([30, 90, 180, 300], delays)
+
+    def test_each_wait_is_lengthened_by_up_to_half_so_jobs_that_failed_together_spread_out(self):
+        log = "Could not transfer artifact example:jar:1: HTTP Status: 429\n"
+        for fraction, expected in ((0.0, [30, 90, 180, 300]), (1.0, [45, 135, 270, 450])):
+            with self.subTest(fraction=fraction):
+                delays = []
+                result = maven_compile.maven_with_retry(
+                    ["./mvnw"], runner=lambda command, stream: (4, log),
+                    sleeper=delays.append, output=io.StringIO(), rng=lambda: fraction,
+                )
+                self.assertEqual(4, result)
+                self.assertEqual(expected, delays)
+
+    def test_the_default_jitter_stays_within_the_documented_bounds(self):
+        log = "Could not transfer artifact example:jar:1: HTTP Status: 429\n"
+        delays = []
+        maven_compile.maven_with_retry(
+            ["./mvnw"], runner=lambda command, stream: (4, log),
+            sleeper=delays.append, output=io.StringIO(),
+        )
+        self.assertEqual(len(maven_compile.BACKOFF_SECONDS), len(delays))
+        for base, delay in zip(maven_compile.BACKOFF_SECONDS, delays):
+            self.assertGreaterEqual(delay, base)
+            self.assertLessEqual(delay, round(base * (1 + maven_compile.JITTER_FRACTION)))
+
+    def test_the_announced_wait_is_the_one_slept(self):
+        log = "Could not transfer artifact example:jar:1: HTTP Status: 429\n"
+        responses = iter([(1, log), (0, "compiled\n")])
+        delays = []
+        output = io.StringIO()
+        maven_compile.maven_with_retry(
+            ["./mvnw"], runner=lambda command, stream: next(responses),
+            sleeper=delays.append, output=output, rng=lambda: 0.5,
+        )
+        self.assertEqual([38], delays)
+        self.assertIn("retrying Maven in 38s (attempt 2/5)", output.getvalue())
 
     def test_real_child_process_output_and_arguments_survive_a_retry(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -112,10 +148,11 @@ class MavenCompileTest(unittest.TestCase):
                 [sys.executable, str(fake), str(history)],
                 sleeper=delays.append,
                 output=output,
+                rng=lambda: 0.0,
             )
             self.assertEqual(0, result)
             self.assertEqual([["-U", "test-compile", "-B"]] * 2, json.loads(history.read_text()))
-            self.assertEqual([15], delays)
+            self.assertEqual([30], delays)
             self.assertIn("HTTP Status: 429", output.getvalue())
             self.assertIn("compiled", output.getvalue())
 
@@ -137,11 +174,11 @@ class MavenCompileTest(unittest.TestCase):
             return next(responses)
 
         result = maven_compile.maven_with_retry(
-            command, runner=runner, sleeper=delays.append, output=io.StringIO()
+            command, runner=runner, sleeper=delays.append, output=io.StringIO(), rng=lambda: 0.0
         )
         self.assertEqual(0, result)
         self.assertEqual([command, command], calls)
-        self.assertEqual([15], delays)
+        self.assertEqual([30], delays)
 
     def test_cli_passes_fixture_goals_and_preserves_a_real_test_failure(self):
         with tempfile.TemporaryDirectory() as directory:
