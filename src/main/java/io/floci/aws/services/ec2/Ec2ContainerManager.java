@@ -2055,9 +2055,7 @@ public class Ec2ContainerManager {
             // A service endpoint that isn't a URI is no host to resolve; the guard fails closed on what is left blank.
             hosts.add("");
         }
-        if (instance.getDockerContainerId() != null) {
-            hosts.add(metadataHost(instance, instance.getDockerContainerId(), false));
-        }
+        hosts.add(flociHostFor(instance));
         return hosts.stream().map(host -> host == null ? "" : host).toList();
     }
 
