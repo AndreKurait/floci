@@ -65,6 +65,18 @@ public class EmissionEngine {
     public ParquetEmitter.Result emitForCurrentMonth(String reportName, String destBucket,
                                                       String destPrefix, String region,
                                                       String ownerAccountId) {
+        return emitForCurrentMonth(reportName, destBucket, destPrefix, region, ownerAccountId, null);
+    }
+
+    /**
+     * As {@link #emitForCurrentMonth(String, String, String, String, String)}, delivered by {@code delivery}: the
+     * service that writes the report and the resource it writes it for, which the destination bucket's policy has to
+     * grant the write to under IAM enforcement ({@link ParquetEmitter#emit(String, String, String, List, String,
+     * ParquetEmitter.Delivery)}).
+     */
+    public ParquetEmitter.Result emitForCurrentMonth(String reportName, String destBucket,
+                                                      String destPrefix, String region,
+                                                      String ownerAccountId, ParquetEmitter.Delivery delivery) {
         Instant now = Instant.now();
         YearMonth ym = YearMonth.from(now.atOffset(ZoneOffset.UTC));
         Instant start = ym.atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
@@ -76,7 +88,7 @@ public class EmissionEngine {
         List<UsageLine> lines = collectLines(start, end, resolvedRegion);
         LOG.infov("Emission: report={0} destination=s3://{1}/{2} lines={3} owner={4}",
                 reportName, destBucket, destPrefix, lines.size(), ownerAccountId);
-        return parquetEmitter.emit(reportName, destBucket, destPrefix, lines, ownerAccountId);
+        return parquetEmitter.emit(reportName, destBucket, destPrefix, lines, ownerAccountId, delivery);
     }
 
     private List<UsageLine> collectLines(Instant start, Instant end, String region) {

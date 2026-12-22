@@ -1424,6 +1424,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
 * **Credentials**: the container gets a session for the step's `ExecutionRoleArn`, or else for the role
   of the cluster's `JobFlowRole` instance profile, when IAM knows it and the profile holds one role,
   and otherwise the account's placeholder credentials, with `AWS_ENDPOINT_URL` pointing at Floci.
+  Not yet: with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an `ExecutionRoleArn` of another account gets no
+  session, and the step fails without starting. EMR's API reference has "The runtime role can be a cross-account
+  IAM role", which the cluster's instance profile role assumes where the runtime role's trust policy lets it and
+  its own policy allows `sts:AssumeRole` on it; Floci checks neither, so it does not give another account's
+  role's permissions to the step.
 * **Instance metadata**: each node of an EMR cluster is an EC2 instance, so any process on it, a bootstrap action, a
   step's command or a Spark executor YARN runs, reads its instance metadata at `http://169.254.169.254`, IMDSv1 and
   IMDSv2. On a cluster with a Docker network of its own (see **Storage**), a relay container on that network holds

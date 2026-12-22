@@ -28,9 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * S3 Select through the real floci-duck sidecar with {@code s3.enforce-auth} on, where S3 verifies every signature:
- * the query reads the object with the caller's own key, which S3 accepts, rather than an account's id, which signs
- * nothing S3 would verify. An unsigned caller's query reads a public object of the default account with the local
- * key.
+ * the query reads the object with a grant of that one read ({@link S3SelectReadGrants}), which S3 accepts, rather
+ * than an account's id, which signs nothing S3 would verify, and never with the caller's own key. An unsigned
+ * caller's query reads a public object of the default account the same way.
  */
 @QuarkusTest
 @TestProfile(SidecarServiceSettingsProfile.class)
