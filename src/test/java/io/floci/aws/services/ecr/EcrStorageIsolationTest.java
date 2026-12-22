@@ -40,6 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,8 +52,9 @@ import static org.mockito.Mockito.when;
 
 /**
  * A repository name that has the form of Floci's internal storage names stays a valid repository name, and it never
- * reaches the storage of another account or Region: not through the API, not through the catalog reconcile, not
- * through a mapping an older version stored, and not through the lifecycle sweep.
+ * reaches the storage of another repository, of another account or Region or of another repository of its own
+ * account and Region: not through the API, not through the catalog reconcile, not through a mapping an older version
+ * stored, and not through the lifecycle sweep.
  */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcrStorageIsolationTest {
@@ -135,7 +137,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void theOwnerStillReadsItsOwnImagesOnceSuchARepositoryExists(Scene scene) {
         arrange(scene);
 
@@ -148,7 +150,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void aCallersOwnStorageIsStillReadWhenItExistsNextToTheOtherScopesStorage(Scene scene) {
         arrange(scene);
         registry.create(scene.callerStorage());
@@ -163,11 +165,71 @@ class EcrStorageIsolationTest {
     }
 
     // ------------------------------------------------------------
+    // A name in the form of the storage of a repository of the caller's own account and Region
+    // ------------------------------------------------------------
+
+    @ParameterizedTest
+    @MethodSource("sameScopeScenes")
+    void aRepositoryNamedLikeAnotherRepositorysStorageIsStillCreatedBesideIt(Scene scene) {
+        arrange(scene);
+
+        Repository stored = repositories.getForAccount(scene.callerAccount(), callerKey(scene)).orElseThrow();
+        assertEquals(scene.ownerStorage(), stored.getRepositoryName());
+        assertNull(stored.getRegistryRepositoryName());
+        assertEquals(List.of(scene.ownerStorage(), APP),
+                names(service.describeRepositories(null, scene.callerRegistryId(), scene.callerRegion())));
+        assertOwnerUntouched(scene);
+    }
+
+    @ParameterizedTest
+    @MethodSource("sameScopeScenes")
+    void aRepositoryIsNeverGivenTheStorageOfAnotherRepositoryOfItsOwnAccountAndRegion(Scene scene) {
+        arrange(scene);
+
+        assertTrue(service.storageOfAnotherRepository(scene.ownerStorage(), scene.callerAccount(),
+                scene.callerRegion(), scene.ownerStorage()));
+        assertFalse(service.storageOfAnotherRepository(scene.ownerStorage(), scene.ownerAccount(),
+                scene.ownerRegion(), APP));
+        assertFalse(service.storageOfAnotherRepository(scene.callerStorage(), scene.callerAccount(),
+                scene.callerRegion(), scene.ownerStorage()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("sameScopeScenes")
+    void aBareNameFromBeforeNamespacingKeepsItsStorageWhenNoRepositoryOwnsTheName(Scene scene) {
+        service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+        registry.create(scene.ownerStorage());
+        String older = registry.put(scene.ownerStorage(), "older", manifest("bare"));
+        service.recordImagePush(scene.callerAccount(), scene.callerRegion(), scene.ownerStorage(), older, PUSHED);
+
+        PaginatedResult<ImageIdentifier> listed = service.listImages(scene.ownerStorage(), scene.callerRegistryId(),
+                scene.callerRegion(), null, null);
+
+        assertEquals(Set.of("older"), tagsOf(listed.items()));
+        assertFalse(service.storageOfAnotherRepository(scene.ownerStorage(), scene.callerAccount(),
+                scene.callerRegion(), scene.ownerStorage()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("allScenes")
+    void putImageToSuchARepositoryWritesOnlyItsOwnStorage(Scene scene) {
+        arrange(scene);
+        String pushed = manifest("callers-push");
+
+        service.putImage(scene.ownerStorage(), pushed, null, "v3", null, scene.callerRegistryId(),
+                scene.callerRegion());
+
+        assertEquals(Set.of(digest(pushed)), registry.digests(scene.callerStorage()));
+        assertOwnerUntouched(scene);
+    }
+
+    // ------------------------------------------------------------
     // The API never resolves such a name to another scope's storage
     // ------------------------------------------------------------
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void listImagesOfSuchARepositoryNeverReadsAnotherScopesStorage(Scene scene) {
         arrange(scene);
 
@@ -179,7 +241,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void describeImagesOfSuchARepositoryFindsNothingInAnotherScopesStorage(Scene scene) {
         arrange(scene);
 
@@ -199,7 +261,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void batchGetImageOfSuchARepositoryFindsNothingInAnotherScopesStorage(Scene scene) {
         arrange(scene);
 
@@ -213,7 +275,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void batchDeleteImageOfSuchARepositoryDeletesNothingInAnotherScopesStorage(Scene scene) {
         arrange(scene);
 
@@ -227,7 +289,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void forceDeletingSuchARepositoryDeletesOnlyItsOwnStorage(Scene scene) {
         arrange(scene);
 
@@ -242,7 +304,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void deletingSuchARepositoryIsNotRefusedForTheImagesOfAnotherScope(Scene scene) {
         arrange(scene);
 
@@ -254,7 +316,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("defaultCallerScenes")
+    @MethodSource("allDefaultCallerScenes")
     void theLifecycleSweepOfSuchARepositoryExpiresNothingInAnotherScopesStorage(Scene scene) {
         arrange(scene);
         service.putLifecyclePolicy(scene.ownerStorage(), null, KEEP_ONE, scene.callerRegion());
@@ -269,7 +331,7 @@ class EcrStorageIsolationTest {
     // ------------------------------------------------------------
 
     @ParameterizedTest
-    @MethodSource("defaultCallerScenes")
+    @MethodSource("allDefaultCallerScenes")
     void theCatalogReconcileKeepsSuchARepositoryOnItsOwnStorage(Scene scene) {
         arrange(scene);
 
@@ -306,7 +368,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("defaultCallerScenes")
+    @MethodSource("allDefaultCallerScenes")
     void theLifecyclePreviewOfSuchARepositoryNamesItsOwnStorage(Scene scene) {
         arrange(scene);
 
@@ -321,7 +383,7 @@ class EcrStorageIsolationTest {
     // ------------------------------------------------------------
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void aMappingAnOlderVersionStoredDoesNotLetTheReadsAndDeletesReachAnotherScope(Scene scene) {
         arrange(scene);
         storeOlderMapping(scene);
@@ -343,7 +405,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void aMappingAnOlderVersionStoredDoesNotLetDeletingTheRepositoryReachAnotherScope(Scene scene) {
         arrange(scene);
         storeOlderMapping(scene);
@@ -356,7 +418,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void aMappingAnOlderVersionStoredDoesNotLetPutImageWriteToAnotherScope(Scene scene) {
         arrange(scene);
         storeOlderMapping(scene);
@@ -370,7 +432,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void aMappingAnOlderVersionStoredDoesNotLetTheLayerCallsReachAnotherScope(Scene scene) {
         arrange(scene);
         storeOlderMapping(scene);
@@ -388,7 +450,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("scenes")
+    @MethodSource("allScenes")
     void aMappingAnOlderVersionStoredIsStillHandedToTheRegistryEndpointWhichRefusesIt(Scene scene) {
         arrange(scene);
         storeOlderMapping(scene);
@@ -398,7 +460,7 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("defaultCallerScenes")
+    @MethodSource("allDefaultCallerScenes")
     void theLifecyclePreviewRefusesAMappingAnOlderVersionStored(Scene scene) {
         arrange(scene);
         storeOlderMapping(scene);
@@ -432,6 +494,23 @@ class EcrStorageIsolationTest {
 
     static Stream<Scene> defaultCallerScenes() {
         return scenes().filter(scene -> DEFAULT_ACCOUNT.equals(scene.callerAccount()));
+    }
+
+    /** A caller creating a repository named like the storage of another repository of its own account and Region. */
+    static Stream<Scene> sameScopeScenes() {
+        return Stream.of(
+                new Scene("the default account, a name of its own repository", DEFAULT_ACCOUNT, REGION,
+                        DEFAULT_ACCOUNT, REGION),
+                new Scene("another account, a name of its own repository", OTHER_ACCOUNT, REGION,
+                        OTHER_ACCOUNT, REGION));
+    }
+
+    static Stream<Scene> allScenes() {
+        return Stream.concat(scenes(), sameScopeScenes());
+    }
+
+    static Stream<Scene> allDefaultCallerScenes() {
+        return allScenes().filter(scene -> DEFAULT_ACCOUNT.equals(scene.callerAccount()));
     }
 
     /** One caller creating a repository whose name is the storage name of an owner's repository. */

@@ -351,9 +351,9 @@ public class EcrService implements ResourceProvider, Resettable {
             String defaultAccount = regionResolver.getDefaultAccountId();
             String defaultRegion = regionResolver.getDefaultRegion();
             String legacyKey = key(defaultRegion, defaultAccount, physical);
-            // A name that belongs to another account or Region is that scope's storage, whoever has a repository
-            // by that name: it is never the default account's pre-proxy bare name.
-            boolean legacy = !EcrStorageNames.belongsToAnother(physical, defaultAccount, defaultRegion)
+            // A name that is the storage of another repository is that repository's, whoever has a repository by
+            // that name: it is never the default account's pre-proxy bare name.
+            boolean legacy = !storageOfAnotherRepository(physical, defaultAccount, defaultRegion, physical, true)
                     && catalogRepository(defaultAccount, legacyKey, defaultRegion, physical).isPresent();
             Optional<EcrStorageNames.Scope> scope = legacy ? Optional.empty() : EcrStorageNames.scopeOf(physical);
             boolean namespaced = scope.isPresent();
@@ -2709,7 +2709,8 @@ public class EcrService implements ResourceProvider, Resettable {
         if (repo.getRegistryRepositoryName() != null && !repo.getRegistryRepositoryName().isBlank()) {
             String physical = repo.getRegistryRepositoryName();
             if (!physical.equals(namespaced) && !physical.equals(repo.getRepositoryName())
-                    || EcrStorageNames.belongsToAnother(physical, repo.getRegistryId(), captured.region())) {
+                    || storageOfAnotherRepository(physical, repo.getRegistryId(), captured.region(),
+                            repo.getRepositoryName())) {
                 throw new AwsException("ServerException", "Repository has an unsupported registry namespace", 500);
             }
             if (physical.equals(repo.getRepositoryName()) && otherPreviewScopeClaims(captured)) {
@@ -2721,7 +2722,8 @@ public class EcrService implements ResourceProvider, Resettable {
             return namespaced;
         }
         if (catalog.contains(repo.getRepositoryName())
-                && !EcrStorageNames.belongsToAnother(repo.getRepositoryName(), repo.getRegistryId(), captured.region())
+                && !storageOfAnotherRepository(repo.getRepositoryName(), repo.getRegistryId(), captured.region(),
+                        repo.getRepositoryName())
                 && !otherPreviewScopeClaims(captured)) {
             return repo.getRepositoryName();
         }
@@ -3070,13 +3072,42 @@ public class EcrService implements ResourceProvider, Resettable {
     }
 
     /**
+     * Whether {@code storageName} is the storage of a repository other than {@code repositoryName} in {@code account}
+     * and {@code region}, so that no two repositories share storage whoever owns them. A name in the form of an
+     * account's storage is that account's and Region's storage, which is another repository's unless it names this
+     * one: for the account and Region of the repository itself, it is the storage of the repository it spells while
+     * that repository exists, and a bare name from before storage was namespaced when it does not.
+     */
+    public boolean storageOfAnotherRepository(String storageName, String account, String region,
+                                              String repositoryName) {
+        return storageOfAnotherRepository(storageName, account, region, repositoryName, false);
+    }
+
+    private boolean storageOfAnotherRepository(String storageName, String account, String region,
+                                               String repositoryName, boolean migrating) {
+        Optional<EcrStorageNames.Scope> scope = EcrStorageNames.scopeOf(storageName);
+        if (scope.isEmpty()) {
+            return false;
+        }
+        if (!scope.get().account().equals(account) || !scope.get().region().equals(region)) {
+            return true;
+        }
+        String owner = scope.get().repositoryName();
+        if (owner.equals(repositoryName)) {
+            return false;
+        }
+        return migrating ? repositoryInAccount(account, key(region, account, owner)).isPresent()
+                : registryRepository(owner, account, region).isPresent();
+    }
+
+    /**
      * The registry name the repository's own storage has, as the API calls use it. A mapping stored before storage
-     * of another account or Region was refused is never followed: the repository's own namespaced name is used.
+     * of another repository was refused is never followed: the repository's own namespaced name is used.
      */
     private String registryRepositoryName(Repository repo, String region) {
         String stored = storedRegistryRepositoryName(repo, region);
-        if (EcrStorageNames.belongsToAnother(stored, repo.getRegistryId(), region)) {
-            LOG.warnv("Ignoring the stored registry name of repository {0}: it is storage of another account or Region",
+        if (storageOfAnotherRepository(stored, repo.getRegistryId(), region, repo.getRepositoryName())) {
+            LOG.warnv("Ignoring the stored registry name of repository {0}: it is storage of another repository",
                     repo.getRepositoryName());
             return registryManager.internalRepoName(repo.getRegistryId(), region, repo.getRepositoryName());
         }
@@ -3226,9 +3257,9 @@ public class EcrService implements ResourceProvider, Resettable {
         if (catalog.contains(internal)) {
             return internal;
         }
-        if (catalog.contains(repoName) && EcrStorageNames.belongsToAnother(repoName, account, region)) {
-            // The entry is storage of another account or Region, so it is never this repository's bare name.
-            LOG.warnv("Registry entry {0} is storage of another account or Region; resolving it to {1}",
+        if (catalog.contains(repoName) && storageOfAnotherRepository(repoName, account, region, repoName)) {
+            // The entry is storage of another repository, so it is never this repository's bare name.
+            LOG.warnv("Registry entry {0} is storage of another repository; resolving it to {1}",
                     repoName, internal);
             return internal;
         }

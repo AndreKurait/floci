@@ -231,8 +231,9 @@ public class EcrRegistryDataPlane {
     }
 
     /**
-     * Answers a request whose repository resolved to storage of another account or Region than its registry's:
-     * a repository name never reaches storage that is not its own, whatever mapping was stored for it.
+     * Answers a request whose repository resolved to the storage of another repository, of another account or
+     * Region or of another repository of its own: a repository name never reaches storage that is not its own,
+     * whatever mapping was stored for it.
      */
     private void refuseForeignStorage(RoutingContext context, RegistryRequest registryRequest,
                                       boolean writeAdmissionHeld) {
@@ -251,7 +252,9 @@ public class EcrRegistryDataPlane {
     /** Takes a resolved request on to its immutable-tag claim, its repository write lock and the registry. */
     private void admit(RoutingContext context, RegistryRequest registryRequest, boolean writeAdmitted) {
         if (EcrStorageNames.belongsToAnother(registryRequest.storageRepositoryName(), registryRequest.accountId(),
-                registryRequest.region())) {
+                registryRequest.region())
+                || ecrService.storageOfAnotherRepository(registryRequest.storageRepositoryName(),
+                        registryRequest.accountId(), registryRequest.region(), registryRequest.repositoryName())) {
             refuseForeignStorage(context, registryRequest, writeAdmitted);
             return;
         }
@@ -817,7 +820,9 @@ public class EcrRegistryDataPlane {
                     storageFrom = ecrService.registryRepositoryName(source.get().repositoryName(),
                             source.get().accountId(), source.get().region());
                     if (EcrStorageNames.belongsToAnother(storageFrom, source.get().accountId(),
-                            source.get().region())) {
+                            source.get().region())
+                            || ecrService.storageOfAnotherRepository(storageFrom, source.get().accountId(),
+                                    source.get().region(), source.get().repositoryName())) {
                         // Never a mount source: the upload goes on as an ordinary one.
                         storageFrom = null;
                     }

@@ -1464,6 +1464,51 @@ class EcrRegistryDataPlaneTest {
         }
     }
 
+    static Stream<Arguments> sameScopeStorageRequests() {
+        List<Arguments> cases = new ArrayList<>();
+        for (boolean catalogReconciled : List.of(true, false)) {
+            cases.add(Arguments.of("GET", "/v2/platform/api/manifests/latest", catalogReconciled));
+            cases.add(Arguments.of("PUT", "/v2/platform/api/manifests/latest", catalogReconciled));
+            cases.add(Arguments.of("POST", "/v2/platform/api/blobs/uploads/", catalogReconciled));
+        }
+        return cases.stream();
+    }
+
+    @ParameterizedTest
+    @MethodSource("sameScopeStorageRequests")
+    void aRepositoryResolvedToStorageOfAnotherRepositoryOfItsOwnScopeIsRefusedBeforeTheRegistry(
+            String method, String path, boolean catalogReconciled) throws Exception {
+        AtomicInteger registryRequests = new AtomicInteger();
+        HttpServer registry = vertx.createHttpServer().requestHandler(request -> {
+                    registryRequests.incrementAndGet();
+                    request.response().setStatusCode(200).end("{}");
+                })
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
+        when(manager.httpClient()).thenReturn(
+                RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
+        HttpServer dataPlane = dataPlane(manager, false, null);
+        when(manager.isCatalogReconciled()).thenReturn(catalogReconciled);
+        String otherRepositorysStorage = "000000000000/us-east-1/platform";
+        when(ecrService.registryRepositoryName("platform/api", "000000000000", "us-east-1"))
+                .thenReturn(otherRepositorysStorage);
+        when(ecrService.storageOfAnotherRepository(otherRepositorysStorage, "000000000000", "us-east-1",
+                "platform/api")).thenReturn(true);
+        try {
+            RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.valueOf(method), path);
+
+            assertEquals(403, response.status());
+            assertEquals("DENIED",
+                    new JsonObject(response.body()).getJsonArray("errors").getJsonObject(0).getString("code"));
+            assertEquals(0, registryRequests.get());
+            Mockito.verify(ecrService, Mockito.never()).claimImmutableTag(anyString());
+            Mockito.verify(ecrService, Mockito.never()).tryLockRepositoryWrites(anyString());
+        } finally {
+            dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aRepositoryResolvedToItsOwnScopesStorageNameIsStillServed(boolean catalogReconciled) throws Exception {
