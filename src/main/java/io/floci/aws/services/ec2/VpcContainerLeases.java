@@ -206,6 +206,14 @@ public final class VpcContainerLeases {
         }
     }
 
+    /** Whether EC2 knows the subnet in the account and Region, so {@link #join} has a subnet to lease from. */
+    public boolean knows(String accountId, String region, String subnetId) {
+        if (ec2 == null || subnetId == null) {
+            return false;
+        }
+        return RequestScopes.callAs(accountId, region, () -> vpcOf(region, subnetId) != null);
+    }
+
     /** The address the container holds, if it joined a VPC network. */
     public Optional<Lease> lease(String containerId) {
         return Optional.ofNullable(containerId == null ? null : leases.get(containerId));

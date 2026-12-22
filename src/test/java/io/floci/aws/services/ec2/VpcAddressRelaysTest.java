@@ -4,6 +4,7 @@ import com.github.dockerjava.api.model.Container;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.core.storage.StorageJson;
@@ -16,6 +17,7 @@ import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,6 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -73,6 +78,42 @@ class VpcAddressRelaysTest {
         assertEquals(Optional.of("10.0.1.20"), relays.address("ep1"));
         assertTrue(relays.holdsSubnet(ACCOUNT, REGION, "subnet-1"));
         assertTrue(relays.holdsVpc(ACCOUNT, REGION, "vpc-1"));
+    }
+
+    // Catches: a relay that also routes, so a container in its VPC reaches its target's network through it.
+    @Test
+    void aRelayRoutesNothingBetweenItsTwoNetworks() {
+        relays.serve(relay("ep1", 5432, 7001), null);
+
+        verify(builder).withNetworkSysctl("net.ipv4.ip_forward", "0");
+    }
+
+    // Catches: a relay whose targets are on a backend network started on another, refused by it for want of its member
+    // label, or making the network before any relay needs it.
+    @Test
+    void aRelayToABackendJoinsTheNetworkNamedAsItStartsWithTheLabelsThatNeeds() {
+        AtomicInteger asked = new AtomicInteger();
+        VpcAddressRelays toBackends = new VpcAddressRelays(
+                new VpcContainerLeases(ec2, "Test endpoint", fixture.lifecycleManager::getDockerClient),
+                fixture.containerBuilder, lifecycleManager, fixture.config, "test-endpoint", "alpine/socat", () -> {
+                    asked.incrementAndGet();
+                    return "backend-net";
+                }, Map.of("member", "test"), fixture.placements, VpcAddressRelayRoutes.none());
+        toBackends.recoverAll();
+        assertEquals(0, asked.get());
+
+        toBackends.serve(relay("ep1", 5432, 7001), null);
+
+        verify(builder).withDockerNetwork(Optional.of("backend-net"));
+        verify(builder).withLabels(argThat(labels -> "test".equals(labels.get("member"))
+                && "test-endpoint".equals(labels.get(ContainerStorageHelper.SERVICE_LABEL))));
+    }
+
+    @Test
+    void aSubnetEc2DoesNotHaveIsNotKnown() {
+        assertTrue(relays.knowsSubnet(ACCOUNT, REGION, "subnet-1"));
+        assertFalse(relays.knowsSubnet(ACCOUNT, REGION, "subnet-unknown"));
+        assertFalse(relays.knowsSubnet(ACCOUNT, REGION, null));
     }
 
     @Test
@@ -356,7 +397,13 @@ class VpcAddressRelaysTest {
 
         fixture.relays("test-endpoint", "floci-net").recoverAll();
 
-        verify(lifecycleManager).removeIfExists("relay-lost");
+        verify(lifecycleManager).removeIfExistsStrict("relay-lost");
+        verify(lifecycleManager, never()).stop(anyString(), anyInt());
+
+        // Catches: one Docker does not remove left forwarding to what an earlier Floci ran.
+        doThrow(new IllegalStateException("Docker is busy")).when(lifecycleManager).removeIfExistsStrict("relay-lost");
+        fixture.relays("test-endpoint", "floci-net").recoverAll();
+        verify(lifecycleManager).stop("relay-lost", 0);
     }
 
     @Test

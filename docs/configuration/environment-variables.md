@@ -606,6 +606,8 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_MSK_MOCK` | `false` | When `true`, clusters are created instantly without a real Redpanda container |
 | `FLOCI_SERVICES_MSK_DEFAULT_IMAGE` | `redpandadata/redpanda:v26.3.1` | Docker image for Kafka/Redpanda brokers |
 | `FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE` | `prom/node-exporter:v1.13.1` | Docker image of the node exporter a cluster's brokers serve on port 11002 when its open monitoring enables it |
+| `FLOCI_SERVICES_MSK_DOCKER_NETWORK` | _(none)_ | Docker network for the brokers and the Kafka REST bridges in front of them. Unset, they join `floci-aws-backend-msk` (see [Backend networks](docker.md#backend-networks)). Every container on a network named here reaches the brokers directly |
+| `FLOCI_SERVICES_MSK_ENDPOINTS_IN_VPC` | _(unset)_ | Whether a provisioned cluster's brokers are served at addresses in its client subnets. Unset serves them wherever they can be; `true` also warns where they cannot be; `false` serves none there |
 
 ### Amazon MQ
 

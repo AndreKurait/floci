@@ -44,6 +44,11 @@ import java.util.regex.Pattern;
  * A service's own {@code docker-network} key, when set, takes the backend there instead, as it did before, and no
  * network is made and Floci joins none. {@code floci.docker.network} does the same only with {@value #SHARED_KEY} on,
  * which puts the backends where any container on that network can reach them, and is warned about once per service.
+ *
+ * <p>An internal network carries no published port, so a service whose clients outside Docker connect to a backend
+ * itself, as Kafka's do, publishes the port on a relay instead. The relay is on the service's backend network and on
+ * its publishing network ({@link #publishingNetwork}), a routed network that only a container labelled
+ * {@link #PUBLISHER_LABEL} joins, and whose containers cannot reach each other.
  */
 @ApplicationScoped
 public class BackendNetworks implements ContainerTeardown {
@@ -54,8 +59,15 @@ public class BackendNetworks implements ContainerTeardown {
     public static final String COMPONENT = "backend-network";
     /** On a backing container: the service whose backend network it may join. */
     public static final String MEMBER_LABEL = FlociLabels.key("backend-network");
+    /** On a relay that publishes a backend's port: the publishing network it may join beside the backend network. */
+    public static final String PUBLISHER_LABEL = FlociLabels.key("backend-publisher");
     /** The opt-in that lets {@code floci.docker.network} take the backends of services without a key of their own. */
     static final String SHARED_KEY = "floci.docker.backends-on-docker-network";
+    /** What {@link #publishingNetwork} adds to the service, and so to the name of its backend network. */
+    private static final String PUBLISHING_SUFFIX = "-publish";
+    /** Docker drops what the containers of such a bridge network send each other. */
+    private static final Map<String, String> NO_TRAFFIC_BETWEEN_CONTAINERS =
+            Map.of("com.docker.network.bridge.enable_icc", "false");
 
     /** A network name as {@link #networkName} makes it, whatever Floci's resource namespace. */
     private static final Pattern BACKEND_NAME = Pattern.compile("(^|-)backend-[a-z0-9-]+$");
@@ -66,7 +78,7 @@ public class BackendNetworks implements ContainerTeardown {
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerDetector containerDetector;
     private final CurrentContainerNetworkResolver currentContainer;
-    /** The networks this process placed a backend on, by service. */
+    /** The networks this process placed a backend on, with the service each backs. */
     private final Map<String, String> ensured = new ConcurrentHashMap<>();
     /** The services already warned that their backends are on {@code floci.docker.network}. */
     private final Set<String> warnedShared = ConcurrentHashMap.newKeySet();
@@ -83,6 +95,14 @@ public class BackendNetworks implements ContainerTeardown {
     /** The labels a backing container of {@code service} carries, so that it may join the service's network. */
     public static Map<String, String> memberLabels(String service) {
         return Map.of(MEMBER_LABEL, service);
+    }
+
+    /**
+     * The labels a relay that publishes a backend port of {@code service} carries, so that it may join the service's
+     * backend network and its publishing network ({@link #publishingNetwork}).
+     */
+    public static Map<String, String> publisherLabels(String service) {
+        return Map.of(MEMBER_LABEL, service, PUBLISHER_LABEL, service + PUBLISHING_SUFFIX);
     }
 
     /** Whether {@code labels}, a Docker network's, are a backend network's. */
@@ -156,10 +176,27 @@ public class BackendNetworks implements ContainerTeardown {
         return network(service, Optional.empty());
     }
 
-    private synchronized String ownNetwork(String service) {
+    /**
+     * The routed network a relay publishes one of {@code service}'s backend ports from, made if missing, for a backend
+     * network that is internal and so carries no published port ({@link #joinsBackendNetwork}). Only a relay that
+     * carries {@link #publisherLabels} joins it, not the service's backends or Floci, and the relays on it cannot reach
+     * each other: each is there for the port it publishes alone.
+     *
+     * @throws IllegalStateException as {@link #network(String, Optional)} does
+     */
+    public String publishingNetwork(String service) {
+        String publisher = service + PUBLISHING_SUFFIX;
+        return ownNetwork(publisher, networkName(publisher), false, Optional.empty(), NO_TRAFFIC_BETWEEN_CONTAINERS);
+    }
+
+    private String ownNetwork(String service) {
         String name = networkName(service);
         Optional<String> flociContainer = attachingContainer(service, name);
-        boolean internal = flociContainer.isPresent();
+        return ownNetwork(service, name, flociContainer.isPresent(), flociContainer, Map.of());
+    }
+
+    private synchronized String ownNetwork(String service, String name, boolean internal,
+                                           Optional<String> flociContainer, Map<String, String> options) {
         DockerClient docker = lifecycleManager.getDockerClient();
         Network existing = inspect(docker, name);
         if (existing != null) {
@@ -167,7 +204,7 @@ public class BackendNetworks implements ContainerTeardown {
             existing = recreateIfModeChanged(docker, existing, service, internal, flociContainer);
         }
         if (existing == null) {
-            create(docker, name, service, internal);
+            create(docker, name, service, internal, options);
         }
         register(name, service);
         Network current = inspect(docker, name);
@@ -175,7 +212,7 @@ public class BackendNetworks implements ContainerTeardown {
             register(current.getId(), service);
         }
         flociContainer.ifPresent(id -> joinItself(docker, id, name));
-        ensured.put(service, name);
+        ensured.put(name, service);
         return name;
     }
 
@@ -209,7 +246,8 @@ public class BackendNetworks implements ContainerTeardown {
      *
      * @param containerLabels the labels the container is created with, or carries; read only for a backend network
      * @throws IllegalArgumentException naming the network, when {@code network} is a backend network and the
-     *     container is not labelled {@link #MEMBER_LABEL} with its service
+     *     container is not labelled {@link #MEMBER_LABEL} with its service, or is a publishing network and the
+     *     container is not labelled {@link #PUBLISHER_LABEL} with it
      */
     public static void requireMayJoin(DockerClient docker, String network,
                                       Supplier<Map<String, String>> containerLabels, String container) {
@@ -222,8 +260,8 @@ public class BackendNetworks implements ContainerTeardown {
             return;
         }
         Map<String, String> labels = containerLabels == null ? null : containerLabels.get();
-        String member = labels == null ? null : labels.get(MEMBER_LABEL);
-        if (!service.get().equals(member)) {
+        if (labels == null || !(service.get().equals(labels.get(MEMBER_LABEL))
+                || service.get().equals(labels.get(PUBLISHER_LABEL)))) {
             throw new IllegalArgumentException("Docker network " + network + " is Floci's network for "
                     + service.get() + "'s backing containers, which trust every connection that reaches them; "
                     + container + " may not join it. Name another network for it.");
@@ -316,8 +354,16 @@ public class BackendNetworks implements ContainerTeardown {
             throw new IllegalStateException("Docker network " + existing.getName() + " exists, but this Floci did not "
                     + "make it for " + service + "'s backing containers, so they are not placed on it. Remove it if it "
                     + "is not needed, set floci.docker.resource-namespace so this Floci uses names of its own, or name "
-                    + "a network in " + service + "'s docker-network setting.");
+                    + "a network in " + settingOwner(service) + "'s docker-network setting.");
         }
+    }
+
+    /**
+     * The service whose {@code docker-network} setting does without {@code service}'s network, a publishing one's too.
+     */
+    private static String settingOwner(String service) {
+        return service.endsWith(PUBLISHING_SUFFIX)
+                ? service.substring(0, service.length() - PUBLISHING_SUFFIX.length()) : service;
     }
 
     /**
@@ -357,21 +403,22 @@ public class BackendNetworks implements ContainerTeardown {
         return null;
     }
 
-    private void create(DockerClient docker, String name, String service, boolean internal) {
+    private void create(DockerClient docker, String name, String service, boolean internal,
+                        Map<String, String> options) {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
         labels.put(ContainerStorageHelper.SERVICE_LABEL, service);
         labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
         try {
-            docker.createNetworkCmd().withName(name).withDriver("bridge").withInternal(internal)
+            docker.createNetworkCmd().withName(name).withDriver("bridge").withInternal(internal).withOptions(options)
                     .withLabels(ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(labels)).exec();
         } catch (DockerException e) {
             String message = String.valueOf(e.getMessage());
             if (message.contains("non-overlapping") || message.contains("address pool")) {
                 throw new IllegalStateException("Docker has no address range left for " + service + "'s backend "
                         + "network " + name + ": " + message + ". Remove unused Docker networks, widen the daemon's "
-                        + "default-address-pools, or name an existing network in " + service + "'s docker-network "
-                        + "setting.", e);
+                        + "default-address-pools, or name an existing network in " + settingOwner(service)
+                        + "'s docker-network setting.", e);
             }
             throw e;
         }
@@ -435,7 +482,7 @@ public class BackendNetworks implements ContainerTeardown {
                     currentContainer.membershipChanged();
                 }
                 docker.removeNetworkCmd(network.getName()).exec();
-                ensured.values().remove(network.getName());
+                ensured.remove(network.getName());
                 LOG.infov("Removed backend network {0}", network.getName());
             } catch (RuntimeException e) {
                 LOG.warnv("Could not remove backend network {0}: {1}", listed.getName(), e.getMessage());

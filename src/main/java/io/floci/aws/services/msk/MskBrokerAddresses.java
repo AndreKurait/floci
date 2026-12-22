@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
@@ -39,12 +40,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.IntStream;
 
 /**
- * A cluster's brokers, by the DNS names MSK gives them, served in their VPC while its open monitoring has them run the
- * node exporter. As "MSK distributes the broker nodes evenly over the subnets that you specify" (MSK developer guide),
- * broker {@code n} is in the cluster's client subnets in turn, and as a broker is reached on its own address in its
- * subnet, a relay at an address of that subnet forwards {@value #NODE_EXPORTER_PORT}, where "Amazon MSK uses ... port
- * 11002 for the Node Exporter", to the cluster's broker on Floci's network, where its node exporter answers. Every
- * broker of a cluster is the one Redpanda broker Floci runs for it, so each relay reaches the same node exporter.
+ * A cluster's brokers, by the DNS names MSK gives them, served in their VPC. As "MSK distributes the broker nodes
+ * evenly over the subnets that you specify" (MSK developer guide), broker {@code n} is in the cluster's client subnets
+ * in turn, and as a broker is reached on its own address in its subnet, a relay at an address of that subnet forwards
+ * Kafka's port 9092 to the cluster's broker on MSK's backend network ({@link BackendNetworks}), which no workload's
+ * container is on. While the cluster's open monitoring has its brokers run the node exporter, the relay forwards
+ * {@value #NODE_EXPORTER_PORT} too, where "Amazon MSK uses ... port 11002 for the Node Exporter". It forwards nothing
+ * else ({@link #forwards}). Every broker of a cluster is the one Redpanda broker Floci runs for it, so each relay
+ * reaches the same broker, which advertises broker 1's name to the clients that come through any of them.
+ *
+ * <p>{@code floci.services.msk.endpoints-in-vpc} has three states: unset, brokers are served wherever they can be; on,
+ * the same, with a warning where they cannot be; off, none is served.
  *
  * <p>Floci's DNS server answers a served broker's name with its relay's address, and the cluster's own name, the
  * broker's without {@code b-<n>.}, with every served broker's, as the AMP user guide has a scraper find all brokers
@@ -87,8 +93,8 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     public MskBrokerAddresses(EmulatorConfig config, Ec2Service ec2Service, RegionResolver regionResolver,
                               ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                               StorageFactory storageFactory, SecurityGroupFirewallManager firewallManager,
-                              DockerBridgeAddress dockerBridgeAddress) {
-        this(config, regionResolver, ec2Service, containerBuilder, lifecycleManager,
+                              DockerBridgeAddress dockerBridgeAddress, BackendNetworks backendNetworks) {
+        this(config, regionResolver, ec2Service, containerBuilder, lifecycleManager, backendNetworks,
                 VpcAddressRelays.Placements.stored(storageFactory.create("msk", "msk-broker-relays.json",
                         new TypeReference<Map<String, VpcAddressRelays.Placement>>() {})),
                 VpcAddressRelayRoutes.of(config, ec2Service, firewallManager, dockerBridgeAddress));
@@ -96,12 +102,14 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
 
     private MskBrokerAddresses(EmulatorConfig config, RegionResolver regionResolver, Ec2Service ec2Service,
                                ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                               VpcAddressRelays.Placements placements, VpcAddressRelayRoutes routes) {
-        // The relays join the network the brokers are on, where they reach a broker at its address.
+                               BackendNetworks backendNetworks, VpcAddressRelays.Placements placements,
+                               VpcAddressRelayRoutes routes) {
+        // The relays join the network the brokers are on, where they reach a broker.
         this(config, regionResolver, new VpcAddressRelays(
                 new VpcContainerLeases(ec2Service, "MSK", lifecycleManager::getDockerClient),
                 containerBuilder, lifecycleManager, config, SERVICE, config.services().ec2().socatImage(),
-                config.docker().network().orElse(null), placements, routes), placements);
+                () -> backendNetworks.network(RedpandaManager.SERVICE, config.services().msk().dockerNetwork()),
+                BackendNetworks.memberLabels(RedpandaManager.SERVICE), placements, routes), placements);
     }
 
     MskBrokerAddresses(EmulatorConfig config, RegionResolver regionResolver, VpcAddressRelays relays,
@@ -209,23 +217,90 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     }
 
     /** Whether brokers can be served in their VPC: outside mock mode, with Docker-backed VPC networks. */
-    public boolean enabled() {
+    private boolean vpcsHaveNetworks() {
         return !config.services().msk().mock()
                 && config.services().ec2().vpcNetworks().enabled() && !config.services().ec2().mock();
     }
 
-    /** Whether the cluster's brokers are served in their VPC: they run the node exporter, in client subnets. */
+    /** Whether brokers are served in their VPC: where they can be, unless {@code endpoints-in-vpc} is off. */
+    public boolean enabled() {
+        return config.services().msk().endpointsInVpc().orElse(true) && vpcsHaveNetworks();
+    }
+
+    /** Whether {@code endpoints-in-vpc} asks for the brokers in their VPC, rather than being left unset. */
+    private boolean askedFor() {
+        return config.services().msk().endpointsInVpc().orElse(false);
+    }
+
+    /**
+     * Whether the cluster's brokers are served in their VPC: they are in client subnets, and EC2 knows the first. One
+     * it does not know is as good as none, as a cluster may name any while Floci's EC2 is not used.
+     */
     public boolean inVpc(MskCluster cluster) {
-        return enabled() && runsNodeExporter(cluster) && subnetOf(cluster, 1) != null;
+        String subnetId = subnetOf(cluster, 1);
+        return enabled() && subnetId != null && cluster.getNumberOfBrokerNodes() > 0
+                && relays.knowsSubnet(accountId(cluster), region(cluster), subnetId);
+    }
+
+    /** Warns that the cluster's brokers are not {@link #inVpc}, when {@code endpoints-in-vpc} asks for them there. */
+    public void explainNotServed(MskCluster cluster) {
+        if (askedFor()) {
+            LOG.warnv("The brokers of MSK cluster {0} are not served in their VPC: it is not a provisioned cluster in "
+                    + "client subnets EC2 has, or VPCs have no Docker-backed networks", cluster.getClusterName());
+        }
+    }
+
+    /** Whether the cluster's first start downloads the image of the relays its brokers are served through. */
+    public boolean needsImagePull(MskCluster cluster) {
+        return inVpc(cluster) && relays.needsImagePull();
+    }
+
+    /** Downloads the relays' image, if the cluster's brokers are served through relays; a failure is only logged. */
+    public void pullImage(MskCluster cluster) {
+        if (!inVpc(cluster)) {
+            return;
+        }
+        try {
+            relays.pullImage();
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not download the image of the relays that serve MSK cluster {0} in its VPC",
+                    cluster.getClusterName());
+        }
+    }
+
+    /**
+     * Every port a broker is served on at its address, and the broker's port behind it: Kafka's, to the listener that
+     * advertises the name of the broker, and the node exporter's while the cluster's brokers run it. The broker's other
+     * ports, among them its admin API's, are never forwarded.
+     */
+    static List<VpcAddressRelays.Forward> forwards(MskCluster cluster) {
+        VpcAddressRelays.Forward kafka = new VpcAddressRelays.Forward(RedpandaManager.KAFKA_PORT,
+                RedpandaManager.KAFKA_VPC_LISTENER_PORT);
+        return runsNodeExporter(cluster)
+                ? List.of(kafka, new VpcAddressRelays.Forward(NODE_EXPORTER_PORT, NODE_EXPORTER_PORT))
+                : List.of(kafka);
+    }
+
+    /**
+     * The cluster's bootstrap brokers in its VPC, {@code <name>:9092} for each broker served there; empty unless
+     * broker 1 is, whose name the clients of all of them are given.
+     */
+    public List<String> bootstrap(MskCluster cluster) {
+        if (address(cluster, 1).isEmpty()) {
+            return List.of();
+        }
+        return brokerIds(cluster).stream().filter(brokerId -> address(cluster, brokerId).isPresent())
+                .map(brokerId -> brokerHost(cluster, brokerId) + ":" + RedpandaManager.KAFKA_PORT).toList();
     }
 
     /**
      * Serves each broker of the cluster at an address of its subnet, relayed to the cluster's broker at
-     * {@code brokerAddress} on Floci's network, and makes the names of those served known. A broker whose subnet has
-     * no address to give is left out, and logged, as is one Docker does not serve. The relays forward while the
-     * cluster's broker container, the one it names now, runs ({@link #brokerExited}).
+     * {@code target} on the brokers' network ({@link RedpandaManager.SiblingBroker#relayTarget}), and makes the
+     * names of those served known. A broker whose subnet has no address to give is left out, and logged, as is one
+     * Docker does not serve. The relays forward while the cluster's broker container, the one it names now, runs
+     * ({@link #brokerExited}).
      */
-    public void serve(MskCluster cluster, String brokerAddress) {
+    public void serve(MskCluster cluster, String target) {
         synchronized (lock(cluster.getClusterArn())) {
             List<String> served = new ArrayList<>();
             for (int brokerId : brokerIds(cluster)) {
@@ -233,8 +308,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
                 String name = brokerName(cluster, brokerId);
                 try {
                     relays.serve(new VpcAddressRelays.Relay(relayId, accountId(cluster), region(cluster), null,
-                            subnetOf(cluster, brokerId), NODE_EXPORTER_PORT, brokerAddress, NODE_EXPORTER_PORT,
-                            name), null);
+                            subnetOf(cluster, brokerId), forwards(cluster), target, name), null);
                     relayIdsByHost.put(brokerHost(cluster, brokerId).toLowerCase(Locale.ROOT), List.of(relayId));
                     served.add(relayId);
                 } catch (RuntimeException e) {
@@ -352,10 +426,16 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
      * As Floci starts, takes up every relay an earlier Floci left ({@link VpcAddressRelays#recoverAll}), whose
      * brokers it does not run again: those written down, and those Docker still runs that never were, as a Floci
      * stopped without persisted storage leaves them. Only when brokers can be served in their VPC, or relays are
-     * written down from when they could, so a Floci that can serve none asks Docker nothing.
+     * written down from when they could, so a Floci that can serve none asks Docker nothing. Turning
+     * {@code endpoints-in-vpc} off leaves none of an earlier Floci's behind.
      */
     void recoverRelays() {
-        if (enabled() || !placements.all().isEmpty()) {
+        if (askedFor() && !vpcsHaveNetworks()) {
+            LOG.warn("floci.services.msk.endpoints-in-vpc is on, but MSK brokers are not served in their VPC: that "
+                    + "needs Docker-backed VPC networks (floci.services.ec2.vpc-networks.enabled) and neither MSK nor "
+                    + "EC2 in mock mode");
+        }
+        if (vpcsHaveNetworks() || !placements.all().isEmpty()) {
             relays.recoverAll();
         }
     }

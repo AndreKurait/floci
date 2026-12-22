@@ -351,6 +351,13 @@ starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyInt
     && configured_image msk node-exporter-image
 starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
     && configured_image ec2 socat-image
+# MSK's backend network checks run clusters' Redpanda brokers, each served in its VPC through a relay on EC2's socat
+# image, and the Karapace REST bridge that fronts one.
+if starts MskBackendNetworkDockerNightlyIntegrationTest MskBackendNetworkFlociContainerNightlyIntegrationTest; then
+    configured_image msk default-image
+    configured_image ec2 socat-image
+    configured_image pipes default-image
+fi
 # CodeArtifact's real registry fixtures each use one configured sidecar image.
 # Keep unrelated unit-test shards from pulling registries they do not use.
 starts CodeArtifactMavenDockerIntegrationTest CodeArtifactMavenExternalConnectionDockerIntegrationTest \

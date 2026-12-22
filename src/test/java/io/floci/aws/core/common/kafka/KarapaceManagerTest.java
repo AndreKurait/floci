@@ -3,6 +3,7 @@ package io.floci.aws.core.common.kafka;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -31,6 +32,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -44,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -72,6 +75,9 @@ class KarapaceManagerTest {
 
     /** The readiness wait runs on the calling thread, so its pauses move this timeline themselves. */
     private final TestTime time = TestTime.create();
+    @Mock
+    private BackendNetworks backendNetworks;
+
     private final AtomicInteger healthProbes = new AtomicInteger();
     private KarapaceManager manager;
     private HttpServer fakeRestServer;
@@ -81,10 +87,12 @@ class KarapaceManagerTest {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.PipesServiceConfig pipes = mock(EmulatorConfig.PipesServiceConfig.class);
         EmulatorConfig.KafkaRestBridgeConfig bridge = mock(EmulatorConfig.KafkaRestBridgeConfig.class);
+        EmulatorConfig.MskServiceConfig msk = mock(EmulatorConfig.MskServiceConfig.class);
         EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
 
         lenient().when(config.services()).thenReturn(services);
         lenient().when(services.pipes()).thenReturn(pipes);
+        lenient().when(services.msk()).thenReturn(msk);
         lenient().when(docker.network()).thenReturn(Optional.empty());
         lenient().when(pipes.kafkaRestBridge()).thenReturn(bridge);
         lenient().when(bridge.defaultImage()).thenReturn("ghcr.io/aiven-open/karapace:6.2.4");
@@ -106,7 +114,7 @@ class KarapaceManagerTest {
     private KarapaceManager newManager(PortAllocator allocator, Duration readyTimeout) {
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         return new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, allocator,
-                dockerHostResolver, readyTimeout,
+                dockerHostResolver, backendNetworks, readyTimeout,
                 time::nanoTime, time::sleepAdvancing);
     }
 
@@ -179,6 +187,70 @@ class KarapaceManagerTest {
                 Map.of("io.floci", "aws", "io.floci.service", "pipes",
                         "io.floci.component", "pipes-kafka-rest-bridge"),
                 specCaptor.getValue().labels());
+    }
+
+    // Catches: an MSK cluster's bridge, which asks its callers for no credentials, left on the network workloads'
+    // containers share, or published beyond the host's loopback.
+    @Test
+    void anMskClustersBridgeIsOnMsksBackendNetworkAloneAndPublishedOnLoopback() throws Exception {
+        int hostPort = startFakeRestServer();
+        lenient().when(config.docker().network()).thenReturn(Optional.of("floci-net"));
+        when(backendNetworks.network("msk", Optional.empty())).thenReturn("floci-aws-backend-msk");
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        manager.ensureStartedForMsk("floci-aws-msk-abc123:9092");
+
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(specCaptor.capture());
+        ContainerSpec spec = specCaptor.getValue();
+        assertEquals("floci-aws-backend-msk", spec.networkMode());
+        assertEquals(List.of(), spec.joinedNetworks());
+        assertEquals("msk", spec.labels().get(BackendNetworks.MEMBER_LABEL));
+        assertEquals(Map.of(REST_PORT, hostPort), spec.portBindings());
+        assertEquals(List.of(REST_PORT), spec.loopbackPortBindings());
+        assertTrue(spec.env().contains("KARAPACE_BOOTSTRAP_URI=floci-aws-msk-abc123:9092"));
+    }
+
+    // Catches: a bridge left on MSK's own network when the brokers are on the one MSK's docker-network names.
+    @Test
+    void anMskClustersBridgeIsOnTheNetworkMsksSettingNames() throws Exception {
+        int hostPort = startFakeRestServer();
+        Optional<String> named = Optional.of("compose_default");
+        when(config.services().msk().dockerNetwork()).thenReturn(named);
+        when(backendNetworks.network("msk", named)).thenReturn("compose_default");
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        manager.ensureStartedForMsk("floci-aws-msk-abc123:9092");
+
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(specCaptor.capture());
+        assertEquals("compose_default", specCaptor.getValue().networkMode());
+    }
+
+    // Catches: a pipe that names an MSK broker's address as a self-managed source given the cluster's own bridge.
+    @Test
+    void aSelfManagedTargetNeverSharesAnMskClustersBridge() throws Exception {
+        int hostPort = startFakeRestServer();
+        when(backendNetworks.network("msk", Optional.empty())).thenReturn("floci-aws-backend-msk");
+        when(config.docker().network()).thenReturn(Optional.of("floci-net"));
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("msk-bridge", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))),
+                new ContainerInfo("own-bridge", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        manager.ensureStartedForMsk("floci-aws-msk-abc123:9092");
+        manager.ensureStarted("floci-aws-msk-abc123:9092");
+
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(2)).createAndStart(specCaptor.capture());
+        ContainerSpec own = specCaptor.getAllValues().get(1);
+        assertNotEquals(specCaptor.getAllValues().get(0).name(), own.name());
+        assertEquals("floci-net", own.networkMode());
+        assertFalse(own.labels().containsKey(BackendNetworks.MEMBER_LABEL), String.valueOf(own.labels()));
     }
 
     @Test
