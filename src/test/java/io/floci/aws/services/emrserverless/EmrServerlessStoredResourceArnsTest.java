@@ -105,7 +105,7 @@ class EmrServerlessStoredResourceArnsTest {
                 iamService, regionResolver, null, objectMapper, 0, clock);
         sessions = new EmrServerlessSessionService(AccountAwareStorageBackend.inMemory(ACCOUNT_ID), applications,
                 jobRuns, iamService, regionResolver, null, objectMapper, clock, "http://localhost:4566/");
-        stored = new EmrServerlessStoredResourceArns(regionResolver, applications, jobRuns, sessions);
+        stored = new EmrServerlessStoredResourceArns(applications, jobRuns, sessions);
     }
 
     private static CreateApplicationRequest application(Map<String, String> tags) {

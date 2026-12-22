@@ -165,6 +165,25 @@ public class CloudWatchLogsCrossAccountService {
                 .map(LogDestination::getAccessPolicy);
     }
 
+    /**
+     * The tags of the destination {@code arn} names, read in the account and Region the ARN names, whichever account
+     * asks, as a copy taken under the monitor its tag changes hold; empty for another ARN or a destination Logs does
+     * not hold.
+     */
+    public synchronized Map<String, String> storedDestinationTags(String arn) {
+        if (!isCrossAccountDestinationArn(arn)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return AccountAwareStorageBackend.readInAccount(destinations, parsed.accountId(),
+                        destinationKey(parsed.region(),
+                                parsed.resource().substring(CloudWatchLogsResourceType.DESTINATION.prefix().length())))
+                .filter(destination -> arn.equals(destination.getArn()))
+                .map(LogDestination::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
     private LogDestination destinationByArn(String arn, String region) {
         if (!isCrossAccountDestinationArn(arn)) {
             throw destinationNotFound();

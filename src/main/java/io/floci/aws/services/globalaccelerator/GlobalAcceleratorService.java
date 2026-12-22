@@ -468,8 +468,9 @@ public class GlobalAcceleratorService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the accelerator, the listener or the endpoint group whose ARN is {@code arn}, in the request's
-     * account, where the tag handlers read: an ARN of another account names none. The resource is found in place under
+     * The tags of the accelerator, the listener or the endpoint group whose ARN is {@code arn}, in the account the ARN
+     * names, whichever account the request is made in, so a Deny on the resource's tags holds for a request of another
+     * account too. The resource is found in place under
      * the ARN itself, which it and its tags are stored under, as the tag handlers find it, a resource stored before
      * storage was account-aware included, so tags left for a resource since deleted read nothing. A cross-account
      * attachment's ARN reads nothing, Floci holding none. Tag calls store a new map, so the read is of one whole set.
@@ -479,8 +480,8 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         if (!AwsArnUtils.isArnFor(arn, "globalaccelerator")) {
             return Map.of();
         }
-        String account = regionResolver.getAccountId();
-        if (!AwsArnUtils.parse(arn).accountId().equals(account)) {
+        String account = AwsArnUtils.parse(arn).accountId();
+        if (account.isBlank()) {
             return Map.of();
         }
         StorageBackend<String, ?> resources = arn.contains(ENDPOINT_GROUP_SEGMENT) ? endpointGroups

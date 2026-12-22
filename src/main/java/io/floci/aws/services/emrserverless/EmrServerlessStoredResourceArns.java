@@ -1,7 +1,6 @@
 package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.emrserverless.model.Application;
 import io.floci.aws.services.emrserverless.model.JobRun;
@@ -24,15 +23,13 @@ public class EmrServerlessStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "emr-serverless";
 
-    private final RegionResolver regionResolver;
     private final EmrServerlessService applications;
     private final EmrServerlessJobRunService jobRuns;
     private final EmrServerlessSessionService sessions;
 
     @Inject
-    public EmrServerlessStoredResourceArns(RegionResolver regionResolver, EmrServerlessService applications,
-                                           EmrServerlessJobRunService jobRuns, EmrServerlessSessionService sessions) {
-        this.regionResolver = regionResolver;
+    public EmrServerlessStoredResourceArns(EmrServerlessService applications, EmrServerlessJobRunService jobRuns,
+                                           EmrServerlessSessionService sessions) {
         this.applications = applications;
         this.jobRuns = jobRuns;
         this.sessions = sessions;
@@ -50,11 +47,12 @@ public class EmrServerlessStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The tags of the application, the job run or the session whose ARN is {@code arn}, in the request's account,
-     * where the tag handlers read: an ARN of another account names none, and neither does one of a deleted
-     * application, nor a job run's or a session's under it. Each is read in place by its id, a record stored before
-     * storage was account-aware included, and matched on its application and on the whole ARN it records. Tag calls
-     * give the resource a new map, so the read is of one whole set.
+     * The tags of the application, the job run or the session whose ARN is {@code arn}, in the account the ARN names,
+     * whichever account the request is made in, so a Deny on the resource's tags holds for a request of another
+     * account too. An ARN of a deleted application names none, nor does a job run's or a session's under it. Each is
+     * read in place by its id, a record stored before storage was account-aware included, and matched on its
+     * application and on the whole ARN it records. Tag calls give the resource a new map, so the read is of one whole
+     * set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -62,9 +60,9 @@ public class EmrServerlessStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
+        String account = parsed.accountId();
         Matcher matcher = EmrServerlessResourceType.RESOURCE.matcher(parsed.resource());
-        if (!parsed.accountId().equals(account) || !matcher.matches()) {
+        if (account.isBlank() || !matcher.matches()) {
             return Map.of();
         }
         String applicationId = matcher.group(1);

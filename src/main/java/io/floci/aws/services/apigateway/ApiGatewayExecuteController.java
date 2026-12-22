@@ -1214,7 +1214,7 @@ public class ApiGatewayExecuteController {
                     }
                 }
                 decision = unsigned ? lambdaServicePolicyDecision(scope, functionArn, httpMethod, path)
-                        : callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
+                        : callerCallAuthorizer.authorizeWithResourceKeys(caller == null ? null : caller.accessKey(),
                                 caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
                                 "lambda:InvokeFunction", functionArn, regionResolver.getPartition());
             } else {
@@ -3865,7 +3865,7 @@ public class ApiGatewayExecuteController {
                             caller = verified.identity();
                         }
                     }
-                    decision = callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
+                    decision = callerCallAuthorizer.authorizeWithResourceKeys(caller == null ? null : caller.accessKey(),
                             caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
                             "lambda:InvokeFunction", functionName, regionResolver.getPartition());
                 } else {

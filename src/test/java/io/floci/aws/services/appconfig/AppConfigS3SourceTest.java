@@ -55,8 +55,8 @@ class AppConfigS3SourceTest {
         when(s3.getBucketVersioning(BUCKET)).thenReturn("Enabled");
         when(s3.getObjectMetadata(BUCKET, "settings.json", VERSION)).thenReturn(object);
         when(s3.getObject(BUCKET, "settings.json", VERSION)).thenReturn(object);
-        when(authorizer.authorizeWithoutSourceContext(eq("appconfig"), eq(ROLE), anyString(), anyString(),
-                eq(ACCOUNT), eq("aws"), anyMap())).thenReturn(Decision.ALLOW);
+        when(authorizer.authorizeWithoutSourceContextWithResourceKeys(eq("appconfig"), eq(ROLE), anyString(),
+                anyString(), eq(ACCOUNT), eq("aws"), anyMap())).thenReturn(Decision.ALLOW);
     }
 
     @Test
@@ -69,7 +69,7 @@ class AppConfigS3SourceTest {
         assertArrayEquals(CONTENT, content.content());
         assertEquals("application/json", content.contentType());
         verify(s3).getObject(BUCKET, "settings.json", VERSION);
-        verify(authorizer).authorizeWithoutSourceContext(eq("appconfig"), eq(ROLE),
+        verify(authorizer).authorizeWithoutSourceContextWithResourceKeys(eq("appconfig"), eq(ROLE),
                 eq("s3:GetObjectVersion"), eq("arn:aws:s3:::configuration-source/settings.json"),
                 eq(ACCOUNT), eq("aws"), argThat(context ->
                         List.of(VERSION).equals(context.get("s3:VersionId"))
@@ -80,8 +80,8 @@ class AppConfigS3SourceTest {
     @ParameterizedTest
     @ValueSource(strings = {"s3:GetObjectVersion", "s3:GetBucketVersioning"})
     void aDeniedRetrievalActionPreventsReadingContent(String action) {
-        when(authorizer.authorizeWithoutSourceContext(eq("appconfig"), eq(ROLE), eq(action), anyString(),
-                eq(ACCOUNT), eq("aws"), anyMap())).thenReturn(Decision.DENY);
+        when(authorizer.authorizeWithoutSourceContextWithResourceKeys(eq("appconfig"), eq(ROLE), eq(action),
+                anyString(), eq(ACCOUNT), eq("aws"), anyMap())).thenReturn(Decision.DENY);
 
         assertEquals("BadRequestException",
                 assertThrows(AwsException.class, () -> source.retrieve(profile, VERSION)).getErrorCode());
@@ -153,7 +153,7 @@ class AppConfigS3SourceTest {
     void retrievesAnObjectArnWithTheSameVersionAndAuthorization() {
         profile.setLocationUri("arn:aws:s3:::configuration-source/settings.json");
         assertArrayEquals(CONTENT, source.retrieve(profile, VERSION).content());
-        verify(authorizer).authorizeWithoutSourceContext(eq("appconfig"), eq(ROLE),
+        verify(authorizer).authorizeWithoutSourceContextWithResourceKeys(eq("appconfig"), eq(ROLE),
                 eq("s3:GetObjectVersion"), eq(profile.getLocationUri()), eq(ACCOUNT), eq("aws"), anyMap());
     }
 

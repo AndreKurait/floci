@@ -1613,9 +1613,10 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the pipeline, the webhook or the custom action type whose ARN is {@code arn}, in the request's
-     * account, where the tag handlers read: an ARN of another account names none. Read in place under the Region the
-     * ARN names, a record stored before storage was account-aware included: a pipeline under its name and a webhook
+     * The tags of the pipeline, the webhook or the custom action type whose ARN is {@code arn}, in the account the ARN
+     * names, whichever account the request is made in, so a Deny on the resource's tags holds for a request of another
+     * account too. Read in place under the Region the ARN names, a record stored before storage was account-aware
+     * included: a pipeline under its name and a webhook
      * under its name, each matched on the whole ARN it recorded, and an action type under the key its ARN gives, as
      * the tag handlers find it, the type recording no ARN of its own. A webhook's tags are the ones PutWebhook gave
      * it. A stage's or an action's ARN reads nothing, Floci holding no tags of their own. Tags are replaced by a new
@@ -1627,8 +1628,8 @@ public class CodePipelineService implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = pipelineStore.accountId();
-        if (!parsed.accountId().equals(account)) {
+        String account = parsed.accountId();
+        if (account.isBlank()) {
             return Map.of();
         }
         String resource = parsed.resource();

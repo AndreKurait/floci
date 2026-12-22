@@ -357,6 +357,14 @@ public class KinesisService implements ResourceProvider {
         return resourcePolicies.tags(resourceArn, region);
     }
 
+    /**
+     * The tags of the stream or consumer in the account its ARN names, as IAM reads them for a request of any account
+     * ({@link KinesisStoredResourceArns}); read-only, and a resource that does not exist in that account is missing.
+     */
+    public Map<String, String> tagsInArnAccount(String resourceArn, String region) {
+        return resourcePolicies.tagsInArnAccount(resourceArn, region);
+    }
+
     public KinesisConsumer registerStreamConsumer(String streamArn, String consumerName, String region) {
         return registerStreamConsumer(streamArn, consumerName, Map.of(), region);
     }

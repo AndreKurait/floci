@@ -235,7 +235,7 @@ class WebSocketIntegrationPermissionIntegrationTest {
             Decision decision = (Decision) call.callRealMethod();
             checked.add(decision);
             return decision;
-        }).when(callerAuthorizer).authorize(eq(key.accessKeyId()), eq(OWNER), any(), any(), eq(fixture.arn()), any());
+        }).when(callerAuthorizer).authorizeWithResourceKeys(eq(key.accessKeyId()), eq(OWNER), any(), any(), eq(fixture.arn()), any());
         doAnswer(call -> {
             invoked.add(JacksonConfig.jsonMapper().readTree((byte[]) call.getArgument(2)).path("requestContext").path("eventType").asString());
             return new InvokeResult(200, null, "{\"statusCode\":200}".getBytes(StandardCharsets.UTF_8), null, "lifetime");

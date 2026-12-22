@@ -64,7 +64,7 @@ public class EksStoredResourceArns implements StoredResourceArns {
     /**
      * What the access entry whose ARN is {@code arn} records in each of {@code members}, as botocore names those
      * members of an {@code AccessEntry} and EKS answers them, the entry read once: each one's text, or each text of a
-     * list ({@code kubernetesGroups}). None for an ARN EKS holds nothing under in the request's account
+     * list ({@code kubernetesGroups}). None for an ARN EKS holds nothing under in the account it names
      * ({@link #heldAccount}), or of no access entry, and no member the entry records nothing in.
      */
     @Override
@@ -83,16 +83,16 @@ public class EksStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The request's account, where {@code arn} may name a resource EKS holds in it: an EKS ARN of that account with no
-     * part left open ({@code *}), as the table gives an access entry or a Pod Identity association a request names by
-     * no id, which names no resource EKS holds; empty for any other.
+     * The account {@code arn} names, where it may name a resource EKS holds in it, whichever account the request is
+     * made in: an EKS ARN with no part left open ({@code *}), as the table gives an access entry or a Pod Identity
+     * association a request names by no id, which names no resource EKS holds; empty for any other.
      */
     private Optional<String> heldAccount(String arn) {
         if (!AwsArnUtils.isArnFor(arn, NAMESPACE) || arn.indexOf('*') >= 0) {
             return Optional.empty();
         }
-        String account = regionResolver.getAccountId();
-        return AwsArnUtils.parse(arn).accountId().equals(account) ? Optional.of(account) : Optional.empty();
+        String account = AwsArnUtils.parse(arn).accountId();
+        return account.isBlank() ? Optional.empty() : Optional.of(account);
     }
 
     /** The text a node holds, or each text of an array it holds; none for anything else. */
@@ -113,8 +113,9 @@ public class EksStoredResourceArns implements StoredResourceArns {
 
     /**
      * The tags of the cluster, node group, Fargate profile, add-on, Pod Identity association or access entry whose ARN
-     * is {@code arn}, in the request's account, where the tag handlers read: an ARN of another account names none. The
-     * resource is read in place and matched on the whole ARN it records. A tag without a value reads as an empty one.
+     * is {@code arn}, in the account the ARN names, whichever account the request is made in, so a Deny on the
+     * resource's tags holds for a request of another account too. The resource is read in place and matched on the
+     * whole ARN it records. A tag without a value reads as an empty one.
      * Tag calls give the resource a new map one at a time, so the read is of one whole set. An ARN with a part left
      * open ({@code *}) names no resource EKS holds ({@link #heldAccount}), so it is not looked up: finding an access
      * entry by its ARN walks its cluster's entries.

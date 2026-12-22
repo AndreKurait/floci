@@ -137,7 +137,7 @@ class DsqlServiceTest {
 
     @Test
     void iamReadsTheTagsTheClusterItsArnNamesHoldsInTheRequestsAccount() {
-        DsqlStoredResourceArns stored = new DsqlStoredResourceArns(service, new RegionResolver(REGION, ACCOUNT));
+        DsqlStoredResourceArns stored = new DsqlStoredResourceArns(service);
         DsqlCluster cluster = service.createCluster(REGION, false, null, Map.of("team", "data"), null, null, null,
                 null, false);
         String arn = cluster.getArn();

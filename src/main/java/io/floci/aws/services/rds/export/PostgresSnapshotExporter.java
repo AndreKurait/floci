@@ -419,8 +419,8 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
         String objectArn = S3ResourceArns.object(AwsArnUtils.parse(task.getSourceArn()).partition(),
                 task.getS3Bucket(), key);
         String role = task.getIamRoleArn() == null ? "" : task.getIamRoleArn();
-        if (roles.authorize(SERVICE, role, "s3:PutObject", objectArn, task.getSourceArn(), task.getAccountId())
-                != IamPolicyEvaluator.Decision.ALLOW) {
+        if (roles.authorizeWithResourceKeys(SERVICE, role, "s3:PutObject", objectArn, task.getSourceArn(),
+                task.getAccountId(), Map.of()) != IamPolicyEvaluator.Decision.ALLOW) {
             throw new AwsException("AccessDenied", "The IAM role " + task.getIamRoleArn() + " does not let "
                     + ServicePrincipals.of(SERVICE) + " perform s3:PutObject on " + objectArn + ".", 403);
         }

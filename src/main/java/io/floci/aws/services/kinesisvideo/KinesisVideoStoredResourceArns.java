@@ -48,9 +48,9 @@ public class KinesisVideoStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The tags of the stream whose ARN is {@code arn}, in the request's account and the ARN's Region, where the
-     * handlers read: an ARN of another account names none, and neither does the ARN of a deleted stream once another
-     * is created with its name. A tag without a value reads as an empty one.
+     * The tags of the stream whose ARN is {@code arn}, in the account and Region the ARN names, whichever account the
+     * request is made in, so a Deny on the stream's tags holds for a request of another account too. The ARN of a
+     * deleted stream names none once another is created with its name. A tag without a value reads as an empty one.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -58,8 +58,8 @@ public class KinesisVideoStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
-        if (!parsed.accountId().equals(account) || parsed.region().isBlank()) {
+        String account = parsed.accountId();
+        if (account.isBlank() || parsed.region().isBlank()) {
             return Map.of();
         }
         return StoredResourceArns.withEmptyValues(kinesisVideo.storedStreamTags(parsed.region(), account, arn));

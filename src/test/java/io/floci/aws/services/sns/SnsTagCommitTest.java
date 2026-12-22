@@ -58,7 +58,7 @@ class SnsTagCommitTest {
         RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
         service = new SnsService(topics, new InMemoryStorage<>(), regions, mock(SqsService.class),
                 mock(LambdaService.class));
-        iam = new SnsStoredResourceArns(service, regions);
+        iam = new SnsStoredResourceArns(service);
         service.createTopic("tagged", Map.of(), SEED, REGION);
     }
 

@@ -496,8 +496,9 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the vector bucket or the index whose ARN is {@code arn}, in the request's account, where the handlers
-     * read: an ARN of another account names none, and an index's ARN names the index's own tags, not its bucket's.
+     * The tags of the vector bucket or the index whose ARN is {@code arn}, in the account the ARN names, whichever
+     * account the request is made in, so a Deny on the resource's tags holds for a request of another account too. An
+     * index's ARN names the index's own tags, not its bucket's.
      * The bucket is read in place under the Region the ARN names and its name, a bucket stored before storage was
      * account-aware included, and the bucket or the index matched on the whole ARN. Tags are only ever replaced by a
      * new map, so the read is of one whole set.
@@ -508,7 +509,7 @@ public class S3VectorsService implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(store.accountId()) || !parsed.resource().startsWith(BUCKET_RESOURCE)) {
+        if (parsed.accountId().isBlank() || !parsed.resource().startsWith(BUCKET_RESOURCE)) {
             return Map.of();
         }
         String path = parsed.resource().substring(BUCKET_RESOURCE.length());

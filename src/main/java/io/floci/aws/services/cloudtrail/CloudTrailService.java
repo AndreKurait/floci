@@ -438,9 +438,10 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     /**
-     * The tags of the trail whose ARN is {@code arn}, in the request's account, where the tag handlers read: an ARN of
-     * another account names none. Read in place under the trail's home Region, which its ARN names, and its name, a
-     * trail stored before storage was account-aware included, and matched on the whole ARN. A tag CloudTrail holds
+     * The tags of the trail whose ARN is {@code arn}, in the account the ARN names, whichever account the request is
+     * made in, so a Deny on the trail's tags holds for a request of another account too. Read in place under the
+     * trail's home Region, which its ARN names, and its name, a trail stored before storage was account-aware
+     * included, and matched on the whole ARN. A tag CloudTrail holds
      * with no value, which AddTags allows, reads as the empty string, so a condition compares a string. A trail is
      * stored whole and its tags never change in place, so the read is of one whole set.
      */
@@ -450,8 +451,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId())
-                || !parsed.resource().startsWith(TRAIL_RESOURCE)) {
+        if (parsed.accountId().isBlank() || !parsed.resource().startsWith(TRAIL_RESOURCE)) {
             return Map.of();
         }
         Map<String, String> tags = new LinkedHashMap<>();

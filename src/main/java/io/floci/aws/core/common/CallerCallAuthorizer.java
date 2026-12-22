@@ -15,6 +15,7 @@ import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -26,6 +27,8 @@ import java.util.Map;
 @ApplicationScoped
 public class CallerCallAuthorizer {
 
+    private static final Logger LOG = Logger.getLogger(CallerCallAuthorizer.class);
+
     private static final String ROOT_ALLOW_ALL =
             "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}}";
 
@@ -35,16 +38,25 @@ public class CallerCallAuthorizer {
     private final IamPolicyEvaluator evaluator;
     private final Instance<ResourcePolicyProvider> providers;
     private final Instance<ScpProvider> scpProvider;
+    private final IamConditionContextResolver conditions;
 
     public CallerCallAuthorizer(EmulatorConfig config, IamService iam, IamPolicyEvaluator evaluator,
                                 Instance<ResourcePolicyProvider> providers, Instance<ScpProvider> scpProvider) {
         this(config, iam, evaluator, providers, scpProvider, Clock.systemUTC());
     }
 
-    @Inject
+    /** An authorizer that gives a resource no condition keys of its own ({@link #authorizeWithResourceKeys}). */
     public CallerCallAuthorizer(EmulatorConfig config, IamService iam, IamPolicyEvaluator evaluator,
                                 Instance<ResourcePolicyProvider> providers, Instance<ScpProvider> scpProvider,
                                 Clock clock) {
+        this(config, iam, evaluator, providers, scpProvider, clock, null);
+    }
+
+    @Inject
+    public CallerCallAuthorizer(EmulatorConfig config, IamService iam, IamPolicyEvaluator evaluator,
+                                Instance<ResourcePolicyProvider> providers, Instance<ScpProvider> scpProvider,
+                                Clock clock, IamConditionContextResolver conditions) {
+        this.conditions = conditions;
         this.clock = clock;
         this.config = config;
         this.iam = iam;
@@ -67,6 +79,30 @@ public class CallerCallAuthorizer {
     public Decision authorize(String accessKey, String account, String callerArn, String action,
                               String resourceArn, String partition) {
         return authorize(accessKey, account, callerArn, action, resourceArn, partition, Map.of());
+    }
+
+    /**
+     * As {@link #authorize(String, String, String, String, String, String)}, for a call made on a stored resource,
+     * whose own condition keys, its tags as {@code aws:ResourceTag} and its record, the caller's policies see as they
+     * would for the same call made directly. A resource whose keys cannot be read is refused: a check that cannot be
+     * decided does not allow the call.
+     */
+    public Decision authorizeWithResourceKeys(String accessKey, String account, String callerArn, String action,
+                                              String resourceArn, String partition) {
+        if (!enforcementEnabled()) {
+            return Decision.ALLOW;
+        }
+        Map<String, List<String>> resourceContext = Map.of();
+        if (conditions != null && AwsArnUtils.isArn(resourceArn)) {
+            try {
+                resourceContext = conditions.withResourceContext(Map.of(), action, resourceArn);
+            } catch (RuntimeException unreadable) {
+                LOG.warnv(unreadable, "The condition keys of {0} could not be read, so {1} may not {2} it",
+                        resourceArn, callerArn, action);
+                return Decision.DENY;
+            }
+        }
+        return authorize(accessKey, account, callerArn, action, resourceArn, partition, resourceContext);
     }
 
     /** Evaluates an inbound request using transport facts supplied by its endpoint. */

@@ -2,7 +2,6 @@ package io.floci.aws.services.bedrock;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -28,12 +27,10 @@ public class BedrockStoredResourceArns implements StoredResourceArns {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final BedrockService bedrock;
-    private final RegionResolver regionResolver;
 
     @Inject
-    public BedrockStoredResourceArns(BedrockService bedrock, RegionResolver regionResolver) {
+    public BedrockStoredResourceArns(BedrockService bedrock) {
         this.bedrock = bedrock;
-        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -105,9 +102,10 @@ public class BedrockStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The tags of the guardrail or application inference profile whose ARN is {@code arn}, in the request's account,
-     * where the tag handlers read: an ARN of another account names none, and neither does one of a type Floci holds
-     * no tags on. The resource is read in place and matched on the whole ARN it records.
+     * The tags of the guardrail or application inference profile whose ARN is {@code arn}, in the account the ARN
+     * names, whichever account the request is made in, so a Deny on the resource's tags holds for a request of another
+     * account too. An ARN of a type Floci holds no tags on names none. The resource is read in place and matched on
+     * the whole ARN it records.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -115,8 +113,8 @@ public class BedrockStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
-        if (!parsed.accountId().equals(account) || parsed.region().isBlank()) {
+        String account = parsed.accountId();
+        if (account.isBlank() || parsed.region().isBlank()) {
             return Map.of();
         }
         return StoredResourceArns.withEmptyValues(bedrock.tagsInAccount(account, arn));

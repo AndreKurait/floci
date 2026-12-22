@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudwatch.logs.model.Delivery;
@@ -275,6 +276,40 @@ public class CloudWatchLogsDeliveryService {
             case DESTINATION -> new LinkedHashMap<>(getDeliveryDestination(nameOf(arn, region), region).getTags());
             case DELIVERY -> new LinkedHashMap<>(getDelivery(nameOf(arn, region), region).getTags());
         };
+    }
+
+    /**
+     * The tags of the delivery source, delivery destination or delivery whose ARN is {@code arn}, read in the account
+     * and Region the ARN names, whichever account asks, as a copy taken under the monitor its tag changes hold; empty
+     * for another ARN, one of another partition than its Region's, or a resource Logs does not hold.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        if (arn == null || !AwsArnUtils.isArn(arn)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String region = parsed.region();
+        if (!"logs".equals(parsed.service()) || region.isBlank()
+                || !regionResolver.partitionForRegion(region).equals(parsed.partition())) {
+            return Map.of();
+        }
+        String resource = parsed.resource();
+        String account = parsed.accountId();
+        String name = resource.substring(resource.indexOf(':') + 1);
+        Optional<Map<String, String>> tags;
+        if (resource.startsWith(SOURCE_RESOURCE)) {
+            tags = AccountAwareStorageBackend.readInAccount(sources, account, key(region, name))
+                    .map(DeliverySource::getTags);
+        } else if (resource.startsWith(DESTINATION_RESOURCE)) {
+            tags = AccountAwareStorageBackend.readInAccount(destinations, account, key(region, name))
+                    .map(DeliveryDestination::getTags);
+        } else if (resource.startsWith(DELIVERY_RESOURCE)) {
+            tags = AccountAwareStorageBackend.readInAccount(deliveries, account, key(region, name))
+                    .map(Delivery::getTags);
+        } else {
+            tags = Optional.empty();
+        }
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     public synchronized void tag(String arn, Map<String, String> tags, String region) {

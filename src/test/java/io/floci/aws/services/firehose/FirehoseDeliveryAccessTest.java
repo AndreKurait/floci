@@ -53,18 +53,20 @@ class FirehoseDeliveryAccessTest {
 
     @Test
     void aWriteIsTheRolesAsFirehoseAssumesItForTheStream() {
-        when(roles.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any()))
+        when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), any()))
                 .thenReturn(Decision.ALLOW);
 
         assertDoesNotThrow(() -> access.requirePut(stream, ROLE, "orders", "2026/12/20/part"));
 
-        verify(roles).authorize("firehose", ROLE, "s3:PutObject", "arn:aws:s3:::orders/2026/12/20/part", STREAM,
-                ACCOUNT, Map.of("sts:ExternalId", List.of(ACCOUNT)));
+        verify(roles).authorizeWithResourceKeys("firehose", ROLE, "s3:PutObject",
+                "arn:aws:s3:::orders/2026/12/20/part", STREAM, ACCOUNT, Map.of("sts:ExternalId", List.of(ACCOUNT)));
     }
 
     @Test
     void aRoleThatMayNotPutTheObjectRefusesTheWrite() {
-        when(roles.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any()))
+        when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), any()))
                 .thenReturn(Decision.DENY);
 
         IllegalStateException refused = assertThrows(IllegalStateException.class,
@@ -77,7 +79,8 @@ class FirehoseDeliveryAccessTest {
 
     @Test
     void aDestinationWithNoRoleIsRefusedRatherThanUnchecked() {
-        when(roles.authorize(eq("firehose"), eq(""), anyString(), anyString(), anyString(), anyString(), any()))
+        when(roles.authorizeWithResourceKeys(eq("firehose"), eq(""), anyString(), anyString(), anyString(),
+                anyString(), any()))
                 .thenReturn(Decision.DENY);
 
         assertThrows(IllegalStateException.class, () -> access.requirePut(stream, null, "orders", "k"));
@@ -89,8 +92,8 @@ class FirehoseDeliveryAccessTest {
 
         access.requirePut(stream, ROLE, "orders", "k");
 
-        verify(roles, never()).authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(),
-                any());
+        verify(roles, never()).authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), any());
         assertNull(access.stagingSession(stream, "floci-firehose-staging", "s/a.ndjson", "s/a.parquet"));
     }
 

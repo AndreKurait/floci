@@ -100,7 +100,18 @@ final class KinesisResourcePolicies {
     }
 
     Map<String, String> tags(String resourceArn, String region) {
-        Target target = target(resourceArn, region);
+        return tags(target(resourceArn, region, false));
+    }
+
+    /**
+     * The tags of the resource in the account its ARN names, whichever account the request is made in: what IAM reads
+     * of a resource a request of another account acts on.
+     */
+    Map<String, String> tagsInArnAccount(String resourceArn, String region) {
+        return tags(target(resourceArn, region, true));
+    }
+
+    private Map<String, String> tags(Target target) {
         synchronized (locks.apply(target.key())) {
             Resolved resolved = resolve(target, false, false);
             Map<String, String> tags = resolved.consumer() == null ? resolved.stream().getTags() : resolved.consumer().getTags();
@@ -215,6 +226,11 @@ final class KinesisResourcePolicies {
     }
 
     private Target target(String resourceArn, String region) {
+        return target(resourceArn, region, false);
+    }
+
+    /** {@code arnAccount}: the resource is read in the account the ARN names, not the account the request is in. */
+    private Target target(String resourceArn, String region, boolean arnAccount) {
         if (resourceArn == null || resourceArn.isEmpty() || resourceArn.length() > 2048) {
             throw invalid("ResourceARN must name a stream or consumer");
         }
@@ -228,7 +244,7 @@ final class KinesisResourcePolicies {
         if (!"kinesis".equals(arn.service()) || !arn.accountId().matches("[0-9]{12}") || !match.matches()) {
             throw invalid("ResourceARN must name a stream or consumer");
         }
-        String account = regions.getAccountId();
+        String account = arnAccount ? arn.accountId() : regions.getAccountId();
         String parent = regions.buildArn("kinesis", region, account, KinesisResourceType.STREAM.prefix() + match.group(1));
         Target target = new Target(resourceArn, parent, region, account, region + "::" + match.group(1),
                 match.group(2) != null);

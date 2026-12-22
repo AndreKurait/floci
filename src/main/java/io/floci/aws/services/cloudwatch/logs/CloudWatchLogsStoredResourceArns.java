@@ -2,7 +2,6 @@ package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -14,8 +13,7 @@ import java.util.Optional;
 /**
  * What IAM asks CloudWatch Logs of the resources a request names: the caller's delivery of the id it was created
  * with, the delivery destinations the deliveries from a delivery source send to, and the tags of a log group,
- * a destination or a delivery source,
- * delivery destination or delivery.
+ * a destination, a delivery source, a delivery destination or a delivery.
  */
 @ApplicationScoped
 public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
@@ -27,15 +25,13 @@ public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
     private final CloudWatchLogsService logs;
     private final CloudWatchLogsCrossAccountService destinations;
     private final CloudWatchLogsDeliveryService deliveries;
-    private final RegionResolver regionResolver;
 
     @Inject
     public CloudWatchLogsStoredResourceArns(CloudWatchLogsService logs, CloudWatchLogsCrossAccountService destinations,
-                                            CloudWatchLogsDeliveryService deliveries, RegionResolver regionResolver) {
+                                            CloudWatchLogsDeliveryService deliveries) {
         this.logs = logs;
         this.destinations = destinations;
         this.deliveries = deliveries;
-        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -64,11 +60,11 @@ public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
 
     /**
      * The tags of the log group, destination, delivery source, delivery destination or delivery whose ARN is
-     * {@code arn}, in the request's account, where the tag handlers read: an ARN of another account names none, and
-     * neither does a log stream's, Floci holding no tags on a stream. A log group is read in place by the name its ARN
-     * gives, a trailing {@code :*} dropped as its tag handlers drop it, in the ARN's Region. A resource Floci does not
-     * hold has none; any other failure of the lookup is thrown, so it cannot pass for a resource without tags. A tag
-     * without a value reads as an empty one.
+     * {@code arn}, in the account the ARN names, whichever account the request is made in, so a Deny on the
+     * resource's tags holds for a request of another account too. A log stream's ARN names none, Floci holding no tags
+     * on a stream. A log group is read in place by the name its ARN gives, a trailing {@code :*} dropped as its tag
+     * handlers drop it, in the ARN's Region. A resource Floci does not hold has none. A tag without a value reads as
+     * an empty one.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -76,9 +72,9 @@ public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
+        String account = parsed.accountId();
         String region = parsed.region();
-        if (!parsed.accountId().equals(account) || region.isBlank()) {
+        if (account.isBlank() || region.isBlank()) {
             return Map.of();
         }
         String resource = parsed.resource();
@@ -88,18 +84,9 @@ public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
             return name.isEmpty() || name.indexOf(':') >= 0 ? Map.of()
                     : StoredResourceArns.withEmptyValues(logs.groupTagsInAccount(account, region, name));
         }
-        try {
-            if (CloudWatchLogsCrossAccountService.isCrossAccountDestinationArn(arn)) {
-                return StoredResourceArns.withEmptyValues(destinations.listDestinationTags(arn, region));
-            }
-            if (deliveries.isDeliveryArn(arn, region)) {
-                return StoredResourceArns.withEmptyValues(deliveries.listTags(arn, region));
-            }
-        } catch (AwsException e) {
-            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
-                throw e;
-            }
+        if (CloudWatchLogsCrossAccountService.isCrossAccountDestinationArn(arn)) {
+            return StoredResourceArns.withEmptyValues(destinations.storedDestinationTags(arn));
         }
-        return Map.of();
+        return StoredResourceArns.withEmptyValues(deliveries.storedTags(arn));
     }
 }

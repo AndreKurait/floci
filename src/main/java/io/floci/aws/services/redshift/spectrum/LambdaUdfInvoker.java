@@ -310,7 +310,7 @@ public class LambdaUdfInvoker {
         if (!config.services().iam().enforcementEnabled()) {
             return;
         }
-        refusal = roleAccess.refusal(function.iamRoleArn(), INVOKE_ACTION, functionArn,
+        refusal = roleAccess.failClosedResourceRefusal(function.iamRoleArn(), INVOKE_ACTION, functionArn,
                 AwsArnUtils.parse(functionArn).region(), Map.of());
         if (refusal.isPresent()) {
             throw new SpectrumSqlException(NOT_AUTHORIZED, refusal.get());

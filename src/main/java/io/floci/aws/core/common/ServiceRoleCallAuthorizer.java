@@ -109,6 +109,28 @@ public class ServiceRoleCallAuthorizer {
                 conditions.withResourceContext(requestContext, action, resourceArn));
     }
 
+    /**
+     * As {@link #authorize(String, String, String, String, String, String, Map)}, for a call whose resource gives the
+     * action condition keys of its own, its tags as {@code aws:ResourceTag} and its record, which the role's policies
+     * see as they would for the same call made directly. A resource whose keys cannot be read is refused: a check that
+     * cannot be decided does not allow the call.
+     */
+    public Decision authorizeWithResourceKeys(String service, String roleArn, String action, String resourceArn,
+                                              String sourceArn, String sourceAccount,
+                                              Map<String, List<String>> trustKeys) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Decision.ALLOW;
+        }
+        if (!AwsArnUtils.isArn(resourceArn)) {
+            return Decision.DENY;
+        }
+        Map<String, List<String>> resourceContext = readableResourceContext(roleArn, action, resourceArn, Map.of());
+        if (resourceContext == null) {
+            return Decision.DENY;
+        }
+        return authorize(service, roleArn, action, resourceArn, sourceArn, sourceAccount, trustKeys, resourceContext);
+    }
+
     private Decision authorize(String service, String roleArn, String action, String resourceArn,
                                String sourceArn, String sourceAccount, Map<String, List<String>> trustKeys,
                                Map<String, List<String>> resourceContext) {
@@ -141,16 +163,48 @@ public class ServiceRoleCallAuthorizer {
         if (!config.services().iam().enforcementEnabled()) {
             return Decision.ALLOW;
         }
-        Map<String, List<String>> resourceContext;
-        try {
-            resourceContext = conditions.withResourceContext(Map.of(), action, resourceArn);
-        } catch (RuntimeException unreadable) {
-            LOG.warnv(unreadable, "The condition keys of {0} could not be read, so {1} may not {2} it", resourceArn,
-                    roleArn, action);
+        Map<String, List<String>> resourceContext = readableResourceContext(roleArn, action, resourceArn, Map.of());
+        if (resourceContext == null) {
             return Decision.DENY;
         }
         return authorizeWithoutSourceContext(service, roleArn, action, resourceArn,
                 ownerAccount, ownerPartition, resourceContext);
+    }
+
+    /**
+     * As {@link #authorizeWithoutSourceContext(String, String, String, String, String, String)}, for a call that
+     * carries request conditions of its own ({@code requestContext}), which the resource's keys override where they
+     * share a name, as in a signed request's check.
+     */
+    public Decision authorizeWithoutSourceContextWithResourceKeys(String service, String roleArn, String action,
+                                                                  String resourceArn, String ownerAccount,
+                                                                  String ownerPartition,
+                                                                  Map<String, List<String>> requestContext) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Decision.ALLOW;
+        }
+        if (!AwsArnUtils.isArn(resourceArn)) {
+            return Decision.DENY;
+        }
+        Map<String, List<String>> resourceContext = readableResourceContext(roleArn, action, resourceArn,
+                requestContext);
+        if (resourceContext == null) {
+            return Decision.DENY;
+        }
+        return authorizeWithoutSourceContext(service, roleArn, action, resourceArn,
+                ownerAccount, ownerPartition, resourceContext);
+    }
+
+    /** The keys {@code requestContext} and the resource give together; null when the resource's cannot be read. */
+    private Map<String, List<String>> readableResourceContext(String roleArn, String action, String resourceArn,
+                                                              Map<String, List<String>> requestContext) {
+        try {
+            return conditions.withResourceContext(requestContext, action, resourceArn);
+        } catch (RuntimeException unreadable) {
+            LOG.warnv(unreadable, "The condition keys of {0} could not be read, so {1} may not {2} it", resourceArn,
+                    roleArn, action);
+            return null;
+        }
     }
 
     /** Includes resource conditions obtained by the calling service from its stored resource. */

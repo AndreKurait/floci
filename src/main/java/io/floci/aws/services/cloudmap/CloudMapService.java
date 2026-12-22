@@ -1090,9 +1090,9 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the namespace or the service whose ARN is {@code arn}, in the request's account, where the tag
-     * handlers read: an ARN of another account names none. Each is read in place by the id its ARN ends in, one stored
-     * before storage was account-aware included. That is the id the handlers find it by, so an ARN naming another
+     * The tags of the namespace or the service whose ARN is {@code arn}, in the account the ARN names, whichever
+     * account the request is made in, so a Deny on the resource's tags holds for a request of another account too.
+     * Each is read in place by the id its ARN ends in, one stored before storage was account-aware included. That is the id the handlers find it by, so an ARN naming another
      * Region than the resource's reads its tags too, although a request sent there finds no resource. A tag without
      * a value reads as an empty one. Tag calls give the resource a new map, so the read is of one whole set.
      */
@@ -1102,8 +1102,8 @@ public class CloudMapService implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
-        if (!parsed.accountId().equals(account)) {
+        String account = parsed.accountId();
+        if (account.isBlank()) {
             return Map.of();
         }
         String resource = parsed.resource();

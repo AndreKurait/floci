@@ -60,8 +60,8 @@ public class FirehoseDeliveryAccess {
         String account = stream.getAccountId();
         String objectArn = S3ResourceArns.object(AwsArnUtils.parse(stream.getDeliveryStreamARN()).partition(),
                 bucket, key);
-        Decision decision = roles.authorize(SERVICE, roleArn == null ? "" : roleArn, "s3:PutObject", objectArn,
-                stream.getDeliveryStreamARN(), account, Map.of("sts:ExternalId", List.of(account)));
+        Decision decision = roles.authorizeWithResourceKeys(SERVICE, roleArn == null ? "" : roleArn, "s3:PutObject",
+                objectArn, stream.getDeliveryStreamARN(), account, Map.of("sts:ExternalId", List.of(account)));
         if (decision != Decision.ALLOW) {
             throw new IllegalStateException("Firehose cannot write s3://" + bucket + "/" + key + ": the role "
                     + roleArn + " does not let " + ServicePrincipals.of(SERVICE) + " perform s3:PutObject on "

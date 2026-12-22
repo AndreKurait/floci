@@ -107,7 +107,7 @@ public class AppConfigS3Source {
         Map<String, List<String>> context = new HashMap<>(resourceContext);
         context.put("aws:SecureTransport", List.of("true"));
         context.put("aws:RequestedRegion", List.of(regions.getRegion()));
-        if (authorizer.authorizeWithoutSourceContext("appconfig", profile.getRetrievalRoleArn(),
+        if (authorizer.authorizeWithoutSourceContextWithResourceKeys("appconfig", profile.getRetrievalRoleArn(),
                 action, resource, regions.getAccountId(), regions.getPartition(), context) != Decision.ALLOW) {
             throw invalid("The retrieval role cannot perform " + action + " for this S3 configuration.");
         }

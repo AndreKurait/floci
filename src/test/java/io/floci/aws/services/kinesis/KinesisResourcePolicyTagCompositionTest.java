@@ -98,7 +98,7 @@ class KinesisResourcePolicyTagCompositionTest {
     void iamReadsNoTagsOfAConsumerRetainedThroughARecreatedParent() {
         InMemoryStorage<String, KinesisConsumer> consumers = new InMemoryStorage<>();
         KinesisService service = new KinesisService(new InMemoryStorage<>(), consumers, regions, clock);
-        KinesisStoredResourceArns iam = new KinesisStoredResourceArns(service, regions);
+        KinesisStoredResourceArns iam = new KinesisStoredResourceArns(service);
         String parent = service.createStream("target", 1, REGION).getStreamArn();
         KinesisConsumer original = service.registerStreamConsumer(parent, "child", Map.of("owner", "old"), REGION);
         String child = original.getConsumerArn();

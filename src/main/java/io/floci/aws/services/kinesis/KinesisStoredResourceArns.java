@@ -2,7 +2,6 @@ package io.floci.aws.services.kinesis;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -19,12 +18,10 @@ public class KinesisStoredResourceArns implements StoredResourceArns {
     private static final String STREAM = KinesisResourceType.STREAM.prefix();
 
     private final KinesisService kinesis;
-    private final RegionResolver regionResolver;
 
     @Inject
-    public KinesisStoredResourceArns(KinesisService kinesis, RegionResolver regionResolver) {
+    public KinesisStoredResourceArns(KinesisService kinesis) {
         this.kinesis = kinesis;
-        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -39,8 +36,9 @@ public class KinesisStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The tags of the stream or the consumer whose ARN is {@code arn}, in the request's account, where the tag
-     * handlers read: an ARN of another account names none. A consumer's ARN, a stream's with {@code /consumer/} and
+     * The tags of the stream or the consumer whose ARN is {@code arn}, in the account the ARN names, whichever account
+     * the request is made in, so a Deny on the resource's tags holds for a request of another account too. A
+     * consumer's ARN, a stream's with {@code /consumer/} and
      * the consumer after it, reads the consumer held under that ARN; a stream's reads the stream of its name, matched
      * on the whole ARN it records. A tag without a value reads as an empty one. Tag calls give the resource a new map,
      * so the read is of one whole set. The read is the one the resource-policy calls make: a legacy record of the
@@ -53,14 +51,12 @@ public class KinesisStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
-        String resource = parsed.resource();
-        if (!parsed.accountId().equals(account) || !resource.startsWith(STREAM)) {
+        if (!parsed.resource().startsWith(STREAM)) {
             return Map.of();
         }
         try {
-            return StoredResourceArns.withEmptyValues(kinesis.resourcePolicyTags(arn, parsed.region()));
-        } catch (AwsException missingOrForeign) {
+            return StoredResourceArns.withEmptyValues(kinesis.tagsInArnAccount(arn, parsed.region()));
+        } catch (AwsException missing) {
             return Map.of();
         }
     }

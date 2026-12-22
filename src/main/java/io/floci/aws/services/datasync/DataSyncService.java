@@ -362,8 +362,9 @@ public class DataSyncService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the agent, the location or the task whose ARN is {@code arn}, in the request's account, where the tag
-     * handlers read: an ARN of another account names none. Read in place under the ARN itself, which each is stored
+     * The tags of the agent, the location or the task whose ARN is {@code arn}, in the account the ARN names, whichever
+     * account the request is made in, so a Deny on the resource's tags holds for a request of another account too.
+     * Read in place under the ARN itself, which each is stored
      * under, an agent, a location or a task stored before storage was account-aware included. A task execution's ARN
      * reads nothing, Floci holding no tags of its own for it. Tag calls give the resource a new map, so the read is of
      * one whole set.
@@ -373,8 +374,8 @@ public class DataSyncService implements StoredResourceArns {
         if (!AwsArnUtils.isArnFor(arn, "datasync")) {
             return Map.of();
         }
-        String account = regionResolver.getAccountId();
-        if (!AwsArnUtils.parse(arn).accountId().equals(account)) {
+        String account = AwsArnUtils.parse(arn).accountId();
+        if (account.isBlank()) {
             return Map.of();
         }
         Optional<DataSyncTaggable> resource = AccountAwareStorageBackend.readInAccount(agents, account, arn)

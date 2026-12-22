@@ -80,21 +80,21 @@ class EfsTagCommitTest {
 
         assertThrows(IllegalStateException.class,
                 () -> service.tagResource(REGION, tagRequest(id, tag("env", "dev"), tag("extra", "x"))));
-        assertEquals(tags(), service.storedTags(REGION, id, arn));
+        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
         assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, id, List.of("owner", "env")));
-        assertEquals(tags(), service.storedTags(REGION, id, arn));
+        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
         CreateTagsRequest createTags = new CreateTagsRequest();
         createTags.setTags(List.of(tag("env", "dev")));
         assertThrows(IllegalStateException.class, () -> service.createTags(REGION, id, createTags));
-        assertEquals(tags(), service.storedTags(REGION, id, arn));
+        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
         DeleteTagsRequest deleteTags = new DeleteTagsRequest();
         deleteTags.setTagKeys(List.of("owner"));
         assertThrows(IllegalStateException.class, () -> service.deleteTags(REGION, id, deleteTags));
-        assertEquals(tags(), service.storedTags(REGION, id, arn));
+        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
 
         doCallRealMethod().when(fileSystems).put(any(), any());
         service.untagResource(REGION, id, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.storedTags(REGION, id, arn));
+        assertEquals(Map.of("env", "prod"), service.storedTags(ACCOUNT, REGION, id, arn));
     }
 
     @Test
@@ -110,8 +110,8 @@ class EfsTagCommitTest {
 
         assertThrows(IllegalStateException.class,
                 () -> service.tagResource(REGION, tagRequest(id, tag("env", "dev"))));
-        assertEquals(tags(), service.storedTags(REGION, id, arn));
+        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
         assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, id, List.of("owner")));
-        assertEquals(tags(), service.storedTags(REGION, id, arn));
+        assertEquals(tags(), service.storedTags(ACCOUNT, REGION, id, arn));
     }
 }

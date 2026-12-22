@@ -1953,6 +1953,22 @@ public class CloudWatchMetricsService implements Resettable {
         return new HashMap<>(requireAlarm(resourceArn, region).getTags());
     }
 
+    /**
+     * The tags of the alarm whose ARN is {@code resourceArn} in {@code region}, held in {@code accountId}, read in
+     * place, as a copy taken under the monitor its tag changes hold; none for an ARN naming no alarm that account
+     * holds. IAM reads them for an {@code aws:ResourceTag} condition in the account the ARN names, whichever account
+     * the request is made in.
+     */
+    public synchronized Map<String, String> tagsInAccount(String accountId, String resourceArn, String region) {
+        return AccountAwareStorageBackend.readAllInAccount(alarmStore, accountId, k -> k.startsWith(region + "::"))
+                .stream()
+                .filter(a -> a.getAlarmArn() != null && a.getAlarmArn().equals(resourceArn))
+                .findFirst()
+                .map(Alarm::getTags)
+                .<Map<String, String>>map(HashMap::new)
+                .orElse(Map.of());
+    }
+
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         Alarm alarm = requireAlarm(resourceArn, region);
         Map<String, String> previous = alarm.getTags();

@@ -1,6 +1,6 @@
 package io.floci.aws.services.macie2;
 
-import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -17,12 +17,10 @@ import java.util.Optional;
 public class MacieStoredResourceArns implements StoredResourceArns {
 
     private final MacieService macie;
-    private final RegionResolver regionResolver;
 
     @Inject
-    public MacieStoredResourceArns(MacieService macie, RegionResolver regionResolver) {
+    public MacieStoredResourceArns(MacieService macie) {
         this.macie = macie;
-        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -39,11 +37,14 @@ public class MacieStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>The tags of the member the caller's administrator account holds that the ARN names, the ones it was created
-     * with.
+     * <p>The tags of the member the ARN's account holds that the ARN names, the ones it was created with, whichever
+     * account the request is made in, so a Deny on the member's tags holds for a request of another account too.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
-        return StoredResourceArns.withEmptyValues(macie.storedTags(arn, regionResolver.getAccountId()));
+        if (!AwsArnUtils.isArnFor(arn, "macie2")) {
+            return Map.of();
+        }
+        return StoredResourceArns.withEmptyValues(macie.storedTags(arn, AwsArnUtils.parse(arn).accountId()));
     }
 }

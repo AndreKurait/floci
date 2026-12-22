@@ -549,7 +549,7 @@ public class WebSocketIntegrationInvoker {
             if (!invocation.callerIdentityRequired() && integrationAuthorizer != null) {
                 return serviceCallAuthorizer.authorize("apigateway", action, resource, sourceArn, account);
             }
-            return callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
+            return callerCallAuthorizer.authorizeWithResourceKeys(caller == null ? null : caller.accessKey(),
                     caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
                     action, resource, regionResolver.getPartition());
         }

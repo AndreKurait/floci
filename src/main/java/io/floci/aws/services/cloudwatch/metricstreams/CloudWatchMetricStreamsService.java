@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
@@ -217,6 +218,22 @@ public class CloudWatchMetricStreamsService {
      */
     public synchronized Map<String, String> listTagsForResource(String resourceArn, String region) {
         return new LinkedHashMap<>(requireStream(resourceArn, region).getTags());
+    }
+
+    /**
+     * The tags of the stream whose ARN is {@code resourceArn} in {@code region}, held in {@code accountId}, read in
+     * place, as a copy taken under the monitor its tag changes hold; none for an ARN naming no stream that account
+     * holds. IAM reads them for an {@code aws:ResourceTag} condition in the account the ARN names, whichever account
+     * the request is made in.
+     */
+    public synchronized Map<String, String> tagsInAccount(String accountId, String resourceArn, String region) {
+        return AccountAwareStorageBackend.readAllInAccount(streamStore, accountId, k -> k.startsWith(region + "::"))
+                .stream()
+                .filter(s -> resourceArn.equals(s.getArn()))
+                .findFirst()
+                .map(MetricStream::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
     }
 
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {

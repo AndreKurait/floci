@@ -22,11 +22,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -127,7 +129,8 @@ class PostgresSnapshotExporterRoleTest {
 
     @Test
     void aRoleThatMayNotPutTheExportGetsNothingWrittenAndTheTaskFails() {
-        when(roles.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyMap()))
                 .thenReturn(Decision.DENY);
 
         AwsException refused = assertThrows(AwsException.class, () -> exporter.export(task(), source, progress));
@@ -141,22 +144,24 @@ class PostgresSnapshotExporterRoleTest {
 
     @Test
     void aRoleThatMayPutTheExportWritesEachObjectAfterItsCheck() {
-        when(roles.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyMap()))
                 .thenReturn(Decision.ALLOW);
 
         exporter.export(task(), source, progress);
 
-        verify(roles).authorize(eq("export.rds"), eq(ROLE), eq("s3:PutObject"),
+        verify(roles).authorizeWithResourceKeys(eq("export.rds"), eq(ROLE), eq("s3:PutObject"),
                 argThat(arn -> arn.startsWith("arn:aws:s3:::exports/search/rds/appdb-export/appdb/public.items/")),
-                eq(SNAPSHOT), eq(ACCOUNT));
-        verify(roles, times(3)).authorize(eq("export.rds"), eq(ROLE), eq("s3:PutObject"), anyString(),
-                eq(SNAPSHOT), eq(ACCOUNT));
+                eq(SNAPSHOT), eq(ACCOUNT), eq(Map.of()));
+        verify(roles, times(3)).authorizeWithResourceKeys(eq("export.rds"), eq(ROLE), eq("s3:PutObject"),
+                anyString(), eq(SNAPSHOT), eq(ACCOUNT), eq(Map.of()));
         verify(s3Service).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any());
     }
 
     @Test
     void flociDuckConvertsATableWithASessionReachingOnlyItsStagingObjects() {
-        when(roles.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyMap()))
                 .thenReturn(Decision.ALLOW);
 
         exporter.export(task(), source, progress);
@@ -177,7 +182,7 @@ class PostgresSnapshotExporterRoleTest {
         exporter.export(task(), source, progress);
 
         verify(duckClient).execute(eq("SELECT 1 AS ok"), anyString(), isNull(), eq(ACCOUNT));
-        verify(roles, never()).authorize(anyString(), anyString(), anyString(), anyString(), anyString(),
-                anyString());
+        verify(roles, never()).authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyMap());
     }
 }

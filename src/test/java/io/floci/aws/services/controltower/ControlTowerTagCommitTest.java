@@ -78,7 +78,7 @@ class ControlTowerTagCommitTest {
         assertThrows(IllegalStateException.class,
                 () -> service.tagResource(REGION, arn, Map.of("env", "dev", "extra", "x")));
         assertEquals(TAGS, service.listTags(REGION, arn));
-        assertEquals(TAGS, service.storedTags(REGION, arn));
+        assertEquals(TAGS, service.storedTags(ACCOUNT, REGION, arn));
         assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, arn, List.of("team", "env")));
         assertEquals(TAGS, service.listTags(REGION, arn));
 

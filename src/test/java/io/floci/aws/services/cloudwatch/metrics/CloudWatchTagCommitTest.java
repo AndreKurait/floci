@@ -65,7 +65,7 @@ class CloudWatchTagCommitTest {
         metrics = new CloudWatchMetricsService(new InMemoryStorage<>(), alarms, regions);
         dashboardService = new CloudWatchDashboardsService(dashboards, regions);
         streamService = new CloudWatchMetricStreamsService(streams, regions);
-        iam = new CloudWatchStoredResourceArns(metrics, dashboardService, streamService, regions);
+        iam = new CloudWatchStoredResourceArns(metrics, dashboardService, streamService);
 
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName("tagged");

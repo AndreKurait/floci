@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.UuidShapes;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.controltower.model.EnabledControl;
@@ -102,11 +103,12 @@ public class ControlTowerControlService {
 
     /**
      * The tags of the enabled control whose ARN is {@code arn} in {@code region}, found as the tag handlers find it, by
-     * the ARN it records among the Region's controls in the request's account. {@link ControlTowerStoredResourceArns}
-     * asks it.
+     * the ARN it records among the Region's controls in {@code accountId}, read in place, a control stored before
+     * storage was account-aware included. {@link ControlTowerStoredResourceArns} asks it.
      */
-    public Map<String, String> storedTags(String region, String arn) {
-        return controls.scan(key -> key.startsWith(region + "::")).stream()
+    public Map<String, String> storedTags(String accountId, String region, String arn) {
+        return AccountAwareStorageBackend.readAllInAccount(controls, accountId, key -> key.startsWith(region + "::"))
+                .stream()
                 .filter(control -> arn.equals(control.getArn()))
                 .findFirst()
                 .map(EnabledControl::getTags)

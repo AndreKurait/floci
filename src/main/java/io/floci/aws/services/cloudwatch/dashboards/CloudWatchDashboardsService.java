@@ -327,6 +327,21 @@ public class CloudWatchDashboardsService {
         return new LinkedHashMap<>(requireDashboard(resourceArn).getTags());
     }
 
+    /**
+     * The tags of the dashboard {@code resourceArn} names, held in {@code accountId}, read in place, as a copy taken
+     * under the monitor its tag changes hold; none for an ARN naming no dashboard that account holds. IAM reads them
+     * for an {@code aws:ResourceTag} condition in the account the ARN names, whichever account the request is made in.
+     */
+    public synchronized Map<String, String> tagsInAccount(String accountId, String resourceArn) {
+        return AccountAwareStorageBackend.readAllInAccount(dashboardStore, accountId, k -> true).stream()
+                .map(CloudWatchDashboardsService::withRegionlessArn)
+                .filter(d -> namesDashboard(resourceArn, d.getDashboardArn()))
+                .findFirst()
+                .map(Dashboard::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         Dashboard dashboard = requireDashboard(resourceArn);
         Map<String, String> previous = dashboard.getTags();

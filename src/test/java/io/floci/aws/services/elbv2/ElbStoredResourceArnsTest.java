@@ -1,6 +1,5 @@
 package io.floci.aws.services.elbv2;
 
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.elb.ElbClassicService;
 import org.junit.jupiter.api.Test;
 
@@ -25,7 +24,7 @@ class ElbStoredResourceArnsTest {
     private final ElbV2Service elbV2 = mock(ElbV2Service.class);
     private final ElbClassicService classic = mock(ElbClassicService.class);
     private final ElbStoredResourceArns lookup =
-            new ElbStoredResourceArns(elbV2, classic, new RegionResolver(REGION, ACCOUNT));
+            new ElbStoredResourceArns(elbV2, classic);
 
     /**
      * A version 2 resource's ARN reads the tags version 2 keeps under it, and a Classic Load Balancer's reads the load
@@ -49,14 +48,27 @@ class ElbStoredResourceArnsTest {
     }
 
     /**
-     * An ARN of another account, another service, or a Classic Load Balancer's ARN without a Region or in another
-     * partition than its Region's reads nothing, and neither version is asked.
+     * An ARN of another account reads the tags that account's resource holds, not the caller's, so a Deny on them holds
+     * for a request of any account.
+     */
+    @Test
+    void storedTagsReadTheAccountTheArnNames() {
+        String owner = "111122223333";
+        String targetGroup = ELB.replace(ACCOUNT, owner) + "targetgroup/web/0123456789abcdef";
+        when(elbV2.tagsInAccount(owner, targetGroup)).thenReturn(Map.of("team", "owner"));
+        when(classic.tagsInAccount(owner, REGION, "legacy")).thenReturn(Map.of("team", "legacy-owner"));
+
+        assertEquals(Map.of("team", "owner"), lookup.storedTags(targetGroup));
+        assertEquals(Map.of("team", "legacy-owner"),
+                lookup.storedTags(ELB.replace(ACCOUNT, owner) + "loadbalancer/legacy"));
+    }
+
+    /**
+     * An ARN of another service, or a Classic Load Balancer's ARN without a Region or in another partition than its
+     * Region's reads nothing, and neither version is asked.
      */
     @Test
     void storedTagsReadNothingForAnArnFlociDoesNotGive() {
-        assertTrue(lookup.storedTags(ELB.replace(ACCOUNT, "111122223333") + "loadbalancer/legacy").isEmpty());
-        assertTrue(lookup.storedTags(ELB.replace(ACCOUNT, "111122223333") + "targetgroup/web/0123456789abcdef")
-                .isEmpty());
         assertTrue(lookup.storedTags("arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0").isEmpty());
         assertTrue(lookup.storedTags("arn:aws:elasticloadbalancing::000000000000:loadbalancer/legacy").isEmpty());
         assertTrue(lookup.storedTags("arn:aws-cn:elasticloadbalancing:us-east-1:000000000000:loadbalancer/legacy")

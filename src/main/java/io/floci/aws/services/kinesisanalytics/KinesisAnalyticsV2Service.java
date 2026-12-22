@@ -628,8 +628,9 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     }
 
     /**
-     * The tags of the application whose ARN is {@code arn}, in the request's account, where the handlers read: an ARN
-     * of another account names none. Read in place under the Region the ARN names and the application's name, and in
+     * The tags of the application whose ARN is {@code arn}, in the account the ARN names, whichever account the
+     * request is made in, so a Deny on the application's tags holds for a request of another account too. Read in
+     * place under the Region the ARN names and the application's name, and in
      * the default Region under the name alone, where an application stored before applications were kept by Region
      * still is, a record stored before storage was account-aware included, and matched on the whole ARN. Moving such
      * an application to its Regional key puts it there before deleting the name alone, so a read that misses both
@@ -642,8 +643,8 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
-        if (!parsed.accountId().equals(account) || !parsed.resource().startsWith(APPLICATION_RESOURCE)) {
+        String account = parsed.accountId();
+        if (account.isBlank() || !parsed.resource().startsWith(APPLICATION_RESOURCE)) {
             return Map.of();
         }
         String name = parsed.resource().substring(APPLICATION_RESOURCE.length());

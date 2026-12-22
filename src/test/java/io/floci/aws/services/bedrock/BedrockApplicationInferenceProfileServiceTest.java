@@ -92,7 +92,7 @@ class BedrockApplicationInferenceProfileServiceTest {
 
     @Test
     void iamReadsTheModelsAProfileListsFromItsRecordAsGetInferenceProfileAnswersIt() {
-        BedrockStoredResourceArns stored = new BedrockStoredResourceArns(service, new RegionResolver(REGION, ACCOUNT));
+        BedrockStoredResourceArns stored = new BedrockStoredResourceArns(service);
         String profile = "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":inference-profile/us.amazon.nova-micro-v1:0";
 
         assertEquals(Map.of("models.modelArn", List.of(MODEL_ARN,

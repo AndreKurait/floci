@@ -813,10 +813,11 @@ public class CognitoIdentityService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the identity pool whose ARN is {@code arn}, in the request's account, where the handlers read: an ARN
-     * of another account names none. Read in place under the Region the ARN names and the pool's id, as the tag
-     * handlers read it, a pool stored before storage was account-aware included, and matched on the whole ARN. Tag
-     * calls give the pool a new map, so the read is of one whole set.
+     * The tags of the identity pool whose ARN is {@code arn}, in the account the ARN names, whichever account the
+     * request is made in, so a Deny on the pool's tags holds for a request of another account too. Read in place under
+     * the Region the ARN names and the pool's id, as the tag handlers read it, a pool stored before storage was
+     * account-aware included, and matched on the whole ARN. Tag calls give the pool a new map, so the read is of one
+     * whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -824,8 +825,7 @@ public class CognitoIdentityService implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId())
-                || !parsed.resource().startsWith(ARN_RESOURCE_PREFIX)) {
+        if (parsed.accountId().isBlank() || !parsed.resource().startsWith(ARN_RESOURCE_PREFIX)) {
             return Map.of();
         }
         Map<String, String> tags = AccountAwareStorageBackend.readInAccount(pools, parsed.accountId(),

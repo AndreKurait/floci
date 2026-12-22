@@ -1,7 +1,6 @@
 package io.floci.aws.services.controltower;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.controltower.model.LandingZone;
 import io.floci.core.storage.InMemoryStorage;
@@ -29,7 +28,7 @@ class ControlTowerStoredResourceArnsTest {
     private final ControlTowerControlService controls =
             new ControlTowerControlService(AccountAwareStorageBackend.inMemory(ACCOUNT));
     private final ControlTowerStoredResourceArns stored =
-            new ControlTowerStoredResourceArns(new RegionResolver(REGION, ACCOUNT), landingZones, controls);
+            new ControlTowerStoredResourceArns(landingZones, controls);
 
     /**
      * IAM's lookup reads the tags of the landing zone or the enabled control the ARN names, as the tag calls leave

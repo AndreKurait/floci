@@ -921,9 +921,9 @@ public class Route53ResolverService {
      * firewall domain lists are not stored and so are not taggable here.
      */
     /**
-     * The tags of the caller's endpoint, rule or firewall domain list the ARN names, by key, as {@link #tagResource}
-     * set them; empty for a resource of another account, Region or ARN, or one this service holds none of. Read under
-     * the monitor tag changes hold, so the set read is one whole set.
+     * The tags of the endpoint, rule or firewall domain list the ARN names in {@code accountId}, by key, as
+     * {@link #tagResource} set them; empty for a resource of another account, Region or ARN, or one this service holds
+     * none of. Read under the monitor tag changes hold, so the set read is one whole set.
      */
     public synchronized Map<String, String> storedTags(String arn, String accountId) {
         if (!AwsArnUtils.isArnFor(arn, "route53resolver")) {
@@ -936,7 +936,7 @@ public class Route53ResolverService {
             // A resource the service does not hold has no stored tags for IAM to read.
             return Map.of();
         }
-        ObjectNode stored = tagStore.get(arn).orElse(null);
+        ObjectNode stored = AccountAwareStorageBackend.readInAccount(tagStore, accountId, arn).orElse(null);
         if (stored == null) {
             return Map.of();
         }
