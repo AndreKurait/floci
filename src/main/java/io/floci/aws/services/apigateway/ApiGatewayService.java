@@ -3443,8 +3443,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     private RestApi requireDocumentationApi(String region, String apiId) {
-        return documentationApi(apiStore.accountId(), region, apiId)
-                .orElseThrow(() -> new AwsException("NotFoundException", "Invalid REST API identifier specified", 404));
+        String account = apiStore.accountId();
+        return documentationApi(account, region, apiId)
+                .orElseThrow(() -> ApiGatewayErrors.restApiNotFound(account, apiId));
     }
 
     private Optional<RestApi> documentationApi(String account, String region, String apiId) {
