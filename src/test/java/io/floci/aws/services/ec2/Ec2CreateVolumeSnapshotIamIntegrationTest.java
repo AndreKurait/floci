@@ -79,7 +79,8 @@ class Ec2CreateVolumeSnapshotIamIntegrationTest {
     /**
      * A size of 0 with a snapshot counts as unset, so the create makes the snapshot's volume, of its size and
      * unencrypted as it is, and is checked on that volume: a Deny on unencrypted volumes refuses it and it makes none,
-     * while the same create asking for encryption makes an encrypted volume of the snapshot's size.
+     * while the same create asking for encryption makes an encrypted volume of the snapshot's size. The Deny names
+     * volumes only, because AWS lists ec2:Encrypted for the snapshot of a CreateVolume too, and this one is unencrypted.
      */
     @Test
     void aSizeOfZeroFromASnapshotIsCheckedOnTheVolumeItMakes() throws Exception {
@@ -90,8 +91,8 @@ class Ec2CreateVolumeSnapshotIamIntegrationTest {
             String snapshotId = snapshot(ownerEc2);
             String unencryptedDenied = "{\"Version\":\"2012-10-17\",\"Statement\":["
                     + "{\"Effect\":\"Allow\",\"Action\":\"ec2:*\",\"Resource\":\"*\"},"
-                    + "{\"Effect\":\"Deny\",\"Action\":\"ec2:CreateVolume\",\"Resource\":\"*\",\"Condition\":"
-                    + "{\"Bool\":{\"ec2:Encrypted\":\"false\"}}}]}";
+                    + "{\"Effect\":\"Deny\",\"Action\":\"ec2:CreateVolume\",\"Resource\":\"arn:aws:ec2:*:*:volume/*\","
+                    + "\"Condition\":{\"Bool\":{\"ec2:Encrypted\":\"false\"}}}]}";
             try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "volsnap-", "volsnap",
                     unencryptedDenied);
                     Ec2Client ec2 = client(user)) {
@@ -112,7 +113,7 @@ class Ec2CreateVolumeSnapshotIamIntegrationTest {
 
     /**
      * A dry run asking for an unencrypted volume of an encrypted snapshot is answered though the create is refused, so
-     * it is checked as any other: a caller denied the volume is refused it.
+     * it is checked as any other, on the volume the snapshot makes: a caller denied volumes of its size is refused it.
      */
     @Test
     void aDryRunOfAnUnencryptedVolumeFromAnEncryptedSnapshotIsCheckedOnTheVolume() throws Exception {
@@ -125,8 +126,11 @@ class Ec2CreateVolumeSnapshotIamIntegrationTest {
             assertEquals("DryRunOperation", assertThrows(Ec2Exception.class, () -> ownerEc2.createVolume(r -> r
                     .availabilityZone(ZONE).snapshotId(snapshotId).encrypted(false).dryRun(true)))
                     .awsErrorDetails().errorCode());
-            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "volsnap-", "volsnap",
-                    allowAllBut("ec2:CreateVolume", "arn:aws:ec2:*:*:volume/*"));
+            String sizeDenied = "{\"Version\":\"2012-10-17\",\"Statement\":["
+                    + "{\"Effect\":\"Allow\",\"Action\":\"ec2:*\",\"Resource\":\"*\"},"
+                    + "{\"Effect\":\"Deny\",\"Action\":\"ec2:CreateVolume\",\"Resource\":\"arn:aws:ec2:*:*:volume/*\","
+                    + "\"Condition\":{\"NumericEquals\":{\"ec2:VolumeSize\":\"1\"}}}]}";
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "volsnap-", "volsnap", sizeDenied);
                     Ec2Client ec2 = client(user)) {
                 Ec2Exception denied = assertThrows(Ec2Exception.class, () -> ec2.createVolume(r -> r
                         .availabilityZone(ZONE).snapshotId(snapshotId).encrypted(false).dryRun(true)));

@@ -6454,6 +6454,8 @@ Four deviations to be aware of:
 - **A CloudFormation stack deletes only the role it created.** It records the role's ID, so a role
   created since under the same name stays. A stack saved before Floci recorded that ID cannot prove
   the role is its own and leaves it: delete such a role by hand with `DeleteServiceLinkedRole`.
+  Updating such a role in place, which changes its description, fails with 409
+  `EntityAlreadyExists` for the same reason.
 - **Only a service with a recorded create or a documented policy starts with its policy.**
   Nothing in the API Reference or the Service Authorization Reference pairs a service with the
   policy its role carries, so the same table takes it from the `ListAttachedRolePolicies` AWS

@@ -115,6 +115,9 @@ including later traffic shifts, and honor explicit denies and permissions
 boundaries. A denied operation fails the deployment with `IAM_ROLE_PERMISSIONS`.
 An in-progress deployment keeps the role selected when it started.
 
+For an ECS service, Floci does not yet check the deployment group's service role
+before it starts the replacement tasks.
+
 Lambda canary and linear deployments honor their configured intervals in minutes. The deployment
 stays `InProgress` between traffic shifts. Stop requests are observed during the wait, leave
 later shifts unexecuted, and mark the interrupted `AllowTraffic` event `Skipped`.

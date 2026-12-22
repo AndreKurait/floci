@@ -17,6 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -160,7 +161,7 @@ class DynamoDbGsiRowsTest {
     void anExpiredItemLeavesTheIndexWhenTheSweepDeletesIt() {
         service.updateTimeToLive(TABLE, "expires", true, REGION);
         ObjectNode expired = item("p0", "s", "g0", 1);
-        expired.putObject("expires").put("N", "1");
+        expired.putObject("expires").put("N", aMinuteAgo());
         service.putItem(TABLE, expired, REGION);
         service.putItem(TABLE, item("p1", "s", "g0", 2), REGION);
         assertEquals(List.of("p0/s", "p1/s"), pages("g0", "g = :g", true, 1));
@@ -206,7 +207,7 @@ class DynamoDbGsiRowsTest {
             item.putObject("id").put("B", id);
             item.putObject("g").put("S", "g0");
             item.putObject("b").put("B", "!!!");
-            item.putObject("expires").put("N", "1");
+            item.putObject("expires").put("N", aMinuteAgo());
             stored.put(id, item);
         }
         ObjectNode withoutTableKey = stored.get("AAAA").deepCopy().asObject();
@@ -225,6 +226,11 @@ class DynamoDbGsiRowsTest {
         assertEquals(0, loaded.query("Blobs", null, group, "g = :g", null, null, null, INDEX, null, null, REGION)
                 .items().size());
         assertEquals(0, loaded.scan("Blobs", null, null, null, null, null, null, INDEX, REGION).items().size());
+    }
+
+    /** An expiry the sweep considers: DynamoDB never deletes an item whose TTL is more than five years in the past. */
+    private static String aMinuteAgo() {
+        return String.valueOf(Instant.now().minusSeconds(60).getEpochSecond());
     }
 
     @Test
