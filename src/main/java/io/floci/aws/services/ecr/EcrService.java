@@ -356,10 +356,16 @@ public class EcrService implements ResourceProvider, Resettable {
             // that name: it is never the default account's pre-proxy bare name.
             boolean legacy = !storageOfAnotherRepository(physical, defaultAccount, defaultRegion, physical, true)
                     && catalogRepository(defaultAccount, legacyKey, defaultRegion, physical).isPresent();
-            Optional<EcrStorageNames.Scope> scope = legacy ? Optional.empty() : EcrStorageNames.scopeOf(physical);
+            Optional<EcrStorageNames.Scope> spelled = EcrStorageNames.scopeOf(physical);
+            // An entry spelled like the storage of a repository that has no row is, when an older bare repository of
+            // that account and Region is named by the whole entry and keeps its images there, that repository's.
+            boolean heldByOlder = !legacy && spelled.filter(s -> heldByOlderBareRepository(s, physical, catalog))
+                    .isPresent();
+            Optional<EcrStorageNames.Scope> scope = legacy || heldByOlder ? Optional.empty() : spelled;
+            Optional<EcrStorageNames.Scope> home = heldByOlder ? spelled : scope;
             boolean namespaced = scope.isPresent();
-            String account = scope.map(EcrStorageNames.Scope::account).orElse(defaultAccount);
-            String region = scope.map(EcrStorageNames.Scope::region).orElse(defaultRegion);
+            String account = home.map(EcrStorageNames.Scope::account).orElse(defaultAccount);
+            String region = home.map(EcrStorageNames.Scope::region).orElse(defaultRegion);
             String name = scope.map(EcrStorageNames.Scope::repositoryName).orElse(physical);
             String logical = key(region, account, name);
             String uri = registryManager.getRepositoryUri(account, region, name);
@@ -381,6 +387,21 @@ public class EcrService implements ResourceProvider, Resettable {
                 saveRepository(next, region);
             }
         }
+    }
+
+    /**
+     * Whether a catalog entry that spells the storage of the repository {@code spelled} names is kept by an older
+     * repository of that account and Region named by the whole entry: no repository has that name yet, and the older
+     * one keeps its images under the bare entry, by its stored registry name or by the catalog.
+     */
+    private boolean heldByOlderBareRepository(EcrStorageNames.Scope spelled, String physical, List<String> catalog) {
+        String account = spelled.account();
+        String region = spelled.region();
+        if (repositoryInAccount(account, key(region, account, spelled.repositoryName())).isPresent()) {
+            return false;
+        }
+        return catalogRepository(account, key(region, account, physical), region, physical)
+                .filter(older -> usesStorageNamedLikeItself(older, region, catalog)).isPresent();
     }
 
     /**
@@ -3154,13 +3175,22 @@ public class EcrService implements ResourceProvider, Resettable {
             return stored.equals(repo.getRepositoryName());
         }
         try {
-            return repo.getRepositoryName().equals(resolveRegistryRepoName(repo.getRegistryId(), region,
-                    repo.getRepositoryName(), registryManager.httpClient().catalogStrict()));
+            return usesStorageNamedLikeItself(repo, region, registryManager.httpClient().catalogStrict());
         } catch (Exception e) {
             LOG.debugv("Could not read the registry catalog to tell where {0} keeps its images: {1}",
                     repo.getRepositoryName(), e.getMessage());
             return true;
         }
+    }
+
+    /** {@link #usesStorageNamedLikeItself(Repository, String)} against a catalog already read. */
+    private boolean usesStorageNamedLikeItself(Repository repo, String region, List<String> catalog) {
+        String stored = repo.getRegistryRepositoryName();
+        if (stored != null && !stored.isBlank()) {
+            return stored.equals(repo.getRepositoryName());
+        }
+        return repo.getRepositoryName().equals(resolveRegistryRepoName(repo.getRegistryId(), region,
+                repo.getRepositoryName(), catalog));
     }
 
     /**

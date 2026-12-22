@@ -490,6 +490,42 @@ class EcrStorageIsolationTest {
         assertEquals(scene.ownerStorage(), caller.getRegistryRepositoryName());
         assertEquals(scene.ownerStorage(),
                 service.registryRepositoryName(scene.ownerStorage(), scene.callerAccount(), scene.callerRegion()));
+        assertEquals(List.of(scene.ownerStorage()),
+                names(service.describeRepositories(null, scene.callerRegistryId(), scene.callerRegion())));
+    }
+
+    @ParameterizedTest
+    @MethodSource("sameScopeScenes")
+    void theCatalogReconcileLeavesTheStorageToTheOlderBareRepositoryThatKeepsItsImagesThere(Scene scene) {
+        service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+        registry.create(scene.ownerStorage());
+        registry.put(scene.ownerStorage(), "older", manifest("bare"));
+
+        service.reconcileFromCatalog(registry.catalog());
+
+        Repository older = repositories.getForAccount(scene.callerAccount(), callerKey(scene)).orElseThrow();
+        assertEquals(scene.ownerStorage(), older.getRegistryRepositoryName());
+        assertEquals(List.of(scene.ownerStorage()),
+                names(service.describeRepositories(null, scene.callerRegistryId(), scene.callerRegion())));
+        assertEquals(Set.of("older"), tagsOf(service.listImages(scene.ownerStorage(), scene.callerRegistryId(),
+                scene.callerRegion(), null, null).items()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("otherAccountSameScopeScenes")
+    void theCatalogReconcileRecoversTheNamedRepositoryWhenTheOlderBareOneKeepsItsImagesElsewhere(Scene scene) {
+        service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+        registry.create(scene.callerStorage());
+        registry.create(scene.ownerStorage());
+
+        service.reconcileFromCatalog(registry.catalog());
+
+        Repository older = repositories.getForAccount(scene.callerAccount(), callerKey(scene)).orElseThrow();
+        assertNull(older.getRegistryRepositoryName());
+        assertEquals(List.of(scene.ownerStorage(), APP),
+                names(service.describeRepositories(null, scene.callerRegistryId(), scene.callerRegion())));
     }
 
     @ParameterizedTest
@@ -628,6 +664,10 @@ class EcrStorageIsolationTest {
                         DEFAULT_ACCOUNT, REGION),
                 new Scene("another account, a name of its own repository", OTHER_ACCOUNT, REGION,
                         OTHER_ACCOUNT, REGION));
+    }
+
+    static Stream<Scene> otherAccountSameScopeScenes() {
+        return sameScopeScenes().filter(scene -> !DEFAULT_ACCOUNT.equals(scene.callerAccount()));
     }
 
     static Stream<Scene> allScenes() {
