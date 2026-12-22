@@ -1,5 +1,6 @@
 package io.floci.aws.services.msk;
 
+import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
@@ -9,6 +10,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -43,6 +45,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -57,7 +61,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -1208,6 +1214,133 @@ class RedpandaManagerTest {
                 () -> manager.internalBootstrap(cluster));
         assertTrue(refused.getMessage().contains("floci.services.msk.docker-network"), refused.getMessage());
         assertTrue(refused.getMessage().contains("floci.docker.backends-on-docker-network"), refused.getMessage());
+    }
+
+    // Catches: the admin API, which makes the users a SCRAM cluster's broker checks, or another of its listeners that
+    // asks for no credentials, answering outside the broker's container, on the network it is on or a published port;
+    // and one of them moved for a cluster without SCRAM, whose admin API Floci calls over the network.
+    @ParameterizedTest
+    @CsvSource(value = {"false,null,null", "false,null,true", "true,null,null", "true,floci-net,null",
+            "true,floci-net,true"}, nullValues = "null")
+    void whatCouldChangeAScramClustersUsersAnswersOnlyInItsBrokersContainer(boolean inContainer, String pinned,
+                                                                            Boolean unauthenticated) {
+        if (inContainer) {
+            inContainerOnMsksNetwork();
+        }
+        if (pinned != null) {
+            pinnedTo(pinned);
+            when(backendNetworks.joinsBackendNetwork(Optional.empty())).thenReturn(false);
+        }
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("any",
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("localhost", 9301))));
+
+        manager.startContainer(withAuthentication(newCluster(), true, null, unauthenticated));
+        manager.startContainer(newCluster());
+
+        ArgumentCaptor<ContainerSpec> started = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, atLeast(2)).createAndStart(started.capture());
+        List<ContainerSpec> brokers = started.getAllValues().stream()
+                .filter(container -> BROKER.equals(container.name())).toList();
+        assertEquals(2, brokers.size());
+        List<String> onLoopback = List.of("--set", "redpanda.admin=[{\"address\":\"127.0.0.1\",\"port\":9644}]",
+                "--rpc-addr", "127.0.0.1:33145", "--pandaproxy-addr", "127.0.0.1:8082",
+                "--schema-registry-addr", "127.0.0.1:8081");
+        List<String> scram = brokers.getFirst().cmd();
+        assertEquals(onLoopback, scram.subList(scram.size() - onLoopback.size(), scram.size()));
+        assertEquals(Set.of(KAFKA_PORT, RedpandaManager.KAFKA_VPC_LISTENER_PORT,
+                RedpandaManager.KAFKA_HOST_LISTENER_PORT), reachablePorts(brokers.getFirst()));
+
+        assertFalse(brokers.getLast().cmd().contains("--set"), String.valueOf(brokers.getLast().cmd()));
+        assertTrue(reachablePorts(brokers.getLast()).contains(RedpandaManager.ADMIN_PORT));
+    }
+
+    private static Set<Integer> reachablePorts(ContainerSpec container) {
+        Set<Integer> ports = new HashSet<>(container.exposedPorts());
+        ports.addAll(container.portBindings().keySet());
+        ports.addAll(container.loopbackPortBindings());
+        return ports;
+    }
+
+    private MskCluster runningScramCluster() {
+        MskCluster cluster = withAuthentication(newCluster(), true, null, null);
+        cluster.setContainerId("container-id");
+        cluster.setBootstrapBrokers("localhost:9301");
+        return cluster;
+    }
+
+    // Catches: Floci calling a SCRAM cluster's admin API over the network, where it does not answer; a password in an
+    // argument of the command, which Docker reports in its events; and an answer read as another status or body.
+    @Test
+    void flociManagesAScramClustersUsersFromInsideItsBrokersContainer() {
+        DockerClient docker = mock(DockerClient.class);
+        when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        List<List<String>> envs = new ArrayList<>();
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "container-id", List.of(0L),
+                "[\"alice /+\"]\n200", "", envs);
+        MskCluster cluster = runningScramCluster();
+
+        assertTrue(manager.isReady(cluster));
+        assertEquals(Set.of("alice /+"), manager.listUsers(cluster));
+        assertEquals(List.of(), envs);
+        manager.createUser(cluster, "alice /+", "pass \"word\"");
+        manager.deleteUser(cluster, "alice /+");
+
+        assertEquals(List.of(
+                List.of("curl", "--silent", "--noproxy", "*", "--max-time", "1", "--globoff", "--path-as-is",
+                        "--request", "GET", "--write-out", "\n%{http_code}",
+                        "http://127.0.0.1:9644/v1/status/ready"),
+                List.of("curl", "--silent", "--noproxy", "*", "--max-time", "5", "--globoff", "--path-as-is",
+                        "--request", "GET", "--write-out", "\n%{http_code}",
+                        "http://127.0.0.1:9644/v1/security/users"),
+                List.of("curl", "--silent", "--noproxy", "*", "--max-time", "5", "--globoff", "--path-as-is",
+                        "--request", "GET", "--write-out", "\n%{http_code}",
+                        "http://127.0.0.1:9644/v1/security/users"),
+                List.of("sh", "-c", "printf %s \"$FLOCI_ADMIN_BODY\" | \"$@\"", "sh",
+                        "curl", "--silent", "--noproxy", "*", "--max-time", "5", "--globoff", "--path-as-is",
+                        "--request", "PUT", "--write-out", "\n%{http_code}",
+                        "--header", "Content-Type: application/json", "--data-binary", "@-",
+                        "http://127.0.0.1:9644/v1/security/users/alice%20%2F%2B"),
+                List.of("curl", "--silent", "--noproxy", "*", "--max-time", "5", "--globoff", "--path-as-is",
+                        "--request", "DELETE", "--write-out", "\n%{http_code}",
+                        "http://127.0.0.1:9644/v1/security/users/alice%20%2F%2B")), commands);
+        String body = envs.getFirst().getFirst();
+        assertTrue(body.startsWith("FLOCI_ADMIN_BODY="), "the variable the command reads");
+        assertEquals(Map.of("username", "alice /+", "password", "pass \"word\"", "algorithm", "SCRAM-SHA-512"),
+                JacksonConfig.jsonMapper().readValue(body.substring(body.indexOf('=') + 1), Map.class));
+        assertEquals(1, envs.size(), "only the request that has a body is given one");
+        verify(lifecycleManager, never()).resolveEndpoint(any(), anyInt(), any());
+    }
+
+    // Catches: a request that got no answer, or an HTTP error, read as a success; and the answer, which can hold a
+    // password, in the error.
+    @ParameterizedTest
+    @CsvSource({"7,'\n000',ServiceUnavailableException", "127,'curl: not found',ServiceUnavailableException",
+            "0,'no status',ServiceUnavailableException", "0,'secret\n500',InternalServerErrorException"})
+    void aScramClustersAdminRequestWithoutASuccessfulAnswerFails(long exitCode, String output, String error) {
+        DockerClient docker = mock(DockerClient.class);
+        when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        ContainerExecStubs.completeEveryExec(docker, "container-id", exitCode, output, "secret");
+        MskCluster cluster = runningScramCluster();
+
+        assertFalse(manager.isReady(cluster));
+        AwsException failure = assertThrows(AwsException.class, () -> manager.deleteUser(cluster, "alice"));
+        assertEquals(error, failure.getErrorCode());
+        assertFalse(failure.getMessage().contains("secret"), failure.getMessage());
+    }
+
+    // Catches: a broker container that is gone reported as anything but a cluster without a broker.
+    @Test
+    void aScramClusterWhoseContainerIsGoneIsNotReadyAndTakesNoUsers() {
+        DockerClient docker = mock(DockerClient.class);
+        when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        when(docker.execCreateCmd("container-id")).thenThrow(new NotFoundException("container not found"));
+        MskCluster cluster = runningScramCluster();
+
+        assertFalse(manager.isReady(cluster));
+        AwsException failure = assertThrows(AwsException.class, () -> manager.deleteUser(cluster, "alice"));
+        assertEquals("ServiceUnavailableException", failure.getErrorCode());
+        assertEquals("Cluster has no backing Kafka broker.", failure.getMessage());
     }
 
     // Catches: a relay left holding a host port for a broker that did not start.
