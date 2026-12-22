@@ -112,7 +112,7 @@ def test_other_connection_failures_fail_at_once():
     assert str(failure.value).endswith("; the check could not run")
 
 
-@pytest.mark.parametrize("code", [400, 401, 500, 502, 504])
+@pytest.mark.parametrize("code", [400, 401, 405])
 def test_other_statuses_fail_at_once(code):
     opener, sleeps = Scripted(http(code), b"ok"), []
     with pytest.raises(FetchError) as failure:
@@ -120,6 +120,13 @@ def test_other_statuses_fail_at_once(code):
     assert len(opener.requests) == 1
     assert sleeps == []
     assert failure.value.status == code
+
+
+@pytest.mark.parametrize("code", [500, 502, 504])
+def test_temporary_server_errors_are_asked_again(code):
+    opener, sleeps = Scripted(http(code), b"ok"), []
+    assert fetch(opener, sleeps) == b"ok"
+    assert sleeps == [1.0]
 
 
 @pytest.mark.parametrize("host", ["docs.aws.amazon.com", "servicereference.us-east-1.amazonaws.com"])
@@ -177,3 +184,71 @@ def test_a_failed_fetch_never_reads_as_a_match_in_a_verify_run(capsys):
     assert status == 2
     assert "matches" not in captured.out
     assert captured.err.count("\n") == 1 and "could not fetch" in captured.err
+
+
+class Clock:
+    """A fake clock: `sleep` and the answers of `Hanging` move it, and `clock()` reads it."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self.timeouts: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class Hanging:
+    """An opener whose server holds each request for as long as the timeout allows, then times out."""
+
+    def __init__(self, clock: Clock):
+        self.clock = clock
+
+    def __call__(self, request, timeout):
+        self.clock.timeouts.append(timeout)
+        self.clock.now += timeout
+        raise TimeoutError("timed out")
+
+
+def test_a_hanging_server_gives_up_within_120_seconds_waits_included():
+    clock = Clock()
+    with pytest.raises(FetchError) as failure:
+        get(URL, open_url=Hanging(clock), sleep=clock.sleep, clock=clock)
+    # Two tries: the first holds 60 seconds, a wait of one second, then the second is cut to the 59 left.
+    assert clock.timeouts == [60, 59]
+    assert clock.sleeps == [1.0]
+    assert clock.now == 120.0
+    assert str(failure.value) == (f"could not fetch {URL}: timed out after 2 attempts in 120 seconds; "
+                                  f"the check could not run")
+
+
+def test_busy_answers_stop_at_the_budget():
+    clock = Clock()
+    opener = Scripted(*[http(503, {"Retry-After": "30"})] * 5)
+    with pytest.raises(FetchError) as failure:
+        get(URL, open_url=opener, sleep=clock.sleep, clock=clock)
+    # Four tries at 0, 30, 60 and 90 seconds; the last wait takes the budget to its 120 seconds, and no fifth is made.
+    assert len(opener.requests) == 4
+    assert clock.sleeps == [30.0, 30.0, 30.0, 30.0]
+    assert clock.now == 120.0
+    assert str(failure.value) == (f"could not fetch {URL}: HTTP 503 after 4 attempts in 120 seconds; "
+                                  f"the check could not run")
+
+
+def test_a_fetch_that_fits_the_budget_is_not_cut_short():
+    clock = Clock()
+    opener = Scripted(http(503), http(503), http(503), http(503), b"ok")
+    assert get(URL, open_url=opener, sleep=clock.sleep, clock=clock) == b"ok"
+    assert clock.sleeps == [1.0, 2.0, 4.0, 8.0]
+
+
+def test_a_redirect_that_is_not_followed_carries_its_location():
+    redirect = urllib.error.HTTPError(URL, 302, "Found", {"Location": "https://docs.aws.amazon.com/elsewhere/"}, None)
+    with pytest.raises(FetchError) as failure:
+        get(URL, open_url=Scripted(redirect), sleep=lambda seconds: None)
+    assert failure.value.status == 302
+    assert failure.value.location == "https://docs.aws.amazon.com/elsewhere/"
