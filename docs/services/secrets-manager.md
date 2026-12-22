@@ -128,6 +128,7 @@ tags and resource policy, and for `kms:Decrypt` on its key:
 - [ECS container secrets](ecs.md#container-secrets), for the task execution role.
 - [CodeBuild buildspec variables](codebuild.md#buildspec-secrets-under-iam-enforcement), for the build's service role.
 - [Firehose](firehose.md) deliveries to Redshift, for the destination's role.
+- [Glue](glue.md) JDBC crawlers, for the crawler's role.
 
 RDS Data, Step Functions, AppSync, EventBridge, Pipes and Scheduler also check the caller's own policies on the ARN as
 the request gives it. For them a policy allowing the full ARN alone refuses a partial one, and a role of AppSync,
@@ -136,9 +137,9 @@ resource policy is not enough yet.
 
 **Not covered.** These still read a secret without checking the role or caller for `secretsmanager:GetSecretValue` or
 for the secret's key, and still get a value whose key is disabled or deleted: CloudFormation dynamic references and
-secret resources, Glue JDBC crawlers, MSK SCRAM secrets, and EventBridge event source connection secrets. CloudFormation
-can also reach a secret this way through a Parameter Store reference. RDS, Redshift and Redshift Serverless store a
-managed password under the key a request names without checking the caller for that key, which AWS
+secret resources, MSK SCRAM secrets, and EventBridge event source connection secrets. CloudFormation can also reach a
+secret this way through a Parameter Store reference. RDS, Redshift and Redshift Serverless store a managed password
+under the key a request names without checking the caller for that key, which AWS
 [requires](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html).
 
 A refusal is answered as `AccessDeniedException`, in the response's `Errors` for a secret of a `BatchGetSecretValue`.

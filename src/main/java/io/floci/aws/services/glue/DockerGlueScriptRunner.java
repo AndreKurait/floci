@@ -21,7 +21,6 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
-import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
@@ -370,17 +369,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             }
             return null;
         }
-        String expectedArn = AwsArnUtils.Arn.global(partition, "iam", run.accountId(), IamResourceType.ROLE.prefix() + roleRef).toString();
-        if (iamService != null) {
-            Optional<IamRole> found = iamService.findRole(run.accountId(), roleName);
-            if (slash >= 0) {
-                found = found.filter(role -> IamService.roleArnMatches(expectedArn, role));
-            }
-            if (found.isPresent()) {
-                return found.get().getArn();
-            }
-        }
-        return expectedArn;
+        return GlueRoles.arnOfName(iamService, partition, run.accountId(), roleRef);
     }
 
     private void requireUsableRole(Run run, String roleArn) {
