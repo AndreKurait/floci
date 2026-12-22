@@ -13,7 +13,6 @@ import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A JSON request is checked as the enforcement filter checks the same request made directly. */
 class RequestChecksTest {
@@ -339,14 +338,10 @@ class RequestChecksTest {
                         new RequestChecks.Check("sqs:UntagQueue", queue, Map.of("aws:TagKeys", List.of()), null,
                                 "untag " + queue, null)),
                 checks("tag:UntagResources", "{\"ResourceARNList\":[\"" + queue + "\"],\"TagKeys\":{\"k\":\"team\"}}"));
-        List<RequestChecks.Check> arrayTags = checks("tag:TagResources",
-                "{\"ResourceARNList\":[\"" + queue + "\"],\"Tags\":[\"team\"]}");
-        assertEquals(new RequestChecks.Check("tag:TagResources", "*", Map.of()), arrayTags.getFirst());
-        assertTrue(arrayTags.size() > 1, "each resource is still checked: " + arrayTags);
-        assertTrue(arrayTags.stream().allMatch(check -> check.context().keySet().stream()
-                        .noneMatch(key -> key.startsWith("aws:RequestTag/"))
-                        && check.context().getOrDefault("aws:TagKeys", List.of()).isEmpty()),
-                "tags given as an array give no key: " + arrayTags);
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("sqs:TagQueue", queue, Map.of("aws:TagKeys", List.of()), null,
+                                "tag " + queue, null)),
+                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + queue + "\"],\"Tags\":[\"team\"]}"));
         assertNull(TaggingApiMembers.tagsOrNull(MAPPER.readTree("[\"team\"]")));
         assertEquals(Map.of("team", "a"), TaggingApiMembers.tagsOrNull(MAPPER.readTree("{\"team\":\"a\"}")));
         assertEquals(null, TaggingApiMembers.stringsOrNull(MAPPER.readTree("{\"k\":\"v\"}")));
