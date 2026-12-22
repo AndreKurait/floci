@@ -2,6 +2,7 @@ package io.floci.aws.services.ecs.container;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -61,7 +62,7 @@ public class EcsTaskRoleCredentials {
      */
     public synchronized Optional<String> issue(String taskArn, String roleArn, String accountId, Instant now) {
         String taskSessionName = taskArn == null || !taskArn.contains("/")
-                ? taskArn : taskArn.substring(taskArn.lastIndexOf('/') + 1);
+                ? taskArn : AwsArnUtils.afterLastSlash(taskArn);
         return issue(taskArn, roleArn, accountId, taskSessionName, now);
     }
 
@@ -76,9 +77,20 @@ public class EcsTaskRoleCredentials {
      */
     public synchronized Optional<String> issue(String workloadArn, String roleArn, String accountId,
                                                String sessionName, Instant now) {
+        return issue(workloadArn, roleArn, accountId, sessionName, null, now);
+    }
+
+    /**
+     * As {@link #issue(String, String, String, String, Instant)}, the session further limited by {@code sessionPolicy},
+     * an inline session policy as AssumeRole takes one: the session may do only what both the role's policies and it
+     * allow. Null for none. A current session issued under another policy is revoked and replaced.
+     */
+    public synchronized Optional<String> issue(String workloadArn, String roleArn, String accountId,
+                                               String sessionName, String sessionPolicy, Instant now) {
         Issued current = workloadArn == null ? null : byWorkloadArn.get(workloadArn);
         if (current != null && (!current.session.getRoleArn().equals(roleArn)
-                || !current.session.getOriginAccountId().equals(accountId))) {
+                || !current.session.getOriginAccountId().equals(accountId)
+                || !Objects.equals(current.session.getSessionPolicyDocument(), sessionPolicy))) {
             revoke(current);
             current = null;
         }
@@ -109,7 +121,7 @@ public class EcsTaskRoleCredentials {
 
         SessionCredential session = new SessionCredential(
                 "ASIA" + random(UPPER_ALPHANUMERIC, 16), randomBase64(30), randomBase64(48),
-                roleArn, now.plusSeconds(ttlSeconds), null, accountId);
+                roleArn, now.plusSeconds(ttlSeconds), sessionPolicy, accountId);
         session.setEcsTaskArn(workloadArn);
         session.setRoleSessionName(sessionName);
         if (role.get().getRoleId() != null) {
@@ -132,14 +144,18 @@ public class EcsTaskRoleCredentials {
         return Optional.of(path);
     }
 
-    /** Resolves the active session addressed by its relative URI path, for the endpoint handler. */
+    /**
+     * Resolves the active session addressed by its relative URI path, for the endpoint handler. A renewal keeps the
+     * session policy the session was issued under.
+     */
     public synchronized Optional<SessionCredential> resolveByPath(String path, Instant now) {
         Issued issued = path == null ? null : byPath.get(path);
         if (issued == null) {
             return Optional.empty();
         }
         return issue(issued.session.getEcsTaskArn(), issued.session.getRoleArn(),
-                issued.session.getOriginAccountId(), issued.session.getRoleSessionName(), now)
+                issued.session.getOriginAccountId(), issued.session.getRoleSessionName(),
+                issued.session.getSessionPolicyDocument(), now)
                 .map(renewedPath -> byPath.get(renewedPath).session);
     }
 
@@ -171,7 +187,7 @@ public class EcsTaskRoleCredentials {
             return Optional.empty();
         }
         if (!"iam".equals(parsed.service()) || !parsed.accountId().equals(accountId)
-                || !parsed.resource().startsWith("role/")) {
+                || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return Optional.empty();
         }
         String roleName = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);

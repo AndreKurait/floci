@@ -42,6 +42,9 @@ import java.util.OptionalInt;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.FAILED;
+import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.KEPT_FOREIGN;
+import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.REMOVED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -99,10 +102,22 @@ class EcsContainerManagerVolumesTest {
         ArgumentCaptor<String> volumeName = ArgumentCaptor.forClass(String.class);
         verify(builder).withNamedVolume(volumeName.capture(), eq("/data"), eq(false));
         verify(builder).withNamedVolume(volumeName.getValue(), "/data", true);
-        verify(lifecycleManager).ensureVolume(eq(volumeName.getValue()), any());
-        verify(lifecycleManager, times(1)).ensureVolume(anyString(), any());
+        verify(lifecycleManager).ensureOwnedVolume(eq(volumeName.getValue()), any());
+        verify(lifecycleManager, times(1)).ensureOwnedVolume(anyString(), any());
         assertEquals(List.of(volumeName.getValue()), handle.getTaskVolumeNames().stream().toList());
         verify(builder, never()).withBind(any(), any());
+    }
+
+    @Test
+    void anEphemeralVolumeNameHeldByAForeignVolumeFailsTheLaunchBeforeAnyContainerStarts() {
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycleManager).ensureOwnedVolume(anyString(), any());
+
+        assertThrows(IllegalStateException.class, () -> manager.startTask(task("000000000000", "us-east-1"),
+                ephemeralDefinition(new Volume("shared", null)), List.of(), "us-east-1"));
+
+        verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
+        verify(builder, never()).withNamedVolume(any(), any(), anyBoolean());
     }
 
     @Test
@@ -113,7 +128,7 @@ class EcsContainerManagerVolumesTest {
         manager.startTask(task("111111111111", "eu-west-1"), definition, List.of(), "eu-west-1");
 
         ArgumentCaptor<String> names = ArgumentCaptor.forClass(String.class);
-        verify(lifecycleManager, times(3)).ensureVolume(names.capture(), any());
+        verify(lifecycleManager, times(3)).ensureOwnedVolume(names.capture(), any());
         assertEquals(3, names.getAllValues().stream().distinct().count());
     }
 
@@ -133,7 +148,7 @@ class EcsContainerManagerVolumesTest {
 
         manager.startTask(task("000000000000", "us-east-1"), definition, List.of(), "us-east-1");
 
-        verify(lifecycleManager, never()).ensureVolume(anyString(), any());
+        verify(lifecycleManager, never()).ensureOwnedVolume(anyString(), any());
         verify(builder, never()).withNamedVolume(any(), any(), anyBoolean());
     }
 
@@ -150,8 +165,8 @@ class EcsContainerManagerVolumesTest {
                 ephemeralDefinition(new Volume("shared", null)), List.of(), "us-east-1"));
 
         ArgumentCaptor<String> name = ArgumentCaptor.forClass(String.class);
-        verify(lifecycleManager).ensureVolume(name.capture(), any());
-        verify(lifecycleManager).removeVolume(name.getValue());
+        verify(lifecycleManager).ensureOwnedVolume(name.capture(), any());
+        verify(lifecycleManager).removeOwnedVolumeOutcome(name.getValue());
     }
 
     @Test
@@ -163,14 +178,33 @@ class EcsContainerManagerVolumesTest {
         EcsTaskHandle handle = stopping.startTask(task("000000000000", "us-east-1"),
                 ephemeralDefinition(new Volume("shared", null)), List.of(), "us-east-1");
         String volumeName = handle.getTaskVolumeNames().iterator().next();
-        when(lifecycleManager.removeVolume(volumeName)).thenReturn(false, true);
+        when(lifecycleManager.removeOwnedVolumeOutcome(volumeName)).thenReturn(FAILED, REMOVED);
 
         stopping.stopTask(handle);
         assertTrue(handle.allContainersRemoved());
         assertTrue(handle.hasTaskVolumes());
         stopping.stopTask(handle);
         assertFalse(handle.hasTaskVolumes());
-        verify(lifecycleManager, times(2)).removeVolume(volumeName);
+        verify(lifecycleManager, times(2)).removeOwnedVolumeOutcome(volumeName);
+    }
+
+    @Test
+    void aTaskVolumeAnotherOwnerHoldsIsKeptAndNotRetried() {
+        when(lifecycleManager.getDockerClient()).thenReturn(mock(DockerClient.class, RETURNS_DEEP_STUBS));
+        EcsContainerManager stopping = spy(manager);
+        doReturn(0).when(stopping).getExitCodeIfStopped(anyString());
+        doReturn(null).when(stopping).getFinishedAtIfStopped(anyString());
+        EcsTaskHandle handle = stopping.startTask(task("000000000000", "us-east-1"),
+                ephemeralDefinition(new Volume("shared", null)), List.of(), "us-east-1");
+        String volumeName = handle.getTaskVolumeNames().iterator().next();
+        when(lifecycleManager.removeOwnedVolumeOutcome(volumeName)).thenReturn(KEPT_FOREIGN);
+
+        stopping.stopTask(handle);
+        stopping.stopTask(handle);
+
+        assertFalse(handle.hasTaskVolumes());
+        verify(lifecycleManager, times(1)).removeOwnedVolumeOutcome(volumeName);
+        verify(lifecycleManager, never()).removeVolume(anyString());
     }
 
     @Test
@@ -183,10 +217,10 @@ class EcsContainerManagerVolumesTest {
 
         manager.cleanupStoppedTask(handle);
         assertTrue(handle.hasTaskVolumes());
-        verify(lifecycleManager, never()).removeVolume(name);
+        verify(lifecycleManager, never()).removeOwnedVolumeOutcome(name);
 
         doNothing().when(lifecycleManager).stopAndRemoveStrict(eq("docker-id"), any(), eq(5), eq(true), any());
-        when(lifecycleManager.removeVolume(name)).thenReturn(true);
+        when(lifecycleManager.removeOwnedVolumeOutcome(name)).thenReturn(REMOVED);
         manager.cleanupStoppedTask(handle);
         assertFalse(handle.hasTaskVolumes());
     }
@@ -200,7 +234,7 @@ class EcsContainerManagerVolumesTest {
             doThrow(new IllegalStateException("remove failed")).when(lifecycleManager)
                     .stopAndRemoveStrict(eq("docker-id"), any(), eq(5), eq(true), any());
         } else {
-            when(lifecycleManager.removeVolume(anyString())).thenReturn(false);
+            when(lifecycleManager.removeOwnedVolumeOutcome(anyString())).thenReturn(FAILED);
         }
         EcsTaskLaunchException failure = assertThrows(EcsTaskLaunchException.class,
                 () -> manager.startTask(task("000000000000", "us-east-1"),
@@ -211,7 +245,7 @@ class EcsContainerManagerVolumesTest {
         assertEquals("launch failed", failure.getMessage());
 
         doNothing().when(lifecycleManager).stopAndRemoveStrict(eq("docker-id"), any(), eq(5), eq(true), any());
-        when(lifecycleManager.removeVolume(anyString())).thenReturn(true);
+        when(lifecycleManager.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
         manager.cleanupStoppedTask(handle);
         assertTrue(handle.allContainersRemoved());
         assertFalse(handle.hasTaskVolumes());
@@ -245,7 +279,7 @@ class EcsContainerManagerVolumesTest {
         assertEquals(volumes, handle.getTaskVolumeNames());
         manager.cleanupStoppedTask(handle);
         for (String volume : volumes) {
-            verify(lifecycleManager).removeVolume(volume);
+            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
         }
         assertFalse(handle.hasTaskVolumes());
     }
@@ -283,7 +317,7 @@ class EcsContainerManagerVolumesTest {
         lifecycleManager = mock(ContainerLifecycleManager.class);
         // Its confirmed removal goes through the strict removal each test stubs.
         when(lifecycleManager.stopAndConfirmRemoved(any(), any(), anyInt(), anyBoolean(), any())).thenCallRealMethod();
-        when(lifecycleManager.removeVolume(anyString())).thenReturn(true);
+        when(lifecycleManager.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
         when(lifecycleManager.resolveImageForLaunch(any(), any(), any()))
                 .thenAnswer(invocation -> new LaunchImage(invocation.getArgument(0), null));
         when(lifecycleManager.createAndStartEphemeral(any(), any()))
