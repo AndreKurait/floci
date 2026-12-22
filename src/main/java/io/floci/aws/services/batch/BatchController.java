@@ -30,12 +30,19 @@ public class BatchController {
     private final BatchService service;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final BatchJobDefinitionSelection definitions;
 
     @Inject
-    public BatchController(BatchService service, RegionResolver regionResolver, ObjectMapper objectMapper) {
+    public BatchController(BatchService service, RegionResolver regionResolver, ObjectMapper objectMapper,
+                           BatchJobDefinitionSelection definitions) {
         this.service = service;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+        this.definitions = definitions;
+    }
+
+    public BatchController(BatchService service, RegionResolver regionResolver, ObjectMapper objectMapper) {
+        this(service, regionResolver, objectMapper, new BatchJobDefinitionSelection(service, regionResolver));
     }
 
     @POST
@@ -154,7 +161,7 @@ public class BatchController {
     @Path("/v1/submitjob")
     public Response submitJob(@Context HttpHeaders headers, String body) {
         return handle(headers, body, (request, region) ->
-                Response.ok(service.submitJob(request, region)).build());
+                Response.ok(service.submitJob(request, region, definitions)).build());
     }
 
     @POST
@@ -194,7 +201,9 @@ public class BatchController {
             JsonNode request = body == null || body.isBlank()
                     ? objectMapper.createObjectNode()
                     : objectMapper.readTree(body);
-            return handler.handle(request, regionResolver.resolveRegion(headers));
+            // The request's own Region, not the Authorization header's: a presigned request has no such header, and
+            // what it makes belongs in the Region it was signed for, the one its IAM check and the later reads name.
+            return handler.handle(request, regionResolver.getRegion());
         } catch (AwsException e) {
             return renderError(e.getHttpStatus(), e.getErrorCode(), e.getMessage(), batchErrorEnvelope);
         } catch (JacksonException e) {

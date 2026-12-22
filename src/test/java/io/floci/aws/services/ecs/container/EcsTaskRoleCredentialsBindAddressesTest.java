@@ -91,7 +91,7 @@ class EcsTaskRoleCredentialsBindAddressesTest {
         networks.put("tasks", "172.18.0.5");
         networks.put("vpc", "172.19.0.7");
         networks.put("elsewhere", "192.0.2.10");
-        when(currentContainer.resolveContainerAddresses()).thenReturn(networks);
+        when(currentContainer.resolveListenerAddresses()).thenReturn(networks);
 
         List<String> resolved = addresses(Set.of("172.18.0.5", "172.19.0.7")).resolve();
 
@@ -121,7 +121,7 @@ class EcsTaskRoleCredentialsBindAddressesTest {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
         when(config.docker().hostOverride()).thenReturn(Optional.of("127.0.0.2"));
-        when(currentContainer.resolveContainerAddresses())
+        when(currentContainer.resolveListenerAddresses())
                 .thenThrow(new IllegalStateException("Docker cannot inspect this container"));
 
         NetworksUnreadable unreadable = assertThrows(

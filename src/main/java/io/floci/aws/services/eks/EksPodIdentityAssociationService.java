@@ -1,9 +1,11 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -42,19 +44,28 @@ public class EksPodIdentityAssociationService {
     private final StorageBackend<String, StoredAssociation> associations;
     private final IamService iam;
     private final RegionResolver regionResolver;
+    // null in unit tests that run without IAM enforcement
+    private final EmulatorConfig config;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
-    public EksPodIdentityAssociationService(StorageFactory factory, IamService iam, RegionResolver regionResolver) {
+    public EksPodIdentityAssociationService(StorageFactory factory, IamService iam, RegionResolver regionResolver,
+                                            EmulatorConfig config) {
         this(factory.create("eks", "eks-pod-identity-associations.json",
-                new TypeReference<Map<String, StoredAssociation>>() {}), iam, regionResolver);
+                new TypeReference<Map<String, StoredAssociation>>() {}), iam, regionResolver, config);
     }
 
     EksPodIdentityAssociationService(StorageBackend<String, StoredAssociation> associations, IamService iam,
                                      RegionResolver regionResolver) {
+        this(associations, iam, regionResolver, null);
+    }
+
+    EksPodIdentityAssociationService(StorageBackend<String, StoredAssociation> associations, IamService iam,
+                                     RegionResolver regionResolver, EmulatorConfig config) {
         this.associations = associations;
         this.iam = iam;
         this.regionResolver = regionResolver;
+        this.config = config;
     }
 
     @RegisterForReflection
@@ -87,6 +98,7 @@ public class EksPodIdentityAssociationService {
             throw invalid("roleArn is required");
         }
         validateRoleArn(roleArn, "roleArn");
+        requireClusterAccountRole(cluster, roleArn);
 
         if (request.targetRoleArn() != null && !request.targetRoleArn().isBlank()) {
             validateTargetRoleArn(request.targetRoleArn());
@@ -130,7 +142,7 @@ public class EksPodIdentityAssociationService {
         String accountId = AwsArnUtils.accountOrDefault(cluster.getArn(),
                 cluster.getAccountId() != null ? cluster.getAccountId() : regionResolver.getDefaultAccountId());
         String associationArn = AwsArnUtils.Arn.of("eks", region, accountId,
-                "podidentityassociation/" + cluster.getName() + "/" + associationId).toString();
+                EksResourceType.POD_IDENTITY_ASSOCIATION.prefix() + cluster.getName() + "/" + associationId).toString();
         double now = EpochSeconds.fromInstant(Instant.now());
         String externalId = UUID.randomUUID().toString();
 
@@ -197,6 +209,7 @@ public class EksPodIdentityAssociationService {
         String newRoleArn = current.roleArn();
         if (request.roleArn() != null) {
             validateRoleArn(request.roleArn(), "roleArn");
+            requireClusterAccountRole(cluster, request.roleArn());
             newRoleArn = request.roleArn();
         }
         String newTargetRoleArn = current.targetRoleArn();
@@ -359,21 +372,36 @@ public class EksPodIdentityAssociationService {
         AwsArnUtils.Arn arn = AwsArnUtils.isArn(roleArn) ? AwsArnUtils.parse(roleArn) : null;
         if (arn == null || !arn.partition().matches(AwsArnUtils.PARTITION_REGEX)
                 || !"iam".equals(arn.service()) || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
-                || !arn.resource().startsWith("role/") || arn.resource().startsWith("role/aws-service-role/")
+                || !arn.resource().startsWith(IamResourceType.ROLE.prefix()) || arn.resource().startsWith(IamResourceType.SERVICE_LINKED_ROLE.prefix())
                 || roleArn.endsWith("/")) {
             throw invalid(fieldName + " must identify an IAM role");
         }
-        String roleName = roleArn.substring(roleArn.lastIndexOf('/') + 1);
+        String roleName = AwsArnUtils.afterLastSlash(roleArn);
         iam.findRole(arn.accountId(), roleName)
                 .filter(role -> IamService.roleArnMatches(roleArn, role))
                 .orElseThrow(() -> invalid("IAM role does not exist"));
+    }
+
+    /**
+     * Under IAM enforcement, refuses an association role of another account than the cluster's. EKS Pod Identity
+     * first assumes "the role in the association that is in this account" (CreatePodIdentityAssociation) and reaches
+     * another account only through the target role, and a role can be passed only to a service of its own account.
+     */
+    void requireClusterAccountRole(Cluster cluster, String roleArn) {
+        if (config == null || !config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        String clusterAccount = AwsArnUtils.accountOrDefault(cluster.getArn(), cluster.getAccountId());
+        if (!AwsArnUtils.parse(roleArn).accountId().equals(clusterAccount)) {
+            throw invalid("roleArn must identify an IAM role in the cluster's account");
+        }
     }
 
     private static void validateTargetRoleArn(String targetRoleArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.isArn(targetRoleArn) ? AwsArnUtils.parse(targetRoleArn) : null;
         if (arn == null || !arn.partition().matches(AwsArnUtils.PARTITION_REGEX)
                 || !"iam".equals(arn.service()) || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
-                || !arn.resource().startsWith("role/") || targetRoleArn.endsWith("/")) {
+                || !arn.resource().startsWith(IamResourceType.ROLE.prefix()) || targetRoleArn.endsWith("/")) {
             throw invalid("targetRoleArn must identify an IAM role");
         }
     }

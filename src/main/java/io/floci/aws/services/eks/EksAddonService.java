@@ -3,6 +3,7 @@ package io.floci.aws.services.eks;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -481,6 +482,10 @@ public class EksAddonService {
                         "roleArn and serviceAccount are required for podIdentityAssociations", 400);
             }
             validateRoleArn(assoc.roleArn(), "roleArn");
+            // Checked for every association before any is made, so a refused one leaves none of the others.
+            if (podIdentityAssociations != null) {
+                podIdentityAssociations.requireClusterAccountRole(cluster, assoc.roleArn());
+            }
         }
     }
 
@@ -521,7 +526,7 @@ public class EksAddonService {
                 arns.add(created.associationArn());
             } else {
                 String assocId = "a-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
-                arns.add(childArn(cluster, "podidentityassociation/" + cluster.getName() + "/" + assocId));
+                arns.add(childArn(cluster, EksResourceType.POD_IDENTITY_ASSOCIATION.prefix() + cluster.getName() + "/" + assocId));
             }
         }
         return arns;
@@ -531,7 +536,7 @@ public class EksAddonService {
         if (associationArn == null || associationArn.isBlank() || podIdentityAssociations == null) {
             return;
         }
-        String associationId = associationArn.substring(associationArn.lastIndexOf('/') + 1);
+        String associationId = AwsArnUtils.afterLastSlash(associationArn);
         try {
             podIdentityAssociations.delete(cluster, associationId);
         } catch (AwsException e) {
@@ -584,7 +589,8 @@ public class EksAddonService {
     }
 
     private static String generateAddonArn(Cluster cluster, String addonName) {
-        return childArn(cluster, "addon/" + cluster.getName() + "/" + addonName + "/" + UUID.randomUUID());
+        return childArn(cluster, EksResourceType.ADDON.prefix() + cluster.getName() + "/" + addonName + "/"
+                + UUID.randomUUID());
     }
 
     /** An EKS resource in the cluster's partition, region and account. */
@@ -611,12 +617,12 @@ public class EksAddonService {
         AwsArnUtils.Arn arn = AwsArnUtils.isArn(roleArn) ? AwsArnUtils.parse(roleArn) : null;
         if (arn == null || !arn.partition().matches(AwsArnUtils.PARTITION_REGEX)
                 || !"iam".equals(arn.service()) || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
-                || !arn.resource().startsWith("role/") || arn.resource().startsWith("role/aws-service-role/")
+                || !arn.resource().startsWith(IamResourceType.ROLE.prefix()) || arn.resource().startsWith(IamResourceType.SERVICE_LINKED_ROLE.prefix())
                 || roleArn.endsWith("/")) {
             throw new AwsException("InvalidParameterException", fieldName + " must identify an IAM role", 400);
         }
         if (iam != null) {
-            String roleName = roleArn.substring(roleArn.lastIndexOf('/') + 1);
+            String roleName = AwsArnUtils.afterLastSlash(roleArn);
             iam.findRole(arn.accountId(), roleName)
                     .filter(role -> IamService.roleArnMatches(roleArn, role))
                     .orElseThrow(() -> new AwsException("InvalidParameterException", "Role not found: " + roleArn, 400));
