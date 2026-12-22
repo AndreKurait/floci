@@ -36,7 +36,6 @@ import http_fetch
 
 REPOSITORY = "https://github.com/aws/api-models-aws"
 ARCHIVE = "https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main"
-COMMIT = "https://api.github.com/repos/aws/api-models-aws/commits/main"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/smithy-required-actions.json"
 
@@ -102,15 +101,25 @@ def build(archive: bytes, commit: str) -> dict:
     }
 
 
-def fetch_url(url: str, accept: str | None = None) -> bytes:
-    headers = {"User-Agent": "floci-tools", **({"Accept": accept} if accept else {})}
-    return http_fetch.get(url, headers=headers, timeout=300)
+def fetch_url(url: str) -> bytes:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=300)
+
+
+def commit_of(archive: bytes) -> str:
+    """The commit an archive is of. GitHub writes it as the comment of the tar's global pax header, the field
+    `git get-tar-commit-id` reads."""
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        commit = (tar.pax_headers or {}).get("comment", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError(f"{ARCHIVE} names no commit in its header: its layout changed")
+    return commit
 
 
 def fetch_all(fetch=fetch_url) -> tuple[bytes, str]:
-    """The archive of the models' main branch, and the commit it is of."""
-    commit = fetch(COMMIT, "application/vnd.github.sha").decode("ascii").strip()
-    return fetch(f"{ARCHIVE[:ARCHIVE.rindex('/refs/')]}/{commit}"), commit
+    """The archive of the models' main branch, and the commit it is of. One download gives both, so the commit always
+    names the models read."""
+    archive = fetch(ARCHIVE)
+    return archive, commit_of(archive)
 
 
 def stale(vendored: dict, archive: bytes, commit: str) -> bool:
@@ -124,7 +133,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     args = parser.parse_args(argv)
     try:
         archive, commit = fetch_all(fetch)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         print(f"error: could not read AWS's Smithy API models ({e})", file=sys.stderr)
         return 2
     if args.verify:
