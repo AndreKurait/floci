@@ -242,11 +242,9 @@ AWS::ECS::Service	EnableECSManagedTags	accepted and ignored
 AWS::ECS::Service	EnableExecuteCommand	accepted and ignored
 AWS::ECS::Service	ForceNewDeployment	accepted and ignored
 AWS::ECS::Service	GatewayConnectors	accepted and ignored
-AWS::ECS::Service	HealthCheckGracePeriodSeconds	accepted and ignored
 AWS::ECS::Service	Monitoring	accepted and ignored
 AWS::ECS::Service	PlacementConstraints	accepted and ignored
 AWS::ECS::Service	PlacementStrategies	accepted and ignored
-AWS::ECS::Service	PlatformVersion	accepted and ignored
 AWS::ECS::Service	PropagateTags	accepted and ignored
 AWS::ECS::Service	Role	accepted and ignored
 AWS::ECS::Service	SchedulingStrategy	accepted and ignored

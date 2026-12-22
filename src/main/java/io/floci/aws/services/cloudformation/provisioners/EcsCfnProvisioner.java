@@ -321,6 +321,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         List<Map<String, Object>> serviceRegistries =
                 parseServiceRegistries(props != null ? props.get("ServiceRegistries") : null, ctx);
 
+        Integer healthCheckGracePeriodSeconds = parseHealthCheckGracePeriod(
+                ctx.resolveOptional(props, "HealthCheckGracePeriodSeconds"));
+        String platformVersion = ctx.resolveOptional(props, "PlatformVersion");
         Set<String> dropped = ctx.changes(SERVICE, props).dropped();
         String priorName = r.getAttributes().get("Name");
         String serviceName = ctx.resolveOptional(props, "ServiceName");
@@ -350,6 +353,13 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             // A dropped strategy or registries stay null, so the stored value stays; only a declared empty list clears it.
             update.setCapacityProviderStrategy(capacityProviderStrategy);
             update.setServiceRegistries(serviceRegistries);
+            // A removed grace period is AWS's default, 0, and a removed platform version is LATEST; a value the
+            // template never declared leaves the stored one alone.
+            update.setHealthCheckGracePeriodSeconds(healthCheckGracePeriodSeconds != null
+                    ? healthCheckGracePeriodSeconds
+                    : dropped.contains("HealthCheckGracePeriodSeconds") ? 0 : null);
+            update.setPlatformVersion(platformVersion != null ? platformVersion
+                    : dropped.contains("PlatformVersion") ? EcsService.PLATFORM_VERSION_LATEST : null);
             clearDeploymentConfiguration = deploymentConfiguration == null
                     && dropped.contains("DeploymentConfiguration");
             // Built before updateService, which changes this same model in place.
@@ -372,6 +382,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setCapacityProviderStrategy(
                     capacityProviderStrategy != null && capacityProviderStrategy.isEmpty() ? null : capacityProviderStrategy);
             create.setServiceRegistries(serviceRegistries);
+            create.setHealthCheckGracePeriodSeconds(healthCheckGracePeriodSeconds);
+            create.setPlatformVersion(platformVersion);
             restore = null;
             svc = ecsService.createService(create, ctx.region());
         }
@@ -419,7 +431,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * touched. The deployment configuration is not here: updateService cannot put back none, so
      * the caller restores it exactly through replaceServiceDeploymentConfiguration.
      */
-    private static UpdateServiceRequest restoreRequest(UpdateServiceRequest update, EcsServiceModel prior) {
+    static UpdateServiceRequest restoreRequest(UpdateServiceRequest update, EcsServiceModel prior) {
         UpdateServiceRequest restore = new UpdateServiceRequest();
         restore.setCluster(update.getCluster());
         restore.setService(update.getService());
@@ -431,6 +443,14 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             restore.setDesiredCount(prior.getDesiredCount());
         }
         restore.setNetworkConfiguration(prior.getNetworkConfiguration());
+        if (update.getHealthCheckGracePeriodSeconds() != null) {
+            restore.setHealthCheckGracePeriodSeconds(Objects.requireNonNullElse(
+                    prior.getHealthCheckGracePeriodSeconds(), 0));
+        }
+        if (update.getPlatformVersion() != null) {
+            restore.setPlatformVersion(
+                    Objects.requireNonNullElse(prior.getPlatformVersion(), EcsService.PLATFORM_VERSION_LATEST));
+        }
         if (update.getCapacityProviderStrategy() != null) {
             restore.setCapacityProviderStrategy(Objects.requireNonNullElse(prior.getCapacityProviderStrategy(), List.of()));
         }
@@ -939,6 +959,22 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             return Integer.parseInt(value.trim());
         } catch (NumberFormatException e) {
             throw new AwsException("ValidationError", "Value of property DesiredCount must be an integer.", 400);
+        }
+    }
+
+    /**
+     * An absent HealthCheckGracePeriodSeconds is null (0 at create, left alone at update); anything present has
+     * to be an integer.
+     */
+    private static Integer parseHealthCheckGracePeriod(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError",
+                    "Value of property HealthCheckGracePeriodSeconds must be an integer.", 400);
         }
     }
 

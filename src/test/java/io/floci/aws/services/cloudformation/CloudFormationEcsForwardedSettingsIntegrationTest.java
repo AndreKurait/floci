@@ -247,6 +247,38 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
     }
 
     @Test
+    void createStack_healthCheckGracePeriodAndPlatformVersion_reachTheService() {
+        String name = stackName();
+        createServiceStack(name, "\"HealthCheckGracePeriodSeconds\": 60", "\"PlatformVersion\": \"LATEST\"");
+
+        describeService(name)
+            .body("services[0].healthCheckGracePeriodSeconds", equalTo(60))
+            .body("services[0].platformVersion", equalTo("LATEST"));
+    }
+
+    @Test
+    void updateStack_healthCheckGracePeriodChanged_appliesTheNewValue() {
+        String name = stackName();
+        createServiceStack(name, "\"HealthCheckGracePeriodSeconds\": 60");
+
+        updateServiceStack(name, 1, "\"HealthCheckGracePeriodSeconds\": 90");
+
+        describeService(name).body("services[0].healthCheckGracePeriodSeconds", equalTo(90));
+    }
+
+    @Test
+    void updateStack_droppedHealthCheckGracePeriodAndPlatformVersion_goBackToAwsDefaults() {
+        String name = stackName();
+        createServiceStack(name, "\"HealthCheckGracePeriodSeconds\": 60", "\"PlatformVersion\": \"1.4.0\"");
+
+        updateServiceStack(name, 1);
+
+        describeService(name)
+            .body("services[0].healthCheckGracePeriodSeconds", equalTo(0))
+            .body("services[0].platformVersion", equalTo("LATEST"));
+    }
+
+    @Test
     void updateStack_droppedDeploymentConfiguration_isReadBackAsNeverSet() {
         String name = stackName();
         createServiceStack(name, REGISTRIES_SETTING, STRATEGY_SETTING, DEPLOYMENT_SETTING);

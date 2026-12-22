@@ -3360,6 +3360,43 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * stops the task a rolling deployment replaces. As on AWS, a replacement that never turns
      * healthy holds the deployment.
      */
+    private static boolean deploymentInProgress(ServiceDeployment deployment) {
+        return deployment != null && DEPLOYMENT_STATUS_IN_PROGRESS.equals(deployment.getStatus());
+    }
+
+    /**
+     * Stops each current task whose load balancer targets report {@code unhealthy} once its service's health check
+     * grace period has passed since it started, so the reconciler starts the replacement, as AWS's scheduler does.
+     * During the grace period, and while a target is still initial, draining or unused, a task is left alone.
+     */
+    private void replaceTasksFailingLoadBalancerChecks(EcsServiceModel svc, List<EcsTask> currentTasks, String region) {
+        if (!dockerMode || lbRegistrar == null || svc.getLoadBalancers().isEmpty()) {
+            return;
+        }
+        Instant now = clock.instant();
+        for (EcsTask task : currentTasks) {
+            if (!pastHealthCheckGracePeriod(task, svc, now) || !lbRegistrar.anyTargetUnhealthy(task)) {
+                continue;
+            }
+            try {
+                stopServiceTaskIfUnprotected(task, "Task failed ELB health checks", region);
+            } catch (Exception e) {
+                LOG.warnv("Service reconciler failed to replace task {0} that fails its load balancer checks: {1}",
+                        task.getTaskArn(), e.getMessage());
+            }
+        }
+    }
+
+    /** Whether {@code now} is at or past the end of the health check grace period the task's service gives. */
+    static boolean pastHealthCheckGracePeriod(EcsTask task, EcsServiceModel svc, Instant now) {
+        Instant started = task.getStartedAt();
+        if (started == null) {
+            return false;
+        }
+        Integer grace = svc.getHealthCheckGracePeriodSeconds();
+        return !now.isBefore(started.plusSeconds(grace != null ? grace : 0));
+    }
+
     private boolean loadBalancerTargetsHealthy(EcsTask task, EcsServiceModel svc) {
         if (!dockerMode || lbRegistrar == null || svc.getLoadBalancers().isEmpty()) {
             return true;
@@ -7212,6 +7249,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                     t.getTaskArn(), e.getMessage());
                         }
                     });
+        }
+        if (current >= svc.getDesiredCount() && !deploymentInProgress(deployment)) {
+            replaceTasksFailingLoadBalancerChecks(svc,
+                    runningTasks.stream().filter(t -> !staleTasks.contains(t)).toList(), region);
         }
         // Settle on every tick, not only on a read: a deployment that has converged is finished,
         // so a task dying afterwards cannot count against it.

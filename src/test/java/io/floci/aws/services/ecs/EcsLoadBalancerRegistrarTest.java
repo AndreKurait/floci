@@ -129,6 +129,25 @@ class EcsLoadBalancerRegistrarTest {
     }
 
     @Test
+    void anyTargetUnhealthyIsTrueOnlyForARecordedTargetReportingUnhealthy() {
+        String tgArn = createTargetGroup("reg-tg-unhealthy");
+        EcsTask task = taskWithContainer("web", 8080, 34900);
+        EcsTask unregistered = taskWithContainer("web", 8080, 34901);
+        registrar.registerTask(task, serviceWithLb(tgArn, "web", 8080), REGION);
+        assertFalse(registrar.anyTargetUnhealthy(unregistered), "a task that registered nothing has no failed target");
+
+        TargetHealth initial = new TargetHealth();
+        initial.setState("initial");
+        doReturn(List.of(initial)).when(elbV2Service).describeTargetHealth(eq(REGION), eq(tgArn), any());
+        assertFalse(registrar.anyTargetUnhealthy(task), "initial health is not a failed check");
+
+        TargetHealth unhealthy = new TargetHealth();
+        unhealthy.setState("unhealthy");
+        doReturn(List.of(unhealthy)).when(elbV2Service).describeTargetHealth(eq(REGION), eq(tgArn), any());
+        assertTrue(registrar.anyTargetUnhealthy(task));
+    }
+
+    @Test
     void targetsHealthyIsFalseUntilEveryRecordedTargetPassesItsHealthCheck() {
         String tgArn = createTargetGroup("reg-tg-health");
         EcsTask task = taskWithContainer("web", 8080, 34700);

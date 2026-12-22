@@ -161,6 +161,31 @@ public class EcsLoadBalancerRegistrar {
     }
 
     /**
+     * Whether a target {@link #registerTask} recorded for the task reports {@code unhealthy}, the state the service
+     * scheduler replaces a task for. A target that is still {@code initial}, {@code draining} or {@code unused} does
+     * not count, nor one whose health cannot be read.
+     */
+    public boolean anyTargetUnhealthy(EcsTask task) {
+        Optional<EcsRegisteredTargets> recorded = task.getTaskArn() == null
+                ? Optional.empty() : ledger.get(task.getTaskArn());
+        if (recorded.isEmpty() || recorded.get().targets() == null) {
+            return false;
+        }
+        for (EcsRegisteredTargets.Target target : recorded.get().targets()) {
+            try {
+                List<TargetHealth> health = elbV2Service.describeTargetHealth(recorded.get().region(),
+                        target.targetGroupArn(), List.of(target.toDescription()));
+                if (health.stream().anyMatch(th -> "unhealthy".equals(th.getState()))) {
+                    return true;
+                }
+            } catch (Exception e) {
+                LOG.debugv("Could not read the health of {0}: {1}", target.targetGroupArn(), e.getMessage());
+            }
+        }
+        return false;
+    }
+
+    /**
      * Whether every target {@link #registerTask} recorded for the task reports {@code healthy}. A
      * task with no load-balanced container has nothing to wait for; one whose targets failed to
      * register, or whose health cannot be read, is not healthy yet.
