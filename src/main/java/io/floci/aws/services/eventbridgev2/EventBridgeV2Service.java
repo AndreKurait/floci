@@ -1,9 +1,11 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -15,10 +17,12 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -82,15 +86,17 @@ public class EventBridgeV2Service implements Resettable {
     private static final Pattern TAG_KEY = Pattern.compile("\\S([\\s\\S]*\\S)?");
     private static final Pattern TAG_VALUE = Pattern.compile("(\\S([\\s\\S]*\\S)?)?");
     private static final Pattern ROLE_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:role/[\\w+=,.@/-]+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:"
+                    + IamResourceType.ROLE.prefix() + "[\\w+=,.@/-]+");
     private static final List<String> PARAMETER_BLOCKS = List.of("LambdaParameters", "SqsParameters", "SnsParameters",
             "KinesisParameters", "StepFunctionsParameters", "HttpParameters", "UniversalTargetParameters",
             "EventBusV2Parameters", "MskParameters");
     private static final Pattern EXPRESSION_PATTERN = Pattern.compile("\\{%[\\s\\S]+?%\\}(?![\\s\\S]).*");
-    private static final Pattern CLASSIC_EVENT_BUS_RESOURCE = Pattern.compile("event-bus/[^/]+");
-    private static final Pattern EVENT_BUS_RESOURCE = Pattern.compile("event-busv2/[^/]+/[^/]+");
+    private static final Pattern CLASSIC_EVENT_BUS_RESOURCE =
+            Pattern.compile(EventBridgeResourceType.EVENT_BUS.prefix() + "[^/]+");
+    private static final Pattern EVENT_BUS_RESOURCE = Pattern.compile(EventBridgeV2ResourceType.EVENT_BUS.prefix() + "[^/]+/[^/]+");
     private static final int MAX_BUS_METADATA_ENTRIES = 100;
-    private static final Pattern LAMBDA_FUNCTION_RESOURCE = Pattern.compile("function:[^:]+(:[^:]+)?");
+    private static final Pattern LAMBDA_FUNCTION_RESOURCE = Pattern.compile(LambdaResourceType.FUNCTION.prefix() + "[^:]+(:[^:]+)?");
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     static final int ID_LENGTH = 25;
     private static final int MAX_TAGS = 200;
@@ -200,7 +206,7 @@ public class EventBridgeV2Service implements Resettable {
         Instant now = clock.instant();
         EventBusV2 bus = new EventBusV2();
         bus.setName(name);
-        bus.setArn(regionResolver.buildArn("events", region, "event-busv2/" + name + "/" + newId()));
+        bus.setArn(regionResolver.buildArn("events", region, EventBridgeV2ResourceType.EVENT_BUS.prefix() + name + "/" + newId()));
         bus.setDescription(description);
         bus.setKmsKeyIdentifier(kmsKeyIdentifier);
         bus.setRetentionPeriodInDays(retentionPeriodInDays);
@@ -343,7 +349,7 @@ public class EventBridgeV2Service implements Resettable {
                 : buses.scan(key -> key.startsWith(region + "::")).stream()
                         .filter(bus -> namePrefix == null || bus.getName().startsWith(namePrefix))
                         .toList();
-        return page(listed, EventBusV2::getName, request, "event-busv2");
+        return page(listed, EventBusV2::getName, request, EventBridgeV2ResourceType.EVENT_BUS.stem());
     }
 
     // ──────────────────────────── Resource policies ────────────────────────────
@@ -508,7 +514,7 @@ public class EventBridgeV2Service implements Resettable {
         Instant now = clock.instant();
         SubscriberV2 subscriber = new SubscriberV2();
         subscriber.setName(name);
-        subscriber.setArn(regionResolver.buildArn("events", region, "subscriber/" + name + "/" + newId()));
+        subscriber.setArn(regionResolver.buildArn("events", region, EventBridgeV2ResourceType.SUBSCRIBER.prefix() + name + "/" + newId()));
         subscriber.setEventBusArn(bus.getArn());
         subscriber.setType(optionalEnum(request, "Type", Set.of("FIFO", "UNORDERED"), "UNORDERED"));
         subscriber.setStartingPosition(optionalEnum(request, "StartingPosition", Set.of("LATEST", "POINT_IN_TIME"),
@@ -670,7 +676,7 @@ public class EventBridgeV2Service implements Resettable {
                 .toList();
         // A revoked subscriber of a deleted bus can share both names with one on the new bus of that name.
         return page(listed, subscriber -> busName(subscriber.getEventBusArn()) + "::" + subscriber.getName() + "::"
-                + subscriber.getArn(), request, "subscriber");
+                + subscriber.getArn(), request, EventBridgeV2ResourceType.SUBSCRIBER.stem());
     }
 
     /**
@@ -823,33 +829,34 @@ public class EventBridgeV2Service implements Resettable {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
         String region = arn.region();
         String account = arn.accountId();
-        return switch (arn.resource().split("/")[0]) {
-            case "event-busv2" -> findEventBus(resourceArn, region, account).map(bus -> new Taggable(bus.getTags(),
+        return switch (ArnResourcePrefix.forStem(EventBridgeV2ResourceType.values(), arn.resource().split("/")[0])) {
+            case EVENT_BUS -> findEventBus(resourceArn, region, account).map(bus -> new Taggable(bus.getTags(),
                     false, tags -> {
                         EventBusV2 changed = copyOf(bus);
                         changed.setTags(tags);
                         buses.putForAccount(account, storageKey(region, bus.getName()), changed);
                     }));
-            case "subscriber" -> findSubscriber(resourceArn, region, account).map(subscriber -> new Taggable(
+            case SUBSCRIBER -> findSubscriber(resourceArn, region, account).map(subscriber -> new Taggable(
                     subscriber.getTags(), subscriber.isRevoked(), tags -> {
                         SubscriberV2 changed = copyOf(subscriber);
                         changed.setTags(tags);
                         subscribers.putForAccount(account, keyOf(subscriber, region, account), changed);
                     }));
-            case "event-sourcev2" -> eventSources.lookup(resourceArn, region, account).map(source -> new Taggable(
+            case EVENT_SOURCE -> eventSources.lookup(resourceArn, region, account).map(source -> new Taggable(
                     source.getTags(), source.isRevoked(), tags -> eventSources.storeTags(source, tags, region,
                     account)));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
     }
 
     /** What AWS answers for an ARN {@link #taggable} finds nothing under, which depends on the resource kind. */
     private AwsException taggableNotFound(String arn, String region) {
-        return switch (AwsArnUtils.parse(arn).resource().split("/")[0]) {
-            case "event-busv2" -> buses.get(storageKey(region, busName(arn))).isPresent()
+        return switch (ArnResourcePrefix.forStem(
+                EventBridgeV2ResourceType.values(), AwsArnUtils.parse(arn).resource().split("/")[0])) {
+            case EVENT_BUS -> buses.get(storageKey(region, busName(arn))).isPresent()
                     ? EventBridgeV2EventSources.busNotFound(busName(arn)) : EventBridgeV2EventSources.busMissing();
-            case "subscriber" -> new AwsException("ResourceNotFoundException", "Subscriber not found: " + arn, 404);
-            default -> EventBridgeV2EventSources.notFound(arn);
+            case SUBSCRIBER -> new AwsException("ResourceNotFoundException", "Subscriber not found: " + arn, 404);
+            case null, default -> EventBridgeV2EventSources.notFound(arn);
         };
     }
 
@@ -911,7 +918,7 @@ public class EventBridgeV2Service implements Resettable {
         EventBridgeV2RequestShapes.check("RevokeResource", request);
         String arn = request.get("Arn").stringValue(null);
         eventSources.checkArn(arn, region, "Arn");
-        if (AwsArnUtils.parse(arn).resource().startsWith("subscriber/")) {
+        if (AwsArnUtils.parse(arn).resource().startsWith(EventBridgeV2ResourceType.SUBSCRIBER.prefix())) {
             revokeSubscriber(arn, region);
         } else {
             eventSources.revoke(arn, region);
@@ -1737,7 +1744,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         if (type == TargetType.BUS && !EVENT_BUS_RESOURCE.matcher(target.resource()).matches()) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
-                    + "event-busv2/{name}/{id}");
+                    + EventBridgeV2ResourceType.EVENT_BUS.prefix() + "{name}/{id}");
         }
         if ((type == TargetType.QUEUE || type == TargetType.TOPIC)
                 && (target.resource().indexOf(':') >= 0 || target.resource().indexOf('/') >= 0)) {
@@ -1746,7 +1753,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         if (type == TargetType.CLASSIC_BUS && !CLASSIC_EVENT_BUS_RESOURCE.matcher(target.resource()).matches()) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
-                    + "event-bus/{name}");
+                    + EventBridgeResourceType.EVENT_BUS.prefix() + "{name}");
         }
         requireCallerPartition(target.partition(), region,
                 (given, partition) -> "InvokeConfiguration.TargetArn: TargetArn must be in partition " + partition);
@@ -2163,7 +2170,7 @@ public class EventBridgeV2Service implements Resettable {
             return null;
         }
         String[] resource = AwsArnUtils.parse(eventBusArn).resource().split("/");
-        return resource.length == 3 && "event-busv2".equals(resource[0]) ? resource[1] : null;
+        return resource.length == 3 && EventBridgeV2ResourceType.EVENT_BUS.stem().equals(resource[0]) ? resource[1] : null;
     }
 
     private String newId() {
@@ -2218,7 +2225,7 @@ public class EventBridgeV2Service implements Resettable {
     /** A revoked subscriber outlives its bus under a key a new bus of the same name cannot reach. */
     private static String orphanKey(String region, SubscriberV2 subscriber) {
         String arn = subscriber.getEventBusArn();
-        return region + "::" + busName(arn) + "@" + arn.substring(arn.lastIndexOf('/') + 1) + "::"
+        return region + "::" + busName(arn) + "@" + AwsArnUtils.afterLastSlash(arn) + "::"
                 + subscriber.getName();
     }
 

@@ -39,6 +39,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -605,9 +606,5 @@ class EventBridgeV2IntegrationTest {
             kms.createAlias(request -> request.aliasName(alias).targetKeyId(key.keyId()));
             return key.arn();
         }
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 }

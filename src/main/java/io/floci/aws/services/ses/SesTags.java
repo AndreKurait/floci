@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -161,6 +162,21 @@ final class SesTags {
         List<Tag> out = new ArrayList<>();
         merged.forEach((k, v) -> out.add(new Tag(k, v)));
         return out;
+    }
+
+    /**
+     * Runs {@code store}, the single write that stores a resource whose tags were just replaced; if it throws,
+     * {@code restore} gets the tags the resource had ({@code previous}) before the failure is rethrown, so a tag that was
+     * set but not stored does not stay visible to the next authorization. The caller holds the lock every write of the
+     * resource takes.
+     */
+    static void commit(Runnable store, List<Tag> previous, Consumer<List<Tag>> restore) {
+        try {
+            store.run();
+        } catch (RuntimeException failure) {
+            restore.accept(previous);
+            throw failure;
+        }
     }
 
     // A null value counts as a character-set violation (AWS requires a string value; empty is allowed).

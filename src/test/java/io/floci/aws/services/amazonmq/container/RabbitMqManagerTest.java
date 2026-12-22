@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -61,6 +62,22 @@ class RabbitMqManagerTest {
                 portAllocator,
                 Mockito.mock(EmulatorConfig.class),
                 Mockito.mock(RegionResolver.class));
+    }
+
+    @Test
+    void aBrokersVolumeIsRemovedOnlyWhenThisFlociOwnsIt() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.storage().mode()).thenReturn("memory");
+        RabbitMqManager removing = new RabbitMqManager(Mockito.mock(ContainerBuilder.class), lifecycleManager,
+                Mockito.mock(ContainerLogStreamer.class), Mockito.mock(ContainerDetector.class), portAllocator, config,
+                Mockito.mock(RegionResolver.class));
+        Broker broker = new Broker();
+        broker.setDockerVolumeName("floci-aws-amazonmq-vol1");
+
+        removing.removeBrokerStorage(broker);
+
+        verify(lifecycleManager).removeOwnedVolume("floci-aws-amazonmq-vol1");
+        verify(lifecycleManager, never()).removeVolume(anyString());
     }
 
     private static EmulatorConfig configWithDefaultPortRanges() {
@@ -396,6 +413,55 @@ class RabbitMqManagerTest {
                 "io.floci.resource-id", "b-1",
                 "io.floci.account", "000000000000",
                 "io.floci.region", "us-east-1"));
+    }
+
+    @Test
+    void aBrokerVolumeIsMountedOnlyWhenThisFlociOwnsIt() {
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(
+                        5672, new ContainerLifecycleManager.EndpointInfo("localhost", 5672),
+                        15672, new ContainerLifecycleManager.EndpointInfo("localhost", 15672))));
+        ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = selfReturningBuilder(containerBuilder);
+        PortAllocator portAllocator = Mockito.mock(PortAllocator.class);
+        when(portAllocator.allocate(5672, 5699)).thenReturn(5672);
+        when(portAllocator.allocate(15672, 15699)).thenReturn(15672);
+        RabbitMqManager manager = new RabbitMqManager(containerBuilder, lifecycleManager,
+                Mockito.mock(ContainerLogStreamer.class), Mockito.mock(ContainerDetector.class),
+                portAllocator, configWithDefaultPortRanges(), regionResolver());
+        Broker broker = broker("b-1");
+        broker.setDockerVolumeName("floci-aws-amazonmq-b-1");
+
+        manager.startContainer(broker);
+
+        verify(lifecycleManager).ensureOwnedVolume("floci-aws-amazonmq-b-1", Map.of());
+        verify(lifecycleManager, never()).ensureVolume(anyString());
+        verify(builder).withNamedVolume("floci-aws-amazonmq-b-1", "/var/lib/rabbitmq");
+    }
+
+    @Test
+    void aBrokerVolumeThatIsNotThisFlocisIsNotMountedAndThePortsAreReleased() {
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycleManager).ensureOwnedVolume("floci-aws-amazonmq-b-1", Map.of());
+        ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = selfReturningBuilder(containerBuilder);
+        PortAllocator portAllocator = Mockito.mock(PortAllocator.class);
+        when(portAllocator.allocate(5672, 5699)).thenReturn(5672);
+        when(portAllocator.allocate(15672, 15699)).thenReturn(15672);
+        RabbitMqManager manager = new RabbitMqManager(containerBuilder, lifecycleManager,
+                Mockito.mock(ContainerLogStreamer.class), Mockito.mock(ContainerDetector.class),
+                portAllocator, configWithDefaultPortRanges(), regionResolver());
+        Broker broker = broker("b-1");
+        broker.setDockerVolumeName("floci-aws-amazonmq-b-1");
+
+        assertThrows(IllegalStateException.class, () -> manager.startContainer(broker));
+
+        verify(builder, never()).withNamedVolume(anyString(), anyString());
+        verify(lifecycleManager, never()).createAndStart(any());
+        verify(portAllocator).release(5672);
+        verify(portAllocator).release(15672);
     }
 
     /**

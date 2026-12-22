@@ -23,7 +23,7 @@ public class Rule {
     private String description;
     private String roleArn;
     private String managedBy;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private Instant createdAt;
 
     public Rule() {}

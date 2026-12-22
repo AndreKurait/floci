@@ -28,7 +28,7 @@ public class ContactList {
     private List<Topic> topics = new ArrayList<>();
 
     @JsonProperty("Tags")
-    private List<Tag> tags = new ArrayList<>();
+    private volatile List<Tag> tags = new ArrayList<>();
 
     @JsonProperty("CreatedTimestamp")
     private Instant createdTimestamp;

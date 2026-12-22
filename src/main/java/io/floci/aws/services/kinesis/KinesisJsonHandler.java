@@ -24,6 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -37,7 +38,7 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class KinesisJsonHandler {
 
-    private static final String STREAM = "stream";
+    private static final String STREAM = KinesisResourceType.STREAM.stem();
     private static final int LIST_SHARDS_MAX_PAGE_SIZE = 1000;
     private static final int DESCRIBE_STREAM_MAX_PAGE_SIZE = 100;
     private static final int LIST_TAGS_MAX_PAGE_SIZE = 50;
@@ -48,6 +49,7 @@ public class KinesisJsonHandler {
     private final KinesisService service;
     private final ObjectMapper objectMapper;
     private final long nextTokenTtlMillis;
+    private final Clock clock;
 
     @Inject
     public KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, EmulatorConfig config) {
@@ -55,9 +57,15 @@ public class KinesisJsonHandler {
     }
 
     KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, long nextTokenTtlMillis) {
+        this(service, objectMapper, nextTokenTtlMillis, Clock.systemUTC());
+    }
+
+    /** As above, with the clock a NextToken is issued on and its age is measured on. */
+    KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, long nextTokenTtlMillis, Clock clock) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.nextTokenTtlMillis = nextTokenTtlMillis;
+        this.clock = clock;
     }
 
     /**
@@ -77,6 +85,9 @@ public class KinesisJsonHandler {
             case "ListStreams" -> () -> handleListStreams(request, region);
             case "DescribeStream" -> () -> handleDescribeStream(request, region);
             case "DescribeStreamSummary" -> () -> handleDescribeStreamSummary(request, region);
+            case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
+            case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
+            case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             case "RegisterStreamConsumer" -> () -> handleRegisterStreamConsumer(request, region);
             case "DeregisterStreamConsumer" -> () -> handleDeregisterStreamConsumer(request, region);
             case "DescribeStreamConsumer" -> () -> handleDescribeStreamConsumer(request, region);
@@ -88,9 +99,6 @@ public class KinesisJsonHandler {
             case "TagResource" -> () -> handleTagResource(request, region);
             case "UntagResource" -> () -> handleUntagResource(request, region);
             case "ListTagsForResource" -> () -> handleListTagsForResource(request, region);
-            case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
-            case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
-            case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             case "StartStreamEncryption" -> () -> handleStartStreamEncryption(request, region);
             case "StopStreamEncryption" -> () -> handleStopStreamEncryption(request, region);
             case "SplitShard" -> () -> handleSplitShard(request, region);
@@ -271,7 +279,7 @@ public class KinesisJsonHandler {
         response.put("HasMoreStreams", streams.size() > limit);
         if (streams.size() > limit) {
             response.put("NextToken", encodeNextToken("ListStreams|" + region,
-                    Base64Url.encode(page.getLast().getStreamName()), System.currentTimeMillis()));
+                    Base64Url.encode(page.getLast().getStreamName()), clock.millis()));
         }
         return Response.ok(response).build();
     }
@@ -374,6 +382,22 @@ public class KinesisJsonHandler {
 
     private BigDecimal epochSeconds(Instant timestamp) {
         return BigDecimal.valueOf(timestamp.toEpochMilli(), 3);
+    }
+
+    private Response handleGetResourcePolicy(JsonNode request, String region) {
+        String policy = service.getResourcePolicy(KinesisResourcePolicies.requiredString(request, "ResourceARN"), region);
+        return Response.ok(objectMapper.createObjectNode().put("Policy", policy)).build();
+    }
+
+    private Response handlePutResourcePolicy(JsonNode request, String region) {
+        service.putResourcePolicy(KinesisResourcePolicies.requiredString(request, "ResourceARN"),
+                KinesisResourcePolicies.requiredString(request, "Policy"), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDeleteResourcePolicy(JsonNode request, String region) {
+        service.deleteResourcePolicy(KinesisResourcePolicies.requiredString(request, "ResourceARN"), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleRegisterStreamConsumer(JsonNode request, String region) {
@@ -555,36 +579,6 @@ public class KinesisJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Tags", tagsToArray(tags));
         return Response.ok(response).build();
-    }
-
-    private Response handlePutResourcePolicy(JsonNode request, String region) {
-        String policy = JsonNodes.asText(request.path("Policy"), null);
-        requirePolicyDocument(policy);
-        service.putResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), policy, region);
-        return Response.ok().build();
-    }
-
-    private void requirePolicyDocument(String policy) {
-        boolean document;
-        try {
-            document = objectMapper.readTree(policy).isObject();
-        } catch (JacksonException e) {
-            document = false;
-        }
-        if (!document) {
-            throw new AwsException("InvalidArgumentException", "Policy must be a JSON policy document.", 400);
-        }
-    }
-
-    private Response handleGetResourcePolicy(JsonNode request, String region) {
-        ObjectNode response = objectMapper.createObjectNode();
-        response.put("Policy", service.getResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), region));
-        return Response.ok(response).build();
-    }
-
-    private Response handleDeleteResourcePolicy(JsonNode request, String region) {
-        service.deleteResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), region);
-        return Response.ok().build();
     }
 
     private ArrayNode tagsToArray(Map<String, String> tags) {
@@ -898,7 +892,7 @@ public class KinesisJsonHandler {
         List<KinesisShard> page = paginateShards(snapshot.subList(start, snapshot.size()), maxResults);
         String nextCursor = start + page.size() < snapshot.size() && !page.isEmpty()
                 ? encodeNextToken(resolvedStreamName, page.get(page.size() - 1).getShardId(),
-                        System.currentTimeMillis())
+                        clock.millis())
                 : null;
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -968,7 +962,7 @@ public class KinesisJsonHandler {
         } catch (NumberFormatException e) {
             throw invalidNextToken();
         }
-        long now = System.currentTimeMillis();
+        long now = clock.millis();
         if (issuedAtEpochMilli > now) {
             throw invalidNextToken();
         }

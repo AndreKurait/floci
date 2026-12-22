@@ -35,7 +35,7 @@ public class CustomVerificationEmailTemplate {
     private String failureRedirectionURL;
 
     @JsonProperty("Tags")
-    private List<Tag> tags = new ArrayList<>();
+    private volatile List<Tag> tags = new ArrayList<>();
 
     public CustomVerificationEmailTemplate() {}
 

@@ -20,7 +20,7 @@ public class Archive {
     private long eventCount;
     private long sizeBytes;
     private Instant creationTime;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
 
     public Archive() {}
 

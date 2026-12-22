@@ -232,7 +232,8 @@ aws events create-event-bus \
 
 ## Event Bus Targets
 
-A rule can target another event bus by ARN: the event is republished there, and that bus's own rules evaluate it and fan out normally. `Source`, `DetailType`, `Resources` and the originating `account`/`region` carry over, and each hop gets a new event id.
+A rule can target another event bus by ARN: the event is republished there, and that bus's own rules evaluate it and fan out normally. `Source`, `DetailType`, `Resources` and the originating `account`/`region` carry over, and each hop gets a new event id. With IAM enforcement on, a bus of another account needs a target role that
+both the role's policies and the bus's policy allow `events:PutEvents` (see [Target Roles](#target-roles)).
 
 ```bash
 aws events put-targets \
@@ -251,7 +252,8 @@ A matching rule can start an unqualified Step Functions state machine ARN. The t
 full event as the default input, plus `Input`, `InputPath`, and `InputTransformer`. Floci resolves
 the state machine from the account and region in its ARN.
 
-State machine aliases and versions are not supported as EventBridge targets.
+State machine aliases and versions are not supported as EventBridge targets. With IAM enforcement on, the
+target needs a role allowed `states:StartExecution` (see [Target Roles](#target-roles)).
 
 ## AppSync Targets
 
@@ -384,11 +386,51 @@ cross-account event-bus target with the same ID and ARN retains its previous
 role, as documented by AWS.
 
 The value must be between 1 and 1600 characters when supplied.
-With IAM enforcement on, [AppSync targets](#appsync-targets) and
-[Redshift Data API targets](#redshift-data-api-targets) check the role's existence,
-trust and permissions, including source-rule conditions. With enforcement off,
-these checks are skipped. Other target types store the role as
-configuration without assuming it or enforcing its IAM policies.
+With IAM enforcement on, [AppSync targets](#appsync-targets),
+[Redshift Data API targets](#redshift-data-api-targets), Kinesis streams, Step Functions state machines,
+AWS Batch job queues, Amazon ECS clusters, Firehose streams, event buses of another account, Lambda functions,
+SQS queues and SNS topics check the role's existence, trust and permissions, including source-rule conditions.
+With enforcement off, these checks are skipped. Other target types store the role as configuration without
+assuming it or enforcing its IAM policies.
+
+For a Kinesis stream, a state machine and another account's event bus, the target needs a `RoleArn` of the
+rule's account that trusts `events.amazonaws.com` for the rule, and the request EventBridge sends has to be one
+the role may make directly: `kinesis:PutRecord` on the stream, `states:StartExecution` on the state machine, or
+`events:PutEvents` on the bus, which the bus's policy has to allow too, as the user guide says ("EventBridge now
+requires all new cross account event bus targets to add IAM roles"). A delivery that is not allowed delivers
+nothing and fails with `AccessDeniedException`, which is not retried and goes to the target's dead-letter queue.
+The user guide's targets in other accounts are API Gateway APIs, Kinesis streams, Lambda functions, SNS topics
+and SQS queues, so a state machine of another account is refused. Floci does not read Kinesis stream policies
+yet, so a stream of another account is refused too. A role or a target of another partition than the rule's is
+refused.
+
+The request is decided for a session IAM issues for the role, as that session's own request would be: a key only a
+session carries, such as `aws:TokenIssueTime`, is in its context, so the Deny IAM adds when the role's sessions are
+revoked applies, and a resource policy sees the session's ARN, so a `NotPrincipal` Deny refuses a role with a
+permissions boundary. The session is retired when the decision is made.
+
+A Lambda function, SQS queue or SNS topic target may name no role: the user guide says "If no execution role is
+configured, EventBridge uses resource-based policies on the target resource". Without a role, the function's,
+queue's or topic's policy has to allow `events.amazonaws.com` to perform `lambda:InvokeFunction`,
+`sqs:SendMessage` or `sns:Publish`, with the rule as `aws:SourceArn` and its account as `aws:SourceAccount`. With
+a role, the role is checked as above for `lambda:InvokeFunction`, `sqs:SendMessage` or `sns:Publish`, and when the
+target is another account's, its policy has to allow the role too. A delivery that neither allows fails with
+`AccessDeniedException` in the same way.
+
+A Batch job queue, an ECS cluster and a Firehose stream are delivered to as a Kinesis stream is, through the
+target's `RoleArn`, and only in the rule's account, since none of them is among the user guide's targets in other
+accounts:
+
+- a Batch target's request is `SubmitJob`, which needs `batch:SubmitJob` on the job queue and the job
+  definition;
+- an ECS target's request is `RunTask`, which needs `ecs:RunTask` on the task definition in the target's
+  cluster, and `iam:PassRole` for the task role and the task execution role of the task definition;
+- a Firehose target's request is `PutRecord`, which needs `firehose:PutRecord` on the stream. The role AWS
+  suggests for a Firehose target also grants `firehose:PutRecordBatch`, but Floci delivers each event with
+  `PutRecord`, so a role allowed only that is enough.
+
+A job definition or task definition named by its family alone is resolved to its latest active revision once: that
+revision is the one checked, and the one submitted or run, even when another is registered in between.
 
 ## API Destination Targets
 
@@ -466,6 +508,7 @@ aws events put-targets \
 - A missing target resource, a permission error, or any other client error is not retried.
 - An exhausted or non-retryable event is sent to the `DeadLetterConfig` queue with the original event as the body and the `RULE_ARN`, `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS` message attributes. `EXHAUSTED_RETRY_CONDITION` is omitted for a non-retryable error, since no retry limit was reached. The `ERROR_CODE` value is Floci's best mapping of the underlying failure.
 - The dead-letter queue must be a standard SQS queue in the rule's region, as in AWS. It may be in another account. Any other queue, and any failure to send to it, is logged as a `WARN`.
+- With IAM enforcement on, the dead-letter queue's policy has to allow `events.amazonaws.com` to perform `sqs:SendMessage`, with the rule as `aws:SourceArn` and its account as `aws:SourceAccount`, in the rule's account too: the user guide says "If you specify a DLQ using the API, or use a queue that is in a different AWS account, you must manually create a resource-based policy that grants the required permissions". A queue of another partition than the rule's is refused. An event the queue's policy does not allow is not sent and is logged as a `WARN`. With enforcement off, the queue takes every event, as before.
 - A retry uses the target's current definition, so `PutTargets` changes apply to pending retries, and a target removed with `RemoveTargets` stops being retried.
 - An accepted asynchronous Lambda invocation counts as delivered. A later function error is handled by Lambda's own retry and destination settings, not by the rule.
 - Pending retries are kept in memory and are dropped by an emulator reset or restart.
@@ -488,7 +531,7 @@ refuses it. Across accounts the bus policy and the caller's identity policies bo
 - A `PutEvents` entry for an event bus that does not exist is answered as AWS answers it: with an event id, not counted in `FailedEntryCount`, and dropped, as no rule matches it. Floci logs the drop at `INFO`. Floci's own deliveries to a bus, for a rule, a pipe or a schedule, are unchanged: an entry for a bus that does not exist fails there.
 - A `Detail` forwarded to an event bus must be a JSON object, as in AWS; anything else is dropped, including an `InputPath` selecting a scalar such as `$.detail.orderId` or an envelope carrying `"detail": null`.
 - A bus ARN naming another account is forwarded under that account, so the target bus and its rules resolve there.
-- Onward delivery from that bus follows each target type: SQS and Step Functions resolve cross-account, while Lambda, SNS, Batch and Firehose resolve in the caller's account.
+- Onward delivery from that bus follows each target type: SQS, Lambda and Step Functions resolve cross-account, while SNS, Batch and Firehose resolve in the caller's account.
 - An event is forwarded between buses only once, matching AWS: a bus that received an event from another bus does not forward it on to a third. The second hop is dropped with only a `WARN` rather than reported to the caller.
 
 ### IAM resource tags
@@ -498,3 +541,25 @@ With IAM enforcement enabled, event bus and rule operations that support
 immediate effect. Request tags and another bus or rule's tags do not satisfy an
 existing-resource tag condition. The lookup validates the ARN's account, Region
 and partition before reading tags.
+
+### Lambda target permissions
+
+With IAM enforcement enabled, Lambda targets without `RoleArn` are checked against
+the function resource policy before each delivery attempt. The policy must allow
+`events.amazonaws.com` to invoke the exact function, version or alias named by the
+target. Source conditions use the rule ARN and its owning account, including rules
+on custom event buses. Permission refusal uses the existing `NO_PERMISSIONS`
+dead-letter path without scheduling a retry.
+
+Targets with an execution `RoleArn` use the execution-role checks below.
+The no-role resource-policy check alone does not implement AWS cross-account
+targets, which require an execution role and a target resource policy.
+API Gateway Lambda integration authorization remains separate.
+
+### Lambda target execution roles
+
+With IAM enforcement enabled, a Lambda target's configured `RoleArn` must name an existing role in the event-bus account that trusts EventBridge. Role trust conditions receive the rule ARN and its owning account. Lambda delivery then evaluates the role's identity policies, permissions boundary, applicable SCP levels and the exact qualified function's resource policy. Cross-account calls require both sides to grant access. Permission denial follows the existing `NO_PERMISSIONS` dead-letter path, and each retry checks current permissions again.
+
+Targets without `RoleArn` retain their service-principal resource-policy path. IAM enforcement off remains permissive. This support covers Lambda targets; configured-role authorization for other target types remains separate. Local tests exercise policy evaluation and SDK management with Lambda execution stubbed, not live AWS or Lambda runtime execution.
+
+Resource-policy `Deny` with `NotPrincipal` also applies to a role with an attached permissions boundary, even when that role and its account are excluded by `NotPrincipal`. Boundary attachment metadata is separate from the resolved boundary policy document. The shared authorizer resolves a temporary local role credential through IAM and revokes it after each evaluation. Its session identity and recorded issuance time are available to policy conditions.

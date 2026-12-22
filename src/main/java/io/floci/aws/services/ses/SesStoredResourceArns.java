@@ -35,7 +35,7 @@ public class SesStoredResourceArns implements StoredResourceArns {
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        return "tenant".equals(type) && names.size() == 1 ? ses.tenantArn(names.getFirst(), region) : Optional.empty();
+        return SesResourceType.TENANT.stem().equals(type) && names.size() == 1 ? ses.tenantArn(names.getFirst(), region) : Optional.empty();
     }
 
     @Override

@@ -58,6 +58,14 @@ public class SesImportJobService implements Resettable {
     // Every record would mean serializing the job per row, so progress lands in batches.
     static final int PROGRESS_RECORD_INTERVAL = 100;
     static final String RESTART_FAILURE_MESSAGE = "The emulator restarted before the import finished";
+    static final long RESET_ADMISSION_WAIT_MILLIS = WorkerResetFence.ADMISSION_WAIT_MILLIS;
+    // The drain only ever waits for the record being applied right now plus the read of the next
+    // one, which is a store get/put and a line off a local file, so this deadline is a safety net
+    // that a healthy import never reaches. 5s is what every other worker wait in Floci uses
+    // (WalStorage, HybridStorage, CloudWatchLogsMetricFilterService, CodePipelineService). Raising
+    // it is the wrong direction: a reset walks every Resettable service in turn, so per-service
+    // deadlines add up.
+    static final long RESET_DRAIN_TIMEOUT_MILLIS = WorkerResetFence.DRAIN_TIMEOUT_MILLIS;
 
     private static final Pattern S3_URL = Pattern.compile("^s3://([^/]+)/(.*?([^/]+)/?)$");
     private static final Set<String> DATA_FORMATS = Set.of(ImportJob.FORMAT_CSV, ImportJob.FORMAT_JSON);
@@ -94,16 +102,31 @@ public class SesImportJobService implements Resettable {
                         SesSuppressionService suppressionService, SesContactService contactService,
                         ObjectMapper objectMapper, Clock clock, Executor workers) {
         this(importJobStore, s3Service, suppressionService, contactService, objectMapper, clock, workers,
-                WorkerResetFence.DRAIN_TIMEOUT_MILLIS);
+                SesResetWait.SYSTEM);
     }
 
     SesImportJobService(StorageBackend<String, ImportJob> importJobStore, S3Service s3Service,
                         SesSuppressionService suppressionService, SesContactService contactService,
                         ObjectMapper objectMapper, Clock clock, Executor workers,
-                        long resetDrainTimeoutMillis) {
+                        SesResetWait resetWait) {
+        this(importJobStore, s3Service, suppressionService, contactService, objectMapper, clock, workers,
+                RESET_DRAIN_TIMEOUT_MILLIS, resetWait);
+    }
+
+    SesImportJobService(StorageBackend<String, ImportJob> importJobStore, S3Service s3Service,
+                        SesSuppressionService suppressionService, SesContactService contactService,
+                        ObjectMapper objectMapper, Clock clock, Executor workers, long resetDrainTimeoutMillis) {
+        this(importJobStore, s3Service, suppressionService, contactService, objectMapper, clock, workers,
+                resetDrainTimeoutMillis, SesResetWait.SYSTEM);
+    }
+
+    private SesImportJobService(StorageBackend<String, ImportJob> importJobStore, S3Service s3Service,
+                                SesSuppressionService suppressionService, SesContactService contactService,
+                                ObjectMapper objectMapper, Clock clock, Executor workers,
+                                long resetDrainTimeoutMillis, SesResetWait resetWait) {
         this.resetFence = new WorkerResetFence(createLock, "SES import", () -> new AwsException(
                 "TooManyRequestsException", "Import jobs are not accepted while the emulator is resetting.", 429),
-                resetDrainTimeoutMillis);
+                resetDrainTimeoutMillis, resetWait::nanoTime, resetWait::timedWait);
         this.importJobStore = importJobStore;
         this.s3Service = s3Service;
         this.suppressionService = suppressionService;

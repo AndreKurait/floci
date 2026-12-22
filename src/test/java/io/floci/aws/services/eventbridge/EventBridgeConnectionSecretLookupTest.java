@@ -96,6 +96,6 @@ class EventBridgeConnectionSecretLookupTest {
                                               RegionResolver regions) {
         return new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), connections,
-                new InMemoryStorage<>(), regions, JacksonConfig.jsonMapper(), null, null, null, null, null, null);
+                new InMemoryStorage<>(), regions, JacksonConfig.jsonMapper(), null, null, null, null, null);
     }
 }

@@ -56,9 +56,9 @@ public class SesTenantService implements SesTaggable {
     // The wire values for ResourceType — the ARN segment, not the SDK enum spelling. Real AWS both
     // returns these and requires them as Filter values; the SDK's EMAIL_IDENTITY-style enum constants
     // are rejected by the service (probe-confirmed 2026-08-28).
-    static final String RESOURCE_TYPE_IDENTITY = "identity";
-    static final String RESOURCE_TYPE_CONFIGURATION_SET = "configuration-set";
-    static final String RESOURCE_TYPE_TEMPLATE = "template";
+    static final String RESOURCE_TYPE_IDENTITY = SesResourceType.IDENTITY.stem();
+    static final String RESOURCE_TYPE_CONFIGURATION_SET = SesResourceType.CONFIGURATION_SET.stem();
+    static final String RESOURCE_TYPE_TEMPLATE = SesResourceType.TEMPLATE.stem();
     private static final List<String> SUPPORTED_RESOURCE_TYPES =
             List.of(RESOURCE_TYPE_IDENTITY, RESOURCE_TYPE_CONFIGURATION_SET, RESOURCE_TYPE_TEMPLATE);
 
@@ -109,7 +109,7 @@ public class SesTenantService implements SesTaggable {
                 validateSuppressionAttributesPair(suppressedReasons, suppressionScope);
         String key = tenantKey(region, tenantName);
         String tenantId = generateTenantId();
-        String tenantArn = AwsArnUtils.Arn.of("ses", region, accountId, "tenant/" + tenantName + "/" + tenantId).toString();
+        String tenantArn = AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.TENANT.resource(tenantName + "/" + tenantId)).toString();
         Tenant tenant = new Tenant(tenantName, tenantId, tenantArn, Instant.now(clock), tags,
                 "ENABLED", attrs, null, null);
         // Only the check-then-put needs to be atomic, so two concurrent creates for the same name can't
@@ -255,7 +255,7 @@ public class SesTenantService implements SesTaggable {
     public Optional<Tenant> findByArn(String tenantArn, String region) {
         String resource = AwsArnUtils.resourceIfArnFor(tenantArn, "ses").orElse("");
         String[] segments = resource.split("/", -1);
-        if (segments.length != 3 || !"tenant".equals(segments[0])) {
+        if (segments.length != 3 || !SesResourceType.TENANT.stem().equals(segments[0])) {
             return Optional.empty();
         }
         return tenantStore.get(tenantKey(region, segments[1]))
