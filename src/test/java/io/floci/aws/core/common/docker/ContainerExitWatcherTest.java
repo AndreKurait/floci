@@ -15,11 +15,17 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.Closeable;
 import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -101,6 +107,39 @@ class ContainerExitWatcherTest {
             result.add(Duration.ofSeconds(value));
         }
         return result;
+    }
+
+    // Catches: an exit handler run with the loader of the stream's thread, which inherits that of the thread that
+    // opened the stream: a common pool worker for a re-armed watch, and a stale application's after a restart.
+    @Test
+    void anExitHandlerRunsWithTheApplicationsClassLoaderWhicheverThreadTheStreamRunsOn() throws Exception {
+        List<ClassLoader> seen = new CopyOnWriteArrayList<>();
+        new ContainerExitWatcher(docker, streamingDocker, CONTAINER,
+                code -> seen.add(Thread.currentThread().getContextClassLoader()), (delay, task) -> task.run(),
+                () -> now).arm();
+        // Not a mock: a mock's answer is loaded through the calling thread's loader, the foreign one here.
+        WaitResponse exit = new WaitResponse() {
+            @Override
+            public Integer getStatusCode() {
+                return 0;
+            }
+        };
+        try (URLClassLoader stale = new URLClassLoader(new URL[0], null)) {
+            AtomicReference<ClassLoader> after = new AtomicReference<>();
+            Thread stream = new Thread(() -> {
+                armed.getFirst().onNext(exit);
+                after.set(Thread.currentThread().getContextClassLoader());
+            });
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            stream.setUncaughtExceptionHandler((thread, error) -> failure.set(error));
+            stream.setContextClassLoader(stale);
+            stream.start();
+            stream.join(5_000);
+
+            assertNull(failure.get(), "the stream's thread should not fail");
+            assertEquals(List.of(ContainerExitWatcher.class.getClassLoader()), seen);
+            assertSame(stale, after.get(), "the stream's thread should get its own loader back");
+        }
     }
 
     @Test

@@ -13,13 +13,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -89,6 +94,23 @@ class DockerExitEventsTest {
         await("the exit should be reported").atMost(Duration.ofSeconds(5)).until(() -> exits.size() == 1);
         assertEquals(List.of("c1=3"), exits);
         assertEquals(0, events.registeredCount(), "a reported container is no longer watched");
+    }
+
+    // Catches: an exit handler run with the loader of whichever thread reported the exit: an events stream's,
+    // which inherits that of the thread that opened it, or a sweep retry's common pool worker.
+    @Test
+    void anExitHandlerRunsWithTheApplicationsClassLoaderWhicheverThreadReportsIt() throws Exception {
+        inspected("c1", "exited", 0L);
+        CompletableFuture<ClassLoader> seen = new CompletableFuture<>();
+        events.register("c1", code -> seen.complete(Thread.currentThread().getContextClassLoader()));
+        try (URLClassLoader stale = new URLClassLoader(new URL[0], null)) {
+            Thread stream = new Thread(() -> subscriptions.get(0).onNext(die("c1", Map.of("exitCode", "0"))));
+            stream.setContextClassLoader(stale);
+            stream.start();
+            stream.join(5_000);
+
+            assertSame(DockerExitEvents.class.getClassLoader(), seen.get(5, TimeUnit.SECONDS));
+        }
     }
 
     // Catches: an exit that happened while the stream was down never being reported, or a container

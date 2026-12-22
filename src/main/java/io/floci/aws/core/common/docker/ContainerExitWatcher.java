@@ -6,6 +6,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.WaitContainerCondition;
 import com.github.dockerjava.api.model.WaitResponse;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
+import io.floci.aws.core.common.ApplicationLoaderThreads;
 import org.jboss.logging.Logger;
 
 import java.io.Closeable;
@@ -222,7 +223,8 @@ public final class ContainerExitWatcher {
 
     private void reportExit(int statusCode) {
         if (reported.compareAndSet(false, true)) {
-            onExit.accept(statusCode);
+            // A re-armed stream was opened from a common pool worker, whose loader its thread inherited.
+            ApplicationLoaderThreads.runWith(ContainerExitWatcher.class, () -> onExit.accept(statusCode));
         }
     }
 

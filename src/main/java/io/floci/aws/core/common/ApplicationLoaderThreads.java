@@ -3,10 +3,11 @@ package io.floci.aws.core.common;
 import java.util.concurrent.Executor;
 
 /**
- * Virtual threads that run with the class loader of the application that made them, instead of the one they would
- * inherit. A thread inherits the class loader of the thread that starts it, and some starters outlive the application
- * they first served: the JDK's shared delay thread keeps the loader of the first application that used it. Once
- * Quarkus has restarted the application in the same JVM, that loader is a stale one.
+ * Threads that run with the class loader of the application that made them, instead of the one they would inherit.
+ * A thread inherits the class loader of the thread that starts it, and some starters are not the application's: the
+ * JDK's shared delay thread keeps the loader of the first application that used it, which is a stale one once Quarkus
+ * has restarted the application in the same JVM, and the common pool's workers have the system loader. A Docker
+ * stream's thread inherits the loader of whichever thread opened the stream, so it carries the same loader on.
  */
 public final class ApplicationLoaderThreads {
 
@@ -23,6 +24,21 @@ public final class ApplicationLoaderThreads {
     public static Executor virtual(Class<?> owner) {
         ClassLoader application = owner.getClassLoader();
         return task -> Thread.ofVirtual().start(withLoader(application, task));
+    }
+
+    /**
+     * Runs {@code task} on the calling thread with {@code owner}'s class loader as its context, for a thread the
+     * caller does not own, then gives the thread its own loader back.
+     */
+    public static void runWith(Class<?> owner, Runnable task) {
+        Thread thread = Thread.currentThread();
+        ClassLoader previous = thread.getContextClassLoader();
+        thread.setContextClassLoader(owner.getClassLoader());
+        try {
+            task.run();
+        } finally {
+            thread.setContextClassLoader(previous);
+        }
     }
 
     private static Runnable withLoader(ClassLoader application, Runnable task) {
