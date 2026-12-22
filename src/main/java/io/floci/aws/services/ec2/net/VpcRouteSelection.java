@@ -30,11 +30,27 @@ public final class VpcRouteSelection {
 
     public static List<Entry> entries(String vpc, String subnet, List<RouteTable> tables,
                                      Function<String, List<String>> prefixLists) {
+        return entries(subnetRoutes(vpc, subnet, tables).stream()
+                .filter(route -> route.getTransitGatewayId() == null).toList(), prefixLists);
+    }
+
+    /**
+     * The active route {@code subnet} takes to every address of {@code range}, one to a transit gateway included:
+     * the most specific that holds all of it, unless a more specific one sends part of it elsewhere.
+     */
+    public static Optional<Route> toAll(Cidr4 range, String vpc, String subnet, List<RouteTable> tables,
+                                        Function<String, List<String>> prefixLists) {
+        List<Entry> entries = entries(subnetRoutes(vpc, subnet, tables), prefixLists);
+        Optional<Entry> whole = entries.stream().filter(entry -> entry.destination().contains(range)).findFirst();
+        return whole.filter(selected -> "active".equals(selected.route().getState()) && entries.stream()
+                .filter(entry -> entry.destination().overlaps(range)
+                        && entry.destination().prefix() >= selected.destination().prefix())
+                .allMatch(entry -> sameTarget(entry.route(), selected.route()))).map(Entry::route);
+    }
+
+    private static List<Entry> entries(List<Route> routes, Function<String, List<String>> prefixLists) {
         List<Entry> result = new ArrayList<>();
-        for (Route route : subnetRoutes(vpc, subnet, tables)) {
-            if (route.getTransitGatewayId() != null) {
-                continue;
-            }
+        for (Route route : routes) {
             if (route.getDestinationCidrBlock() != null) {
                 result.add(new Entry(cidr(route.getDestinationCidrBlock()), route));
             } else if (route.getDestinationPrefixListId() != null) {
@@ -182,7 +198,7 @@ public final class VpcRouteSelection {
         return List.of(String.valueOf(route.getState()), String.valueOf(route.getGatewayId()),
                 String.valueOf(route.getNatGatewayId()), String.valueOf(route.getInstanceId()),
                 String.valueOf(route.getNetworkInterfaceId()), String.valueOf(route.getVpcPeeringConnectionId()),
-                String.valueOf(route.getEgressOnlyInternetGatewayId()));
+                String.valueOf(route.getEgressOnlyInternetGatewayId()), String.valueOf(route.getTransitGatewayId()));
     }
 
     public static Cidr4 cidr(String value) {

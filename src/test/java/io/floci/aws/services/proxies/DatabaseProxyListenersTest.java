@@ -15,6 +15,7 @@ import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheTlsCertificates;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.services.neptune.proxy.NeptuneAccess;
@@ -79,7 +80,7 @@ class DatabaseProxyListenersTest {
     void memoryDbProxiesOfAManagerBuiltOutsideCdiListenOnLoopbackOnly() throws Exception {
         int port = FreePorts.anyInterfacePort();
         MemoryDbProxyManager manager = new MemoryDbProxyManager();
-        manager.startProxy("cluster", false, port, "127.0.0.1", 1, null);
+        manager.startProxy("cluster", false, port, "127.0.0.1", 1, mock(MemoryDbAuthProxy.AuthValidator.class));
         try {
             assertTrue(accepts("127.0.0.1", port));
             assertFalse(accepts("127.0.0.2", port), "another address of this host must not reach the proxy");
@@ -92,7 +93,8 @@ class DatabaseProxyListenersTest {
     void neptuneProxiesOfAManagerBuiltOutsideCdiListenOnLoopbackOnly() throws Exception {
         int port = FreePorts.anyInterfacePort();
         NeptuneProxyManager manager = new NeptuneProxyManager();
-        manager.startProxy("cluster", port, "127.0.0.1", 1, NeptuneDbType.GREMLIN, NeptuneAccess::open);
+        manager.startProxy("cluster", port, "127.0.0.1", 1, NeptuneDbType.GREMLIN, NeptuneAccess::open,
+                () -> null);
         try {
             assertTrue(accepts("127.0.0.1", port));
             assertFalse(accepts("127.0.0.2", port), "another address of this host must not reach the proxy");
@@ -106,7 +108,8 @@ class DatabaseProxyListenersTest {
         int port = FreePorts.anyInterfacePort();
         NeptuneProxyManager manager = new NeptuneProxyManager(HostListenerAddresses.fixed("127.0.0.1", "127.0.0.2"),
                 null);
-        manager.startProxy("cluster", port, "127.0.0.1", 1, NeptuneDbType.GREMLIN, NeptuneAccess::open);
+        manager.startProxy("cluster", port, "127.0.0.1", 1, NeptuneDbType.GREMLIN, NeptuneAccess::open,
+                () -> null);
         try {
             assertTrue(accepts("127.0.0.1", port));
             assertTrue(accepts("127.0.0.2", port), "the bridge address the containers Floci starts use");
@@ -156,7 +159,7 @@ class DatabaseProxyListenersTest {
             NeptuneProxyManager manager = new NeptuneProxyManager(new RefusingListenerAddresses(), null);
             // Bolt's proxy, which relays the backend's greeting as it comes.
             manager.startProxy("cluster", port, "127.0.0.1", backend.getLocalPort(), NeptuneDbType.NEO4J,
-                    NeptuneAccess::open);
+                    NeptuneAccess::open, () -> null);
             try {
                 assertTrue(greeting(RefusingListenerAddresses.OPEN, port).equals("hi"));
                 assertTrue(greeting(RefusingListenerAddresses.BRIDGE, port).isEmpty(),
@@ -279,6 +282,81 @@ class DatabaseProxyListenersTest {
             release.countDown();
             proxy.stop();
         }
+    }
+
+    /**
+     * Each connection waits to be admitted on its own, not on its listener's accept loop: at one address, a second
+     * connection is asked about while the first still waits, so the two can share one read of Docker.
+     */
+    @Test
+    void aConnectionWaitingForAdmissionHoldsNoOtherBackAtTheSameAddress() throws Exception {
+        List<GuardedStart> proxies = List.of(
+                (port, addresses, admission) -> {
+                    RdsAuthProxy proxy = new RdsAuthProxy("db", "localhost", 1, "runtime:db", DatabaseEngine.POSTGRES,
+                            false, "admin", "secret", "app", mock(RdsSigV4Validator.class),
+                            mock(RdsProxyTlsCertificates.class), (user, password) -> true, 5000, 5000, 10);
+                    proxy.start(port, addresses, admission);
+                    return proxy::stop;
+                },
+                (port, addresses, admission) -> {
+                    RedshiftAuthProxy proxy = new RedshiftAuthProxy("111111111111:c1", "localhost", 1, "admin",
+                            "secret", "dev", mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
+                            (user, password) -> PasswordValidator.AuthResult.REJECT, mock(S3Service.class),
+                            mock(IamService.class), 5000, 5000, 10);
+                    proxy.start(port, addresses, admission);
+                    return proxy::stop;
+                },
+                (port, addresses, admission) -> {
+                    ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("group", AuthMode.NO_AUTH, "127.0.0.1", 1,
+                            mock(ElastiCacheAuthProxy.PasswordValidator.class), mock(SigV4Validator.class));
+                    proxy.start(port, addresses, admission);
+                    return proxy::stop;
+                },
+                (port, addresses, admission) -> {
+                    MemoryDbAuthProxy proxy = new MemoryDbAuthProxy("cluster", false, "127.0.0.1", 1,
+                            mock(MemoryDbAuthProxy.AuthValidator.class));
+                    proxy.start(port, addresses, admission);
+                    return proxy::stop;
+                },
+                (port, addresses, admission) -> {
+                    NeptuneGremlinProxy proxy = new NeptuneGremlinProxy("cluster", "127.0.0.1", 1);
+                    proxy.start(port, addresses, admission);
+                    return proxy::stop;
+                });
+        for (int proxy = 0; proxy < proxies.size(); proxy++) {
+            CountDownLatch asked = new CountDownLatch(2);
+            ConnectionAdmission together = new ConnectionAdmission() {
+                @Override
+                public Verdict verdict(InetAddress local, InetAddress peer) {
+                    return Verdict.READ_DOCKER;
+                }
+
+                @Override
+                public boolean admits(InetAddress local, InetAddress peer) {
+                    asked.countDown();
+                    try {
+                        asked.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return false;
+                }
+            };
+            int port = FreePorts.anyInterfacePort();
+            Runnable stop = proxies.get(proxy).start(port, List.of(InetAddress.getByName("127.0.0.1")), together);
+            try (Socket first = new Socket(); Socket second = new Socket()) {
+                first.connect(new InetSocketAddress("127.0.0.1", port), 1000);
+                second.connect(new InetSocketAddress("127.0.0.1", port), 1000);
+                assertTrue(asked.await(5, TimeUnit.SECONDS), "proxy " + proxy + " asks about one at a time");
+            } finally {
+                stop.run();
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface GuardedStart {
+        Runnable start(int port, List<InetAddress> addresses, ConnectionAdmission admission) throws Exception;
     }
 
     @Test

@@ -20877,6 +20877,54 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .anyMatch(pcx -> vpcPeeringConnectionId.equals(pcx.getVpcPeeringConnectionId()) && isActive(pcx));
     }
 
+    /** Whether the VPC peering connection {@code vpcPeeringConnectionId} is active now, between these two VPCs. */
+    boolean activePeeringJoins(String vpcPeeringConnectionId, VpcRouters.Side one, VpcRouters.Side other) {
+        Set<VpcRouters.Side> asked = Set.of(one, other);
+        return allVpcPeeringConnections().stream()
+                .filter(pcx -> vpcPeeringConnectionId.equals(pcx.getVpcPeeringConnectionId()) && isActive(pcx))
+                .flatMap(pcx -> peeringSides(pcx).stream())
+                .anyMatch(sides -> asked.contains(sides.requester()) && asked.contains(sides.accepter())
+                        && !sides.requester().equals(sides.accepter()));
+    }
+
+    /** The subnets of {@code vpc} on file; unlike {@link #describeSubnets}, makes no default ones. */
+    List<Subnet> subnetsOf(VpcRouters.Side vpc) {
+        return AccountAwareStorageBackend.readAllInAccount(subnets, vpc.accountId(),
+                        key -> key.startsWith(vpc.region() + "::")).stream()
+                .filter(subnet -> vpc.vpcId().equals(subnet.getVpcId())).toList();
+    }
+
+    /** The subnets of {@code subnetIds} in {@code region}, {@code accountId}'s own or else another account's. */
+    List<Subnet> subnetsNamed(String accountId, String region, Collection<String> subnetIds) {
+        return subnetIds.stream().distinct().flatMap(id -> AccountAwareStorageBackend.readInAccount(subnets, accountId,
+                        key(region, id)).or(() -> subnets instanceof AccountAwareStorageBackend<Subnet> aware
+                        ? aware.findAnyAccount(key(region, id)) : Optional.empty()).stream()).toList();
+    }
+
+    /** The route tables of {@code vpc} on file, their routes' states as {@link #describeRouteTables} gives them. */
+    List<RouteTable> routeTablesOf(VpcRouters.Side vpc) {
+        Map<String, String> targetStates = new HashMap<>();
+        Map<String, Set<String>> attachedByRegion = new HashMap<>();
+        return AccountAwareStorageBackend.readAllInAccount(routeTables, vpc.accountId(),
+                        key -> key.startsWith(vpc.region() + "::")).stream()
+                .filter(table -> vpc.vpcId().equals(table.getVpcId()))
+                .map(table -> resolveRouteStates(vpc.accountId(), table, targetStates, attachedByRegion)).toList();
+    }
+
+    /**
+     * The account holding the VPC {@code vpcId} in {@code region}: {@code accountId} when it holds one of that id, as
+     * the default VPCs of two accounts can share one, else whichever account does; empty when none does.
+     */
+    Optional<String> accountHoldingVpc(String accountId, String region, String vpcId) {
+        return AccountAwareStorageBackend.readInAccount(vpcs, accountId, key(region, vpcId)).isPresent()
+                ? Optional.of(accountId) : findVpcOwnerAccount(region, vpcId);
+    }
+
+    /** The default VPC's id in {@code accountId}'s {@code region}, as {@link #resolveDefaultVpcId} finds it. */
+    String defaultVpcIdOf(String accountId, String region) {
+        return heldDefaultVpcId(region, accountId);
+    }
+
     /**
      * Brings the router of {@code pcx} to the connection's state when the update runs, off the request thread (a
      * router is a container, and its image may first have to be built): set up while it is active, removed once it is

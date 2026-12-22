@@ -13,6 +13,7 @@ import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResour
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -120,6 +121,25 @@ class SageMakerTrainingRunnerTest {
         assertTrue(job.failureReason.contains("execution role is unavailable"), job.failureReason);
         verify(lifecycleManager, never()).create(any());
         verify(lifecycleManager, never()).createWithCredentials(any(), any(), any());
+    }
+
+    // Catches: a training job in a VPC taken for one in none, which every VPC's private listeners admit.
+    @Test
+    void aTrainingContainerSaysWhichVpcItsJobIsIn() throws InterruptedException {
+        ContainerSpec spec = new ContainerSpec("example/train:1");
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(spec);
+        TrainingJobResource job = pullingJob();
+        job.vpcConfig = Map.of("Subnets", List.of("subnet-1"), "SecurityGroupIds", List.of("sg-1"));
+
+        runAndAwait(new SageMakerTrainingRunner(containerBuilder, mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(ContainerDetector.class), mock(S3Service.class), JacksonConfig.jsonMapper(),
+                mock(SageMakerGpuResolver.class), mock(SageMakerImagePullService.class)), job);
+
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"));
     }
 
     private static TrainingJobResource pullingJob() {

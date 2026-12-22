@@ -38,6 +38,7 @@ import io.floci.aws.core.common.docker.DockerNetworkSubnets;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.ec2.ContainerNetworkReachability;
 import io.floci.aws.services.ec2.Ec2ContainerManager;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
@@ -380,7 +381,8 @@ class VpcNetworkManagerTest {
                 DockerNetworkSubnets.PROCESS);
 
         for (String resourceVpc : workloads.keySet()) {
-            ConnectionAdmission listener = listeners.forVpc(() -> new VpcNetworkOwner(account, REGION, resourceVpc));
+            ConnectionAdmission listener = listeners.forVpc(() -> VpcResource.in(
+                    new VpcNetworkOwner(account, REGION, resourceVpc), List.of()));
             workloads.forEach((vpcId, workload) -> assertEquals(vpcId.equals(resourceVpc),
                     listener.admits(InetAddress.ofLiteral("192.0.2.1"), workload), vpcId + " to " + resourceVpc));
         }

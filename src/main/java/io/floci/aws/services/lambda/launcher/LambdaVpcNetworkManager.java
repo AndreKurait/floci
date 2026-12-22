@@ -232,7 +232,7 @@ public class LambdaVpcNetworkManager {
         recovered = true;
     }
 
-    private static List<String> ids(LambdaFunction function, String member) {
+    static List<String> ids(LambdaFunction function, String member) {
         Object value = function.getVpcConfig() == null ? null : function.getVpcConfig().get(member);
         if (value == null) {
             return List.of();

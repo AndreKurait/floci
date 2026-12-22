@@ -48,6 +48,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -121,6 +122,20 @@ class ContainerLifecycleManagerLabelsTest {
         assertEquals("lambda".equals(service), Boolean.TRUE.equals(host.getValue().getAutoRemove()));
         assertEquals(List.of(code), host.getValue().getMounts());
         verify(dockerClient, never()).removeVolumeCmd(any());
+    }
+
+    // Catches: an image's own label taken for Floci's where the service that launches its container says nothing.
+    @Test
+    void createAlwaysSaysWhichVpcTheContainerIsInOrThatNothingTold() {
+        CreateContainerCmd createCmd = stubCreateContainer();
+
+        manager().create(new ContainerSpec("busybox:stable"));
+        manager().create(specWithLabels(Map.of(WorkloadVpcLabel.KEY, "none")));
+
+        ArgumentCaptor<Map<String, String>> labels = labelsCaptor();
+        verify(createCmd, times(2)).withLabels(labels.capture());
+        assertEquals(List.of("untold", "none"), labels.getAllValues().stream()
+                .map(created -> created.get(WorkloadVpcLabel.KEY)).toList());
     }
 
     @Test
@@ -424,6 +439,7 @@ class ContainerLifecycleManagerLabelsTest {
         verify(createCmd).withLabels(labels.capture());
         Map<String, String> captured = new HashMap<>(labels.getValue());
         captured.remove(ContainerLifecycleManager.CREATE_ATTEMPT_LABEL);
+        captured.remove(WorkloadVpcLabel.KEY, WorkloadVpcLabel.UNTOLD);
         return captured;
     }
 

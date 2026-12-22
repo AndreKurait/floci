@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
 import io.floci.aws.services.redshift.TempCredential;
@@ -48,10 +49,17 @@ public class RedshiftServerlessRuntime {
     public record Backend(String host, int port) {
     }
 
+    /** Where a workgroup is in its VPC, as its proxy asks on each connection. */
+    @FunctionalInterface
+    public interface WorkgroupVpcs {
+        VpcResource of(String accountId, String region, String workgroupName);
+    }
+
     private final RedshiftContainerManager containerManager;
     private final RedshiftProxyManager proxyManager;
     private final RedshiftCredentialBroker credentialBroker;
     private final SecureRandom random = new SecureRandom();
+    private volatile WorkgroupVpcs workgroupVpcs = (accountId, region, workgroupName) -> VpcResource.UNKNOWN;
 
     @Inject
     public RedshiftServerlessRuntime(RedshiftContainerManager containerManager, RedshiftProxyManager proxyManager,
@@ -59,6 +67,10 @@ public class RedshiftServerlessRuntime {
         this.containerManager = containerManager;
         this.proxyManager = proxyManager;
         this.credentialBroker = credentialBroker;
+    }
+
+    public void workgroupVpcs(WorkgroupVpcs workgroupVpcs) {
+        this.workgroupVpcs = workgroupVpcs;
     }
 
     public static String backendId(String region, String workgroupName) {
@@ -81,7 +93,8 @@ public class RedshiftServerlessRuntime {
             proxyManager.startProxy(relayKey(accountId, backendId), endpoint.getPort(),
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     masterUsername, masterPassword, dbName,
-                    validator(accountId, backendId, admin), List.of());
+                    PasswordValidator.in(() -> workgroupVpcs.of(accountId, region, workgroupName),
+                            validator(accountId, backendId, admin)), List.of());
             return new Backend(handle.getHost(), handle.getPort());
         } catch (RuntimeException e) {
             rollback(accountId, backendId);

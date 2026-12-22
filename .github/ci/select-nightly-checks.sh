@@ -57,6 +57,9 @@ CONSUMERS=(
     # A function reaches the AppConfig agent through the Lambda launcher's relay, and this check drives it only
     # through the Lambda API.
     'lambda:/services/appconfig/AppConfigAgentTlsDockerNightlyIntegrationTest$'
+    # Which VPCs reach an internal load balancer and a cache, made through their APIs.
+    'elbv2:/services/ec2/VpcListenersDockerNightlyIntegrationTest$'
+    'elasticache:/services/ec2/VpcListenersDockerNightlyIntegrationTest$'
 )
 
 work="$(mktemp -d)"

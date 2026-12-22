@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
@@ -15,6 +16,7 @@ import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.PricePerformanceTarget;
 import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
+import io.floci.aws.testing.NamedVpcs;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1673,5 +1675,37 @@ class RedshiftServerlessServiceTest {
                                               String trackName) {
         return new WorkgroupSettings(null, null, null, null, null, null, null, null, port, target,
                 ipAddressType, trackName);
+    }
+
+    // Catches: a private workgroup every VPC reaches, or an endpoint access whose VPC the workgroup's port refuses.
+    @Test
+    @SuppressWarnings("unchecked")
+    void aWorkgroupIsReachedInItsSubnetsVpcAndEachEndpointAccesssUnlessItIsPublic() {
+        service.vpcResources = new NamedVpcs();
+        service.registerWorkgroupVpcs();
+        ArgumentCaptor<RedshiftServerlessRuntime.WorkgroupVpcs> vpcs =
+                ArgumentCaptor.forClass(RedshiftServerlessRuntime.WorkgroupVpcs.class);
+        verify(runtime).workgroupVpcs(vpcs.capture());
+        create("placed-ns");
+        Workgroup workgroup = createWorkgroup("placed-wg", "placed-ns");
+
+        workgroup.setSubnetIds(List.of());
+        assertEquals(NamedVpcs.named(ACCOUNT_ID, REGION, NamedVpcs.DEFAULT),
+                vpcs.getValue().of(ACCOUNT_ID, REGION, "placed-wg"));
+        workgroup.setSubnetIds(List.of("subnet-1", "subnet-2"));
+        VpcResource own = NamedVpcs.named(ACCOUNT_ID, REGION, NamedVpcs.OF_ITS_SUBNETS, "subnet-1", "subnet-2");
+        assertEquals(own, vpcs.getValue().of(ACCOUNT_ID, REGION, "placed-wg"));
+
+        RedshiftServerlessEndpointAccessService access = mock(RedshiftServerlessEndpointAccessService.class);
+        when(access.subnetsLeadingTo(ACCOUNT_ID, REGION, workgroup)).thenReturn(List.of(List.of("subnet-9")));
+        service.endpointAccess = mock(Instance.class);
+        when(service.endpointAccess.get()).thenReturn(access);
+        assertEquals(own.and(NamedVpcs.named(ACCOUNT_ID, REGION, NamedVpcs.OF_ITS_SUBNETS, "subnet-9")),
+                vpcs.getValue().of(ACCOUNT_ID, REGION, "placed-wg"));
+
+        workgroup.setPubliclyAccessible(true);
+        assertNull(vpcs.getValue().of(ACCOUNT_ID, REGION, "placed-wg"));
+        assertEquals(VpcResource.UNKNOWN, vpcs.getValue().of(ACCOUNT_ID, REGION, "gone"));
+        assertEquals(VpcResource.UNKNOWN, vpcs.getValue().of("210987654321", REGION, "placed-wg"));
     }
 }

@@ -655,6 +655,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         specBuilder.withLabels(ContainerStorageHelper.resourceIdentityLabels(
                 "lambda", fn.getFunctionName(), lambdaAccountId, lambdaRegion));
         specBuilder.withLabels(containerReconciler.ownershipLabels());
+        specBuilder.inVpcOf(lambdaAccountId, lambdaRegion, fn.getVpcId(), LambdaVpcNetworkManager.ids(fn, "SubnetIds"));
 
         specBuilder.withEmbeddedDns();
         List<String> additionalNetworks = configuredAdditionalDockerNetworks();

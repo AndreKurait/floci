@@ -554,6 +554,7 @@ class FlinkContainerManagerTest {
 
         FlinkApplication app = new FlinkApplication();
         app.setApplicationName("my-app");
+        app.setVpcConfiguration(new FlinkApplication.VpcConfiguration(List.of("subnet-1"), List.of("sg-1")));
 
         manager.startCluster(app);
 
@@ -563,6 +564,7 @@ class FlinkContainerManagerTest {
                 "io.floci.resource-id", "my-app",
                 "io.floci.account", "000000000000",
                 "io.floci.region", "us-east-1"));
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"));
     }
 
     @Test

@@ -1,8 +1,10 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.aws.core.common.dns.ClientVpcs;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -56,16 +58,24 @@ public class HostListenerAddresses implements ConnectionAdmission {
     public static final String EVERY_ADDRESS = "0.0.0.0";
     /** How long a peer found on no Docker network is refused without another read. */
     private static final long REFUSED_PEER_NANOS = TimeUnit.SECONDS.toNanos(5);
-    /** The refused peers remembered at most, per path; past it, only the expired are dropped. */
-    private static final int MAX_REFUSED_PEERS = 4096;
+    /** The peers each of these maps remembers at most; past it, only the expired are dropped. */
+    private static final int MAX_REMEMBERED_PEERS = 4096;
     /** How long a peer found to be an address of this host is admitted before it is checked again. */
     private static final long HOST_PEER_NANOS = TimeUnit.SECONDS.toNanos(60);
+    /** How long a peer on no Docker network is taken to be on none before it is placed again. */
+    private static final long OUTSIDE_PEER_NANOS = TimeUnit.SECONDS.toNanos(5);
     /** The datagram peers {@link #learnInBackground} queues at most; past it, a peer is dropped unlearned. */
     static final int MAX_PENDING_PEERS = 1024;
     /** The least time between the starts of two reads of Docker's networks, for every listener together. */
     static final long READ_GAP_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
     /** The connections that may wait for a read at once; past it, the rest are refused, unremembered. */
     static final int MAX_WAITING_FOR_READ = 64;
+    /**
+     * The connections that may wait at once to learn which VPC they come from; past it, the rest are refused. It is
+     * more than {@link #MAX_WAITING_FOR_READ}, as every connection from a container on a network of no VPC to a
+     * resource in one waits, those of a whole connection pool together.
+     */
+    static final int MAX_WAITING_FOR_VPC = 1024;
 
     private final EmulatorConfig config;
     private final Supplier<String> apiHost;
@@ -86,6 +96,8 @@ public class HostListenerAddresses implements ConnectionAdmission {
     private final AtomicBoolean learning = new AtomicBoolean();
     /** The connections waiting in {@link #admits} for a read of Docker's networks. */
     private final AtomicInteger waitingForRead = new AtomicInteger();
+    /** The connections waiting in {@link #readNetworkOwners} and {@link #readWorkload}. */
+    private final AtomicInteger waitingForVpc = new AtomicInteger();
     private volatile LongSupplier nanoTime = System::nanoTime;
     /** Peers found on no Docker network, by when they are next worth a read, by {@link System#nanoTime}. */
     private final Map<InetAddress, Long> refusedPeers = new ConcurrentHashMap<>();
@@ -94,13 +106,16 @@ public class HostListenerAddresses implements ConnectionAdmission {
      * push out the refusals of the connections the blocking path checked.
      */
     private final Map<InetAddress, Long> refusedDatagramPeers = new ConcurrentHashMap<>();
-    /** Serializes reads of Docker's networks; guards the three fields below. */
-    private final Object reads = new Object();
-    private boolean reading;
-    private long readingSince;
-    /** When the last finished read started; {@code Long.MIN_VALUE} before the first. */
-    private long lastReadSince = Long.MIN_VALUE;
-    private boolean lastReadSucceeded;
+    /** The reads of Docker's networks, one at a time for every listener and path together. */
+    private final SharedRead networkReads;
+    /** The VPCs of the workloads on networks of no VPC, for the listeners of resources in a VPC. */
+    private final WorkloadVpcs workloads;
+    /** The peers on no Docker network, by when each is placed again, for {@link #forVpc}. */
+    private final Map<InetAddress, Long> outsideDocker = new ConcurrentHashMap<>();
+    private final Supplier<List<Container>> runningContainers;
+    private final Supplier<Optional<ClientVpcs>> clientVpcs;
+    private final Iterable<ContainerVpcSource> containerVpcs;
+    private final RoutedVpcs routedVpcs;
     /** Whether the bridge side is guarded also in a container whose API listens on a wildcard ({@link #ownGuard}). */
     private final boolean guardsEveryMode;
 
@@ -108,7 +123,8 @@ public class HostListenerAddresses implements ConnectionAdmission {
     public HostListenerAddresses(EmulatorConfig config, Config mpConfig, ContainerDetector containerDetector,
                                  DockerBridgeAddress dockerBridge, CurrentContainerNetworkResolver currentContainer,
                                  Instance<ContainerLifecycleManager> lifecycleManager,
-                                 TrustedNetworkDrivers trustedDrivers) {
+                                 TrustedNetworkDrivers trustedDrivers, Instance<ClientVpcs> clientVpcs,
+                                 Instance<ContainerVpcSource> containerVpcs, Instance<RoutedVpcs> routedVpcs) {
         this(config, () -> NetworkExposureGuard.publicHost(mpConfig), containerDetector, dockerBridge,
                 NetworkExposureGuard::isAddressOfThisHost, currentContainer::resolveListenerAddresses,
                 () -> {
@@ -118,7 +134,11 @@ public class HostListenerAddresses implements ConnectionAdmission {
                     DockerNetworkSubnets.PROCESS.registerOwners(networks, started);
                     return BridgeGatewayRelay.subnetsOf(networks, trustedDrivers.drivers());
                 },
-                DockerNetworkSubnets.PROCESS);
+                DockerNetworkSubnets.PROCESS,
+                () -> lifecycleManager.get().getDockerClient().listContainersCmd().exec(),
+                () -> clientVpcs.isResolvable() ? Optional.of(clientVpcs.get()) : Optional.empty(), containerVpcs,
+                (peer, peerVpc, place) -> routedVpcs.isResolvable()
+                        && routedVpcs.get().reachesBothWays(peer, peerVpc, place));
     }
 
     /**
@@ -152,15 +172,38 @@ public class HostListenerAddresses implements ConnectionAdmission {
                                  Supplier<Map<String, String>> containerAddresses,
                                  Supplier<List<String>> dockerSubnetSource, DockerNetworkSubnets dockerSubnets) {
         this(config, apiHost, containerDetector, dockerBridge, hostAddress, containerAddresses, dockerSubnetSource,
-                dockerSubnets, false);
+                dockerSubnets, List::of, Optional::empty, List.of(), RoutedVpcs.NONE);
+    }
+
+    /**
+     * {@code runningContainers}, {@code clientVpcs} and {@code containerVpcs} tell the VPC of a workload on a network
+     * of no VPC, and {@code routedVpcs} the VPCs that reach one another ({@link #forVpc}).
+     */
+    HostListenerAddresses(EmulatorConfig config, Supplier<String> apiHost, ContainerDetector containerDetector,
+                          DockerBridgeAddress dockerBridge, Predicate<String> hostAddress,
+                          Supplier<Map<String, String>> containerAddresses, Supplier<List<String>> dockerSubnetSource,
+                          DockerNetworkSubnets dockerSubnets, Supplier<List<Container>> runningContainers,
+                          Supplier<Optional<ClientVpcs>> clientVpcs, Iterable<ContainerVpcSource> containerVpcs,
+                          RoutedVpcs routedVpcs) {
+        this(config, apiHost, containerDetector, dockerBridge, hostAddress, containerAddresses, dockerSubnetSource,
+                dockerSubnets, runningContainers, clientVpcs, containerVpcs, routedVpcs, false);
     }
 
     private HostListenerAddresses(EmulatorConfig config, Supplier<String> apiHost,
                                   ContainerDetector containerDetector, DockerBridgeAddress dockerBridge,
                                   Predicate<String> hostAddress, Supplier<Map<String, String>> containerAddresses,
                                   Supplier<List<String>> dockerSubnetSource, DockerNetworkSubnets dockerSubnets,
-                                  boolean guardsEveryMode) {
+                                  Supplier<List<Container>> runningContainers,
+                                  Supplier<Optional<ClientVpcs>> clientVpcs, Iterable<ContainerVpcSource> containerVpcs,
+                                  RoutedVpcs routedVpcs, boolean guardsEveryMode) {
         this.guardsEveryMode = guardsEveryMode;
+        this.runningContainers = runningContainers;
+        this.clientVpcs = clientVpcs;
+        this.containerVpcs = containerVpcs;
+        this.routedVpcs = routedVpcs;
+        this.networkReads = new SharedRead(this::readDockerSubnets, READ_GAP_NANOS, this::now);
+        this.workloads = new WorkloadVpcs(config, runningContainers, clientVpcs, containerVpcs, dockerSubnets,
+                this::freshNetworkOwners, this::now);
         this.dockerSubnets = dockerSubnets;
         this.dockerSubnetSource = dockerSubnetSource;
         this.config = config;
@@ -180,7 +223,8 @@ public class HostListenerAddresses implements ConnectionAdmission {
      */
     public HostListenerAddresses ownGuard() {
         return new HostListenerAddresses(config, apiHost, containerDetector, dockerBridge, hostAddress,
-                containerAddresses, dockerSubnetSource, dockerSubnets, true);
+                containerAddresses, dockerSubnetSource, dockerSubnets, runningContainers, clientVpcs, containerVpcs,
+                routedVpcs, true);
     }
 
     /** For a listener built outside CDI on this host, whose API host it takes to be loopback. */
@@ -399,7 +443,7 @@ public class HostListenerAddresses implements ConnectionAdmission {
             return false;
         }
         try {
-            return settle(peer, readDockerSubnetsSince(nanoTime.getAsLong()), refusedPeers);
+            return settle(peer, networkReads.fresh(), refusedPeers);
         } finally {
             waitingForRead.decrementAndGet();
         }
@@ -433,7 +477,7 @@ public class HostListenerAddresses implements ConnectionAdmission {
             while (!pendingPeers.isEmpty()) {
                 List<InetAddress> batch = new ArrayList<>(pendingPeers);
                 pendingPeers.removeAll(batch);
-                boolean read = readDockerSubnetsSince(nanoTime.getAsLong());
+                boolean read = networkReads.fresh();
                 for (InetAddress peer : batch) {
                     settle(peer, read, refusedDatagramPeers);
                 }
@@ -466,7 +510,7 @@ public class HostListenerAddresses implements ConnectionAdmission {
             return true;
         }
         if (read) {
-            rememberRefused(peer, refused);
+            remember(peer, refused, REFUSED_PEER_NANOS);
         }
         return false;
     }
@@ -475,62 +519,26 @@ public class HostListenerAddresses implements ConnectionAdmission {
      * Remembers a refusal for the next few seconds. A full map only ever drops expired refusals; when none has
      * expired, the new one is not remembered, and the peer is simply checked again next time.
      */
-    private void rememberRefused(InetAddress peer, Map<InetAddress, Long> refused) {
+    private void remember(InetAddress peer, Map<InetAddress, Long> peers, long nanos) {
         long now = nanoTime.getAsLong();
-        if (refused.size() >= MAX_REFUSED_PEERS) {
-            refused.values().removeIf(until -> until - now <= 0);
-            if (refused.size() >= MAX_REFUSED_PEERS) {
+        if (peers.size() >= MAX_REMEMBERED_PEERS) {
+            peers.values().removeIf(until -> until - now <= 0);
+            if (peers.size() >= MAX_REMEMBERED_PEERS) {
                 return;
             }
         }
-        refused.put(peer, now + REFUSED_PEER_NANOS);
+        peers.put(peer, now + nanos);
     }
 
-    /**
-     * Returns once a read of Docker's networks that started at or after {@code since} has finished: whether that
-     * read succeeded, false when waiting for it was interrupted. At most one read is in flight, a caller waiting joins
-     * the next one, and a read starts no sooner than {@link #READ_GAP_NANOS} after the one before it started.
-     */
-    private boolean readDockerSubnetsSince(long since) {
-        synchronized (reads) {
-            while (true) {
-                if (lastReadSince != Long.MIN_VALUE && lastReadSince - since >= 0) {
-                    return lastReadSucceeded;
-                }
-                long gap = lastReadSince == Long.MIN_VALUE ? 0
-                        : lastReadSince + READ_GAP_NANOS - nanoTime.getAsLong();
-                if (!reading && gap <= 0) {
-                    break;
-                }
-                try {
-                    if (reading) {
-                        reads.wait();
-                    } else {
-                        reads.wait(Math.max(1, TimeUnit.NANOSECONDS.toMillis(gap)));
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return false;
-                }
-            }
-            reading = true;
-            readingSince = nanoTime.getAsLong();
-        }
-        boolean succeeded = false;
+    /** Reads the subnets of Docker's networks, and their VPCs with them: whether it could. */
+    private boolean readDockerSubnets() {
         try {
             dockerSubnets.register(dockerSubnetSource.get());
-            succeeded = true;
+            return true;
         } catch (RuntimeException e) {
             LOG.debugv("Could not list Docker networks to admit a bridge-side connection: {0}", e.getMessage());
-        } finally {
-            synchronized (reads) {
-                reading = false;
-                lastReadSince = readingSince;
-                lastReadSucceeded = succeeded;
-                reads.notifyAll();
-            }
+            return false;
         }
-        return succeeded;
     }
 
     /**
@@ -559,19 +567,40 @@ public class HostListenerAddresses implements ConnectionAdmission {
     }
 
     /**
-     * This admission, for a listener only the workloads of the VPC {@code owner} gives reach on AWS, such as an internal
-     * load balancer's or a database's in its VPC: a peer on another VPC's network is refused as well, whatever address
-     * of Floci it dialled, a wildcard's included ({@link VpcListenerAudience}). {@code owner} is asked on each
-     * connection, and gives null while the resource is in no VPC or reachable from the internet, and
-     * {@link VpcNetworkOwner#UNKNOWN} while it is in one that cannot be told, which no peer on a VPC's network reaches.
+     * This admission, for a listener only the workloads of {@code resource}'s VPC reach on AWS, and those of the VPCs
+     * routed to it, such as an internal load balancer's or a database's: a peer in another VPC is refused as well,
+     * whatever address of Floci it dialled, a wildcard's included ({@link VpcListenerAudience}). {@code resource} is
+     * asked on each connection, and gives null while the resource is reachable from the internet; one that fails
+     * counts as {@link VpcResource#UNKNOWN}. While VPCs have no Docker networks, no workload is in one, and this
+     * admission alone holds.
      */
-    public ConnectionAdmission forVpc(Supplier<VpcNetworkOwner> owner) {
-        return forVpc(owner, RoutedVpcs.NONE);
+    public ConnectionAdmission forVpc(Supplier<VpcResource> resource) {
+        return vpcsHaveNetworks() ? ConnectionAdmission.both(this, new VpcListenerAudience(this, resource)) : this;
     }
 
-    /** {@link #forVpc(Supplier)}, also admitting a peer on a VPC network {@code routed} says reaches the owner's. */
-    public ConnectionAdmission forVpc(Supplier<VpcNetworkOwner> owner, RoutedVpcs routed) {
-        return ConnectionAdmission.both(this, new VpcListenerAudience(this, owner, routed));
+    private boolean vpcsHaveNetworks() {
+        if (config == null || config.services() == null || config.services().ec2() == null
+                || config.services().ec2().vpcNetworks() == null) {
+            return true;
+        }
+        return config.services().ec2().vpcNetworks().enabled() && !config.services().ec2().mock();
+    }
+
+    /**
+     * Whether {@code peer} was found in the last few seconds to be on no Docker network, and none registered since
+     * holds its address.
+     */
+    boolean outsideDocker(InetAddress peer) {
+        return unexpired(outsideDocker.get(peer), now()) && !dockerSubnets.contains(peer.getHostAddress());
+    }
+
+    void rememberOutsideDocker(InetAddress peer) {
+        remember(peer, outsideDocker, OUTSIDE_PEER_NANOS);
+    }
+
+    /** Which VPCs reach one another through a peering connection or a transit gateway. */
+    RoutedVpcs routedVpcs() {
+        return routedVpcs;
     }
 
     /** The subnets known, with their VPCs. */
@@ -603,19 +632,32 @@ public class HostListenerAddresses implements ConnectionAdmission {
 
     /**
      * Waits for a read of Docker's networks that starts after this call, sharing it with every other caller as
-     * {@link #admits} does, and within the same cap on waiting callers: whether it succeeded and told the networks'
-     * VPCs. What tells them must be set before the read, since one that starts without it registers no owner.
+     * {@link #admits} does: whether it succeeded and told the networks' VPCs. What tells them must be set before the
+     * read, since one that starts without it registers no owner. False past {@link #MAX_WAITING_FOR_VPC} callers.
      */
     boolean readNetworkOwners() {
+        return whileFewWait(this::freshNetworkOwners, false);
+    }
+
+    /** The workload at {@code peer} ({@link WorkloadVpcs#read}); empty past {@link #MAX_WAITING_FOR_VPC} callers. */
+    Optional<WorkloadVpcs.Workload> readWorkload(InetAddress peer) {
+        return whileFewWait(() -> workloads.read(peer), Optional.empty());
+    }
+
+    private boolean freshNetworkOwners() {
         boolean tellsOwners = dockerSubnets.tellsOwners();
-        if (waitingForRead.incrementAndGet() > MAX_WAITING_FOR_READ) {
-            waitingForRead.decrementAndGet();
-            return false;
+        return networkReads.fresh() && tellsOwners;
+    }
+
+    private <T> T whileFewWait(Supplier<T> read, T refused) {
+        if (waitingForVpc.incrementAndGet() > MAX_WAITING_FOR_VPC) {
+            waitingForVpc.decrementAndGet();
+            return refused;
         }
         try {
-            return readDockerSubnetsSince(nanoTime.getAsLong()) && tellsOwners;
+            return read.get();
         } finally {
-            waitingForRead.decrementAndGet();
+            waitingForVpc.decrementAndGet();
         }
     }
 

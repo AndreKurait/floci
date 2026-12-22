@@ -16,14 +16,17 @@ import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -58,6 +61,9 @@ public class ContainerBuilder {
     private final ContainerEngineDetector containerEngineDetector;
     private final GelfLogListener gelfLogListener;
 
+    /** Finds the VPC of the subnets a container's request names; set by CDI. */
+    @Inject
+    Instance<SubnetVpcs> subnetVpcs;
 
     @Inject
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
@@ -110,6 +116,9 @@ public class ContainerBuilder {
                 currentContainerNetworkResolver, containerEngineDetector);
         if (gelfLogListener.enabled()) {
             builder.logDriver = gelfLogListener;
+        }
+        if (subnetVpcs != null && subnetVpcs.isResolvable()) {
+            builder.subnetVpcs = subnetVpcs.get();
         }
         return builder;
     }
@@ -260,6 +269,9 @@ public class ContainerBuilder {
         private final List<String> extraHosts = new ArrayList<>();
         private boolean automaticHostGatewayAdded;
         private final Map<String, String> labels = new HashMap<>();
+        /** The value of {@link WorkloadVpcLabel}; null while nothing tells. */
+        private String vpcLabel;
+        private SubnetVpcs subnetVpcs = (accountId, region, vpcId, subnetIds) -> VpcNetworkOwner.UNKNOWN;
         private LogConfig logConfig;
         private boolean privileged;
         private String cgroupnsMode;
@@ -657,6 +669,32 @@ public class ContainerBuilder {
         }
 
         /**
+         * Says that the container's workload is in {@code vpc}. Floci then lets it reach what is in that VPC, and in
+         * the VPCs routed to it, also from a network of no VPC ({@link WorkloadVpcs}). One whose VPC cannot be told
+         * ({@link VpcNetworkOwner#UNKNOWN}), or of which neither this nor {@link #inNoVpc} is said, reaches nothing in
+         * a VPC from there. Labels given to the container never change it.
+         */
+        public Builder inVpc(VpcNetworkOwner vpc) {
+            this.vpcLabel = WorkloadVpcLabel.of(config, Objects.requireNonNull(vpc));
+            return this;
+        }
+
+        /**
+         * Says that the container's workload is in the VPC {@code vpcId} of {@code region}, or without one in that of
+         * {@code subnetIds}, as {@code accountId}'s request named them; with neither, in no VPC. See {@link #inVpc}.
+         */
+        public Builder inVpcOf(String accountId, String region, String vpcId, Collection<String> subnetIds) {
+            VpcNetworkOwner vpc = ContainerVpcSource.Told.of(subnetVpcs, accountId, region, vpcId, subnetIds).vpc();
+            return vpc == null ? inNoVpc() : inVpc(vpc);
+        }
+
+        /** Says that the container's workload is in no VPC: see {@link #inVpc}. */
+        public Builder inNoVpc() {
+            this.vpcLabel = WorkloadVpcLabel.of(config, null);
+            return this;
+        }
+
+        /**
          * Adds a single Docker label. Merged over the default floci-aws labels at
          * container creation; a per-spec label wins on key conflicts.
          */
@@ -1024,12 +1062,15 @@ public class ContainerBuilder {
          */
         public ContainerSpec build() {
             LogConfig effectiveLogConfig = logConfig;
-            Map<String, String> effectiveLabels = labels;
+            Map<String, String> effectiveLabels = new HashMap<>(labels);
+            effectiveLabels.remove(WorkloadVpcLabel.KEY);
+            if (vpcLabel != null) {
+                effectiveLabels.put(WorkloadVpcLabel.KEY, vpcLabel);
+            }
             if (pushedLogs && logDriver != null && logConfig != null
                     && logConfig.getType() == LogConfig.LoggingType.JSON_FILE) {
                 // The opt-in log-driver mode: the daemon pushes this container's log to Floci.
                 String token = GelfLogListener.newToken();
-                effectiveLabels = new HashMap<>(labels);
                 effectiveLabels.put(GelfLogListener.LOG_TOKEN_LABEL, token);
                 effectiveLogConfig = logDriver.logConfigFor(token, logConfig.getConfig());
             }

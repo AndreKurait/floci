@@ -4,11 +4,13 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
@@ -310,6 +312,19 @@ class EcsContainerManagerInstanceRoleTest {
 
     private HttpResponse<String> send(HttpRequest.Builder request) throws Exception {
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    // Catches: a task on an EC2 instance taken for one in no VPC, though it is on the instance's network.
+    @Test
+    void aBridgeTasksContainersSayWhichVpcTheirInstanceIsIn() {
+        manager.startTask(task("0123456789abcdef0123456789abcdef", PROFILE), taskDefinition(null), null, "eu-west-1",
+                new ClientVpc(ACCOUNT, "eu-west-1", "vpc-1"));
+        verify(builder).inVpc(new VpcNetworkOwner(ACCOUNT, "eu-west-1", "vpc-1"));
+
+        // A stated limit: on a container instance that is no EC2 instance here, it counts as in none.
+        manager.startTask(task("0123456789abcdef0123456789abcde1", PROFILE), taskDefinition(null), null, "eu-west-1",
+                (ClientVpc) null);
+        verify(builder).inNoVpc();
     }
 
     private static EcsTask task(String id, String profileArn) {

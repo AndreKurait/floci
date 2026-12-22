@@ -57,6 +57,7 @@ import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.ImageCacheService;
+import io.floci.aws.core.common.docker.NamedSubnetVpcs;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
@@ -595,6 +596,32 @@ class ContainerLauncherTest {
         assertEquals("111111111111", labels.get("io.floci.account"));
         assertEquals("runtime-identity", labels.get("io.floci.resource-id"));
         assertEquals("control", labels.get("example"));
+    }
+
+    // Catches: a function in a VPC taken for one in none, whose container may be on Floci's shared network alone.
+    @ParameterizedTest
+    @CsvSource(nullValues = "unset", value = {"unset, unset, none",
+            "unset, subnet-1, 111111111111/us-east-1/vpc-of-subnet-1", "vpc-1, subnet-1, 111111111111/us-east-1/vpc-1"})
+    void aFunctionsContainerSaysWhichVpcTheFunctionIsIn(String vpcId, String subnetId, String told) {
+        launcher = new ContainerLauncher(
+                NamedSubnetVpcs.tell(new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer)),
+                lifecycleManager, logStreamer, imageResolver, runtimeApiServerFactory, dockerHostResolver, config,
+                ecrRegistryManager, layerService, new LaunchedContainerAwsEnv(new ContainerReachableEndpoint(config,
+                        dockerHostResolver, embeddedDnsServer, null, 4566)), executionRoleCredentials);
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("placed");
+        function.setPackageType("Image");
+        function.setImageUri("example-runtime:1");
+        function.setAccountId("111111111111");
+        function.setFunctionArn("arn:aws:lambda:us-east-1:111111111111:function:placed");
+        function.setVpcId(vpcId);
+        if (subnetId != null) {
+            function.setVpcConfig(Map.of("SubnetIds", List.of(subnetId), "SecurityGroupIds", List.of()));
+        }
+
+        launcher.launch(function);
+
+        assertEquals(told, NamedSubnetVpcs.of(captureRealContainerSpec()));
     }
 
     @Test
@@ -1488,6 +1515,7 @@ class ContainerLauncherTest {
                 "io.floci.account", "222222222222",
                 "io.floci.region", "us-west-2",
                 "io.floci.owner", "4566",
+                "io.floci.vpc", "none",
                 "io.floci.lambda.run", spec.labels().get("io.floci.lambda.run")),
                 spec.labels());
     }

@@ -112,7 +112,8 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
                     .withPortBinding(PORT, 0)
                     .withLogRotation()
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                            "sagemaker", endpoint.endpointName, endpoint.accountId, endpoint.region));
+                            "sagemaker", endpoint.endpointName, endpoint.accountId, endpoint.region))
+                    .inVpcOf(endpoint.accountId, endpoint.region, null, subnetIds(model.vpcConfig));
             applyEntrypoint(builder, c, "serve");
             ContainerSpec spec = builder.build();
             containerId = createContainer(endpoint, model, spec);
@@ -337,6 +338,12 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
             return out;
         }
         return Map.of();
+    }
+
+    /** The subnets of a {@code VpcConfig}; none without one. */
+    static List<String> subnetIds(Map<String, Object> vpcConfig) {
+        return vpcConfig == null || !(vpcConfig.get("Subnets") instanceof List<?> subnets) ? List.of()
+                : subnets.stream().map(String::valueOf).toList();
     }
 
     static String string(Object value) {

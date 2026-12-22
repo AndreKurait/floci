@@ -603,6 +603,7 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
                 .withEmbeddedDns()
                 .withLogRotation()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("lambda-web", fn.functionName, accountId, region))
+                .inNoVpc()
                 .build();
         String containerId;
         try {

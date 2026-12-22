@@ -13,6 +13,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.EksService;
@@ -67,6 +68,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * EMR on EKS ({@code emr-containers}): virtual clusters, job runs, job templates, managed endpoints
@@ -82,7 +84,7 @@ import java.util.regex.Pattern;
  * starts with {@code _} are Floci's own and never leave the service.
  */
 @ApplicationScoped
-public class EmrContainersService implements Resettable, StoredResourceArns {
+public class EmrContainersService implements Resettable, StoredResourceArns, ContainerVpcSource {
 
     static final String SERVICE = "emr-containers";
     private static final Logger LOG = Logger.getLogger(EmrContainersService.class);
@@ -1216,6 +1218,24 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     }
 
     // ── Lookups ──────────────────────────────────────────────────────────────────
+
+    /**
+     * The VPC of the EKS cluster behind the virtual cluster of a job run or managed endpoint, whose kernels' runs have
+     * ids that start with the endpoint's.
+     */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, SERVICE).flatMap(named -> Stream.of(jobRuns, endpoints)
+                .flatMap(store -> AccountAwareStorageBackend.readAllInAccount(store, named.accountId(), key -> true)
+                        .stream())
+                .filter(work -> named.resourceId().equals(work.path("id").stringValue(null))
+                        || named.resourceId().startsWith(work.path("id").stringValue(null) + "-"))
+                .map(work -> work.path("arn").stringValue("")).findFirst()
+                .flatMap(arn -> AccountAwareStorageBackend.readInAccount(virtualClusters, named.accountId(),
+                        arn.replaceFirst(JOB_RUNS + ".*|" + ENDPOINTS + ".*", "")))
+                .flatMap(cluster -> eksService.vpcOfCluster(named.accountId(), named.region(),
+                        cluster.path("containerProvider").path("id").stringValue(""))));
+    }
 
     private Optional<ObjectNode> virtualCluster(String id) {
         return virtualClusters.get(arn(VIRTUAL_CLUSTERS + id));

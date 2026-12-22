@@ -11,6 +11,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetSocket;
+import io.vertx.core.net.SocketAddress;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
@@ -81,6 +82,15 @@ public class BridgeGatewayRelay {
     private volatile long admissionRefreshedAt;
     /** Each gateway relayed on besides the default bridge's ({@link #relayOn}), with its API port's bind. */
     private final Map<String, CompletableFuture<Void>> extraGateways = new HashMap<>();
+
+    /** The client of each connection this relay has to the API, by that connection's own address. */
+    private final Map<Endpoint, SocketAddress> clients = new ConcurrentHashMap<>();
+
+    private record Endpoint(String host, int port) {
+        private static Endpoint of(SocketAddress address) {
+            return new Endpoint(address.hostAddress(), address.port());
+        }
+    }
 
     @Inject
     public BridgeGatewayRelay(Vertx vertx, EmulatorConfig config, Config mpConfig,
@@ -382,7 +392,16 @@ public class BridgeGatewayRelay {
         }
     }
 
-    private static void relay(NetSocket front, NetClient netClient, String target, int port) {
+    /**
+     * Who a connection accepted from {@code peer} comes from: the relay's client when the relay made it, otherwise
+     * {@code peer}. Callers pass the connection's actual address, never one read from a header.
+     */
+    public SocketAddress clientOf(SocketAddress peer) {
+        SocketAddress client = peer == null || peer.hostAddress() == null ? null : clients.get(Endpoint.of(peer));
+        return client == null ? peer : client;
+    }
+
+    private void relay(NetSocket front, NetClient netClient, String target, int port) {
         front.pause();
         netClient.connect(port, target).onComplete(ar -> {
             if (ar.failed()) {
@@ -392,6 +411,15 @@ public class BridgeGatewayRelay {
                 return;
             }
             NetSocket back = ar.result();
+            Endpoint own = Endpoint.of(back.localAddress());
+            // Known before Floci can receive a byte. Another connection holds the address only when it goes to
+            // another port of Floci's: this one is dropped, as its client could not be told from the other's.
+            if (clients.putIfAbsent(own, front.remoteAddress()) != null) {
+                back.close();
+                front.close();
+                return;
+            }
+            back.closeHandler(closed -> clients.remove(own));
             front.pipeTo(back).onFailure(err ->
                     LOG.debugv("Bridge gateway relay: pipe to Floci failed: {0}", err.getMessage()));
             back.pipeTo(front).onFailure(err ->

@@ -546,7 +546,8 @@ public class MwaaEnvironmentManager {
                 .withDockerNetwork(config.services().mwaa().dockerNetwork())
                 .withLogRotation()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "mwaa", name, environmentAccount(environment), regionOf(environment)));
+                        "mwaa", name, environmentAccount(environment), regionOf(environment)))
+                .inVpcOf(environmentAccount(environment), regionOf(environment), null, subnets(environment));
 
         if (!containerDetector.isRunningInContainer()) {
             specBuilder.withDynamicPort(AIRFLOW_WEBSERVER_PORT);
@@ -886,9 +887,13 @@ public class MwaaEnvironmentManager {
     }
 
     private static String firstSubnet(Environment environment) {
+        List<String> subnetIds = subnets(environment);
+        return subnetIds.isEmpty() ? null : subnetIds.getFirst();
+    }
+
+    private static List<String> subnets(Environment environment) {
         NetworkConfiguration network = environment.getNetworkConfiguration();
-        List<String> subnetIds = network == null ? null : network.getSubnetIds();
-        return subnetIds == null || subnetIds.isEmpty() ? null : subnetIds.getFirst();
+        return network == null || network.getSubnetIds() == null ? List.of() : network.getSubnetIds();
     }
 
     /** Gives the container's VPC address back once Docker no longer has the container. */

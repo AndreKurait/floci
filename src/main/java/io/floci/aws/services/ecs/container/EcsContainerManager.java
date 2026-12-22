@@ -34,6 +34,7 @@ import io.floci.aws.core.common.docker.DockerStatsNetworks;
 import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
@@ -733,6 +734,14 @@ public class EcsContainerManager implements DnsClientVpcSource {
                         .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                                 "ecs", taskId, regionResolver.getAccountId(), region))
                         .withLabels(ownerLabels());
+                if (dnsVpc != null) {
+                    specBuilder.inVpc(new VpcNetworkOwner(dnsVpc.accountId(), dnsVpc.region(), dnsVpc.vpcId()));
+                } else if (taskDef.getNetworkMode() == NetworkMode.awsvpc) {
+                    specBuilder.inVpc(VpcNetworkOwner.UNKNOWN);
+                } else {
+                    // On a container instance that is no EC2 instance here, or on none.
+                    specBuilder.inNoVpc();
+                }
                 if (namespace != null) {
                     specBuilder.withNetworkMode("container:" + namespace.helperId());
                 }

@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.container.RdsBackendGate;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -44,6 +46,7 @@ public class RdsProxyManager implements ShutdownHook {
     private final ConcurrentHashMap<String, RdsAuthProxy> proxies = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RdsAuthProxy> pendingFailedStarts = new ConcurrentHashMap<>();
     private volatile Predicate<String> forceSsl = instanceId -> false;
+    private volatile Function<String, VpcResource> resourceVpcs = instanceId -> VpcResource.UNKNOWN;
 
     /** A manager outside CDI, as in tests, whose proxies listen on loopback unless configured otherwise. */
     public RdsProxyManager(RdsSigV4Validator sigV4Validator, RdsProxyTlsCertificates tlsCertificates,
@@ -148,7 +151,8 @@ public class RdsProxyManager implements ShutdownHook {
                 () -> forceSsl.test(instanceId), handoverLogin(backendRuntimeId),
                 roleLogins.forBackend(backendRuntimeId), mysqlIamLogins);
         try {
-            proxy.start(proxyPort, listenerAddresses.resolveInet(rdsConfig.proxyBindAddress(), LISTENER), listenerAddresses);
+            proxy.start(proxyPort, listenerAddresses.resolveInet(rdsConfig.proxyBindAddress(), LISTENER),
+                    listenerAddresses.forVpc(() -> resourceVpcs.apply(instanceId)));
         } catch (IOException e) {
             RuntimeException failure = new RuntimeException(
                     "Failed to start RDS proxy for instance " + instanceId
@@ -193,6 +197,11 @@ public class RdsProxyManager implements ShutdownHook {
 
     public void forceSslWhen(Predicate<String> forceSsl) {
         this.forceSsl = forceSsl;
+    }
+
+    /** Tells where a proxy's database is in its VPC, by the id it was started with, as each connection opens. */
+    public void resourceVpcs(Function<String, VpcResource> resourceVpcs) {
+        this.resourceVpcs = resourceVpcs;
     }
 
     /**

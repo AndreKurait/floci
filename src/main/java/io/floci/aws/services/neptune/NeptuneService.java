@@ -6,10 +6,12 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.neptune.container.NeptuneContainerHandle;
 import io.floci.aws.services.neptune.container.NeptuneContainerManager;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
@@ -21,6 +23,7 @@ import io.floci.aws.services.neptune.model.NeptuneInstanceSettings;
 import io.floci.aws.services.neptune.proxy.NeptuneAccess;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -71,7 +74,9 @@ public class NeptuneService {
     /** The identities of the clusters whose containers the startup restore is bringing back. */
     private final Set<String> restoringClusters = ConcurrentHashMap.newKeySet();
 
-    /** RDS holds the DB subnet groups, Neptune's included; set by CDI. */
+    /** The VPCs of the clusters, for their listeners, and RDS, which holds their subnet groups; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
     @Inject
     RdsService rds;
 
@@ -203,7 +208,7 @@ public class NeptuneService {
                 cluster.setContainerPort(handle.getPort());
 
                 proxyManager.startProxy(identity, proxyPort, handle.getHost(), handle.getPort(), dbType,
-                        access(cluster));
+                        access(cluster), () -> clusterVpc(cluster));
             } else {
                 LOG.warnv("Neptune cluster {0} created without a backing graph database container: "
                         + "no Docker daemon is reachable. Metadata operations work; connections to "
@@ -596,7 +601,7 @@ public class NeptuneService {
                 cluster.setContainerPort(handle.getPort());
                 if (!"deleting".equals(cluster.getStatus())) {
                     proxyManager.startProxy(identity, cluster.getProxyPort(), handle.getHost(), handle.getPort(),
-                            cluster.getDbType(), access(cluster));
+                            cluster.getDbType(), access(cluster), () -> clusterVpc(cluster));
                 }
             } else {
                 clearContainer(cluster);
@@ -1323,6 +1328,33 @@ public class NeptuneService {
                 return null;
             }
         };
+    }
+
+    /**
+     * Where the cluster is, read from its record as each connection opens: in the VPC of its DB subnet group, which
+     * RDS holds, or in the default VPC without one. A group that is not there tells no VPC. Null while one of its
+     * instances is publicly accessible, whose endpoint any VPC reaches on the port the cluster's share.
+     */
+    private VpcResource clusterVpc(NeptuneCluster started) {
+        String account = arnAccount(started.getDbClusterArn());
+        String region = arnRegion(started.getDbClusterArn());
+        return RequestScopes.callAs(account, region, () -> {
+            NeptuneCluster cluster = getStoredCluster(started.getDbClusterIdentifier()).orElse(null);
+            if (cluster == null) {
+                return VpcResource.UNKNOWN;
+            }
+            if (cluster.getDbClusterMembers() != null && cluster.getDbClusterMembers().stream()
+                    .anyMatch(id -> getStoredInstance(id).filter(NeptuneInstance::isPubliclyAccessible).isPresent())) {
+                return null;
+            }
+            String name = cluster.getDbSubnetGroupName();
+            if (name == null || name.isBlank() || "default".equalsIgnoreCase(name)) {
+                return vpcResources.in(account, region, null, List.of());
+            }
+            DbSubnetGroup group = rds.storedSubnetGroup(account, region, name);
+            return group != null ? vpcResources.in(account, region, group.getVpcId(), group.getSubnetIds())
+                    : vpcResources.withoutItsSubnetGroup("Neptune cluster " + cluster.getDbClusterArn(), name);
+        });
     }
 
     private static String arnAccount(String arn) {

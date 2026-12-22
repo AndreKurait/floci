@@ -11,6 +11,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.DockerHostResolver;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -652,6 +653,51 @@ class ContainerBuilderTest {
         when(fixture.docker.imageRegistryBase()).thenReturn(Optional.of("ghcr.io/floci-io/mirror"));
 
         assertEquals("ghcr.io/floci-io/mirror/" + image, fixture.builder.newContainer(image).build().image());
+    }
+
+    // Catches: a task definition's or an image's label deciding which VPC its container counts as in.
+    @Test
+    void onlyTheServiceThatLaunchesAContainerSaysWhichVpcItIsIn() {
+        TestFixture fixture = new TestFixture();
+        when(fixture.config.port()).thenReturn(4566);
+        VpcNetworkOwner vpc = new VpcNetworkOwner("111111111111", "us-east-1", "vpc-x");
+        Map<String, String> own = Map.of(WorkloadVpcLabel.KEY, "none", "app", "web");
+
+        assertEquals(Map.of("app", "web"), fixture.builder.newContainer("alpine").withLabels(own).build().labels());
+        assertEquals(Map.of("app", "web", WorkloadVpcLabel.KEY, "111111111111/us-east-1/vpc-x@4566"),
+                fixture.builder.newContainer("alpine").inVpc(vpc).withLabels(own).build().labels());
+        assertEquals("untold", vpcLabel(fixture.builder.newContainer("alpine").inVpc(VpcNetworkOwner.UNKNOWN)));
+        assertEquals("none", vpcLabel(fixture.builder.newContainer("alpine").inNoVpc()));
+    }
+
+    @Test
+    void theSubnetsOfItsRequestTellTheVpcAContainerIsIn() {
+        TestFixture fixture = new TestFixture();
+        when(fixture.config.port()).thenReturn(4566);
+        String account = "111111111111";
+        // Without anything to ask, as in a builder built outside CDI, its VPC is untold.
+        assertEquals("untold", vpcLabel(fixture.builder.newContainer("alpine")
+                .inVpcOf(account, "us-east-1", null, List.of("subnet-x"))));
+
+        @SuppressWarnings("unchecked")
+        Instance<SubnetVpcs> vpcs = mock(Instance.class);
+        when(vpcs.isResolvable()).thenReturn(true);
+        when(vpcs.get()).thenReturn((accountId, region, vpcId, subnetIds) -> subnetIds.contains("subnet-x")
+                ? new VpcNetworkOwner(accountId, region, "vpc-x") : VpcNetworkOwner.UNKNOWN);
+        fixture.builder.subnetVpcs = vpcs;
+
+        assertEquals("111111111111/us-east-1/vpc-x@4566", vpcLabel(fixture.builder.newContainer("alpine")
+                .inVpcOf(account, "us-east-1", null, List.of("subnet-x"))));
+        assertEquals("untold", vpcLabel(fixture.builder.newContainer("alpine")
+                .inVpcOf(account, "us-east-1", null, List.of("subnet-gone"))));
+        assertEquals("none", vpcLabel(fixture.builder.newContainer("alpine")
+                .inVpcOf(account, "us-east-1", "", List.of())));
+        assertEquals("none", vpcLabel(fixture.builder.newContainer("alpine")
+                .inVpcOf(account, "us-east-1", null, null)));
+    }
+
+    private static String vpcLabel(ContainerBuilder.Builder builder) {
+        return builder.build().labels().get(WorkloadVpcLabel.KEY);
     }
 
     private static class TestFixture {

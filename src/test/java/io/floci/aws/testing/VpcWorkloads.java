@@ -32,6 +32,11 @@ public final class VpcWorkloads {
     public record Workload(String containerId, String accountId, String region, String vpcId, String subnetId,
                     String address) {}
 
+    /** What a busybox container run with {@code sh -c} serves: its client's address, on port 8080. */
+    public static final String SERVE_CLIENT_ADDRESS = "mkdir -p /www/cgi-bin"
+            + " && printf '#!/bin/sh\\necho Content-Type: text/plain\\necho\\necho $REMOTE_ADDR\\n'"
+            + " > /www/cgi-bin/addr && chmod +x /www/cgi-bin/addr && exec httpd -f -p 8080 -h /www";
+
     private final Ec2Service ec2;
     private final VpcNetworkManager networks;
     private final SecurityGroupFirewallManager firewall;
@@ -64,9 +69,7 @@ public final class VpcWorkloads {
         String containerId = lifecycle.createAndStart(builder.newContainer(TestImages.BUSYBOX)
                 .withName(namePrefix + name)
                 .withEntrypoint(List.of("sh", "-c"))
-                .withCmd(List.of("mkdir -p /www/cgi-bin"
-                        + " && printf '#!/bin/sh\\necho Content-Type: text/plain\\necho\\necho $REMOTE_ADDR\\n'"
-                        + " > /www/cgi-bin/addr && chmod +x /www/cgi-bin/addr && exec httpd -f -p 8080 -h /www"))
+                .withCmd(List.of(SERVE_CLIENT_ADDRESS))
                 .build()).containerId();
         String address = null;
         try {
@@ -105,7 +108,29 @@ public final class VpcWorkloads {
     /** The client address a workload answered with; its {@code httpd} writes an IPv4 one as IPv6-mapped. */
     public static String seen(ContainerExec.Result fetched) {
         assertEquals(0, fetched.exitCode(), fetched.summary());
-        return fetched.stdout().trim().replaceAll("^\\[(::ffff:)?|]$", "");
+        return seen(fetched.stdout());
+    }
+
+    /** The client address in {@code answer}, a workload's. */
+    public static String seen(String answer) {
+        return answer.trim().replaceAll("^\\[(::ffff:)?|]$", "");
+    }
+
+    /** Leaves {@code workload} on its VPC's network alone, so that it dials every address from its own there. */
+    public void leaveSharedNetworks(Workload workload) {
+        String network = networks.networkNameFor(workload.accountId(), workload.region(), workload.vpcId())
+                .orElseThrow();
+        docker.inspectContainerCmd(workload.containerId()).exec().getNetworkSettings().getNetworks().keySet().stream()
+                .filter(name -> !name.equals(network))
+                .forEach(name -> docker.disconnectFromNetworkCmd().withNetworkId(name)
+                        .withContainerId(workload.containerId()).exec());
+    }
+
+    /** The address {@code workload} dials {@code address} from. */
+    public String dialsFrom(Workload workload, String address) {
+        ContainerExec.Result route = run(workload, "ip -4 route get " + address);
+        assertEquals(0, route.exitCode(), route.summary());
+        return route.stdout().replaceAll("(?s)^.*\\bsrc (\\S+).*$", "$1");
     }
 
     public ContainerExec.Result run(Workload workload, String command) {

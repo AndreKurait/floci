@@ -8,8 +8,10 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.SnapshotDumpCopier;
@@ -26,6 +28,7 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -132,6 +135,9 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     /** Looked up lazily: the endpoint service is built on this one. */
     @Inject
     Instance<RedshiftServerlessEndpointAccessService> endpointAccess;
+    /** The VPCs of the workgroups, for their listeners; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
     /** Looked up lazily so a build without the publisher, and the unit tests that never wire one, still start. */
     @Inject
     Instance<RedshiftAuditLogPublisher> auditPublisher;
@@ -218,6 +224,33 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         workgroup.setRuntimeHost(backend.host());
         workgroup.setRuntimePort(backend.port());
         registerAudit(accountId, region, workgroup, namespace);
+    }
+
+    @PostConstruct
+    void registerWorkgroupVpcs() {
+        runtime.workgroupVpcs(this::workgroupVpc);
+    }
+
+    /**
+     * Where a workgroup is: in its subnets' VPC, or without any in the default VPC, and in the VPC of each endpoint
+     * access that leads to it, which reports its address. Null for a publicly accessible one, which any VPC reaches.
+     */
+    private VpcResource workgroupVpc(String accountId, String region, String workgroupName) {
+        Workgroup workgroup = workgroups.getForAccount(accountId, storageKey(region, workgroupName)).orElse(null);
+        if (workgroup == null) {
+            return VpcResource.UNKNOWN;
+        }
+        if (workgroup.isPubliclyAccessible()) {
+            return null;
+        }
+        VpcResource vpc = vpcResources.in(accountId, region, null, workgroup.getSubnetIds());
+        if (endpointAccess == null || endpointAccess.isUnsatisfied()) {
+            return vpc;
+        }
+        for (List<String> subnetIds : endpointAccess.get().subnetsLeadingTo(accountId, region, workgroup)) {
+            vpc = vpc.and(vpcResources.in(accountId, region, null, subnetIds));
+        }
+        return vpc;
     }
 
     /** Stops the workgroup's runtime, and with it the audit export of its namespace. */

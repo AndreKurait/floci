@@ -322,7 +322,8 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                     .withHostDockerInternalOnLinux()
                     .withPrivileged(privileged)
                     .withLogRotation()
-                    .withLabels(buildLabels(buildId, region));
+                    .withLabels(buildLabels(buildId, region))
+                    .inVpcOf(accountId, region, vpcId(build), subnetIds(build));
             // Its own address in 169.254.0.0/16, without which the container has no route to the
             // credentials endpoint's 169.254.170.2.
             if (credentials.linkLocalAddress() != null) {
@@ -529,14 +530,20 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
      * The build runs outside the StartBuild request, so the account comes from its ARN.
      */
     private void joinVpcNetwork(String region, Build build, String containerId) {
-        Map<String, Object> vpcConfig = build.getVpcConfig();
-        Object subnets = vpcConfig == null ? null : vpcConfig.get("subnets");
-        if (subnets instanceof List<?> subnetIds && !subnetIds.isEmpty()
-                && subnetIds.getFirst() instanceof String subnetId) {
-            String vpcId = vpcConfig.get("vpcId") instanceof String id ? id : null;
-            vpcLeases.join(AwsArnUtils.parse(build.getArn()).accountId(), region, vpcId, subnetId, containerId,
-                    build.getId());
+        List<String> subnetIds = subnetIds(build);
+        if (!subnetIds.isEmpty()) {
+            vpcLeases.join(AwsArnUtils.parse(build.getArn()).accountId(), region, vpcId(build), subnetIds.getFirst(),
+                    containerId, build.getId());
         }
+    }
+
+    private static String vpcId(Build build) {
+        return build.getVpcConfig() != null && build.getVpcConfig().get("vpcId") instanceof String id ? id : null;
+    }
+
+    private static List<String> subnetIds(Build build) {
+        return build.getVpcConfig() != null && build.getVpcConfig().get("subnets") instanceof List<?> subnets
+                ? subnets.stream().filter(String.class::isInstance).map(String.class::cast).toList() : List.of();
     }
 
     /** A build container's labels: its resource identity, and the deployment and run that created it. */

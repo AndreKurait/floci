@@ -173,7 +173,8 @@ fi
 # VPC route scripts run from the network helper, built from alpine:3.21 locally, in a busybox container's namespace;
 # a VPC peering or transit gateway router runs the network helper too.
 if starts Ec2InstanceRoutesDockerNightlyIntegrationTest EksVpcRouteProgrammingDockerNightlyIntegrationTest \
-        VpcPeeringDockerNightlyIntegrationTest TransitGatewayDockerNightlyIntegrationTest; then
+        VpcPeeringDockerNightlyIntegrationTest TransitGatewayDockerNightlyIntegrationTest \
+        VpcListenersDockerNightlyIntegrationTest; then
     [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
     pull alpine:3.21
 fi
@@ -264,8 +265,10 @@ if starts DocDbClusterRestartDockerNightlyIntegrationTest DocDbClusterSnapshotDo
     || grep -q '/docdb/' "$SHARD_FILE"; then
     configured_image docdb default-image
 fi
-# ElastiCacheOTelMetricsDockerNightlyIntegrationTest reads the metrics of a Valkey group on the default image.
-starts ElastiCacheOTelMetricsDockerNightlyIntegrationTest && pull valkey/valkey:8
+# ElastiCacheOTelMetricsDockerNightlyIntegrationTest reads the metrics of a Valkey group on the default image, and
+# VpcListenersDockerNightlyIntegrationTest connects to one.
+starts ElastiCacheOTelMetricsDockerNightlyIntegrationTest VpcListenersDockerNightlyIntegrationTest \
+    && pull valkey/valkey:8
 grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
 grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
 # Floci pins some images by digest (name:tag@sha256:...). Docker answers such a reference from a local image only
