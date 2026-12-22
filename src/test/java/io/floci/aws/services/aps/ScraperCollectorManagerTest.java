@@ -3,6 +3,7 @@ package io.floci.aws.services.aps;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
@@ -13,7 +14,10 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.RedpandaManager;
 import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
@@ -24,6 +28,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
@@ -31,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.Mockito.atLeastOnce;
@@ -38,6 +44,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+// The agent's listen address reads as a loopback port to ParallelLocksInventoryTest; the class opens no socket.
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ScraperCollectorManagerTest {
 
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
@@ -105,6 +113,135 @@ class ScraperCollectorManagerTest {
         assertEquals("secret", file.path("SecretAccessKey").asString());
         assertEquals("token", file.path("SessionToken").asString());
         assertEquals("2026-12-20T08:00:00Z", file.path("Expiration").asString());
+    }
+
+    @Test
+    void theWriterSessionMayOnlyRemoteWriteTheScrapersWorkspace() {
+        JsonNode policy = JSON.readTree(ScraperCollectorManager.remoteWriteOnly(WORKSPACE));
+
+        assertEquals("2012-10-17", policy.path("Version").asString());
+        assertEquals(1, policy.path("Statement").size());
+        JsonNode statement = policy.path("Statement").get(0);
+        assertEquals("Allow", statement.path("Effect").asString());
+        assertEquals("aps:RemoteWrite", statement.path("Action").asString());
+        assertEquals(WORKSPACE, statement.path("Resource").asString());
+        assertEquals(3, statement.size(), statement::toString);
+    }
+
+    @Test
+    void aCloudWatchWriterSessionMayOnlyPutMetricData() {
+        JsonNode policy = JSON.readTree(ScraperCollectorManager.writerPolicy(true, WORKSPACE));
+
+        assertEquals("2012-10-17", policy.path("Version").asString());
+        assertEquals(1, policy.path("Statement").size());
+        JsonNode statement = policy.path("Statement").get(0);
+        assertEquals("Allow", statement.path("Effect").asString());
+        assertEquals("cloudwatch:PutMetricData", statement.path("Action").asString());
+        assertEquals("*", statement.path("Resource").asString());
+        assertEquals(3, statement.size(), statement::toString);
+        assertEquals(ScraperCollectorManager.remoteWriteOnly(WORKSPACE),
+                ScraperCollectorManager.writerPolicy(false, WORKSPACE));
+    }
+
+    @Test
+    void theAgentIsOnFlocisSharedNetworkPublishesNothingAndListensOnItsLoopback() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
+        when(config.services().aps().scraperImage()).thenReturn("prom/prometheus:test");
+        ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder agent = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containers.newContainer("prom/prometheus:test")).thenReturn(agent);
+        ScraperCollectorManager manager = containerManager(containers, config);
+
+        manager.agentContainer("s-1", "000000000000", "eu-west-1", "10.0.1.20", false);
+
+        // The shared network, for this release; the VPC network is joined once the container exists.
+        verify(agent).withDockerNetwork(Optional.of("floci-shared"));
+        verify(agent).withExtraHost(ScraperCollectorManager.API_SERVER_HOST, "10.0.1.20");
+        verify(agent).withCmd(List.of("--agent", "--config.file=/" + ScraperCollectorManager.CONFIG_FILE,
+                "--log.format=json", "--log.level=debug", "--web.listen-address=127.0.0.1:9090"));
+        verify(agent, never()).withDynamicPort(anyInt());
+        verify(agent, never()).withPortBinding(anyInt(), anyInt());
+        verify(agent, never()).withLoopbackPortBinding(anyInt(), anyInt());
+        verify(agent, never()).withExposedPort(anyInt());
+    }
+
+    @Test
+    void aCloudWatchCollectorIsOnFlocisSharedNetworkAndPublishesNothing() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
+        when(config.services().aps().cloudwatchCollectorImage()).thenReturn("adot:test");
+        ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder collector = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containers.newContainer("adot:test")).thenReturn(collector);
+        ScraperCollectorManager manager = containerManager(containers, config);
+
+        manager.agentContainer("s-1", "000000000000", "eu-west-1", "10.0.1.20", true);
+
+        verify(collector).withDockerNetwork(Optional.of("floci-shared"));
+        verify(collector).withExtraHost(ScraperCollectorManager.API_SERVER_HOST, "10.0.1.20");
+        verify(collector).withCmd(List.of("--config=/" + CloudWatchCollector.CONFIG_FILE));
+        // Its session comes from the container credentials endpoint or as keys, not the agent's credential_process.
+        verify(collector, never()).withEnv(Mockito.eq("AWS_CONFIG_FILE"), anyString());
+        verify(collector, never()).withDynamicPort(anyInt());
+        verify(collector, never()).withPortBinding(anyInt(), anyInt());
+        verify(collector, never()).withLoopbackPortBinding(anyInt(), anyInt());
+        verify(collector, never()).withExposedPort(anyInt());
+    }
+
+    // Catches: a VPC source's collector given the in-cluster API server's name and environment, or a port.
+    @Test
+    void aVpcSourcesAgentIsOnFlocisSharedNetworkWithoutTheApiServerAndListensOnItsLoopback() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
+        when(config.services().aps().scraperImage()).thenReturn("prom/prometheus:test");
+        ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder agent = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containers.newContainer("prom/prometheus:test")).thenReturn(agent);
+        ScraperCollectorManager manager = containerManager(containers, config);
+
+        manager.agentContainer("s-1", "000000000000", "eu-west-1", null, false);
+
+        verify(agent).withDockerNetwork(Optional.of("floci-shared"));
+        verify(agent, never()).withExtraHost(Mockito.eq(ScraperCollectorManager.API_SERVER_HOST), Mockito.any());
+        verify(agent, never()).withEnv(Mockito.eq("KUBERNETES_SERVICE_HOST"), Mockito.any());
+        verify(agent).withCmd(List.of("--agent", "--config.file=/" + ScraperCollectorManager.CONFIG_FILE,
+                "--log.format=json", "--log.level=debug", "--web.listen-address=127.0.0.1:9090"));
+        verify(agent, never()).withDynamicPort(anyInt());
+        verify(agent, never()).withPortBinding(anyInt(), anyInt());
+        verify(agent, never()).withLoopbackPortBinding(anyInt(), anyInt());
+        verify(agent, never()).withExposedPort(anyInt());
+    }
+
+    // Catches: a Kafka exporter that answers on every interface of its collector's namespace, Floci's shared network
+    // and the VPC's among them, publishes a port, or is handed a session.
+    @Test
+    void theKafkaExporterSharesItsCollectorsNamespacePublishesNothingAndListensOnItsLoopback() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.services().aps().kafkaExporterImage()).thenReturn("kafka-exporter:test");
+        ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder exporter = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containers.newContainer("kafka-exporter:test")).thenReturn(exporter);
+        ScraperCollectorManager manager = containerManager(containers, config);
+        JsonNode kafka = JSON.readTree("{\"clusterArn\": \"arn:aws:kafka:eu-west-1:000000000000:cluster/o/a-1\","
+                + " \"topicFilter\": \"^orders$\"}");
+
+        manager.exporterContainer("s-1", "000000000000", "eu-west-1", "c-1", "broker:9092", kafka);
+
+        verify(exporter).withNetworkMode("container:c-1");
+        verify(exporter).withCmd(List.of("--kafka.server=broker:9092", "--topic.filter=^orders$",
+                "--group.filter=" + KafkaExporter.ALL, "--no-offset.show-all", "--web.listen-address=127.0.0.1:9308"));
+        assertTrue(KafkaExporter.TARGET.endsWith(ScraperCollectorManager.EXPORTER_LISTEN_ADDRESS.substring(
+                ScraperCollectorManager.EXPORTER_LISTEN_ADDRESS.indexOf(':'))), "the collector scrapes its port");
+        verify(exporter, never()).withDockerNetwork(Mockito.any());
+        verify(exporter, never()).withJoinedNetwork(anyString());
+        verify(exporter, never()).withLinkLocalIp(anyString());
+        verify(exporter, never()).withEnv(anyString(), anyString());
+        verify(exporter, never()).withDynamicPort(anyInt());
+        verify(exporter, never()).withPortBinding(anyInt(), anyInt());
+        verify(exporter, never()).withPortBinding(anyInt(), anyInt(), anyString());
+        verify(exporter, never()).withLoopbackPortBinding(anyInt(), anyInt());
+        verify(exporter, never()).withExposedPort(anyInt());
     }
 
     @Test
@@ -406,6 +543,46 @@ class ScraperCollectorManagerTest {
         verify(client, Mockito.times(1)).copyArchiveToContainerCmd("c-1");
     }
 
+    @Test
+    void aCloudWatchCollectorsWriterSessionIsIssuedWithThePutMetricDataPolicy() {
+        Clock clock = Mockito.mock(Clock.class);
+        when(clock.instant()).thenReturn(MINTED);
+        Scraper scraper = scraper("s-1");
+        EcsTaskRoleCredentials sessions = Mockito.mock(EcsTaskRoleCredentials.class);
+        ScraperCollectorManager manager = renewingManager(Mockito.mock(ContainerLifecycleManager.class),
+                Mockito.mock(ContainerCredentialsEndpoint.class), clock, scraper, sessions);
+
+        manager.keepRunning("000000000000", "eu-west-1", scraper, namedCluster(), "c-1", true, false);
+
+        verify(sessions).issue(endsWith("#writer#" + scraper.getRoleArn()), Mockito.eq(scraper.getRoleArn()),
+                Mockito.eq("000000000000"), Mockito.eq("s-1"), Mockito.eq(ScraperCollectorManager.putMetricDataOnly()),
+                Mockito.eq(MINTED));
+    }
+
+    // Catches: a collector with a Kafka exporter kept with an unlimited writer session, or a session issued for the
+    // exporter, which reads the broker with none.
+    @Test
+    void aCollectorWithAKafkaExporterHasOnlyItsRemoteWriteSession() {
+        Clock clock = Mockito.mock(Clock.class);
+        when(clock.instant()).thenReturn(MINTED);
+        Scraper scraper = scraper("s-1");
+        scraper.setDestination("{\"ampConfiguration\": {\"workspaceArn\": \"" + WORKSPACE + "\"}}");
+        EcsTaskRoleCredentials sessions = Mockito.mock(EcsTaskRoleCredentials.class);
+        ScraperCollectorManager manager = renewingManager(Mockito.mock(ContainerLifecycleManager.class),
+                Mockito.mock(ContainerCredentialsEndpoint.class), clock, scraper, sessions,
+                Mockito.mock(MskService.class), Mockito.mock(RedpandaManager.class));
+
+        manager.keepRunning("000000000000", "eu-west-1", scraper, null, "c-1", false, false,
+                "arn:aws:kafka:eu-west-1:000000000000:cluster/orders/abcd-1", "e-1",
+                new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4"));
+
+        verify(sessions).issue(endsWith("#writer#" + scraper.getRoleArn()), Mockito.eq(scraper.getRoleArn()),
+                Mockito.eq("000000000000"), Mockito.eq("s-1"),
+                Mockito.eq(ScraperCollectorManager.remoteWriteOnly(WORKSPACE)), Mockito.eq(MINTED));
+        verify(sessions, Mockito.times(1)).issue(anyString(), anyString(), anyString(), anyString(), Mockito.any(),
+                Mockito.any());
+    }
+
     /**
      * A manager on {@code clock} whose role sessions rotate as {@link EcsTaskRoleCredentials} rotates them: one session
      * until its last five minutes, the next from then on.
@@ -420,10 +597,25 @@ class ScraperCollectorManagerTest {
     private static ScraperCollectorManager renewingManager(ContainerLifecycleManager docker,
                                                            ContainerCredentialsEndpoint endpoint, Clock clock,
                                                            Scraper scraper, MskService msk, RedpandaManager redpanda) {
+        return renewingManager(docker, endpoint, clock, scraper, Mockito.mock(EcsTaskRoleCredentials.class), msk,
+                redpanda);
+    }
+
+    /** {@link #renewingManager} issuing its roles' sessions through {@code sessions}. */
+    private static ScraperCollectorManager renewingManager(ContainerLifecycleManager docker,
+                                                           ContainerCredentialsEndpoint endpoint, Clock clock,
+                                                           Scraper scraper, EcsTaskRoleCredentials sessions) {
+        return renewingManager(docker, endpoint, clock, scraper, sessions, null, null);
+    }
+
+    private static ScraperCollectorManager renewingManager(ContainerLifecycleManager docker,
+                                                           ContainerCredentialsEndpoint endpoint, Clock clock,
+                                                           Scraper scraper, EcsTaskRoleCredentials sessions,
+                                                           MskService msk, RedpandaManager redpanda) {
         scraper.setRoleArn("arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
                 + "AWSServiceRoleForAmazonPrometheusScraper_s-1");
-        EcsTaskRoleCredentials sessions = Mockito.mock(EcsTaskRoleCredentials.class);
-        when(sessions.issue(anyString(), anyString(), anyString(), anyString(), Mockito.any()))
+        // Each role's session is issued with its session policy, null for the source's.
+        when(sessions.issue(anyString(), anyString(), anyString(), anyString(), Mockito.any(), Mockito.any()))
                 .thenReturn(Optional.of("/v2/credentials/1"));
         Instant rotated = MINTED.plusSeconds(SESSION_SECONDS - 300);
         when(sessions.resolveByPath(Mockito.eq("/v2/credentials/1"), Mockito.any())).thenAnswer(call ->
@@ -441,6 +633,12 @@ class ScraperCollectorManagerTest {
         Cluster cluster = cluster("k3s-1");
         cluster.setName("c-1");
         return cluster;
+    }
+
+    /** A manager building its containers through {@code containers}, for the tests of a container's spec. */
+    private static ScraperCollectorManager containerManager(ContainerBuilder containers, EmulatorConfig config) {
+        return new ScraperCollectorManager(containers, Mockito.mock(ContainerLifecycleManager.class), config, null,
+                null, null, null, null, null, null, null, null, null);
     }
 
     private static ScraperCollectorManager manager(ContainerLifecycleManager docker) {

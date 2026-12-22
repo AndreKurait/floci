@@ -20,7 +20,7 @@ public class IpSet implements WafV2Resource {
     private List<String> addresses = new ArrayList<>();
     private String lockToken;
     private String region;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
 
     public IpSet() {}
 

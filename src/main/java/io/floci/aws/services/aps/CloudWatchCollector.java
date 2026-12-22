@@ -3,6 +3,7 @@ package io.floci.aws.services.aps;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.aps.model.Scraper;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
@@ -47,7 +48,7 @@ final class CloudWatchCollector {
     /** What the collector's last line before it exits carries after such an error. */
     static final String FINISHED = "application run finished with error: ";
     /** CloudWatch's one dataset: "Only the default dataset is supported" (CloudWatch API Reference, GetDataset). */
-    static final String DEFAULT_DATASET = "dataset/default";
+    static final String DEFAULT_DATASET = CloudWatchResourceType.DATASET.resource("default");
 
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     /** The members of a scrape configuration the collector does not use: it delivers to CloudWatch itself. */

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
+import io.floci.aws.testing.ParkingStore;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,7 +14,10 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
+import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -321,6 +325,154 @@ class SignerServiceTest {
         assertEquals(Map.of("team", "platform"), service.listTags(REGION, PROFILE_ARN));
 
         assertEquals("signer", service.serviceKey());
+    }
+
+    /** Tags are an authorization input: a store that refuses the write leaves the tags the next reader sees. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfAProfile() throws Exception {
+        AtomicBoolean refuse = new AtomicBoolean();
+        InMemoryStorage<String, SigningProfile> raw = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, SigningProfile value) {
+                if (refuse.get()) {
+                    throw new IllegalStateException("the store refused the write");
+                }
+                super.put(key, value);
+            }
+        };
+        SignerService tagged = new SignerService(new AccountAwareStorageBackend<>(raw, null, ACCOUNT), jobs);
+        tagged.putSigningProfile("MyProfile", profileRequest(), REGION);
+        Map<String, String> tags = Map.of("env", "test");
+        assertEquals(tags, tagged.storedTags(PROFILE_ARN));
+        refuse.set(true);
+
+        assertThrows(IllegalStateException.class,
+                () -> tagged.tagResource(REGION, PROFILE_ARN, Map.of("env", "dev", "extra", "x")));
+        assertEquals(tags, tagged.storedTags(PROFILE_ARN));
+        assertThrows(IllegalStateException.class, () -> tagged.untagResource(REGION, PROFILE_ARN, List.of("env")));
+        assertEquals(tags, tagged.storedTags(PROFILE_ARN));
+        assertThrows(IllegalStateException.class,
+                () -> tagged.replaceTags("MyProfile", Map.of("other", "x"), REGION));
+        assertEquals(tags, tagged.storedTags(PROFILE_ARN));
+        assertEquals(tags, tagged.listTags(REGION, PROFILE_ARN));
+    }
+
+    /**
+     * Every writer of a stored profile takes the service monitor the tag writes take, so a permission, status or
+     * profile write waits for a tag write in flight, and neither is lost.
+     */
+    @Test
+    void everyProfileWriterWaitsForATagWriteInFlight() throws Exception {
+        JsonNode second = objectMapper.readTree("{\"action\":\"signer:StartSigningJob\","
+                + "\"principal\":\"210987654321\",\"statementId\":\"second\"}");
+        JsonNode update = objectMapper.readTree("{\"platformId\":\"AWSLambda-SHA384-ECDSA\","
+                + "\"signatureValidityPeriod\":{\"type\":\"DAYS\",\"value\":30}}");
+
+        SigningProfile added = waitsForATagWrite(guarded -> guarded.addProfilePermission("MyProfile", second, REGION));
+        assertEquals(List.of("first", "second"), statementIds(added));
+        assertEquals(Map.of("env", "dev"), added.getTags());
+
+        SigningProfile removed = waitsForATagWrite(guarded -> guarded.removeProfilePermission("MyProfile", "first",
+                guarded.getSigningProfile("MyProfile", REGION).getRevisionId(), REGION));
+        assertEquals(List.of(), statementIds(removed));
+        assertEquals(Map.of("env", "dev"), removed.getTags());
+
+        SigningProfile canceled = waitsForATagWrite(guarded -> guarded.cancelSigningProfile("MyProfile", REGION));
+        assertEquals("Canceled", canceled.getStatus());
+        assertEquals(Map.of("env", "dev"), canceled.getTags());
+
+        SigningProfile updated = waitsForATagWrite(guarded -> guarded.putSigningProfile("MyProfile", update, REGION));
+        assertEquals(30, updated.getSignatureValidityPeriodValue());
+        assertEquals(Map.of("env", "dev"), updated.getTags());
+
+        SigningProfile revoked = waitsForATagWrite(guarded -> guarded.revokeSigningProfile("MyProfile",
+                revokeRequest(guarded.getSigningProfile("MyProfile", REGION).getProfileVersion()), REGION));
+        assertEquals("Revoked", revoked.getStatus());
+        assertEquals(Map.of("env", "dev"), revoked.getTags());
+    }
+
+    /**
+     * Parks a tag write of a profile with one permission in the store, asserts {@code writer} waits for it, and
+     * returns the stored profile once both are done.
+     */
+    private SigningProfile waitsForATagWrite(Consumer<SignerService> writer) throws Exception {
+        ParkingStore<SigningProfile> parking = new ParkingStore<>();
+        SignerService guarded = new SignerService(new AccountAwareStorageBackend<>(parking, null, ACCOUNT), jobs);
+        guarded.putSigningProfile("MyProfile", profileRequest(), REGION);
+        guarded.addProfilePermission("MyProfile", objectMapper.readTree(
+                "{\"action\":\"signer:StartSigningJob\",\"principal\":\"123456789012\","
+                        + "\"statementId\":\"first\"}"), REGION);
+        parking.parkNextWrite();
+        assertOperationWaitsForParkedStore(parking,
+                () -> guarded.tagResource(REGION, PROFILE_ARN, Map.of("env", "dev")),
+                () -> writer.accept(guarded));
+        return guarded.getSigningProfile("MyProfile", REGION);
+    }
+
+    private JsonNode revokeRequest(String profileVersion) {
+        return objectMapper.readTree("{\"profileVersion\":\"" + profileVersion
+                + "\",\"reason\":\"key compromise\",\"effectiveTime\":\"2026-01-01T00:00:00Z\"}");
+    }
+
+    private static List<String> statementIds(SigningProfile profile) {
+        return profile.getPermissions().stream().map(SigningProfile.ProfilePermission::getStatementId).toList();
+    }
+
+    /**
+     * A profile's status, permissions, tags and platform are what IAM and signing read: a store that refuses the write
+     * leaves the stored profile as it was, whichever call changed it.
+     */
+    @Test
+    void aRefusedProfileWriteLeavesTheStoredProfile() throws Exception {
+        AtomicBoolean refuse = new AtomicBoolean();
+        InMemoryStorage<String, SigningProfile> raw = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, SigningProfile value) {
+                if (refuse.get()) {
+                    throw new IllegalStateException("the store refused the write");
+                }
+                super.put(key, value);
+            }
+        };
+        SignerService guarded = new SignerService(new AccountAwareStorageBackend<>(raw, null, ACCOUNT), jobs);
+        SigningProfile created = guarded.putSigningProfile("MyProfile", profileRequest(), REGION);
+        String revision = guarded.addProfilePermission("MyProfile", objectMapper.readTree(
+                "{\"action\":\"signer:StartSigningJob\",\"principal\":\"123456789012\","
+                        + "\"statementId\":\"first\"}"), REGION);
+        String version = created.getProfileVersion();
+        refuse.set(true);
+
+        JsonNode update = objectMapper.readTree("""
+                {"platformId":"Notation-OCI-SHA384-ECDSA","signatureValidityPeriod":{"type":"DAYS","value":30},
+                 "tags":{"env":"dev"}}
+                """);
+        assertThrows(IllegalStateException.class, () -> guarded.putSigningProfile("MyProfile", update, REGION));
+        assertStored(guarded, version, revision);
+        JsonNode revoke = objectMapper.readTree("{\"profileVersion\":\"" + version
+                + "\",\"reason\":\"key compromise\",\"effectiveTime\":\"2026-01-01T00:00:00Z\"}");
+        assertThrows(IllegalStateException.class, () -> guarded.revokeSigningProfile("MyProfile", revoke, REGION));
+        assertStored(guarded, version, revision);
+        JsonNode second = objectMapper.readTree("{\"action\":\"signer:StartSigningJob\","
+                + "\"principal\":\"210987654321\",\"statementId\":\"second\"}");
+        assertThrows(IllegalStateException.class, () -> guarded.addProfilePermission("MyProfile", second, REGION));
+        assertStored(guarded, version, revision);
+        assertThrows(IllegalStateException.class,
+                () -> guarded.removeProfilePermission("MyProfile", "first", revision, REGION));
+        assertStored(guarded, version, revision);
+        assertThrows(IllegalStateException.class, () -> guarded.cancelSigningProfile("MyProfile", REGION));
+        assertStored(guarded, version, revision);
+    }
+
+    private static void assertStored(SignerService service, String version, String revision) {
+        SigningProfile stored = service.getSigningProfile("MyProfile", REGION);
+        assertEquals(version, stored.getProfileVersion());
+        assertEquals("AWSLambda-SHA384-ECDSA", stored.getPlatformId());
+        assertEquals("Active", stored.getStatus());
+        assertEquals(Map.of("env", "test"), stored.getTags());
+        assertEquals(revision, stored.getRevisionId());
+        assertEquals(List.of("first"), stored.getPermissions().stream()
+                .map(SigningProfile.ProfilePermission::getStatementId).toList());
+        assertEquals(135, stored.getSignatureValidityPeriodValue());
     }
 
     /**

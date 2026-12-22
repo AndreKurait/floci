@@ -100,8 +100,15 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     static final String CREDENTIALS_FILE = "etc/floci/credentials.json";
     static final String LOADED = "Completed loading of configuration file";
     static final String LOAD_FAILED = "Error loading config";
+    /** Where the agent's web API listens: the container's loopback, so no other container reaches it. */
+    static final String WEB_LISTEN_ADDRESS = "127.0.0.1:9090";
     /** What a scraper's Kafka exporter is named after its collector with. */
     static final String EXPORTER_SUFFIX = "-kafka-exporter";
+    /**
+     * Where the Kafka exporter's metrics listen: the loopback of the network namespace it shares with its collector,
+     * which scrapes it at {@value KafkaExporter#TARGET}, so no other container reaches it.
+     */
+    static final String EXPORTER_LISTEN_ADDRESS = "127.0.0.1:9308";
 
     private static final Logger LOG = Logger.getLogger(ScraperCollectorManager.class);
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
@@ -251,8 +258,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             return Optional.of("The scrape configuration is not a YAML mapping.");
         }
 
-        Role writer = role(scraper, targetRoleArn, "writer");
-        Role source = role(scraper, sourceRoleArn, "source");
+        Role writer = writerRole(scraper, targetRoleArn, cloudWatch, workspaceArn);
+        Role source = role(scraper, sourceRoleArn, "source", null);
         Instant now = clock.instant();
         Optional<SessionCredential> writerSession = writer.current(sessions, accountId, now);
         if (writerSession.isEmpty()) {
@@ -288,23 +295,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                 ? null : Base64.getDecoder().decode(cluster.getCertificateAuthority().getData());
         String containerName = containerName(scraper.getScraperId());
         removeEarlier(scraper.getArn(), containerName);
-        ContainerBuilder.Builder spec = containerBuilder.newContainer(collector.cloudWatch
-                        ? config.services().aps().cloudwatchCollectorImage() : config.services().aps().scraperImage())
-                .withName(containerName)
-                .withLabels(labels(collector))
-                .withDockerNetwork(config.docker().network())
-                // It names Floci by the Docker host when Floci serves no embedded DNS.
-                .withHostDockerInternalOnLinux()
-                .withEmbeddedDns()
-                .withLogRotation();
-        if (cluster != null) {
-            spec.withEnv("KUBERNETES_SERVICE_HOST", API_SERVER_HOST)
-                    .withEnv("KUBERNETES_SERVICE_PORT", "443")
-                    // Go reads every folder SSL_CERT_DIR names, so the cluster's CA is trusted beside the system's:
-                    // the configuration's https jobs name no CA of their own.
-                    .withEnv("SSL_CERT_DIR", "/etc/ssl/certs:/" + SERVICE_ACCOUNT)
-                    .withExtraHost(API_SERVER_HOST, cluster.getNodePrivateIp());
-        }
+        ContainerBuilder.Builder spec = agentContainer(scraper.getScraperId(), collector.accountId, collector.region,
+                cluster == null ? null : cluster.getNodePrivateIp(), collector.cloudWatch);
         Optional<RedpandaManager.SiblingBroker> broker = kafka == null ? Optional.empty() : kafkaBroker(collector);
         if (broker.isPresent() && !resolvesContainerNames(containerBuilder.resolveDockerNetwork(
                 config.docker().network()).orElse(null))) {
@@ -313,14 +305,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             spec.withExtraHost(broker.get().name(), broker.get().address());
         }
         if (collector.cloudWatch) {
-            // At debug level, which its configuration sets, it logs each failed scrape, which AMP's vended logs carry.
-            spec.withCmd(List.of("--config=/" + CloudWatchCollector.CONFIG_FILE));
             handWriterSession(collector, spec, writerSession, now);
-        } else {
-            // At debug level the agent logs each failed scrape, which AMP's vended logs carry.
-            spec.withCmd(List.of("--agent", "--config.file=/" + CONFIG_FILE, "--log.format=json",
-                            "--log.level=debug"))
-                    .withEnv("AWS_CONFIG_FILE", "/" + AWS_CONFIG_FILE);
         }
         String configFile = collector.cloudWatch ? CloudWatchCollector.CONFIG_FILE : CONFIG_FILE;
         AtomicReference<String> joinedSubnet = new AtomicReference<>();
@@ -387,12 +372,50 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     }
 
     /**
+     * The collector's container, before its files are copied in and it joins the VPC network: on Floci's shared Docker
+     * network, with no port published, and, for an EKS source, the API server's name at the node's VPC address
+     * {@code nodeAddress}, null for a VPC source. A Prometheus agent's web API answers on the container's loopback; a
+     * {@link CloudWatchCollector} ({@code cloudWatch}) takes its configuration file alone, and its writer session is
+     * handed to it apart.
+     */
+    ContainerBuilder.Builder agentContainer(String scraperId, String accountId, String region, String nodeAddress,
+                                            boolean cloudWatch) {
+        ContainerBuilder.Builder spec = containerBuilder.newContainer(cloudWatch
+                        ? config.services().aps().cloudwatchCollectorImage() : config.services().aps().scraperImage())
+                .withName(containerName(scraperId))
+                .withLabels(labels(scraperId, accountId, region))
+                .withDockerNetwork(config.docker().network())
+                // It names Floci by the Docker host when Floci serves no embedded DNS.
+                .withHostDockerInternalOnLinux()
+                .withEmbeddedDns()
+                .withLogRotation();
+        if (nodeAddress != null) {
+            spec.withEnv("KUBERNETES_SERVICE_HOST", API_SERVER_HOST)
+                    .withEnv("KUBERNETES_SERVICE_PORT", "443")
+                    // Go reads every folder SSL_CERT_DIR names, so the cluster's CA is trusted beside the system's:
+                    // the configuration's https jobs name no CA of their own.
+                    .withEnv("SSL_CERT_DIR", "/etc/ssl/certs:/" + SERVICE_ACCOUNT)
+                    .withExtraHost(API_SERVER_HOST, nodeAddress);
+        }
+        if (cloudWatch) {
+            // At debug level, which its configuration sets, it logs each failed scrape, which AMP's vended logs carry.
+            return spec.withCmd(List.of("--config=/" + CloudWatchCollector.CONFIG_FILE));
+        }
+        // At debug level the agent logs each failed scrape, which AMP's vended logs carry.
+        return spec.withCmd(List.of("--agent", "--config.file=/" + CONFIG_FILE, "--log.format=json",
+                        "--log.level=debug",
+                        // Its own web API, which nothing Floci does reads, answers on the container's loopback only.
+                        "--web.listen-address=" + WEB_LISTEN_ADDRESS))
+                .withEnv("AWS_CONFIG_FILE", "/" + AWS_CONFIG_FILE);
+    }
+
+    /**
      * The labels of the collector's containers, its own and its exporter's: the scraper's identity, and the component
      * and owner a sweep of leftovers selects them by.
      */
-    private Map<String, String> labels(Collector collector) {
+    private Map<String, String> labels(String scraperId, String accountId, String region) {
         Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels("aps",
-                collector.scraperId, collector.accountId, collector.region));
+                scraperId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
         labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
         return labels;
@@ -418,14 +441,27 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * the ID of its container.
      */
     private String startExporter(Collector collector, JsonNode kafka, RedpandaManager.SiblingBroker broker) {
-        ContainerSpec spec = containerBuilder.newContainer(config.services().aps().kafkaExporterImage())
-                .withName(exporterName(collector.scraperId))
-                .withLabels(labels(collector))
-                .withNetworkMode("container:" + collector.containerId)
-                .withCmd(KafkaExporter.command(broker.bootstrap(), kafka))
-                .withLogRotation()
-                .build();
+        ContainerSpec spec = exporterContainer(collector.scraperId, collector.accountId, collector.region,
+                collector.containerId, broker.bootstrap(), kafka).build();
         return lifecycleManager.createAndStart(spec).containerId();
+    }
+
+    /**
+     * The Kafka exporter's container: in the network namespace of the collector {@code collectorContainerId}, so it
+     * publishes no port and joins no network of its own, handed no session, and reading {@code bootstrap}. Its metrics
+     * answer on that namespace's loopback ({@link #EXPORTER_LISTEN_ADDRESS}), where the collector scrapes them.
+     */
+    ContainerBuilder.Builder exporterContainer(String scraperId, String accountId, String region,
+                                               String collectorContainerId, String bootstrap, JsonNode kafka) {
+        List<String> command = new ArrayList<>(KafkaExporter.command(bootstrap, kafka));
+        // Its listener, which only its collector reads, answers on the shared namespace's loopback only.
+        command.add("--web.listen-address=" + EXPORTER_LISTEN_ADDRESS);
+        return containerBuilder.newContainer(config.services().aps().kafkaExporterImage())
+                .withName(exporterName(scraperId))
+                .withLabels(labels(scraperId, accountId, region))
+                .withNetworkMode("container:" + collectorContainerId)
+                .withCmd(command)
+                .withLogRotation();
     }
 
     /**
@@ -584,8 +620,12 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     void keepRunning(String accountId, String region, Scraper scraper, Cluster cluster, String containerId,
                      boolean cloudWatch, boolean keysHanded, String kafkaClusterArn, String exporterContainerId,
                      RedpandaManager.SiblingBroker broker) {
+        // The writer's session is limited as start's is, to what its collector writes.
+        String workspaceArn = scraper.getDestination() == null ? ""
+                : JSON.readTree(scraper.getDestination()).path("ampConfiguration").path("workspaceArn").asString();
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
-                role(scraper, null, "writer"), role(scraper, null, "source"), cloudWatch, kafkaClusterArn);
+                writerRole(scraper, null, cloudWatch, workspaceArn),
+                role(scraper, null, "source", null), cloudWatch, kafkaClusterArn);
         Instant now = clock.instant();
         collector.containerId = containerId;
         collector.exporterContainerId = exporterContainerId;
@@ -927,9 +967,75 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * The role a collector acts as: {@code roleArn}, from the scraper's role configuration, or the scraper's own
      * service-linked role when it gives none.
      */
-    private static Role role(Scraper scraper, String roleArn, String use) {
+    private static Role role(Scraper scraper, String roleArn, String use, String sessionPolicy) {
         String arn = roleArn == null ? scraper.getRoleArn() : roleArn;
-        return new Role(scraper.getArn() + "#" + use + "#" + arn, arn, scraper.getScraperId());
+        return new Role(scraper.getArn() + "#" + use + "#" + arn, arn, scraper.getScraperId(), sessionPolicy);
+    }
+
+    /**
+     * The role a collector of {@code scraper} writes as, with its session policy ({@link #writerPolicy}): to
+     * {@code workspaceArn}, or, for a {@link CloudWatchCollector} ({@code cloudWatch}), to its dataset.
+     */
+    private static Role writerRole(Scraper scraper, String targetRoleArn, boolean cloudWatch, String workspaceArn) {
+        return role(scraper, targetRoleArn, "writer", writerPolicy(cloudWatch, workspaceArn));
+    }
+
+    /**
+     * The writer session a collector of {@code scraper} copies into its container, issued and renewed as the collector
+     * issues and renews it: a session of {@code targetRoleArn}, or the scraper's own role when it is null, limited by
+     * {@link #remoteWriteOnly}. Empty for no such role of {@code accountId}.
+     */
+    public static Optional<SessionCredential> writerSession(EcsTaskRoleCredentials sessions, Scraper scraper,
+                                                            String targetRoleArn, String workspaceArn,
+                                                            String accountId, Instant now) {
+        return writerSession(sessions, scraper, targetRoleArn, false, workspaceArn, accountId, now);
+    }
+
+    /**
+     * As {@link #writerSession(EcsTaskRoleCredentials, Scraper, String, String, String, Instant)}, for a collector
+     * writing to a CloudWatch dataset ({@code cloudWatch}) too: limited by {@link #putMetricDataOnly} then, the
+     * session a {@link CloudWatchCollector} reads from the container credentials endpoint or is handed as keys.
+     */
+    public static Optional<SessionCredential> writerSession(EcsTaskRoleCredentials sessions, Scraper scraper,
+                                                            String targetRoleArn, boolean cloudWatch,
+                                                            String workspaceArn, String accountId, Instant now) {
+        return writerRole(scraper, targetRoleArn, cloudWatch, workspaceArn).current(sessions, accountId, now);
+    }
+
+    /**
+     * The session policy of a collector's writer session: {@code aps:RemoteWrite} on the scraper's workspace and
+     * nothing else, so the credential copied into the agent's container writes that workspace's samples only, whatever
+     * else the role it is minted from may do.
+     */
+    public static String remoteWriteOnly(String workspaceArn) {
+        ObjectNode policy = JSON.createObjectNode();
+        policy.put("Version", "2012-10-17");
+        ObjectNode statement = policy.putArray("Statement").addObject();
+        statement.put("Effect", "Allow");
+        statement.put("Action", "aps:RemoteWrite");
+        statement.put("Resource", workspaceArn);
+        return JSON.writeValueAsString(policy);
+    }
+
+    /**
+     * The session policy of a {@link CloudWatchCollector}'s writer session: {@code cloudwatch:PutMetricData}, which
+     * Floci's CloudWatch OTLP endpoint is authorized as, and nothing else, so the credential handed to the collector
+     * writes metrics only, whatever else the role it is minted from may do. It names {@code *}, where that endpoint's
+     * request is checked: the request resources table gives the action no resource a request names.
+     */
+    public static String putMetricDataOnly() {
+        ObjectNode policy = JSON.createObjectNode();
+        policy.put("Version", "2012-10-17");
+        ObjectNode statement = policy.putArray("Statement").addObject();
+        statement.put("Effect", "Allow");
+        statement.put("Action", "cloudwatch:PutMetricData");
+        statement.put("Resource", "*");
+        return JSON.writeValueAsString(policy);
+    }
+
+    /** The writer session's policy: {@link #putMetricDataOnly} for a CloudWatch collector, else the workspace's. */
+    static String writerPolicy(boolean cloudWatch, String workspaceArn) {
+        return cloudWatch ? putMetricDataOnly() : remoteWriteOnly(workspaceArn);
     }
 
     private static String token(Cluster cluster, String region, SessionCredential session, Instant now) {
@@ -978,19 +1084,23 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * A role a collector acts as, with the workload its session is issued under: one per scraper and use, so the
      * writer's and the source's sessions rotate and end on their own. The session is named after the scraper.
      */
-    private record Role(String workload, String roleArn, String sessionName) {
+    private record Role(String workload, String roleArn, String sessionName, String sessionPolicy) {
 
         /**
          * The role's current session, a new one when there is none or it nears its end; empty for no such role of
-         * {@code accountId}, the scraper's account, as an ECS task's role is one of the task's account.
+         * {@code accountId}, the scraper's account, as an ECS task's role is one of the task's account. A session
+         * policy, where the role has one, limits the session to what it allows.
          */
         Optional<SessionCredential> current(EcsTaskRoleCredentials sessions, String accountId, Instant now) {
             return issue(sessions, accountId, now).flatMap(path -> sessions.resolveByPath(path, now));
         }
 
-        /** The container credentials endpoint's path to the role's session, the same across its rotations. */
+        /**
+         * The container credentials endpoint's path to the role's session, the same across its rotations, each limited
+         * by the role's session policy where it has one.
+         */
         Optional<String> issue(EcsTaskRoleCredentials sessions, String accountId, Instant now) {
-            return sessions.issue(workload, roleArn, accountId, sessionName, now);
+            return sessions.issue(workload, roleArn, accountId, sessionName, sessionPolicy, now);
         }
 
         void revoke(EcsTaskRoleCredentials sessions) {

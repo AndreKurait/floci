@@ -1,5 +1,6 @@
 package io.floci.aws.services.common.container;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.iam.model.SessionCreds;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -10,7 +11,10 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -24,6 +28,10 @@ import java.util.regex.Pattern;
  * host, or placeholder credentials. This mirrors how AWS itself supplies credentials to a
  * launched workload, so the container starts with usable credentials rather than an
  * empty provider chain ({@code Could not load credentials from any providers}).
+ *
+ * <p>With IAM enforcement on, Floci's fallback writes no credentials: a workload that brings none of its own (no
+ * mounted AWS config, no session of a role) gets no AWS credentials, as on AWS, where a workload that names no role
+ * has none. Credentials in a workload's own environment, set by its owner, are the owner's choice and are kept.
  */
 @ApplicationScoped
 public class LaunchedContainerAwsEnv {
@@ -38,16 +46,65 @@ public class LaunchedContainerAwsEnv {
 
     private final ContainerReachableEndpoint reachableEndpoint;
     private final UnaryOperator<String> hostEnv;
+    private final BooleanSupplier iamEnforced;
+    /** The launchers, with the account and Region, already told their containers get no credentials. */
+    private final Set<String> warnedWithoutCredentials = ConcurrentHashMap.newKeySet();
 
     @Inject
+    public LaunchedContainerAwsEnv(ContainerReachableEndpoint reachableEndpoint, EmulatorConfig config) {
+        this(reachableEndpoint, System::getenv, () -> iamEnforced(config));
+    }
+
+    /** With IAM enforcement off, as outside CDI. */
     public LaunchedContainerAwsEnv(ContainerReachableEndpoint reachableEndpoint) {
-        this(reachableEndpoint, System::getenv);
+        this(reachableEndpoint, System::getenv, () -> false);
     }
 
     /** Lets tests supply a host environment; Java cannot mutate its own process env. */
     LaunchedContainerAwsEnv(ContainerReachableEndpoint reachableEndpoint, UnaryOperator<String> hostEnv) {
+        this(reachableEndpoint, hostEnv, () -> false);
+    }
+
+    LaunchedContainerAwsEnv(ContainerReachableEndpoint reachableEndpoint, UnaryOperator<String> hostEnv,
+                            BooleanSupplier iamEnforced) {
         this.reachableEndpoint = reachableEndpoint;
         this.hostEnv = hostEnv;
+        this.iamEnforced = iamEnforced;
+    }
+
+    /** Whether IAM enforcement is on, so Floci's fallback gives a launched workload no credentials. */
+    public static boolean iamEnforced(EmulatorConfig config) {
+        return config != null && config.services() != null && config.services().iam() != null
+                && config.services().iam().enforcementEnabled();
+    }
+
+    /**
+     * Floci's fallback credentials for a workload a launcher starts without credentials of its own: none with IAM
+     * enforcement on, as on AWS, where a workload that names no role has none; the {@code test} placeholder keys,
+     * with {@code sessionToken}, otherwise.
+     */
+    public static List<String> placeholderCredentials(boolean iamEnforced, String sessionToken) {
+        if (iamEnforced) {
+            return List.of();
+        }
+        return List.of("AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=" + sessionToken);
+    }
+
+    /**
+     * Says, under IAM enforcement, that {@code service}'s {@code workload} is launched without AWS credentials though
+     * it names {@code roleArn}, because Floci does not vend that role's session for {@code service} yet. Once per
+     * launch; nothing with enforcement off or no role named.
+     */
+    public static void warnRoleNotVended(boolean iamEnforced, String service, String workload, String roleArn) {
+        if (iamEnforced && roleArn != null && !roleArn.isBlank()) {
+            LOG.warnv("{0} {1} names the role {2}, whose session Floci does not vend for {0} yet: it gets no AWS"
+                    + " credentials under IAM enforcement", service, workload, roleArn);
+        }
+    }
+
+    /** {@link #warnRoleNotVended(boolean, String, String, String)} with this instance's IAM enforcement. */
+    public void warnRoleNotVended(String service, String workload, String roleArn) {
+        warnRoleNotVended(iamEnforced.getAsBoolean(), service, workload, roleArn);
     }
 
     /**
@@ -76,6 +133,11 @@ public class LaunchedContainerAwsEnv {
     /** Selects an endpoint compatible with the container's DNS configuration. */
     public String flociEndpoint(boolean useEmbeddedDns) {
         return reachableEndpoint.baseUrl(useEmbeddedDns);
+    }
+
+    /** Uses the configured TLS transport for a workload receiving Floci's CA trust bundle. */
+    public String flociEndpointWithTls(boolean useEmbeddedDns) {
+        return reachableEndpoint.baseUrlWithTls(useEmbeddedDns);
     }
 
     /**
@@ -149,6 +211,9 @@ public class LaunchedContainerAwsEnv {
             env.add("AWS_ACCESS_KEY_ID=" + credentials.accessKeyId());
             env.add("AWS_SECRET_ACCESS_KEY=" + credentials.secretAccessKey());
             env.add("AWS_SESSION_TOKEN=" + credentials.sessionToken());
+        } else if (iamEnforced.getAsBoolean()) {
+            // No credentials of its own and none of a role: under IAM enforcement the workload gets none, as on AWS.
+            warnWithoutCredentials(region, ownerAccountId);
         } else {
             // The launched container is a distinct principal from the Floci server process, so
             // its identity comes from the workload's owning account when we know it; Floci's own
@@ -182,6 +247,28 @@ public class LaunchedContainerAwsEnv {
         env.add("FLOCI_ENDPOINT=" + flociEndpoint);
         env.add("AWS_ENDPOINT_URL=" + flociEndpoint);
         return env;
+    }
+
+    /**
+     * Says once per launcher, account and Region, not on every launch, that IAM enforcement leaves its containers
+     * without AWS credentials; each launch is logged at debug level.
+     */
+    private void warnWithoutCredentials(String region, String ownerAccountId) {
+        String caller = StackWalker.getInstance().walk(frames -> frames
+                .map(StackWalker.StackFrame::getClassName)
+                .filter(name -> !name.equals(LaunchedContainerAwsEnv.class.getName()))
+                .findFirst()
+                .orElse("A launcher"));
+        String launcher = caller.substring(caller.lastIndexOf('.') + 1);
+        String account = ownerAccountId != null && ACCOUNT_ID_PATTERN.matcher(ownerAccountId).matches()
+                ? ownerAccountId : "the default account";
+        if (warnedWithoutCredentials.add(launcher + "|" + account + "|" + region)) {
+            LOG.warnv("IAM enforcement: {0} launches containers in {1}, {2}, with no AWS credentials: they bring none"
+                    + " of their own and name no role Floci vends a session for", launcher, account, region);
+        } else {
+            LOG.debugv("IAM enforcement: a container {0} launches in {1}, {2}, gets no AWS credentials", launcher,
+                    account, region);
+        }
     }
 
     /** Enough of an access key to identify which credentials leaked, without logging the key. */
