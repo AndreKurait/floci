@@ -396,6 +396,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
      * a plain named volume with no ownership change — unless explicitly configured.
      */
     interface EfsSharingConfig {
+        /** The init image's default: its tag and the digest of that tag's multi-architecture index. */
+        String DEFAULT_INIT_IMAGE =
+                "busybox:stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
+
         /** Owner uid applied to the volume root (EFS {@code RootDirectory.CreationInfo.OwnerUid}). */
         OptionalInt ownerUid();
 
@@ -415,7 +419,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         Optional<String> rootPermissions();
 
         /** Lightweight image used for the one-off {@code chown}/{@code chmod} of the volume root. */
-        @WithDefault("busybox:stable")
+        @WithDefault(DEFAULT_INIT_IMAGE)
         String initImage();
 
         /**
@@ -4970,7 +4974,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
              *
              * Env var: FLOCI_SERVICES_LAMBDA_KUBERNETES_INIT_IMAGE
              */
-            @WithDefault("busybox:1.36")
+            @WithDefault("busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662")
             String initImage();
 
             /**
@@ -5314,7 +5318,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int maxPublishedPortsPerInstance();
 
         /** Image used for the socat sidecar that forwards published security-group ports. */
-        @WithDefault("alpine/socat:1.8.1.3")
+        @WithDefault("alpine/socat:1.8.1.3@sha256:9377a8c05fe81402d2f68885eb417d485c02c1456b9ca6b8b60ce09064252908")
         String socatImage();
 
         /**

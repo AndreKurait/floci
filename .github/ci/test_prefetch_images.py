@@ -210,6 +210,13 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
                 self.assertNotIn("alpine:3.21", self.pulled(calls))
                 self.assertNotIn("prefetch skipped: ec2.volume-helper-image", log)
 
+    def test_published_connection_check_pulls_the_socat_reference_floci_starts(self):
+        calls, log = self.shard("Ec2PublishedConnectionNightlyIntegrationTest")
+        socat = [image for image in self.pulled(calls) if image.startswith("alpine/socat:")]
+        self.assertEqual([yaml_setting("socat-image")], socat)
+        self.assertIn("@sha256:", socat[0])
+        self.assertNotIn("prefetch skipped: ec2.socat-image", log)
+
     def test_unrelated_shard_pulls_neither_pinned_image(self):
         calls, _ = self.shard("UnrelatedUnitTest")
         self.assertEqual([], self.pulled(calls))

@@ -72,7 +72,12 @@ if starts RdsPostgresReplicationSlotsDockerNightlyIntegrationTest; then
 fi
 if starts Ec2PublishedConnectionNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
-    pull alpine/socat:1.8.1.3
+    SOCAT_IMAGE="$(bash .github/ci/service-image.sh ec2 socat-image)"
+    if [ -n "$SOCAT_IMAGE" ]; then
+        pull "$SOCAT_IMAGE"
+    else
+        echo "$(date -u +%H:%M:%S) prefetch skipped: ec2.socat-image not readable" >> "$PREFETCH_LOG"
+    fi
 fi
 # Ec2GuestShutdownDockerNightlyIntegrationTest launches ami-alpine and attaches a volume through the
 # volume helper, which is pulled with the other images Floci pins by digest, below.

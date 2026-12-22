@@ -55,7 +55,7 @@ floci:
       # owner-uid: 1001            # CreationInfo.OwnerUid (set together with owner-gid)
       # owner-gid: 1001            # CreationInfo.OwnerGid (set together with owner-uid)
       # root-permissions: "2775"   # CreationInfo.Permissions; 3-4 octal digits (4-digit carries setgid/sticky)
-      init-image: busybox:stable   # image for the one-off chown/chmod of the volume root
+      init-image: busybox:stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662   # image for the one-off chown/chmod of the volume root
       # mount-user: "1001:1001"    # PosixUser: run mounting containers as uid[:gid]
       # mount-group-add: 2000      # supplementary gid added to mounting containers
     wal:

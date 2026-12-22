@@ -1810,7 +1810,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             script.append("true");
         }
 
-        String image = (initImage != null && !initImage.isBlank()) ? initImage : "busybox:stable";
+        String image = (initImage != null && !initImage.isBlank()) ? initImage : EmulatorConfig.EfsSharingConfig.DEFAULT_INIT_IMAGE;
         imageProvider.ensureImageExists(image);
 
         HostConfig hostConfig = HostConfig.newHostConfig().withMounts(mounts);

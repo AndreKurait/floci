@@ -635,7 +635,8 @@ public class FlinkContainerManager implements ShutdownHook {
         ContainerStorageHelper.defaultLabels(config).forEach((key, value) -> labels.append(" --label ")
                 .append(shellQuoted(key + "=" + value)));
         String configured = config.storage().efs().initImage();
-        String image = configured == null || configured.isBlank() ? "busybox:stable" : configured;
+        String image = configured == null || configured.isBlank()
+                ? EmulatorConfig.EfsSharingConfig.DEFAULT_INIT_IMAGE : configured;
         String copy = "docker run --rm -v %s:/from -v %s:/to " + image + " sh -c 'cp -a /from/. /to/'";
         return "If it holds savepoints an earlier Floci build wrote without labels, stop the application and copy"
                 + " them into a labelled volume of the same name, in a POSIX shell (it stops if " + scratch + " already exists): ! docker"
