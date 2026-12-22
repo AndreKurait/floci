@@ -11,6 +11,7 @@ import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -22,6 +23,7 @@ import software.amazon.awssdk.services.lambda.model.FunctionCode;
 import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 import software.amazon.awssdk.services.lambda.model.Runtime;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
@@ -44,7 +46,8 @@ class AppConfigAgentTlsDockerNightlyIntegrationTest {
     /**
      * {@link SelfSignedTlsProfile} with the listeners behind Floci's TLS proxy reading the PROXY protocol preface the
      * proxy opens each connection with, as they do whenever Floci serves TLS. The shared profile leaves it off, since
-     * its classes reach those listeners directly; the relay reaches Floci through the proxy, as a function's SDK does.
+     * its classes reach those listeners directly; the relay reaches Floci through the proxy, as a function's SDK does,
+     * and so do this class's own clients, on Floci's public port.
      */
     public static class Profile extends SelfSignedTlsProfile {
         @Override
@@ -61,13 +64,18 @@ class AppConfigAgentTlsDockerNightlyIntegrationTest {
     @Inject
     DockerClient dockerClient;
 
+    @ConfigProperty(name = "floci.port")
+    int publicPort;
+
     @Test
     void aFunctionReadsItsConfigurationThroughTheAgentOverFlocisTls() {
         Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker is required for the AppConfig agent relay");
         String name = "agent-tls-" + UUID.randomUUID().toString().substring(0, 8);
-        try (AppConfigClient appConfig = AwsTestClients.create(AppConfigClient.builder(), ACCOUNT, Region.US_EAST_1);
-             LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+        URI floci = URI.create("http://localhost:" + publicPort);
+        try (AppConfigClient appConfig = AwsTestClients.create(AppConfigClient.builder(), ACCOUNT, Region.US_EAST_1,
+                floci);
+             LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, Region.US_EAST_1, floci)) {
             deploy(appConfig, name);
             lambda.createFunction(request -> request.functionName(name)
                     .runtime(Runtime.NODEJS22_X).handler("index.handler")
