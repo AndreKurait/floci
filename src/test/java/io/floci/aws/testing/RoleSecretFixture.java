@@ -2,6 +2,7 @@ package io.floci.aws.testing;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
 import tools.jackson.databind.node.ArrayNode;
@@ -76,6 +77,19 @@ public final class RoleSecretFixture {
     public void secretPolicy(String account, String arn, String statement) {
         RequestScopes.runAs(account, REGION,
                 () -> secrets.putResourcePolicy(arn, EnforcementFixtures.policyOf(statement), REGION));
+    }
+
+    /**
+     * A customer managed key of {@link #OTHER_ACCOUNT}, as a secret or parameter another account reads has to be under,
+     * whose policy lets {@code principalArn} decrypt with it; its ARN.
+     */
+    public static String sharedKey(KmsService kms, String principalArn) {
+        return RequestScopes.callAs(OTHER_ACCOUNT, REGION, () -> {
+            String key = kms.createKey("shared", REGION).getArn();
+            kms.putKeyPolicy(key, EnforcementFixtures.policyOf(principalStatement("Allow", principalArn,
+                    "kms:Decrypt")), REGION);
+            return key;
+        });
     }
 
     /** An advanced parameter, which another account can be given access to, of {@code account}; its ARN. */

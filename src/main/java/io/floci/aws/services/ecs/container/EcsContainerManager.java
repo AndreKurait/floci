@@ -179,6 +179,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private EcsHostAlias hostAlias;
     private final EcsImagePullService imagePulls;
     private final EcsServiceConnectProxy serviceConnectProxy;
+    private final EcsTaskSecrets taskSecrets;
     // Stamped as RUN_LABEL on every container this process creates, so a sweep can tell its own apart.
     private final String runId = UUID.randomUUID().toString();
     private final ContainerReconciler containerReconciler;
@@ -208,7 +209,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                EfsService efsService,
                                VpcNetworkManager vpcNetworks,
                                EcsImagePullService imagePulls,
-                               EcsServiceConnectProxy serviceConnectProxy) {
+                               EcsServiceConnectProxy serviceConnectProxy,
+                               EcsTaskSecrets taskSecrets) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -229,6 +231,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         this.linkLocalAddresses = linkLocalAddresses;
         this.efsService = efsService;
         this.serviceConnectProxy = serviceConnectProxy;
+        this.taskSecrets = taskSecrets;
         this.containerReconciler = new ContainerReconciler(lifecycleManager, LOG);
         this.imagePulls = imagePulls;
         this.hostAlias = new EcsHostAlias(lifecycleManager::getDockerClient, EcsContainerManager::linuxJvm);
@@ -256,7 +259,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                EcsImagePullService imagePulls) {
         this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
                 awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
-                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService, vpcNetworks, imagePulls, null);
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService,
+                vpcNetworks, imagePulls, null, null);
     }
 
     public EcsContainerManager(ContainerBuilder containerBuilder,
@@ -280,7 +284,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                EcsServiceConnectProxy serviceConnectProxy) {
         this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
                 awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
-                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService, null, null, serviceConnectProxy);
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService,
+                null, null, serviceConnectProxy, null);
     }
 
     public EcsContainerManager(ContainerBuilder containerBuilder,
@@ -497,8 +502,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
             throw new AwsException("ClientException",
                     "awsfirelens log driver requires a firelensConfiguration container", 400);
         }
-        List<String> firelensSecretEnv = addFirelensSecretOptions(
-                firelensLogOptions, taskDef.getContainerDefinitions(), isFluentdRouter(firelensRouter), region);
+        List<String> firelensSecretEnv = addFirelensSecretOptions(task, taskDef,
+                firelensLogOptions, isFluentdRouter(firelensRouter), region);
 
         List<ContainerDefinition> launchOrder = orderForDependencies(
                 launchOrder(taskDef.getContainerDefinitions(), firelensRouter), firelensRouter);
@@ -552,9 +557,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 String metadataId = UUID.randomUUID().toString().replace("-", "");
                 metadataIdsByContainer.put(def.getName(), metadataId);
                 launchingMetadataIds.add(metadataId);
-                List<String> containerEnv = new ArrayList<>(buildEnvVars(def, overridesByName.get(def.getName()), region,
-                        task.getLaunchType(), metadataId, vendsRoleCredentials, taskRoleEndpoint.vending(),
-                        flociAccess, endpointNames.strips()));
+                List<String> containerEnv = new ArrayList<>(buildEnvVars(task, taskDef, def,
+                        overridesByName.get(def.getName()), region, metadataId, vendsRoleCredentials,
+                        taskRoleEndpoint.vending(), flociAccess, endpointNames.strips()));
                 String imdsEndpoint = instanceMetadataEndpoint(task, flociAccess);
                 if (imdsEndpoint != null && containerEnv.stream()
                         .noneMatch(kv -> kv.startsWith(INSTANCE_METADATA_ENDPOINT_ENV + "="))) {
@@ -2318,9 +2323,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
      *
      * @return the router's environment entries, one per secret option
      */
-    private List<String> addFirelensSecretOptions(
-            Map<String, Map<String, String>> logOptions, List<ContainerDefinition> defs, boolean fluentd,
-            String region) {
+    private List<String> addFirelensSecretOptions(EcsTask task, TaskDefinition taskDef,
+            Map<String, Map<String, String>> logOptions, boolean fluentd, String region) {
+        List<ContainerDefinition> defs = taskDef.getContainerDefinitions();
         List<String> routerEnv = new ArrayList<>();
         for (int index = 0; index < defs.size(); index++) {
             ContainerDefinition def = defs.get(index);
@@ -2334,7 +2339,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             Map<String, String> options = new LinkedHashMap<>(logOptions.get(def.getName()));
             for (Secret secretOption : secretOptions) {
                 String variable = secretOption.name() + "_" + index;
-                routerEnv.add(variable + "=" + resolveSecretValue(secretOption.valueFrom(), region));
+                routerEnv.add(variable + "=" + resolveSecretValue(task, taskDef, secretOption.valueFrom(), region));
                 options.put(secretOption.name(),
                         fluentd ? "\"#{ENV['" + variable + "']}\"" : "${" + variable + "}");
             }
@@ -3103,8 +3108,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return new TaskEndpointNames(byName, byName);
     }
 
-    private List<String> buildEnvVars(ContainerDefinition def, ContainerOverride override, String region,
-                                      LaunchType launchType, String metadataId, boolean vendingTaskRoleCredentials,
+    private List<String> buildEnvVars(EcsTask task, TaskDefinition taskDef, ContainerDefinition def,
+                                      ContainerOverride override, String region,
+                                      String metadataId, boolean vendingTaskRoleCredentials,
                                       boolean reachesTaskEndpoint, TaskFlociAccess flociAccess,
                                       boolean reachesAwsByName) {
         // AWS SDK baseline (endpoint + region + credentials) first so the task can reach the
@@ -3118,6 +3124,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 envMap.put(kv.substring(0, eq), kv.substring(eq + 1));
             }
         }
+        LaunchType launchType = task.getLaunchType();
         if (launchType == LaunchType.FARGATE || launchType == LaunchType.EC2) {
             envMap.put("AWS_EXECUTION_ENV", "AWS_ECS_" + launchType.name());
         } else if (launchType == null) {
@@ -3165,7 +3172,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         }
         if (def.getSecrets() != null) {
             for (Secret secret : def.getSecrets()) {
-                envMap.put(secret.name(), resolveSecretValue(secret.valueFrom(), region));
+                envMap.put(secret.name(), resolveSecretValue(task, taskDef, secret.valueFrom(), region));
             }
         }
         if (override != null && override.getEnvironment() != null) {
@@ -3193,7 +3200,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return overrides;
     }
 
-    private String resolveSecretValue(String valueFrom, String region) {
+    private String resolveSecretValue(EcsTask task, TaskDefinition taskDef, String valueFrom, String region) {
         // A full ARN carries its own region; use it so cross-region references resolve
         // against the right store instead of the task's region. Bare SSM names fall back
         // to the task region.
@@ -3207,15 +3214,22 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 // reaches SecretsManagerService intact, keeping its partial-ARN fallback working.
                 SecretsManagerSelector selector = SecretsManagerSelector.parse(valueFrom);
                 jsonKey = selector.jsonKey();
-                SecretVersion secret = secretsManagerService.getSecretValue(selector.secretId(),
-                        selector.versionId(), selector.versionStage(), secretRegion);
+                SecretVersion secret = readsAsExecutionRole()
+                        ? taskSecrets.secret(task, taskDef, selector, secretRegion)
+                        : secretsManagerService.getSecretValue(selector.secretId(),
+                                selector.versionId(), selector.versionStage(), secretRegion);
                 value = secret == null ? null : secret.getSecretString();
+            } else if (readsAsExecutionRole()) {
+                value = taskSecrets.parameter(task, taskDef, valueFrom, secretRegion);
             } else {
                 Parameter parameter = ssmService.getParameter(valueFrom, secretRegion);
                 value = parameter == null ? null : parameter.getValue();
             }
         } catch (AwsException e) {
-            throw resourceInitializationError(valueFrom, e.getMessage(), e.getHttpStatus());
+            // The agent's reason names the error a refused read is answered with, before its message.
+            String detail = readsAsExecutionRole() && "AccessDeniedException".equals(e.getErrorCode())
+                    ? e.getErrorCode() + ": " + e.getMessage() : e.getMessage();
+            throw resourceInitializationError(valueFrom, detail, e.getHttpStatus());
         }
         if (value == null) {
             // A Secrets Manager secret stored as SecretBinary (no SecretString) has no string
@@ -3233,6 +3247,17 @@ public class EcsContainerManager implements DnsClientVpcSource {
             }
         }
         return value;
+    }
+
+    /** Whether a container's secrets are read as the task execution role, which has to be allowed to. */
+    private boolean readsAsExecutionRole() {
+        if (!config.services().iam().enforcementEnabled()) {
+            return false;
+        }
+        if (taskSecrets == null) {
+            throw new AwsException("AccessDeniedException", "The secret authorizer is unavailable.", 400);
+        }
+        return true;
     }
 
     // The error code is ResourceInitializationError, not the underlying store's code: this

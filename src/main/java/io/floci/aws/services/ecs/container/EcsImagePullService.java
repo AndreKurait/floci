@@ -75,12 +75,17 @@ public class EcsImagePullService {
     }
 
     private static String executionRole(EcsTask task, TaskDefinition definition) {
-        String override = task.getOverrides() == null ? null : task.getOverrides().getExecutionRoleArn();
-        String role = override != null ? override : definition.getExecutionRoleArn();
+        String role = executionRoleArn(task, definition);
         if (role == null || role.isBlank()) {
             throw denied("The task execution role is unavailable.");
         }
         return role;
+    }
+
+    /** The role RunTask's {@code overrides.executionRoleArn} names, else the task definition's, null for neither. */
+    static String executionRoleArn(EcsTask task, TaskDefinition definition) {
+        String override = task.getOverrides() == null ? null : task.getOverrides().getExecutionRoleArn();
+        return override != null ? override : definition.getExecutionRoleArn();
     }
 
     private PullRole instanceRole(AwsArnUtils.Arn task, String instanceId) {
