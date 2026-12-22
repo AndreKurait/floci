@@ -427,14 +427,14 @@ class EventBridgeV2EventSourcesTest {
         EventBusV2 existing = new EventBusV2();
         existing.setArn(bus);
         EventSourceV2 source = eventSources.create(withKey(create("hook", bus, STATIC_AUTH), "alias/one"),
-                REGION, name -> Optional.of(existing));
+                REGION, null, name -> Optional.of(existing));
         JsonNode before = mapper.valueToTree(realSecrets.describeSecret(source.getSecretArn(), REGION));
         IllegalStateException failure = new IllegalStateException("source storage unavailable");
         doThrow(failure).when(failing).put(any(), any());
         clock.advance(Duration.ofSeconds(1));
 
         assertSame(failure, assertThrows(IllegalStateException.class, () -> eventSources.update(
-                updateWithKey(source, "alias/two"), REGION, name -> Optional.of(existing))));
+                updateWithKey(source, "alias/two"), REGION, null, name -> Optional.of(existing))));
         assertEquals(before, mapper.valueToTree(realSecrets.describeSecret(source.getSecretArn(), REGION)));
         assertEquals(source.getConfiguration(), eventSources.describe(arn(source.getArn()), REGION).getConfiguration());
         assertEquals(source.getLastModifiedTime(),
@@ -454,7 +454,7 @@ class EventBridgeV2EventSourcesTest {
         EventBusV2 existing = new EventBusV2();
         existing.setArn(bus);
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> eventSources.create(
-                create("hook", bus, STATIC_AUTH), REGION, name -> Optional.of(existing)));
+                create("hook", bus, STATIC_AUTH), REGION, null, name -> Optional.of(existing)));
 
         assertSame(failure, e);
         ArgumentCaptor<String> secretName = ArgumentCaptor.forClass(String.class);

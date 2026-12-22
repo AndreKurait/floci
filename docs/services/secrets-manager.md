@@ -137,7 +137,7 @@ secret resources. CloudFormation can also reach a secret this way through a Para
 Redshift Serverless store a managed password under the key a request names without checking the caller for that key,
 which AWS [requires](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html).
 [MSK](msk.md#reading-the-secret-under-iam-enforcement) reads its SCRAM secrets by their resource policy, without a check
-of their key. Storing or rotating the secret of a webhook event source does not check the caller for the key.
+of their key.
 
 A refusal is answered as `AccessDeniedException`, in the response's `Errors` for a secret of a `BatchGetSecretValue`.
 The message AWS gives was not measured; Floci gives KMS's, naming the action and the key. A replica the caller may not

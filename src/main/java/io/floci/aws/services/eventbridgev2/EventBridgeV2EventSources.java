@@ -19,6 +19,7 @@ import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.RotationRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -119,7 +120,8 @@ public class EventBridgeV2EventSources implements Resettable {
      * that holds its credential. A retry with the {@code ClientToken} of an earlier create returns that source when
      * it repeats the request, and fails when it changes it.
      */
-    EventSourceV2 create(JsonNode request, String region, Function<String, Optional<EventBusV2>> findBusByName) {
+    EventSourceV2 create(JsonNode request, String region, Caller caller,
+                         Function<String, Optional<EventBusV2>> findBusByName) {
         EventBridgeV2RequestShapes.check("CreateEventSource", request);
         String name = request.get("Name").stringValue(null);
         String eventBusArn = request.get("EventBusArn").stringValue(null);
@@ -190,7 +192,7 @@ public class EventBridgeV2EventSources implements Resettable {
         source.setCreateRequestHash(requestHash);
         source.setWebhookHostId(hostId);
         source.setWebhookToken(WebhookTokens.newToken(hostId, random));
-        source.setSecretArn(createSecret(webhook, keyIdentifier, region));
+        source.setSecretArn(createSecret(webhook, keyIdentifier, region, caller));
         try {
             sources.put(key, source);
         } catch (RuntimeException e) {
@@ -316,7 +318,8 @@ public class EventBridgeV2EventSources implements Resettable {
      * Replaces the description the request gives and the whole webhook configuration. The credentials, the URL and
      * the secret stay as they are. A refused update changes nothing.
      */
-    EventSourceV2 update(JsonNode request, String region, Function<String, Optional<EventBusV2>> findBusByName) {
+    EventSourceV2 update(JsonNode request, String region, Caller caller,
+                         Function<String, Optional<EventBusV2>> findBusByName) {
         EventBridgeV2RequestShapes.check("UpdateEventSource", request);
         String arn = request.get("EventSourceArn").stringValue(null);
         checkArn(arn, region);
@@ -352,7 +355,7 @@ public class EventBridgeV2EventSources implements Resettable {
         changed.setLastModifiedTime(clock.instant());
         String storageKey = EventBridgeV2Service.storageKey(region, source.getName());
         if (changesKey) {
-            secrets.updateManagedSecretKey(source.getSecretArn(), newKey == null ? "" : newKey, region, () -> {
+            secretAccess.changeKey(caller, source.getSecretArn(), newKey == null ? "" : newKey, region, () -> {
                 try {
                     sources.put(storageKey, changed);
                 } catch (RuntimeException failure) {
@@ -415,7 +418,7 @@ public class EventBridgeV2EventSources implements Resettable {
      * retry within 8 hours with a {@code ClientToken} of the source returns the ARN and changes nothing when it
      * repeats the request, and fails when it changes it.
      */
-    String rotateCredentials(JsonNode request, String region) {
+    String rotateCredentials(JsonNode request, String region, Caller caller) {
         EventBridgeV2RequestShapes.check("RotateWebhookCredentials", request);
         String arn = request.get("EventSourceArn").stringValue(null);
         checkArn(arn, region);
@@ -451,15 +454,15 @@ public class EventBridgeV2EventSources implements Resettable {
         }
         requireNotRevoked(source, "EventSource is revoked and its credentials cannot be rotated");
         requireSecretUsable(source, region);
-        secretAccess.requireCallerMayRotate(source.getSecretArn(), WebhookEventsConfigurations.BASIC.equals(authType));
+        secretAccess.requireCallerMayRotate(caller, source.getSecretArn(),
+                WebhookEventsConfigurations.BASIC.equals(authType), region);
 
         String current = secrets.getSecretValue(source.getSecretArn(), null, null, region).getSecretString();
         String replacement = WebhookEventsConfigurations.BASIC.equals(authType)
                 ? basicSecret(usernameOf(current), value != null ? value : generated())
                 : value != null ? value : generated();
         if (!replacement.equals(current)) {
-            secrets.rotateManagedSecretAfter(source.getSecretArn(), OWNING_SERVICE, region, () -> replacement,
-                    () -> { });
+            secretAccess.replaceValue(caller, source.getSecretArn(), replacement, OWNING_SERVICE, region);
         }
         EventSourceV2 changed = copyOf(source);
         changed.getRotationRequests().values().removeIf(entry -> !remembered(entry, now));
@@ -736,7 +739,7 @@ public class EventBridgeV2EventSources implements Resettable {
                 + "the AWS managed key aws/secretsmanager");
     }
 
-    private String createSecret(JsonNode webhook, String keyIdentifier, String region) {
+    private String createSecret(JsonNode webhook, String keyIdentifier, String region, Caller caller) {
         JsonNode auth = webhook.get("AuthConfiguration");
         String authType = WebhookEventsConfigurations.authType(webhook);
         String secretString;
@@ -754,9 +757,9 @@ public class EventBridgeV2EventSources implements Resettable {
         }
         String name = "events-webhook!" + UUID.randomUUID();
         // The secret's random suffix is not assigned yet, and a policy's -?????? matches this one.
-        secretAccess.requireCallerMayStore(name, regionResolver.buildArn("secretsmanager", region,
-                SecretsManagerResourceType.SECRET.prefix() + name + "-??????"));
-        return secrets.createSecret(name, secretString, null, null, keyIdentifier,
+        secretAccess.requireCallerMayStore(caller, name, regionResolver.buildArn("secretsmanager", region,
+                SecretsManagerResourceType.SECRET.prefix() + name + "-??????"), keyIdentifier);
+        return secretAccess.create(caller, name, secretString, keyIdentifier,
                 List.of(new Secret.Tag("aws:secretsmanager:owningService", OWNING_SERVICE)), OWNING_SERVICE,
                 region).getArn();
     }

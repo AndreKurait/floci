@@ -1,7 +1,9 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Webhooks.Answer;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.AwsTestClients;
@@ -26,6 +28,7 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -36,12 +39,13 @@ import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static io.floci.aws.testing.RoleSecretFixture.principalStatement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * With IAM enforcement on, whoever creates a webhook event source or rotates its credential needs the Secrets Manager
- * permissions to store it, and EventBridge reads it as the source's role, answering 403 when the role may not.
+ * permissions to store it and may have to use its key, and EventBridge reads it as the source's role, answering 403 when the role may not.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -51,6 +55,10 @@ class EventBridgeV2WebhookSecretIamIntegrationTest {
     private static final String CREATE_SECRET = "secretsmanager:CreateSecret";
     private static final String PUT_SECRET_VALUE = "secretsmanager:PutSecretValue";
     private static final String GET_SECRET_VALUE = "secretsmanager:GetSecretValue";
+    private static final String DESCRIBE_KEY = "kms:DescribeKey";
+    private static final String GENERATE_DATA_KEY = "kms:GenerateDataKey";
+    private static final String DECRYPT = "kms:Decrypt";
+    private static final String REGION = "us-east-1";
     private static final String WEBHOOK_SECRETS = "arn:aws:secretsmanager:us-east-1:" + ACCOUNT
             + ":secret:events-webhook!*";
     private static final String TOKEN = "the-webhook-token";
@@ -63,6 +71,9 @@ class EventBridgeV2WebhookSecretIamIntegrationTest {
 
     @Inject
     SsmService ssm;
+
+    @Inject
+    KmsService kms;
 
     @Inject
     EventBridgeV2Webhooks webhooks;
@@ -154,6 +165,66 @@ class EventBridgeV2WebhookSecretIamIntegrationTest {
     }
 
     @Test
+    void creatingASourceUnderACustomerManagedKeyNeedsTheKey() {
+        String role = fixture.role(EVENTS);
+        String key = key();
+        String store = statement("Allow", CREATE_SECRET, WEBHOOK_SECRETS) + ","
+                + statement("Allow", PUT_SECRET_VALUE, WEBHOOK_SECRETS);
+
+        allow(store);
+        assertDenied(DESCRIBE_KEY, () -> create(caller, role, staticToken(), key));
+        for (String action : List.of(DESCRIBE_KEY, GENERATE_DATA_KEY, DECRYPT)) {
+            allow(store, statement("Allow", "kms:*", "*"), statement("Deny", action, key));
+            assertDenied(action, () -> create(caller, role, staticToken(), key));
+        }
+        assertTrue(root.listEventSources(request -> request.eventBusArn(bus)).eventSources().isEmpty());
+
+        allow(store, statement("Allow", DESCRIBE_KEY, key), statement("Allow", GENERATE_DATA_KEY, key),
+                statement("Allow", DECRYPT, key));
+        assertEquals(TOKEN, value(secretOf(create(caller, role, staticToken(), key))));
+    }
+
+    @Test
+    void rotatingACredentialUnderACustomerManagedKeyNeedsTheKey() {
+        String key = key();
+        CreateEventSourceResponse source = create(root, fixture.role(EVENTS), staticToken(), key);
+        String put = statement("Allow", PUT_SECRET_VALUE, secretOf(source));
+        String generate = statement("Allow", GENERATE_DATA_KEY, key);
+        String decrypt = statement("Allow", DECRYPT, key);
+
+        allow(put, generate);
+        assertDenied(DECRYPT, () -> rotate(source));
+        allow(put, decrypt);
+        assertDenied(GENERATE_DATA_KEY, () -> rotate(source));
+        assertEquals(TOKEN, value(secretOf(source)));
+
+        allow(put, generate, decrypt);
+        rotate(source);
+        assertTrue(!TOKEN.equals(value(secretOf(source))));
+    }
+
+    @Test
+    void movingACredentialToAnotherKeyNeedsThatKey() {
+        String role = fixture.role(EVENTS);
+        CreateEventSourceResponse source = create(root, role, staticToken());
+        String key = key();
+        String generate = statement("Allow", GENERATE_DATA_KEY, key);
+        String decrypt = statement("Allow", DECRYPT, key);
+
+        allow(decrypt);
+        assertDenied(GENERATE_DATA_KEY, () -> moveTo(source, role, key));
+        allow(generate);
+        assertDenied(DECRYPT, () -> moveTo(source, role, key));
+        assertNull(root.describeEventSource(request -> request.eventSourceArn(source.eventSourceArn()))
+                .configuration().webhookEventsConfiguration().kmsKeyIdentifier());
+        assertNull(keyOf(source));
+
+        allow(generate, decrypt);
+        moveTo(source, role, key);
+        assertEquals(key, keyOf(source));
+    }
+
+    @Test
     void theSourcesRoleReadsTheCredentialItMayRead() {
         String role = fixture.role(EVENTS, statement("Allow", GET_SECRET_VALUE, WEBHOOK_SECRETS));
         CreateEventSourceResponse source = create(root, role, staticToken());
@@ -203,13 +274,38 @@ class EventBridgeV2WebhookSecretIamIntegrationTest {
 
     private CreateEventSourceResponse create(EventBridgeV2Client client, String role,
                                              Consumer<WebhookAuthConfiguration.Builder> credential) {
+        return create(client, role, credential, null);
+    }
+
+    private CreateEventSourceResponse create(EventBridgeV2Client client, String role,
+                                             Consumer<WebhookAuthConfiguration.Builder> credential, String key) {
         return client.createEventSource(request -> request.name(uniqueName("hook-")).eventBusArn(bus)
                 .configuration(configuration -> configuration.webhookEventsConfiguration(webhook -> webhook
-                        .roleArn(role).authConfiguration(credential))));
+                        .roleArn(role).kmsKeyIdentifier(key).authConfiguration(credential))));
+    }
+
+    private void moveTo(CreateEventSourceResponse source, String role, String key) {
+        caller.updateEventSource(request -> request.eventSourceArn(source.eventSourceArn())
+                .configuration(configuration -> configuration.webhookEventsConfiguration(webhook -> webhook
+                        .roleArn(role).kmsKeyIdentifier(key).authConfiguration(auth -> auth
+                                .staticTokenAuthConfiguration(token -> token.tokenHttpHeader("X-Token"))))));
+    }
+
+    private static String secretOf(CreateEventSourceResponse source) {
+        return source.eventSourceDetails().webhookDetails().secretArn();
     }
 
     private void rotate(CreateEventSourceResponse source) {
         caller.rotateWebhookCredentials(request -> request.eventSourceArn(source.eventSourceArn()));
+    }
+
+    /** A customer managed key of the account, whose default policy leaves who may use it to IAM policies. */
+    private String key() {
+        return RequestScopes.callAs(ACCOUNT, REGION, () -> kms.createKey("webhook", REGION).getArn());
+    }
+
+    private String keyOf(CreateEventSourceResponse source) {
+        return secrets.describeSecret(request -> request.secretId(secretOf(source))).kmsKeyId();
     }
 
     private String value(String secret) {

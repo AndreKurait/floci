@@ -9,8 +9,10 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ManualClock;
@@ -67,7 +69,8 @@ final class WebhookSourceFixture {
 
     /** The secret access of an emulator with IAM enforcement off, which checks nothing. */
     static WebhookSecretAccess unenforced(SecretsManagerService secrets) {
-        return new WebhookSecretAccess(mock(IamEnforcementFilter.class), mock(RoleSecretReader.class), secrets);
+        return new WebhookSecretAccess(mock(IamEnforcementFilter.class), mock(RoleSecretReader.class), secrets,
+                mock(SecretKeyAuthorizer.class), mock(ForwardedRequestAuthorizer.class));
     }
 
     EventSourceV2 source(String name, String auth) {

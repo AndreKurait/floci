@@ -22,6 +22,7 @@ import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import io.floci.core.lifecycle.Resettable;
@@ -862,16 +863,21 @@ public class EventBridgeV2Service implements Resettable {
 
     // ──────────────────────────── Event sources ────────────────────────────
 
-    public EventSourceV2 createEventSource(JsonNode request, String region) {
-        EventSourceV2 source = storeEventSource(request, region);
+    /** As the overload below, for a request that names no caller: refused wherever IAM enforcement checks one. */
+    EventSourceV2 createEventSource(JsonNode request, String region) {
+        return createEventSource(request, region, null);
+    }
+
+    public EventSourceV2 createEventSource(JsonNode request, String region, Caller caller) {
+        EventSourceV2 source = storeEventSource(request, region, caller);
         if (source.getWebhookHostId() != null) {
             eventSources.coverWebhookHosts(region);
         }
         return source;
     }
 
-    private synchronized EventSourceV2 storeEventSource(JsonNode request, String region) {
-        return eventSources.create(request, region, name -> buses.get(storageKey(region, name)));
+    private synchronized EventSourceV2 storeEventSource(JsonNode request, String region, Caller caller) {
+        return eventSources.create(request, region, caller, name -> buses.get(storageKey(region, name)));
     }
 
     public EventSourceV2 describeEventSource(JsonNode request, String region) {
@@ -890,12 +896,22 @@ public class EventBridgeV2Service implements Resettable {
         return source;
     }
 
-    public synchronized EventSourceV2 updateEventSource(JsonNode request, String region) {
-        return eventSources.update(request, region, name -> buses.get(storageKey(region, name)));
+    /** As {@link #createEventSource(JsonNode, String)}. */
+    EventSourceV2 updateEventSource(JsonNode request, String region) {
+        return updateEventSource(request, region, null);
     }
 
-    public synchronized String rotateWebhookCredentials(JsonNode request, String region) {
-        return eventSources.rotateCredentials(request, region);
+    public synchronized EventSourceV2 updateEventSource(JsonNode request, String region, Caller caller) {
+        return eventSources.update(request, region, caller, name -> buses.get(storageKey(region, name)));
+    }
+
+    /** As {@link #createEventSource(JsonNode, String)}. */
+    String rotateWebhookCredentials(JsonNode request, String region) {
+        return rotateWebhookCredentials(request, region, null);
+    }
+
+    public synchronized String rotateWebhookCredentials(JsonNode request, String region, Caller caller) {
+        return eventSources.rotateCredentials(request, region, caller);
     }
 
     public synchronized void deleteEventSource(JsonNode request, String region) {
