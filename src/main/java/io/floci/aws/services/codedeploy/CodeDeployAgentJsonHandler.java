@@ -34,9 +34,13 @@ public class CodeDeployAgentJsonHandler {
         this.iam = iam;
     }
 
-    public Response handle(String action, JsonNode request, String region, String account,
-                            boolean instanceAuthentication) {
-        String host = authenticatedHost(region, account, instanceAuthentication);
+    /**
+     * Answers an agent call on the default or the secure endpoint. Under IAM enforcement either is bound to the instance
+     * whose instance-profile credential signed it, so a host reaches only its own commands; the secure endpoint is
+     * IAM-authorized as well, beforehand.
+     */
+    public Response handle(String action, JsonNode request, String region, String account) {
+        String host = authenticatedHost(region, account);
         return switch (action) {
             case "PollHostCommand" -> Response.ok(commands.poll(account, region,
                     requestedHost(request, host))).build();
@@ -62,8 +66,8 @@ public class CodeDeployAgentJsonHandler {
         };
     }
 
-    private String authenticatedHost(String region, String account, boolean instanceAuthentication) {
-        if (!instanceAuthentication || !config.services().iam().enforcementEnabled()) {
+    private String authenticatedHost(String region, String account) {
+        if (!config.services().iam().enforcementEnabled()) {
             return null;
         }
         SessionCredential verified = VerifiedIamSession.from(context);

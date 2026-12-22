@@ -69,7 +69,7 @@ class CodeDeployAgentJsonHandlerTest {
 
     private void assertRefused(JsonNode request) {
         AwsException refused = assertThrows(AwsException.class,
-                () -> handler.handle("PollHostCommand", request, REGION, ACCOUNT, true));
+                () -> handler.handle("PollHostCommand", request, REGION, ACCOUNT));
         assertEquals("AccessDeniedException", refused.getErrorCode());
         // A JSON 1.1 API answers AccessDeniedException with 400, as the IAM filter does for the same API.
         assertEquals(400, refused.getHttpStatus());

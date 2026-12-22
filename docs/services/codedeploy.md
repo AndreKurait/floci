@@ -192,9 +192,12 @@ lifecycle notifications through a customer-visible SNS or SQS resource remain
 unsupported. The local coordinator observes stored launch actions directly.
 
 With IAM enforcement enabled, the default host-agent API authenticates signed
-instance-profile credentials and limits them to that instance's commands. It
-does not require an extra IAM policy. The optional `enable_auth_policy: true`
-agent mode uses the `codedeploy-commands-secure` IAM namespace. See the
+instance-profile credentials and limits them to that instance's commands. As on
+AWS, it is not IAM-authorized and needs no extra IAM policy. The optional
+`enable_auth_policy: true` agent mode uses the `codedeploy-commands-secure`
+endpoint, which is both: the instance profile's policies have to allow the
+`codedeploy-commands-secure` action, and the signed instance-profile credential
+reaches only its own instance's commands. See the
 [agent runtime contract](../design/codedeploy-agent-runtime.md) for supported
 deployment policies, endpoint configuration, deadlines and qualification limits.
 

@@ -215,6 +215,9 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
         boolean defaultAgent = iamEnforcement && defaultCodeDeployAgent(ctx, resource);
+        // The secure agent endpoint is bound to the instance too, beside its IAM check, so an instance-profile
+        // credential presented there is verified whatever the global signature setting.
+        boolean secureAgent = iamEnforcement && secureCodeDeployAgent(ctx, resource);
         // ECR GetAuthorizationToken issues a registry credential only to a signature-verified caller
         // (EcrRegistryAuthorization.issue). Verify it for an IAM user's long-term key too, so an image
         // publisher can push without a Lambda, CodeDeploy-agent or EC2-registration session.
@@ -223,7 +226,8 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         // (SsmEc2RegistrationService.requireOwnHeartbeat), so an instance session's signature is verified.
         boolean ec2Heartbeat = iamEnforcement && resource == AwsJson11Controller.class
                 && "AmazonSSM.UpdateInstanceInformation".equals(ctx.getHeaderString("X-Amz-Target"));
-        if (!validateAll && !lambdaIdentity && !defaultAgent && !ec2Registration && !ecrToken && !ec2Heartbeat) {
+        if (!validateAll && !lambdaIdentity && !defaultAgent && !secureAgent && !ec2Registration && !ecrToken
+                && !ec2Heartbeat) {
             return;
         }
         String authorization = ctx.getHeaderString("Authorization");
@@ -266,7 +270,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         if (scope != null) {
             if (ec2Registration) {
                 nativeSession = iamService.ec2InstanceIdentitySession(scope.accessKeyId()).orElse(null);
-            } else if (defaultAgent) {
+            } else if (defaultAgent || secureAgent) {
                 nativeSession = iamService.ec2InstanceProfileSession(scope.accessKeyId()).orElse(null);
             } else if (ec2Heartbeat) {
                 nativeSession = iamService.ec2InstanceProfileSession(scope.accessKeyId())
@@ -290,6 +294,11 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         if (defaultAgent && !"codedeploy-commands".equals(scope.service())) {
             signatureDoesNotMatch(ctx, resource, "Credential should be scoped to correct service: "
                     + "'codedeploy-commands'");
+            return;
+        }
+        if (secureAgent && nativeSession != null && !"codedeploy-commands-secure".equals(scope.service())) {
+            signatureDoesNotMatch(ctx, resource, "Credential should be scoped to correct service: "
+                    + "'codedeploy-commands-secure'");
             return;
         }
         if (ec2Registration && !"ssm".equals(scope.service())) {
@@ -443,6 +452,24 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         String target = resource == AwsJson11Controller.class ? ctx.getHeaderString("X-Amz-Target") : null;
         return target != null && catalog.matchTarget(target)
                 .map(match -> "codedeploy-commands".equals(match.descriptor().externalKey())).orElse(false);
+    }
+
+    /**
+     * Whether this calls the secure CodeDeploy agent endpoint, by its JSON target or, through the RPC v2 path, by the
+     * operation the path names.
+     */
+    private boolean secureCodeDeployAgent(ContainerRequestContext ctx, Class<?> resource) {
+        String target = null;
+        if (resource == AwsJson11Controller.class) {
+            target = ctx.getHeaderString("X-Amz-Target");
+        } else if (resource == AwsJsonCborController.class) {
+            target = ctx.getHeaderString("X-Amz-Target");
+            if (target == null) {
+                target = ProtocolClaimer.rpcV2Target(ctx.getUriInfo().getPath());
+            }
+        }
+        return target != null && catalog.matchTarget(target)
+                .map(match -> "codedeploy-commands-secure".equals(match.descriptor().externalKey())).orElse(false);
     }
 
     /** Whether {@code signature} verifies for this request; package-private for the unit test. */
