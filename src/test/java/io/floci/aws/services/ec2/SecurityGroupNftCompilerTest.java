@@ -364,6 +364,10 @@ class SecurityGroupNftCompilerTest {
         // An EKS node forwards the Pod Identity agent's address to Floci with NAT before this filter sees it.
         assertTrue(nft.contains("add rule inet floci_sg egress ct status dnat ct original ip daddr 169.254.170.23"
                 + " ct original proto-dst 80 meta l4proto tcp accept\n"), nft);
+        // The namespace rewrites that endpoint to the credentials proxy's address, so an internal Docker network
+        // keeps the traffic inside its subnet; only a connection originally sent to the endpoint's port 80 passes.
+        assertTrue(nft.contains("add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat"
+                + " ct original ip daddr 169.254.170.2 ct original proto-dst 80 accept\n"), nft);
         assertFalse(nft.contains("daddr 169.254.170.2 accept"), "only the endpoint's listener is allowed");
         assertFalse(nft.contains("saddr 169.254.170.2"), "replies ride the established rule; nothing opens ingress");
     }

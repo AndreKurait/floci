@@ -20,4 +20,17 @@ class VpcEcsTaskEndpointRouteTest {
         assertTrue(rules.contains(accept));
         assertTrue(rules.indexOf(accept) < rules.indexOf("add rule inet floci_vpc_routes egress counter drop"));
     }
+
+    // Catches: the same timeout on an internal Docker network, where the namespace's output hook rewrites the endpoint
+    // to the credentials proxy's address inside the subnet and the final drop then caught the rewritten connection.
+    @Test
+    void theRewrittenEcsTaskEndpointPassesTheRouteChainBeforeItsFinalDrop() {
+        String rules = VpcRoutingCommands.endpointWithFrontends("10.0.16.12", "eth1", List.of(), List.of(),
+                List.of(), List.of(), List.of(), false, null, List.of(), List.of(), null, List.of(), null, List.of());
+
+        String accept = "add rule inet floci_vpc_routes egress meta l4proto tcp ct direction original ct status dnat"
+                + " ct original ip daddr 169.254.170.2 ct original proto-dst 80 counter accept";
+        assertTrue(rules.contains(accept));
+        assertTrue(rules.indexOf(accept) < rules.indexOf("add rule inet floci_vpc_routes egress counter drop"));
+    }
 }

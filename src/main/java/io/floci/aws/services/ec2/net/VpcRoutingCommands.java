@@ -228,6 +228,10 @@ final class VpcRoutingCommands {
         // address on the endpoint's network has no route to it anyway.
         rules.append("add rule inet floci_vpc_routes egress ip daddr ").append(ECS_TASK_ENDPOINT_ADDRESS)
                 .append(" tcp dport 80 counter accept\n");
+        // The same endpoint after the namespace's output hook rewrote it to the credentials proxy's address.
+        rules.append("add rule inet floci_vpc_routes egress meta l4proto tcp ct direction original ct status dnat"
+                + " ct original ip daddr ").append(ECS_TASK_ENDPOINT_ADDRESS)
+                .append(" ct original proto-dst 80 counter accept\n");
         appendNativeApiRoute(rules, nativeApi);
         appendResolverEgress(rules, resolvers);
         for (ControlConnection control : controls) {

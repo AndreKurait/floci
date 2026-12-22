@@ -38,6 +38,7 @@ class SecurityGroupForwardRewriteInventoryTest {
             "io/floci/aws/services/ec2/Ec2PublicAddressRouting.java",
             "io/floci/aws/services/ec2/VpcResolverRouting.java",
             "io/floci/aws/services/ec2/net/VpcRoutingCommands.java",
+            "io/floci/aws/services/ecs/container/EcsCredentialsEndpointRouting.java",
             "io/floci/aws/services/ecs/container/EcsServiceConnectProxy.java",
             "io/floci/aws/services/eks/EksPodNetworkRouting.java");
 
@@ -91,6 +92,7 @@ class SecurityGroupForwardRewriteInventoryTest {
     void theForksOwnRewritesLeaveThePodIdentityAddressAlone() throws IOException {
         for (String source : List.of("io/floci/aws/services/ec2/Ec2PublicAddressRouting.java",
                 "io/floci/aws/services/ec2/VpcResolverRouting.java",
+                "io/floci/aws/services/ecs/container/EcsCredentialsEndpointRouting.java",
                 "io/floci/aws/services/ec2/net/VpcRoutingCommands.java")) {
             String text = Files.readString(MAIN.resolve(source));
             assertFalse(text.contains("169.254.170.23") || text.contains("POD_IDENTITY"), source);
