@@ -6,6 +6,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
@@ -15,6 +17,8 @@ import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+
+import java.util.List;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -73,6 +77,37 @@ class KinesisAnalyticsV2JsonHandlerTest {
         assertThat(resp.getStatus(), is(200));
         ObjectNode detail = (ObjectNode) entity(resp).get("ApplicationDetail");
         assertEquals("demo", detail.get("ApplicationName").asString());
+    }
+
+    /** The VPC an application was created in, with the VPC of its subnets as EC2 has it; none for one given none. */
+    @Test
+    void describeApplicationReturnsTheVpcConfigurationItWasCreatedWith() {
+        handler.ec2 = Mockito.mock(Ec2Service.class);
+        Subnet subnet = new Subnet();
+        subnet.setVpcId("vpc-1");
+        when(handler.ec2.subnetMetadata(REGION, List.of("subnet-1", "subnet-2"))).thenReturn(List.of(subnet));
+        ObjectNode create = (ObjectNode) MAPPER.readTree("""
+                {"ApplicationName":"in-vpc","RuntimeEnvironment":"FLINK-1_18","ServiceExecutionRole":"%s",
+                 "ApplicationConfiguration":{
+                   "ApplicationCodeConfiguration":{"CodeContentType":"ZIPFILE","CodeContent":{"S3ContentLocation":
+                       {"BucketARN":"arn:aws:s3:::code","FileKey":"app.jar"}}},
+                   "VpcConfigurations":[{"SubnetIds":["subnet-1","subnet-2"],"SecurityGroupIds":["sg-1"]}]}}
+                """.formatted(ROLE));
+        assertThat(handler.handle("CreateApplication", create, REGION).getStatus(), is(200));
+        create.put("ApplicationName", "in-none");
+        ((ObjectNode) create.get("ApplicationConfiguration")).remove("VpcConfigurations");
+        assertThat(handler.handle("CreateApplication", create, REGION).getStatus(), is(200));
+
+        assertEquals(MAPPER.readTree("""
+                [{"VpcConfigurationId":"1.1","VpcId":"vpc-1","SubnetIds":["subnet-1","subnet-2"],
+                  "SecurityGroupIds":["sg-1"]}]
+                """), described("in-vpc").path("VpcConfigurationDescriptions"));
+        assertThat(described("in-none").has("VpcConfigurationDescriptions"), is(false));
+    }
+
+    private JsonNode described(String name) {
+        return entity(handler.handle("DescribeApplication", MAPPER.createObjectNode().put("ApplicationName", name),
+                REGION)).path("ApplicationDetail").path("ApplicationConfigurationDescription");
     }
 
     @Test
