@@ -632,6 +632,12 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     /** Updates a service-owned secret's key and its owner's record together, restoring the secret on failure. */
     public void updateManagedSecretKey(String secretId, String kmsKeyId, String region, Runnable storeOwner) {
+        updateManagedSecretKey(secretId, kmsKeyId, region, storeOwner, SecretKeyAccess.UNCHECKED);
+    }
+
+    /** As above, {@code access} asked for the keys first, as an UpdateSecret changing the key is. */
+    void updateManagedSecretKey(String secretId, String kmsKeyId, String region, Runnable storeOwner,
+                                SecretKeyAccess access) {
         Secret secret = resolveSecret(secretId, region);
         synchronized (lockFor(secret.getArn())) {
             Secret current = resolveSecret(secretId, region);
@@ -640,7 +646,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
             Secret snapshot = objectMapper.rebuild().findAndAddModules().build().convertValue(current, Secret.class);
             try {
-                updateSecret(secretId, null, kmsKeyId, region);
+                updateSecret(secretId, null, kmsKeyId, null, null, null, region, access);
                 storeOwner.run();
             } catch (RuntimeException failure) {
                 try {
@@ -1134,6 +1140,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     /** Publishes a service-owned credential only after its backend accepts it, with rollback on publication failure. */
     public void rotateManagedSecretAfter(String secretArn, String owningService, String region,
                                           Supplier<String> changeCredentials, Runnable rollbackCredentials) {
+        rotateManagedSecretAfter(secretArn, owningService, region, changeCredentials, rollbackCredentials,
+                SecretKeyAccess.UNCHECKED);
+    }
+
+    /** As above, {@code access} asked for the key of the new value before {@code changeCredentials} runs. */
+    void rotateManagedSecretAfter(String secretArn, String owningService, String region,
+                                  Supplier<String> changeCredentials, Runnable rollbackCredentials,
+                                  SecretKeyAccess access) {
+        String versionId = UUID.randomUUID().toString();
+        String key;
         Secret secret;
         Map<String, SecretVersion> previousVersions = new HashMap<>();
         String previousCurrent;
@@ -1147,6 +1163,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             if (!owningService.equals(secret.getOwningService()) || managedRotationTokens.containsKey(secretArn)) {
                 throw new AwsException("InvalidRequestException", "The managed secret cannot be rotated now.", 400);
             }
+            key = encryptionKey(secret);
+            access.encrypt(key, secret.getArn(), versionId);
             secret.getVersions().forEach((id, version) ->
                     previousVersions.put(id, copyVersion(version, version.getKmsKey(), version)));
             previousCurrent = secret.getCurrentVersionId();
@@ -1159,7 +1177,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             String value = changeCredentials.get();
             credentialsChanged = true;
             synchronized (lockFor(secretArn)) {
-                putManagedRotationVersion(secret, UUID.randomUUID().toString(), previousCurrent, value);
+                putManagedRotationVersion(secret, versionId, previousCurrent, value, key);
                 secret.setLastChangedDate(clock.instant());
                 secret.setLastRotatedDate(clock.instant());
                 persist(secret, region);
@@ -1949,7 +1967,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                         pendingValue.set(newValue);
                         synchronized (lockFor(secretArn)) {
                             Secret current = resolveSecret(secretArn, region);
-                            putManagedRotationVersion(current, token, current.getCurrentVersionId(), newValue);
+                            putManagedRotationVersion(current, token, current.getCurrentVersionId(), newValue,
+                                    encryptionKey(current));
                             current.setLastRotatedDate(clock.instant());
                             current.setLastChangedDate(clock.instant());
                             persist(current, region);
@@ -2013,7 +2032,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     private void putManagedRotationVersion(Secret secret, String token, String previousVersionId,
-                                           String secretString) {
+                                           String secretString, String key) {
         if (secret.getVersions() == null) {
             secret.setVersions(new HashMap<>());
         }
@@ -2040,7 +2059,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         rotated.setSecretString(secretString);
         rotated.setVersionStages(List.of(AWSCURRENT));
         rotated.setCreatedDate(clock.instant());
-        rotated.setKmsKey(encryptionKey(secret));
+        rotated.setKmsKey(key);
         secret.getVersions().put(token, rotated);
         secret.setCurrentVersionId(token);
     }
