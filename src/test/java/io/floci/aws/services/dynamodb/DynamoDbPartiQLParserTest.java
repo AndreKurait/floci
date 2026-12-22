@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Cond;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.ConditionSizes;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PVal;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PartiQLType;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Path;
@@ -10,19 +11,28 @@ import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Seg;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Stmt;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntFunction;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -38,7 +48,12 @@ class DynamoDbPartiQLParserTest {
     private static final int MAX_LENGTH = DynamoDbPartiQLParser.MAX_STATEMENT_LENGTH;
     private static final String LONG_HEAD = "SELECT pk FROM \"t\" WHERE val = '";
     // Smaller than the JVM grants, which raises the request to its own minimum.
-    private static final long SHALLOW_STACK_BYTES = 64 * 1024;
+    private static final long REDUCED_STACK_BYTES = 512 * 1024;
+    private static final String WHERE = "SELECT * FROM \"t\" WHERE ";
+    private static final int MAX_CONDITION_SIZE = DynamoDbPartiQLParser.MAX_CONDITION_SIZE;
+    private static final int MAX_NESTING = DynamoDbPartiQLParser.MAX_NESTING_DEPTH;
+    private static final String TOO_COMPLEX = "The conditions in the statement are too complex";
+    private static final String TOO_DEEP = "The statement is nested too deeply";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -517,14 +532,8 @@ class DynamoDbPartiQLParserTest {
         assertEquals("Statement wasn't well formed, can't be processed: " + message, e.getMessage());
     }
 
-    // A statement is at most 8192 code points, so what is nested too deep is a statement of that length on a stack
-    // this small: the stack, not the nesting limit, is what a statement of the longest length can run out of.
-    @ParameterizedTest
-    @ValueSource(strings = {"f(", "(", "NOT "})
-    void answersAStatementNestedTooDeepWithAnInternalFailure(String nesting) throws InterruptedException {
-        String head = "SELECT * FROM \"t\" WHERE ";
-        String statement = head + nesting.repeat(
-                (DynamoDbPartiQLParser.MAX_STATEMENT_LENGTH - head.length()) / nesting.length());
+    // What parsing the statement throws on a thread with half the default stack, or null when it parses.
+    private static Throwable thrownOnAReducedStack(String statement) throws InterruptedException {
         AtomicReference<Throwable> thrown = new AtomicReference<>();
         Thread thread = new Thread(null, () -> {
             try {
@@ -532,14 +541,27 @@ class DynamoDbPartiQLParserTest {
             } catch (Throwable t) {
                 thrown.set(t);
             }
-        }, "partiql-shallow-stack", SHALLOW_STACK_BYTES);
+        }, "partiql-reduced-stack", REDUCED_STACK_BYTES);
 
         thread.start();
         thread.join();
+        return thrown.get();
+    }
 
-        AwsException e = assertInstanceOf(AwsException.class, thrown.get());
-        assertEquals("InternalFailure", e.getErrorCode());
-        assertEquals(500, e.getHttpStatus());
+    // A statement of the longest length nests thousands of levels. The nesting limit refuses it, as a validation
+    // error, long before the stack matters, so no stack overflow is caught to answer it.
+    @ParameterizedTest
+    @ValueSource(strings = {"f(", "(", "NOT "})
+    void refusesAStatementNestedTooDeepBeforeTheStackRunsOut(String nesting) throws InterruptedException {
+        String head = "SELECT * FROM \"t\" WHERE ";
+        String statement = head + nesting.repeat(
+                (DynamoDbPartiQLParser.MAX_STATEMENT_LENGTH - head.length()) / nesting.length());
+
+        AwsException e = assertInstanceOf(AwsException.class, thrownOnAReducedStack(statement));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(TOO_DEEP, e.getMessage());
     }
 
     @Test
@@ -2479,6 +2501,300 @@ class DynamoDbPartiQLParserTest {
         public String toString() {
             return text;
         }
+    }
+
+    private static List<Cond> whereOf(String statement) {
+        return assertInstanceOf(Stmt.Select.class, DynamoDbPartiQLParser.parse(statement, List.of())).where();
+    }
+
+    // What writing the conditions out in full takes, in nodes: a condition used twice counts twice. It is counted once
+    // per condition, so counting never walks what the parser's refusal exists to keep from being walked.
+    private static long expandedNodes(List<Cond> conditions) {
+        IdentityHashMap<Cond, Long> known = new IdentityHashMap<>();
+        return operandNodes(conditions, known) - 1;
+    }
+
+    private static long operandNodes(List<Cond> operands, IdentityHashMap<Cond, Long> known) {
+        long nodes = 1;
+        for (Cond operand : operands) {
+            nodes = ConditionSizes.add(nodes, expandedNodes(operand, known));
+        }
+        return nodes;
+    }
+
+    private static long expandedNodes(Cond condition, IdentityHashMap<Cond, Long> known) {
+        Long counted = known.get(condition);
+        if (counted != null) {
+            return counted;
+        }
+        long nodes = switch (condition) {
+            case Cond.And and -> operandNodes(and.operands(), known);
+            case Cond.Or or -> operandNodes(or.operands(), known);
+            case Cond.Not not -> ConditionSizes.add(1, expandedNodes(not.operand(), known));
+            case Cond.Leaf ignored -> 1;
+        };
+        known.put(condition, nodes);
+        return nodes;
+    }
+
+    // Whether the item has the conditions hold, for conditions that are equalities of a number attribute with a number.
+    private static boolean holds(Cond condition, Map<String, String> item) {
+        return switch (condition) {
+            case Cond.And and -> and.operands().stream().allMatch(operand -> holds(operand, item));
+            case Cond.Or or -> or.operands().stream().anyMatch(operand -> holds(operand, item));
+            case Cond.Not not -> !holds(not.operand(), item);
+            case Cond.Eq eq -> {
+                String attribute = assertInstanceOf(Seg.Name.class, eq.path().segments().getFirst()).value();
+                String number = assertInstanceOf(PVal.Num.class, eq.val()).v();
+                yield new BigDecimal(number).compareTo(new BigDecimal(item.get(attribute))) == 0;
+            }
+            default -> throw new IllegalArgumentException("not an equality of a number: " + condition);
+        };
+    }
+
+    private static String attribute(int level) {
+        return String.valueOf((char) ('b' + level % 24));
+    }
+
+    // Each level compares what the level before it came to with one more condition. Floci writes a comparison of two
+    // conditions out with each side twice, so a level costs about a dozen characters and doubles the expansion. Every
+    // leaf (a = 1) is three one-character tokens.
+    private static String nestedComparison(int levels, String operator) {
+        String condition = "(a = 1)";
+        for (int level = 0; level < levels; level++) {
+            condition = "(" + condition + " " + operator + " (" + attribute(level) + " = 1))";
+        }
+        return WHERE + condition;
+    }
+
+    // The same with the nesting in the right-hand side, which the parser reads on the way down instead.
+    private static String comparisonNestedOnTheRight(int levels) {
+        return WHERE + "(a = 1) = (".repeat(levels) + "(a = 1)" + ")".repeat(levels);
+    }
+
+    // The other side is a path: (cond) = b is read as cond being true when b is true and false when b is false.
+    private static String nestedPathComparison(int levels) {
+        String condition = "(a = 1)";
+        for (int level = 0; level < levels; level++) {
+            condition = "(" + condition + " = " + attribute(level) + ")";
+        }
+        return WHERE + condition;
+    }
+
+    // Walks the levels with the size each should come to: three for the leaf, then twice the size so far and what one
+    // level adds (an OR, two ANDs and the NOTs, and the other side's own size), and says where the limit is crossed.
+    private static void assertRefusedExactlyFromTheLevelWhoseExpansionPassesTheLimit(
+            IntFunction<String> statementOf, int addedByALevel) {
+        long size = 3;
+        int accepted = 0;
+        int refused = 0;
+        for (int levels = 0; levels <= 14; levels++) {
+            if (size <= MAX_CONDITION_SIZE) {
+                assertTrue(expandedNodes(whereOf(statementOf.apply(levels))) <= size, "levels " + levels);
+                accepted++;
+            } else {
+                assertEquals(TOO_COMPLEX, refusal(statementOf.apply(levels)), "levels " + levels);
+                refused++;
+            }
+            size = 2 * size + addedByALevel;
+        }
+        assertTrue(accepted > 5, "accepted " + accepted);
+        assertTrue(refused > 3, "refused " + refused);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"=", "<>"})
+    void readsAComparisonOfConditionsThreeLevelsDeepAsItsTruthTable(String operator) {
+        List<Cond> where = whereOf(nestedComparison(3, operator));
+
+        for (int row = 0; row < 16; row++) {
+            Map<String, String> item = new HashMap<>();
+            boolean expected = false;
+            for (int i = 0; i < 4; i++) {
+                boolean holds = (row >> i & 1) == 1;
+                item.put(String.valueOf((char) ('a' + i)), holds ? "1" : "2");
+                expected = i == 0 ? holds : "=".equals(operator) == (expected == holds);
+            }
+            assertEquals(expected, holds(where.getFirst(), item), "row " + row);
+        }
+        assertTrue(expandedNodes(where) <= MAX_CONDITION_SIZE);
+    }
+
+    @Test
+    void doublesWhatItWritesOutAtEveryLevelOfComparedConditions() {
+        long before = expandedNodes(whereOf(nestedComparison(1, "=")));
+
+        for (int levels = 2; levels <= 8; levels++) {
+            long nodes = expandedNodes(whereOf(nestedComparison(levels, "=")));
+            assertTrue(nodes > 2 * before, "levels " + levels);
+            before = nodes;
+        }
+    }
+
+    @Test
+    void refusesComparedConditionsOnceTheirExpansionPassesTheLimit() {
+        assertRefusedExactlyFromTheLevelWhoseExpansionPassesTheLimit(level -> nestedComparison(level, "="), 11);
+    }
+
+    @Test
+    void refusesComparedConditionsNestedOnTheRightOnceTheirExpansionPassesTheLimit() {
+        assertRefusedExactlyFromTheLevelWhoseExpansionPassesTheLimit(
+                DynamoDbPartiQLParserTest::comparisonNestedOnTheRight, 11);
+    }
+
+    @Test
+    void refusesAConditionComparedWithAPathOnceItsExpansionPassesTheLimit() {
+        assertRefusedExactlyFromTheLevelWhoseExpansionPassesTheLimit(
+                DynamoDbPartiQLParserTest::nestedPathComparison, 6);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"=", "<>"})
+    void refusesAStatementOfAFewHundredCharactersWhoseConditionsExpandPastTheLimit(String operator) {
+        String statement = nestedComparison(25, operator);
+
+        AwsException e = assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(statement, List.of()));
+
+        assertTrue(statement.length() < 400);
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(TOO_COMPLEX, e.getMessage());
+    }
+
+    // (a = '<79 characters>') weighs 81, its negation 82. Listing the condition in an IN list with true and false
+    // repeats it, and its negation, once per element.
+    private static String conditionInList(int trues, int falses) {
+        List<String> values = new ArrayList<>(Collections.nCopies(trues, "true"));
+        values.addAll(Collections.nCopies(falses, "false"));
+        return WHERE + "(a = '" + "x".repeat(79) + "') IN [" + String.join(", ", values) + "]";
+    }
+
+    @Test
+    void acceptsAConditionRepeatedToExactlyTheLimitAndRefusesOneMore() {
+        assertEquals(MAX_CONDITION_SIZE, 1 + 91 * 81 + 10 * 82);
+        assertEquals(MAX_CONDITION_SIZE + 1, 1 + 90 * 81 + 11 * 82);
+
+        // 112 nodes (the OR, 91 leaves and 10 negated leaves), which only the weight of the leaves brings to the limit.
+        assertEquals(112, expandedNodes(whereOf(conditionInList(91, 10))));
+        assertEquals(TOO_COMPLEX, refusal(conditionInList(90, 11)));
+    }
+
+    @Test
+    void weighsEachRepeatedConditionByTheCharactersItWasReadFrom() {
+        String shortLeaf = WHERE + "(a = 1) IN [" + String.join(", ", Collections.nCopies(1_000, "true")) + "]";
+        String longLeaf = WHERE + "(a = '" + "x".repeat(79) + "') IN ["
+                + String.join(", ", Collections.nCopies(102, "true")) + "]";
+
+        assertEquals(1_001, expandedNodes(whereOf(shortLeaf)));
+        assertEquals(TOO_COMPLEX, refusal(longLeaf));
+    }
+
+    @Test
+    void addsSizesWithoutWrappingAround() {
+        assertEquals(5, ConditionSizes.add(2, 3));
+        assertEquals(Long.MAX_VALUE, ConditionSizes.add(Long.MAX_VALUE, 1));
+        assertEquals(Long.MAX_VALUE, ConditionSizes.add(1, Long.MAX_VALUE));
+        assertEquals(Long.MAX_VALUE, ConditionSizes.add(Long.MAX_VALUE - 1, 2));
+        assertEquals(Long.MAX_VALUE, ConditionSizes.add(Long.MAX_VALUE, Long.MAX_VALUE));
+    }
+
+    @Test
+    void keepsASizeThatKeepsDoublingPastTheLongRangeAboveTheLimit() {
+        ConditionSizes sizes = new ConditionSizes();
+        Cond condition = new Cond.Missing(new Path(List.of(new Seg.Name("a"))), false);
+        sizes.leaf(condition, 1);
+        long previous = sizes.of(condition);
+
+        for (int level = 1; level <= 100; level++) {
+            condition = new Cond.And(List.of(condition, condition));
+            long size = sizes.compose(condition);
+            assertTrue(size >= previous, "level " + level);
+            previous = size;
+        }
+
+        assertEquals(Long.MAX_VALUE, previous);
+        assertTrue(previous > MAX_CONDITION_SIZE);
+    }
+
+    // As many of the unit as the limit lets the statement hold, with whitespace to make up the rest.
+    private static String filledWith(String unit, String joiner) {
+        StringBuilder conditions = new StringBuilder(unit);
+        while (WHERE.length() + conditions.length() + joiner.length() + unit.length() <= MAX_LENGTH) {
+            conditions.append(joiner).append(unit);
+        }
+        return WHERE + conditions + " ".repeat(MAX_LENGTH - WHERE.length() - conditions.length());
+    }
+
+    static Stream<Arguments> plainConditions() {
+        String twoDigits = IntStream.rangeClosed(10, 99).mapToObj(String::valueOf).collect(Collectors.joining(","));
+        return Stream.of(
+                Arguments.of("a=1", " AND "),
+                Arguments.of("a=1", " OR "),
+                Arguments.of("a=1 OR a=1 AND a=1", " OR "),
+                Arguments.of("NOT a=1", " OR "),
+                Arguments.of("NOT a=1", " AND "),
+                Arguments.of("a<>1", " AND "),
+                Arguments.of("(a=1 AND a=1)", " OR "),
+                Arguments.of("(a=1 OR (a=1 AND NOT (a=1 OR a=1)))", " AND "),
+                Arguments.of("a BETWEEN 1 AND 2", " AND "),
+                Arguments.of("a IN [" + twoDigits + "]", " OR "),
+                Arguments.of("attribute_exists(a)", " AND "),
+                Arguments.of("size(a) > 1", " OR "));
+    }
+
+    @ParameterizedTest
+    @MethodSource("plainConditions")
+    void acceptsTheDensestStatementOfTheMaximumLengthThatRepeatsNothing(String unit, String joiner) {
+        String statement = filledWith(unit, joiner);
+
+        assertEquals(MAX_LENGTH, statement.length());
+        assertTrue(statement.stripTrailing().length() > MAX_LENGTH - unit.length() - joiner.length());
+        List<Cond> where = whereOf(statement);
+        assertTrue(expandedNodes(where) <= MAX_CONDITION_SIZE, "nodes " + expandedNodes(where));
+    }
+
+    // One unit per level, each level taking `cost` of the nesting depth.
+    static Stream<Arguments> nestings() {
+        return Stream.of(
+                Arguments.of("(", "a = 1", ")", 1, true),
+                Arguments.of("NOT ", "a = 1", "", 1, true),
+                Arguments.of("NOT (", "a = 1", ")", 2, true),
+                Arguments.of("f(", "1", ")", 1, false),
+                Arguments.of("(SELECT * FROM \"t\" WHERE ", "a = 1", ")", 2, false));
+    }
+
+    @ParameterizedTest
+    @MethodSource("nestings")
+    void allowsNestingToExactlyTheMaximumDepthAndRefusesOneLevelMore(
+            String open, String core, String close, int cost, boolean wellFormed) throws InterruptedException {
+        int levels = MAX_NESTING / cost;
+        String atTheLimit = WHERE + open.repeat(levels) + core + close.repeat(levels);
+        String past = WHERE + open.repeat(levels + 1) + core + close.repeat(levels + 1);
+
+        assertEquals(MAX_NESTING, levels * cost);
+        assertTrue(past.length() < MAX_LENGTH);
+        Throwable atTheLimitThrew = thrownOnAReducedStack(atTheLimit);
+        if (wellFormed) {
+            assertNull(atTheLimitThrew);
+        } else {
+            AwsException refusal = assertInstanceOf(AwsException.class, atTheLimitThrew);
+            assertNotEquals("InternalFailure", refusal.getErrorCode());
+            assertNotEquals(TOO_DEEP, refusal.getMessage());
+        }
+        AwsException e = assertInstanceOf(AwsException.class, thrownOnAReducedStack(past));
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(TOO_DEEP, e.getMessage());
+    }
+
+    @Test
+    void countsNestingByDepthNotByHowManyGroupsTheStatementHolds() {
+        int count = MAX_LENGTH / 45;
+        String groups = WHERE + String.join(" AND ", Collections.nCopies(count, "(NOT (attribute_exists(a) AND a = 1))"));
+
+        assertTrue(groups.length() <= MAX_LENGTH);
+        assertTrue(count > 2 * MAX_NESTING);
+        assertEquals(count, whereOf(groups).size());
     }
 
     private static String inValues(int count) {
