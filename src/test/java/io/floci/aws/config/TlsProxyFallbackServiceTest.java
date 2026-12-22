@@ -4,6 +4,7 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TlsTrust;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.aws.testutil.LogCapture;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.net.NetClient;
@@ -37,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -164,6 +166,65 @@ class TlsProxyFallbackServiceTest {
                 assertFalse(selected != shared && shared.received().isDone());
             }
         }
+    }
+
+    /**
+     * The fallback sends a name here only when it expects a listener to serve it. One none serves is refused: sent back,
+     * it would come here again, and the pair would repeat one request until neither accepts another connection.
+     */
+    @Test
+    void aNameTheFallbackItselfSentIsRefusedInsteadOfSentBack() throws Exception {
+        String fallback = "172.18.255.254";
+        Backend api = backend("api.fixture.local", true);
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        PublicApiProxySources sources = new PublicApiProxySources();
+        sources.register(new Object(), "127.0.0.1", Set.of(fallback, "172.18.1.10"));
+        EmulatorConfig config = config(ports[0], ports[1], 443);
+        when(config.tls().awsHttpsFallbackHost()).thenReturn(Optional.of(fallback));
+        when(config.tls().awsHttpsFallbackHosts()).thenReturn(Optional.of(List.of("unserved.fixture.local")));
+        proxy = new TlsProxyServer(vertx, config, "127.0.0.1", api.server().actualPort(), api.server().actualPort(), sources);
+        awaitBound(ports[1]);
+
+        List<String> fromFallback = refusals(() -> handshake(ports[1], fallback));
+        assertEquals(1, fromFallback.size(), fromFallback.toString());
+        assertTrue(fromFallback.getFirst().contains("the TLS fallback sent a server name that no listener here serves"),
+                fromFallback.getFirst());
+        assertFalse(api.received().isDone(), "the name does not fall through to the API either");
+        assertEquals(List.of(), refusals(() -> handshake(ports[1], "172.18.1.10")),
+                "any other client's unclaimed name still goes to the fallback");
+    }
+
+    private static List<String> refusals(Runnable connection) {
+        return LogCapture.warnings(LogCapture.capture(TlsProxyServer.class, connection)).stream()
+                .filter(warning -> warning.contains("closing a connection")).toList();
+    }
+
+    /** Opens a TLS connection for a name declared to the fallback, whose preface says it is from {@code source}. */
+    private static void handshake(int port, String source) {
+        try (Socket connection = new Socket()) {
+            connection.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+            connection.setSoTimeout(1500);
+            connection.getOutputStream().write(("PROXY TCP4 " + source + " 192.0.2.1 49152 443\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            try (SSLSocket tls = (SSLSocket) SSLContext.getDefault().getSocketFactory()
+                    .createSocket(connection, "unserved.fixture.local", port, false)) {
+                tls.startHandshake();
+                fail("nothing serves the name");
+            }
+        } catch (IOException | NoSuchAlgorithmException expected) {
+            // Refused at once, or left waiting for a fallback this test does not run.
+        }
+    }
+
+    private static void awaitBound(int port) {
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(5)).until(() -> {
+            try (Socket probe = new Socket()) {
+                probe.connect(new InetSocketAddress("127.0.0.1", port), 100);
+                return true;
+            } catch (ConnectException notBoundYet) {
+                return false;
+            }
+        });
     }
 
     @ParameterizedTest
