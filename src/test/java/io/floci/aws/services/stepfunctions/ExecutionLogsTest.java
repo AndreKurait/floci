@@ -44,7 +44,7 @@ class ExecutionLogsTest {
 
     private final RecordingSink sink = new RecordingSink();
     private final ServiceCallAuthorizer authorizer = mock(ServiceCallAuthorizer.class);
-    private final ExecutionLogs logs = new ExecutionLogs(sink, authorizer, MAPPER, false, 1_000);
+    private final ExecutionLogs logs = new ExecutionLogs(sink, authorizer, null, MAPPER, false, 1_000);
 
     /** The line published in the README of aws-samples/masking-sensitive-express-step-functions, member for member. */
     @Test
@@ -223,7 +223,7 @@ class ExecutionLogsTest {
 
     @Test
     void anExecutionIsNotHeldUpByEventsThatWait() {
-        ExecutionLogs bounded = new ExecutionLogs(sink, authorizer, MAPPER, false, 2);
+        ExecutionLogs bounded = new ExecutionLogs(sink, authorizer, null, MAPPER, false, 2);
         Consumer<HistoryEvent> recorder = bounded.of(execution("ALL", true, GROUP_ARN));
         for (int id = 1; id <= 5; id++) {
             recorder.accept(event(id, "PassStateEntered", TIME, null));

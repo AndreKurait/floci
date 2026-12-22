@@ -530,9 +530,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 ? withKeyArn(encryptionConfiguration, region) : defaultEncryptionConfiguration();
         String arn = regionResolver.buildArn("states", region, StepFunctionsResourceType.STATE_MACHINE.prefix() + name);
         EncryptionKey.of(effectiveEncryptionConfiguration, arn).ifPresent(keyCheck);
+        authorizeLogDelivery(arn, roleArn, effectiveLoggingConfiguration);
         return storeNewStateMachine(arn, name, definition, roleArn, effectiveType, tags,
                 effectiveLoggingConfiguration, effectiveTracingConfiguration, effectiveEncryptionConfiguration,
                 publish, versionDescription, initialRevisionId, allowIdempotentCreate);
+    }
+
+    /** Under IAM enforcement, refuses a role that cannot set up the log delivery its state machine configures. */
+    private void authorizeLogDelivery(String stateMachineArn, String roleArn, JsonNode loggingConfiguration) {
+        if (executionLogs != null) {
+            executionLogs.authorizeRole(stateMachineArn, roleArn, loggingConfiguration);
+        }
     }
 
     private synchronized CreateStateMachineResult storeNewStateMachine(
@@ -630,8 +638,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     /**
      * Updates a state machine for a request, whose caller {@code keyCheck} checks on the customer managed key the
      * update leaves it encrypted with, the one it has where the request names none, before anything is changed. The
-     * check runs outside the lock, which callback tokens and activity queues share, and again where another update has
-     * changed the key meanwhile.
+     * role the update leaves it is checked for the logging it leaves it the same way. The checks run outside the lock,
+     * which callback tokens and activity queues share, and again where another update has changed what they checked
+     * meanwhile.
      */
     UpdateStateMachineResult updateStateMachine(
             String arn, UpdateStateMachineRequest request, Consumer<EncryptionKey> keyCheck) {
@@ -662,13 +671,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 ? withKeyArn(request.encryptionConfiguration(), AwsArnUtils.parse(arn).region()) : null;
         Optional<UpdateStateMachineResult> result;
         do {
-            StateMachine current = storedStateMachine(arn);
-            EncryptionKey key = EncryptionKey.of(encryptionConfiguration != null
-                    ? encryptionConfiguration : current.getEncryptionConfiguration(), arn).orElse(null);
-            if (key != null) {
-                keyCheck.accept(key);
-            }
-            result = applyUpdate(arn, request, encryptionConfiguration, key);
+            StateMachine checked = updated(storedStateMachine(arn), request, encryptionConfiguration);
+            EncryptionKey.of(checked.getEncryptionConfiguration(), arn).ifPresent(keyCheck);
+            authorizeLogDelivery(arn, checked.getRoleArn(), checked.getLoggingConfiguration());
+            result = applyUpdate(arn, request, encryptionConfiguration, checked);
         } while (result.isEmpty());
         return result.get();
     }
@@ -679,15 +685,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                         "StateMachineDoesNotExist", "State machine does not exist: " + arn, 400));
     }
 
-    /**
-     * Stores an update; empty, with nothing changed, when it would leave another customer managed key than
-     * {@code checkedKey}, null for none.
-     */
-    private synchronized Optional<UpdateStateMachineResult> applyUpdate(
-            String arn, UpdateStateMachineRequest request, JsonNode encryptionConfiguration,
-            EncryptionKey checkedKey) {
-        StateMachine updated = copyStateMachine(storedStateMachine(arn));
-
+    /** A copy of {@code current} with what {@code request} changes. */
+    private StateMachine updated(StateMachine current, UpdateStateMachineRequest request,
+                                 JsonNode encryptionConfiguration) {
+        StateMachine updated = copyStateMachine(current);
         if (request.definition() != null) {
             updated.setDefinition(request.definition());
         }
@@ -703,7 +704,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (encryptionConfiguration != null) {
             updated.setEncryptionConfiguration(encryptionConfiguration);
         }
-        if (!Objects.equals(EncryptionKey.of(updated.getEncryptionConfiguration(), arn).orElse(null), checkedKey)) {
+        return updated;
+    }
+
+    /**
+     * Stores an update; empty, with nothing changed, when it would leave another customer managed key, role or logging
+     * configuration than {@code checked} has.
+     */
+    private synchronized Optional<UpdateStateMachineResult> applyUpdate(
+            String arn, UpdateStateMachineRequest request, JsonNode encryptionConfiguration, StateMachine checked) {
+        StateMachine updated = updated(storedStateMachine(arn), request, encryptionConfiguration);
+        if (!EncryptionKey.of(updated.getEncryptionConfiguration(), arn)
+                        .equals(EncryptionKey.of(checked.getEncryptionConfiguration(), arn))
+                || !Objects.equals(updated.getRoleArn(), checked.getRoleArn())
+                || !Objects.equals(updated.getLoggingConfiguration(), checked.getLoggingConfiguration())) {
             return Optional.empty();
         }
 

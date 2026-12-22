@@ -333,6 +333,18 @@ not allow `delivery.logs.amazonaws.com` to `kms:Decrypt`. Floci records no `Lamb
 `LambdaFunctionStartFailed`, `TaskStartFailed`, `TaskSubmitFailed`, `MapRunAborted`, `MapStateAborted` or
 `ParallelStateAborted`, and no events of the child executions of a Distributed `Map`, so none are logged.
 
+With IAM enforcement on, `CreateStateMachine` and `UpdateStateMachine` check the role of a state machine whose `level`
+is not `OFF`, and answer `AccessDeniedException` when Step Functions may not assume it for that state machine
+(`aws:SourceArn` holding its ARN), or when it is not allowed all of `logs:CreateLogDelivery`, `logs:GetLogDelivery`,
+`logs:UpdateLogDelivery`, `logs:DeleteLogDelivery`, `logs:ListLogDeliveries`, `logs:PutResourcePolicy`,
+`logs:DescribeResourcePolicies` and `logs:DescribeLogGroups` on `*`. The guide's policy for the role also has
+`logs:CreateLogStream` and `logs:PutLogEvents`. Floci does not ask for those two:
+[AWS's evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite) creates a state machine that logs with a
+role that has only the eight above. The messages of both refusals come from that suite too. An update is checked on the
+role and the logging it leaves the state machine, whichever of them it names. Checking an update that changes the
+definition alone is Floci's choice: no AWS source says whether AWS does. A role that loses a permission later goes on
+logging in Floci.
+
 ### Pages of history
 
 `GetExecutionHistory` returns one page per call: `maxResults` events, 100 when it is omitted or

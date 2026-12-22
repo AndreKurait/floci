@@ -167,7 +167,9 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
         String group = "/aws/vendedlogs/states/" + UUID.randomUUID();
         logs("CreateLogGroup", Map.of("logGroupName", group)).then().statusCode(200);
         cleanup.register(() -> logs("DeleteLogGroup", Map.of("logGroupName", group)));
-        String machine = encryptedMachine("EXPRESS", role(allow(key, "kms:Decrypt", "kms:GenerateDataKey")));
+        String machine = encryptedMachine("EXPRESS", role(policy(List.of(
+                Map.of("Effect", "Allow", "Action", "kms:Decrypt", "Resource", key),
+                Map.of("Effect", "Allow", "Action", "logs:*", "Resource", "*")))));
         states.request(ACCOUNT, "UpdateStateMachine", Map.of("stateMachineArn", machine, "loggingConfiguration",
                 Map.of("level", "FATAL", "destinations", List.of(Map.of("cloudWatchLogsLogGroup", Map.of("logGroupArn",
                         "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + group + ":*")))),

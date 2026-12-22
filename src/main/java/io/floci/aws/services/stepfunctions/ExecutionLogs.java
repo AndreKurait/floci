@@ -7,6 +7,8 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LogDeliveryBuffer;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
@@ -80,6 +82,12 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
     // The same data of a child execution, in the description of it that is the cause its .sync task failed with.
     private static final List<String> CHILD_DATA_FIELDS = List.of("Input", "InputDetails", "Output", "OutputDetails");
 
+    // What the execution role needs to set the delivery up. The guide's policy lists logs:CreateLogStream and
+    // logs:PutLogEvents too, but AWS's suite creates a logged state machine with a role that has only these.
+    static final List<String> DELIVERY_ACTIONS = List.of("logs:CreateLogDelivery", "logs:GetLogDelivery",
+            "logs:UpdateLogDelivery", "logs:DeleteLogDelivery", "logs:ListLogDeliveries", "logs:PutResourcePolicy",
+            "logs:DescribeResourcePolicies", "logs:DescribeLogGroups");
+
     private static final DateTimeFormatter STREAM_HOUR =
             DateTimeFormatter.ofPattern("yyyy-MM-dd-HH").withZone(ZoneOffset.UTC);
 
@@ -93,19 +101,21 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
 
     private final ContainerLogSink sink;
     private final ServiceCallAuthorizer authorizer;
+    private final ServiceRoleCallAuthorizer roles;
     private final ObjectMapper objectMapper;
     private final LogDeliveryBuffer<Log, Entry> buffer;
 
     @Inject
-    public ExecutionLogs(ContainerLogSink sink, ServiceCallAuthorizer authorizer, ObjectMapper objectMapper,
-                         EmulatorConfig config) {
-        this(sink, authorizer, objectMapper, config.services().stepfunctions().enabled(), MAX_PENDING_EVENTS);
+    public ExecutionLogs(ContainerLogSink sink, ServiceCallAuthorizer authorizer, ServiceRoleCallAuthorizer roles,
+                         ObjectMapper objectMapper, EmulatorConfig config) {
+        this(sink, authorizer, roles, objectMapper, config.services().stepfunctions().enabled(), MAX_PENDING_EVENTS);
     }
 
-    ExecutionLogs(ContainerLogSink sink, ServiceCallAuthorizer authorizer, ObjectMapper objectMapper, boolean enabled,
-                  int maxPendingEvents) {
+    ExecutionLogs(ContainerLogSink sink, ServiceCallAuthorizer authorizer, ServiceRoleCallAuthorizer roles,
+                  ObjectMapper objectMapper, boolean enabled, int maxPendingEvents) {
         this.sink = sink;
         this.authorizer = authorizer;
+        this.roles = roles;
         this.objectMapper = objectMapper;
         this.buffer = new LogDeliveryBuffer<>("stepfunctions-execution-logs", enabled, INTERVAL_SECONDS,
                 Clock.systemUTC(), maxPendingEvents, log -> "log events of state machine " + log.stateMachineArn(),
@@ -129,13 +139,47 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
     }
 
     /**
+     * Refuses, with IAM enforcement on, a state machine that logs as {@code configuration} gives with a role that
+     * cannot set the delivery up. The guide: "When you call CreateStateMachine or UpdateStateMachine API endpoints,
+     * make sure the IAM role specified in the roleArn parameter provides the necessary permissions". Both messages are
+     * the ones AWS's evaluation suite records.
+     *
+     * @throws AwsException {@code AccessDeniedException} when Step Functions may not assume the role for this state
+     *         machine, or the role lacks one of {@link #DELIVERY_ACTIONS}
+     */
+    void authorizeRole(String stateMachineArn, String roleArn, JsonNode configuration) {
+        if (!roles.enforcementEnabled() || "OFF".equals(level(configuration))) {
+            return;
+        }
+        AwsArnUtils.Arn stateMachine = AwsArnUtils.parse(stateMachineArn);
+        if (!roles.withServiceRoleSession("states", roleArn, stateMachineArn, stateMachine.accountId(),
+                session -> true, false)) {
+            throw new AwsException("AccessDeniedException", "Neither the global service principal "
+                    + ServicePrincipals.of("states")
+                    + ", nor the regional one is authorized to assume the provided role.", 400);
+        }
+        for (String action : DELIVERY_ACTIONS) {
+            if (roles.authorizeUnscoped("states", roleArn, action, stateMachineArn, stateMachine.accountId(),
+                    stateMachine.region()) != Decision.ALLOW) {
+                LOG.debugv("Role {0} of state machine {1} may not {2}", roleArn, stateMachineArn, action);
+                throw new AwsException("AccessDeniedException",
+                        "The state machine IAM Role is not authorized to access the Log Destination", 400);
+            }
+        }
+    }
+
+    private static String level(JsonNode configuration) {
+        return configuration == null ? "OFF" : JsonNodes.asText(configuration.path("level"), "OFF");
+    }
+
+    /**
      * What takes each event {@code execution} records, under the logging configuration its state machine had when it
      * started.
      */
     Consumer<HistoryEvent> of(Execution execution) {
         StateMachine stateMachine = execution.getStartedConfiguration();
         JsonNode configuration = stateMachine == null ? null : stateMachine.getLoggingConfiguration();
-        String level = configuration == null ? "OFF" : JsonNodes.asText(configuration.path("level"), "OFF");
+        String level = level(configuration);
         if ("OFF".equals(level)) {
             return NOT_LOGGED;
         }
