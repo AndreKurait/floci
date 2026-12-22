@@ -1,11 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.StringNode;
 
@@ -27,6 +30,30 @@ public interface CfnResourceProvisioner {
 
     Set<String> resourceTypes();
 
+    /** Only a real provider read can qualify drift; unimplemented readers must not report IN_SYNC. */
+    default CfnDriftProjection readDrift(CloudFormationDriftSnapshot.Resource resource, JsonNode properties,
+                                        String account, String region) {
+        throw new AwsException("ValidationError", "Drift detection is not implemented for " + resource.type(), 400);
+    }
+
+    /** Ref can expose one part of a resource's compound physical identity. */
+    default String referenceValue(String physicalId) {
+        return physicalId;
+    }
+
+    /**
+     * Replacement rules that depend on the desired properties, which may still contain unresolved
+     * expressions. This read-only preview cannot override unconditional create-only schema properties.
+     */
+    default Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode properties) {
+        return Map.of();
+    }
+
+    /** Public CFN responses can expose one part of an internally compound physical identity. */
+    default String publicPhysicalId(String physicalId) {
+        return physicalId;
+    }
+
     /** GetAtt attributes the registry schema types as integers, by resource type. */
     default Map<String, Set<String>> integerAttributes() {
         return Map.of();
@@ -37,8 +64,26 @@ public interface CfnResourceProvisioner {
         return Map.of();
     }
 
+    /**
+     * GetAtt attributes the registry schema types as arrays of strings, by resource type, which this provisioner stores
+     * comma-joined. They reach a template as a list, as {@code Fn::GetAtt} gives them on CloudFormation, where a custom
+     * resource's property keeps them as a JSON array and a scalar context refuses them.
+     */
+    default Map<String, Set<String>> listAttributes() {
+        return Map.of();
+    }
+
     /** The JSON type of a stored GetAtt value; most resource attributes are strings. */
     default JsonNode attributeValue(String resourceType, String attributeName, String value) {
+        if (listAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
+            ArrayNode members = StoredJson.MAPPER.createArrayNode();
+            if (value != null && !value.isEmpty()) {
+                for (String member : value.split(",", -1)) {
+                    members.add(member);
+                }
+            }
+            return members;
+        }
         if (integerAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
             return LongNode.valueOf(Long.parseLong(value));
         }
@@ -54,6 +99,18 @@ public interface CfnResourceProvisioner {
 
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
 
+    /** Read-only identifier properties accepted when importing an existing resource. */
+    default Set<String> importIdentifiers(String resourceType) {
+        return Set.of();
+    }
+
+    /** Reads an existing entity and sets its reference attributes without changing the entity. */
+    default void importResource(StackResource resource, JsonNode properties, Map<String, String> identifiers,
+                                ProvisionContext ctx) {
+        throw new AwsException("ValidationError",
+                "Resource import is not supported for " + resource.getResourceType(), 400);
+    }
+
     /**
      * True when the service this provisioner wraps is turned off. {@link CloudFormationResourceRegistry}
      * then serves none of its types, so the dispatcher stubs them instead of provisioning them.
@@ -65,6 +122,21 @@ public interface CfnResourceProvisioner {
     /** The config property that turns this provisioner's service on, named in messages about it being off. */
     default String serviceEnabledFlag() {
         return null;
+    }
+
+    /** Reads missing output attributes without changing the physical entity or its lifecycle metadata. */
+    default Map<String, String> recoverMissingAttributes(StackResource resource, String region, String accountId) {
+        return Map.of();
+    }
+
+    /** Whether a stored resource lacks ownership metadata needed for its next lifecycle operation. */
+    default boolean requiresOwnershipRecovery(StackResource resource) {
+        return false;
+    }
+
+    /** Recovers metadata on a copy, using only the stack's previous template and resource identities. */
+    default void recoverOwnership(StackResource resource, JsonNode properties, ProvisionContext context) {
+        // Existing provisioners already retain their required ownership metadata.
     }
 
     /** Most implementations delegate to {@code service.deleteX(physicalId, region)}. */
