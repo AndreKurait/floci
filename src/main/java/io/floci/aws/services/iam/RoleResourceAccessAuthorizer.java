@@ -364,6 +364,25 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
+     * As {@link #resourceRefusal(String, String, String, String)}, for a request that carries {@code conditionKeys} of
+     * its own, which the resource's keys override where they share a name, as in a signed request's check. A resource
+     * whose keys cannot be read is refused: a check that cannot be decided does not allow the call.
+     */
+    public Optional<String> failClosedResourceRefusal(String roleArn, String action, String resourceArn,
+                                                      String requestedRegion,
+                                                      Map<String, List<String>> conditionKeys) {
+        Map<String, List<String>> withResource;
+        try {
+            withResource = conditionContext.withResourceContext(conditionKeys, action, resourceArn);
+        } catch (RuntimeException unreadable) {
+            LOG.warnv(unreadable, "The condition keys of {0} could not be read, so {1} may not {2} it", resourceArn,
+                    roleArn, action);
+            return Optional.of(denied(roleArn, action, resourceArn, PolicyType.IDENTITY_BASED_POLICY.noAllow(action)));
+        }
+        return refusal(roleArn, action, resourceArn, requestedRegion, withResource);
+    }
+
+    /**
      * As {@link #refusal(String, String, String, String, Map)}, for the request whose JSON body is {@code request},
      * which a grant allowing the call may need to read ({@link ResourcePolicyProvider#grantees}); null when not known.
      */

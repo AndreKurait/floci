@@ -106,10 +106,17 @@ class LambdaTaskAuthorizerTest {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
-                iamService, evaluator, providers, new ResourceArnBuilder(),
-                mock(IamConditionContextResolver.class));
+                iamService, evaluator, providers, new ResourceArnBuilder(), noResourceKeys());
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
                 providers, access);
+    }
+
+    /** A resolver whose resources give no keys of their own: the keys a call carries are the ones it is decided on. */
+    private static IamConditionContextResolver noResourceKeys() {
+        IamConditionContextResolver conditions = mock(IamConditionContextResolver.class);
+        when(conditions.withResourceContext(any(), anyString(), anyString()))
+                .thenAnswer(call -> call.getArgument(0));
+        return conditions;
     }
 
     @Test
@@ -873,7 +880,7 @@ class LambdaTaskAuthorizerTest {
         when(providers.iterator()).thenAnswer(ignored -> List.of(functionPolicies, bucketPolicies).iterator());
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,
-                new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
+                new ResourceArnBuilder(), noResourceKeys());
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator,
                 new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), providers, access, issuer);
     }
