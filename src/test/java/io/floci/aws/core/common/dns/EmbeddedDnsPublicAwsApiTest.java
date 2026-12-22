@@ -35,6 +35,70 @@ class EmbeddedDnsPublicAwsApiTest {
                 .answer().orElseThrow().addresses().isEmpty());
     }
 
+    /** As a bridge-mode ECS task: in its container instance's VPC, on Floci's Docker network. */
+    @Test
+    void aVpcClientWithoutTheVpcsRoutesGetsThePublicApiAsAClientOutsideTheVpcDoes() {
+        String outside = "172.17.0.20";
+        DnsClientVpcSource clients = address -> outside.equals(address) ? Optional.empty() : Optional.of(VPC);
+        DnsClientVpcSource routing = new DnsClientVpcSource() {
+            @Override
+            public Optional<ClientVpc> vpcForClient(String clientAddress) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean hasVpcRoutes(String clientAddress) {
+                return CLIENT.equals(clientAddress);
+            }
+        };
+        DnsRecordSource privateZone = new DnsRecordSource() {
+            @Override
+            public Optional<DnsAnswer> resolveIpv4(String name) {
+                return Optional.empty();
+            }
+
+            /** A public zone an account named like an AWS endpoint, whose records AWS's own name never answers with. */
+            @Override
+            public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
+                return List.of("sqs.us-east-1.amazonaws.com", "callback.us-east-1.amazonaws.com").contains(name)
+                        ? Optional.of(DnsAnswer.records(List.of("198.51.100.7"), 30).withAuthority("us-east-1.amazonaws.com",
+                                new DnsRecord.Soa("ns.example hostmaster.example 1 2 3 4 5"), 60))
+                        : Optional.empty();
+            }
+
+            @Override
+            public Optional<DnsAnswer> resolvePrivate(String name, int type, DnsClientVpcSource.ClientVpc origin) {
+                return "kms.us-east-1.amazonaws.com".equals(name) && VPC.equals(origin)
+                        ? Optional.of(DnsAnswer.records(List.of("10.87.0.9"), 30)) : Optional.empty();
+            }
+        };
+        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.copyOf(TlsConfigSource.awsEndpointSuffixes()),
+                List.of(privateZone), List.of(), List.of(clients, routing), true,
+                List.of("api.peer.example", "callback.us-east-1.amazonaws.com"), CONTROL);
+        String unrouted = "172.17.0.21";
+
+        for (String name : List.of("sts.us-east-1.amazonaws.com", "sts.us-west-2.amazonaws.com")) {
+            assertEquals(List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS), addresses(dns, name, CLIENT));
+            assertEquals(List.of(CONTROL), addresses(dns, name, unrouted));
+            // The target of a private zone's CNAME, answered through the zone.
+            assertEquals(Optional.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
+                    dns.emulatorAddress(name, VPC, CLIENT));
+            assertEquals(dns.getServerIp(), dns.emulatorAddress(name, VPC, unrouted));
+        }
+        assertEquals(List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS), dns.resolveOwnedName(
+                "sqs.us-east-1.amazonaws.com", 1, CONTROL, VPC, CLIENT).orElseThrow().addresses());
+        assertEquals(List.of(CONTROL), dns.resolveOwnedName(
+                "sqs.us-east-1.amazonaws.com", 1, CONTROL, VPC, unrouted).orElseThrow().addresses());
+        for (String name : List.of("api.peer.example", "pending.peer.example", "callback.us-east-1.amazonaws.com")) {
+            assertEquals(dns.planQuery(name, outside, CONTROL, 1), dns.planQuery(name, unrouted, CONTROL, 1), name);
+        }
+        assertEquals(dns.resolveOwnedName("callback.us-east-1.amazonaws.com", 1, CONTROL, null, outside),
+                dns.resolveOwnedName("callback.us-east-1.amazonaws.com", 1, CONTROL, VPC, unrouted));
+        assertEquals(List.of("10.87.0.9"), addresses(dns, "kms.us-east-1.amazonaws.com", unrouted),
+                "the VPC's private zones still answer it");
+        assertEquals(List.of(CONTROL), addresses(dns, "kms.us-east-1.amazonaws.com", outside));
+    }
+
     @Test
     void disabledRoutingRetainsTheExistingSpoofedAddress() {
         assertEquals(List.of(CONTROL), addresses(server(false, List.of(), List.of(), VPC),
