@@ -11,6 +11,7 @@ import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -53,6 +54,7 @@ class CustomResourceProvisionerTest {
     private LambdaService lambdaService;
     private CustomResourceResponseStore store;
     private CfnResourceDispatcher provisioner;
+    private SnsService snsService;
 
     @BeforeEach
     void setUp() {
@@ -62,8 +64,10 @@ class CustomResourceProvisionerTest {
         when(endpoint.baseUrl()).thenReturn("http://floci:4566");
         when(endpoint.customResourceResponseBaseUrl(any())).thenReturn("https://floci:4566");
 
+        snsService = mock(SnsService.class);
         provisioner = CfnProvisionerFixture.builder()
                 .lambda(lambdaService)
+                .sns(snsService)
                 .objectMapper(mapper)
                 .customResourceResponseStore(store)
                 .reachableEndpoint(endpoint)
@@ -132,6 +136,94 @@ class CustomResourceProvisionerTest {
 
     private static String message(JsonNode event, String properties) {
         return event.path(properties).path("Message").asString(null);
+    }
+
+    @Test
+    void aHandlerThatAnswersAfterItsInvocationReturnedIsWaitedForUntilServiceTimeout() throws Exception {
+        java.util.concurrent.ScheduledExecutorService later = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        try {
+            when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
+                    .thenAnswer(inv -> {
+                        JsonNode event = mapper.readTree((byte[]) inv.getArgument(2));
+                        String responseUrl = event.get("ResponseURL").asString();
+                        String token = responseUrl.substring(responseUrl.lastIndexOf('/') + 1);
+                        later.schedule(() -> store.complete(token, success("late-1", Map.of("K", "v"))),
+                                1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                        return new InvokeResult(200, null, "null".getBytes(), null, "req-1");
+                    });
+            ObjectNode withTimeout = props();
+            withTimeout.put("ServiceTimeout", 20);
+
+            StackResource created = provisioner.provision("MyCr", "Custom::Test", withTimeout,
+                    engine(), "us-east-1", "000000000000", "my-stack");
+
+            assertEquals("late-1", created.getPhysicalId());
+            assertEquals("v", created.getAttributes().get("K"));
+        } finally {
+            later.shutdownNow();
+        }
+    }
+
+    @Test
+    void aHandlerThatNeverAnswersFailsAtItsServiceTimeoutNamingTheRequest() {
+        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
+        ObjectNode withTimeout = props();
+        withTimeout.put("ServiceTimeout", 1);
+
+        long started = System.nanoTime();
+        StackResource failed = provisioner.provision("MyCr", "Custom::Test",
+                withTimeout, engine(), "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("CREATE_FAILED", failed.getStatus());
+        assertTrue(failed.getStatusReason().contains("did not receive a response from your Custom Resource")
+                        && failed.getStatusReason().contains("ServiceTimeout of 1 seconds")
+                        && failed.getStatusReason().contains("requestId ["), failed.getStatusReason());
+        assertTrue(java.time.Duration.ofNanos(System.nanoTime() - started).toSeconds() < 8,
+                "the wait is the 1 s ServiceTimeout, not the default hour");
+    }
+
+    @Test
+    void anInvalidServiceTimeoutIsRefusedBeforeAnythingIsSent() {
+        for (Object bad : new Object[] {0, 3601, -5, "soon"}) {
+            ObjectNode invalid = props();
+            if (bad instanceof String text) {
+                invalid.put("ServiceTimeout", text);
+            } else {
+                invalid.put("ServiceTimeout", (int) bad);
+            }
+            StackResource failed = provisioner.provision("MyCr", "Custom::Test",
+                    invalid, engine(), "us-east-1", "000000000000", "my-stack");
+            assertEquals("CREATE_FAILED", failed.getStatus(), String.valueOf(bad));
+            assertTrue(failed.getStatusReason().contains("invalid ServiceTimeout"), failed.getStatusReason());
+        }
+        verify(lambdaService, times(0)).invoke(any(), any(), any(), any());
+    }
+
+    @Test
+    void anSnsTopicServiceTokenReceivesTheRequestAndItsAnswerCompletesTheResource() throws Exception {
+        String topic = "arn:aws:sns:us-east-1:000000000000:cr-requests";
+        List<JsonNode> published = new ArrayList<>();
+        when(snsService.publish(eq(topic), any(), any(String.class), any(), eq("us-east-1"))).thenAnswer(inv -> {
+            JsonNode event = mapper.readTree((String) inv.getArgument(2));
+            published.add(event);
+            String responseUrl = event.get("ResponseURL").asString();
+            store.complete(responseUrl.substring(responseUrl.lastIndexOf('/') + 1),
+                    success("sns-phys", Map.of("Via", "sns")));
+            return "message-id";
+        });
+        ObjectNode viaTopic = props();
+        viaTopic.put("ServiceToken", topic);
+
+        StackResource created = provisioner.provision("MyCr", "Custom::Test", viaTopic,
+                engine(), "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("sns-phys", created.getPhysicalId());
+        assertEquals("sns", created.getAttributes().get("Via"));
+        assertEquals(1, published.size());
+        assertEquals("Create", published.get(0).get("RequestType").asString());
+        assertEquals(topic, published.get(0).get("ServiceToken").asString());
+        verify(lambdaService, times(0)).invoke(any(), any(), any(), any());
     }
 
     @Test

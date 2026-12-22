@@ -12,6 +12,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -51,28 +52,41 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
     private static final String CR_SERVICE_TOKEN_ATTR = "__FlociServiceToken";
     private static final String CR_PROPERTIES_ATTR = "__FlociResourceProperties";
     private static final String CR_STACK_ID_ATTR = "__FlociStackId";
-    /** Prefix of every attribute Floci keeps for itself; the others are the handler's {@code Data}. */
-    private static final String RESERVED_ATTR_PREFIX = "__Floci";
+    private static final String CR_SERVICE_TIMEOUT_ATTR = "__FlociServiceTimeoutSeconds";
+    /** {@code ServiceTimeout}'s range and default in seconds: how long CloudFormation waits for the handler's response. */
+    private static final int MIN_SERVICE_TIMEOUT_SECONDS = 1;
+    private static final int MAX_SERVICE_TIMEOUT_SECONDS = 3600;
     /**
-     * How long to wait for the Lambda's ResponseURL callback after the synchronous invoke returns.
-     * The invoke already blocks until the handler finishes, so this only covers a PUT that lands
-     * fractionally after the container returns control.
+     * How long to wait for a Lambda handler's ResponseURL callback after the synchronous invoke returns, when the
+     * resource sets no {@code ServiceTimeout}. The invoke already blocks until the handler finishes, so this only
+     * covers a PUT that lands fractionally after it returns, and a handler that never answers fails in seconds
+     * rather than after CloudFormation's hour. A resource that sets {@code ServiceTimeout} gets that wait instead.
      */
     private static final Duration CR_RESPONSE_TIMEOUT = Duration.ofSeconds(10);
-
+    /** Prefix of every attribute Floci keeps for itself; the others are the handler's {@code Data}. */
+    private static final String RESERVED_ATTR_PREFIX = "__Floci";
     private final LambdaService lambdaService;
     private final ObjectMapper objectMapper;
     private final CustomResourceResponseStore customResourceResponseStore;
     private final ContainerReachableEndpoint reachableEndpoint;
+    private final SnsService snsService;
 
     @Inject
     public CustomResourceCfnProvisioner(LambdaService lambdaService, ObjectMapper objectMapper,
                                         CustomResourceResponseStore customResourceResponseStore,
-                                        ContainerReachableEndpoint reachableEndpoint) {
+                                        ContainerReachableEndpoint reachableEndpoint, SnsService snsService) {
+        this.snsService = snsService;
         this.lambdaService = lambdaService;
         this.objectMapper = objectMapper;
         this.customResourceResponseStore = customResourceResponseStore;
         this.reachableEndpoint = reachableEndpoint;
+    }
+
+    /** The constructor of a test with no SNS service: only a Lambda ServiceToken is available there. */
+    public CustomResourceCfnProvisioner(LambdaService lambdaService, ObjectMapper objectMapper,
+                                        CustomResourceResponseStore customResourceResponseStore,
+                                        ContainerReachableEndpoint reachableEndpoint) {
+        this(lambdaService, objectMapper, customResourceResponseStore, reachableEndpoint, null);
     }
 
     @Override
@@ -95,6 +109,8 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "Custom resource " + r.getLogicalId() + " has an unresolved ServiceToken", 400);
         }
+
+        Integer serviceTimeoutSeconds = serviceTimeoutSeconds(props, engine, r.getLogicalId());
 
         // Resolve intrinsics to concrete values. CloudFormation keeps ServiceToken inside
         // ResourceProperties (and also surfaces it at the top level of the event), so we leave it
@@ -138,9 +154,14 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         if (oldResourceProperties != null) {
             snapshotBeforeUpdate(r, oldResourceProperties, resourceProperties, region);
         }
+        if (serviceTimeoutSeconds == null) {
+            r.getAttributes().remove(CR_SERVICE_TIMEOUT_ATTR);
+        } else {
+            r.getAttributes().put(CR_SERVICE_TIMEOUT_ATTR, Integer.toString(serviceTimeoutSeconds));
+        }
         JsonNode response = invokeCustomResourceHandler(serviceToken, requestType, r.getLogicalId(),
                 r.getResourceType(), priorPhysicalId, resourceProperties, oldResourceProperties,
-                region, stackId);
+                region, stackId, serviceTimeoutSeconds == null ? null : Duration.ofSeconds(serviceTimeoutSeconds));
         requireSuccess(response);
 
         String returnedPhysicalId = JsonNodes.asText(response.path("PhysicalResourceId"), null);
@@ -190,7 +211,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         String stackId = stackIdOrMinted(r.getAttributes().get(CR_STACK_ID_ATTR), region,
                 accountFromArn(serviceToken), "");
         return invokeCustomResourceHandler(serviceToken, "Delete", r.getLogicalId(), r.getResourceType(),
-                physicalId, resourceProperties, null, region, stackId);
+                physicalId, resourceProperties, null, region, stackId, storedServiceTimeout(r));
     }
 
     /** An update whose handler answered a new PhysicalResourceId replaced the resource. */
@@ -296,7 +317,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
                     accountFromArn(serviceToken), "");
             JsonNode response = invokeCustomResourceHandler(serviceToken, "Update", resource.getLogicalId(),
                     resource.getResourceType(), currentPhysicalId, oldProperties, attemptedProperties,
-                    region, stackId);
+                    region, stackId, storedServiceTimeout(resource));
             requireSuccess(response);
             String returnedPhysicalId = JsonNodes.asText(response.path("PhysicalResourceId"), null);
             if (returnedPhysicalId != null && !returnedPhysicalId.isBlank()
@@ -372,17 +393,54 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * {@code ServiceTimeout}: "The maximum time, in seconds, that can elapse before the custom resource operation
+     * times out", 1 to 3600, 3600 by default (AWS::CloudFormation::CustomResource).
+     */
+    private static Integer serviceTimeoutSeconds(JsonNode props, CloudFormationTemplateEngine engine, String logicalId) {
+        if (!props.hasNonNull("ServiceTimeout")) {
+            return null;
+        }
+        String text = engine.resolve(props.get("ServiceTimeout"));
+        try {
+            int seconds = Integer.parseInt(text.trim());
+            if (seconds >= MIN_SERVICE_TIMEOUT_SECONDS && seconds <= MAX_SERVICE_TIMEOUT_SECONDS) {
+                return seconds;
+            }
+        } catch (NumberFormatException notANumber) {
+            // reported below
+        }
+        throw new AwsException("ValidationError", "Custom resource " + logicalId + " has an invalid ServiceTimeout '"
+                + text + "': it must be a number of seconds from " + MIN_SERVICE_TIMEOUT_SECONDS + " to "
+                + MAX_SERVICE_TIMEOUT_SECONDS + ".", 400);
+    }
+
+    private static Duration storedServiceTimeout(StackResource r) {
+        String stored = r.getAttributes().get(CR_SERVICE_TIMEOUT_ATTR);
+        try {
+            return stored == null ? null : Duration.ofSeconds(Integer.parseInt(stored));
+        } catch (NumberFormatException damaged) {
+            return null;
+        }
+    }
+
+    private static boolean isSnsTopic(String serviceToken) {
+        return serviceToken.startsWith("arn:") && serviceToken.split(":", 6).length > 2
+                && "sns".equals(serviceToken.split(":", 6)[2]);
+    }
+
     private JsonNode invokeCustomResourceHandler(String serviceToken, String requestType, String logicalId,
                                                  String resourceType, String physicalId,
                                                  ObjectNode resourceProperties, ObjectNode oldResourceProperties,
-                                                 String region, String stackId) {
+                                                 String region, String stackId, Duration serviceTimeout) {
         String token = customResourceResponseStore.register();
+        String requestId = UUID.randomUUID().toString();
         try {
             ObjectNode event = objectMapper.createObjectNode();
             event.put("RequestType", requestType);
             event.put("ResponseURL", reachableEndpoint.customResourceResponseBaseUrl(region) + "/cfn-response/" + token);
             event.put("StackId", stackId);
-            event.put("RequestId", UUID.randomUUID().toString());
+            event.put("RequestId", requestId);
             event.put("ResourceType", resourceType);
             event.put("LogicalResourceId", logicalId);
             if (physicalId != null) {
@@ -392,6 +450,19 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
             event.set("ResourceProperties", resourceProperties);
             if (oldResourceProperties != null) {
                 event.set("OldResourceProperties", oldResourceProperties);
+            }
+
+            if (isSnsTopic(serviceToken)) {
+                // "The service token ... is the Amazon SNS topic ARN": CloudFormation publishes the request to the
+                // topic and waits, up to ServiceTimeout, for whatever consumes it to answer on the ResponseURL.
+                if (snsService == null) {
+                    throw new AwsException("CustomResourceFailed",
+                            "Custom resource " + logicalId + " names an SNS topic, which this deployment cannot publish to", 500);
+                }
+                snsService.publish(serviceToken, null, objectMapper.writeValueAsString(event), null,
+                        AwsArnUtils.parse(serviceToken).region());
+                return customResourceResponseStore.await(token,
+                        serviceTimeout == null ? Duration.ofSeconds(MAX_SERVICE_TIMEOUT_SECONDS) : serviceTimeout);
             }
 
             byte[] payload = objectMapper.writeValueAsBytes(event);
@@ -404,13 +475,21 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
                         "Custom resource handler errored (" + result.getFunctionError() + "): " + body, 400);
             }
 
-            return customResourceResponseStore.await(token, CR_RESPONSE_TIMEOUT, serviceToken, region);
+            // A handler may answer from its own invocation or long after it returns: a resource that sets
+            // ServiceTimeout waits that long, as on CloudFormation.
+            return serviceTimeout == null
+                    ? customResourceResponseStore.await(token, CR_RESPONSE_TIMEOUT, serviceToken, region)
+                    : customResourceResponseStore.await(token, serviceTimeout);
         } catch (AwsException e) {
             throw e;
         } catch (TimeoutException e) {
             throw new AwsException("CustomResourceTimeout",
                     "Timed out waiting for custom resource " + logicalId
-                            + " to PUT its response to ResponseURL: " + e.getMessage(), 504);
+                            + " to PUT its response to ResponseURL: " + e.getMessage()
+                            + ". CloudFormation did not receive a response from your Custom Resource"
+                            + (serviceTimeout == null ? "" : " within its ServiceTimeout of "
+                                    + serviceTimeout.toSeconds() + " seconds")
+                            + ". Please check your logs for requestId [" + requestId + "].", 504);
         } catch (Exception e) {
             throw new AwsException("CustomResourceFailed",
                     "Failed to invoke custom resource " + logicalId + ": " + e.getMessage(), 500);
