@@ -10,7 +10,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
@@ -26,6 +25,7 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.services.aps.model.WorkspacePolicy;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.IamService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -71,14 +71,16 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static final int MAX_NAMESPACE_NAME_LENGTH = 128;
     private static final Pattern NAMESPACE_NAME = Pattern.compile(".*[0-9A-Za-z][-.0-9A-Z_a-z]*.*");
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
-    private static final String WORKSPACE_PREFIX = "workspace/";
+    private static final String WORKSPACE_PREFIX = ApsResourceType.WORKSPACE.prefix();
     /**
      * The start of the key of a CreateWorkspace answer kept for its client token, in the workspaces' store. Request
      * regions cannot contain ':', keeping these outside every workspace's key.
      */
     private static final String WORKSPACE_REQUEST_PREFIX = ":CreateWorkspace::";
-    private static final String NAMESPACE_PREFIX = "rulegroupsnamespace/";
+    private static final String NAMESPACE_PREFIX = ApsResourceType.RULE_GROUPS_NAMESPACE.prefix();
     private static final String ACTIVE = "ACTIVE";
+    /** Stands in for a workspace's publish key while a definition is only checked, never handed to Cortex. */
+    private static final ApsPublishKeys.Key UNSENT_KEY = new ApsPublishKeys.Key("unsent", "unsent");
     private static final String CREATION_FAILED = "CREATION_FAILED";
     private static final String UPDATE_FAILED = "UPDATE_FAILED";
     /** The revision ID PutResourcePolicy takes for a workspace that has no resource policy yet. */
@@ -120,6 +122,10 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private final BiPredicate<String, String> logGroups;
     private final CortexAdminClient cortex;
     private final Supplier<String> flociEndpoint;
+    /** The key each tenant's alert manager definition in Cortex publishes with. */
+    private final ApsHeldPublishKeys publishKeys;
+    /** The generation of the Cortex the held keys were handed to; -1 for none. */
+    private long keysGeneration = -1;
     /** The generation of the Cortex last handed everything stored; -1 when the current one is still to be. */
     private volatile long synced = -1;
     /**
@@ -137,25 +143,37 @@ public class ApsService implements TagHandler, StoredResourceArns {
     @Inject
     public ApsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
                       TlsCertificateManager certificates, CortexAdminClient cortex,
-                      ContainerReachableEndpoint flociEndpoint, ApsLoggingStore logging,
+                      CortexSidecarManager cortexManager, ApsLoggingStore logging,
                       CloudWatchLogsService logsService, ApsScraperStore scrapers,
-                      ApsAnomalyDetectorStore detectors) {
+                      ApsAnomalyDetectorStore detectors, IamService iamService) {
         this(storageFactory, regionResolver, ApsEndpointFormatter.from(config), certificates, cortex,
-                flociEndpoint::baseUrl, logging, logsService::logGroupExists, scrapers, detectors);
+                cortexManager::flociEndpoint,
+                ApsPublishKeys.of(iamService, () -> config.services().iam().enforcementEnabled()), logging,
+                logsService::logGroupExists, scrapers, detectors);
     }
 
     /**
      * Reads Floci's endpoint as Cortex reaches it, where alert manager definitions publish to SNS, from
-     * {@code flociEndpoint}, with logging configurations of its own and no log group in any account.
+     * {@code flociEndpoint}: the managed Cortex's, on AMP's backend network when Floci runs in a container
+     * ({@link CortexSidecarManager#flociEndpoint}); with logging configurations of its own and no log group in any
+     * account.
      */
     ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
                TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint) {
-        this(storageFactory, regionResolver, endpoints, certificates, cortex, flociEndpoint,
-                new ApsLoggingStore(storageFactory), (name, groupRegion) -> false);
+        this(storageFactory, regionResolver, endpoints, certificates, cortex, flociEndpoint, ApsPublishKeys.ACCOUNT);
+    }
+
+    /** As above, each workspace's notifications publishing with the key {@code publishKeys} mints for it. */
+    ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
+               TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint,
+               ApsPublishKeys publishKeys) {
+        this(storageFactory, regionResolver, endpoints, certificates, cortex, flociEndpoint, publishKeys,
+                new ApsLoggingStore(storageFactory), (name, groupRegion) -> false, new ApsScraperStore(storageFactory),
+                new ApsAnomalyDetectorStore(storageFactory));
     }
 
     /**
-     * As the one above, with the logging configurations in {@code logging} and {@code logGroups} telling whether the
+     * As the first, with the logging configurations in {@code logging} and {@code logGroups} telling whether the
      * calling account has a log group of a name in a Region.
      */
     ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
@@ -178,6 +196,16 @@ public class ApsService implements TagHandler, StoredResourceArns {
                TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint,
                ApsLoggingStore logging, BiPredicate<String, String> logGroups, ApsScraperStore scrapers,
                ApsAnomalyDetectorStore detectors) {
+        this(storageFactory, regionResolver, endpoints, certificates, cortex, flociEndpoint, ApsPublishKeys.ACCOUNT,
+                logging, logGroups, scrapers, detectors);
+    }
+
+    /** With each of the above given. */
+    ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
+               TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint,
+               ApsPublishKeys publishKeys, ApsLoggingStore logging, BiPredicate<String, String> logGroups,
+               ApsScraperStore scrapers, ApsAnomalyDetectorStore detectors) {
+        this.publishKeys = new ApsHeldPublishKeys(publishKeys);
         this.storage = storageFactory.create("aps", "aps-workspaces.json",
                 new TypeReference<Map<String, PrometheusWorkspace>>() {});
         this.namespaceStorage = storageFactory.create("aps", "aps-rule-groups-namespaces.json",
@@ -247,7 +275,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             }
         }
         String workspaceId = "ws-" + UUID.randomUUID();
-        String arn = regionResolver.buildArn("aps", region, "workspace/" + workspaceId);
+        String arn = regionResolver.buildArn("aps", region, ApsResourceType.WORKSPACE.prefix() + workspaceId);
 
         PrometheusWorkspace workspace = new PrometheusWorkspace();
         workspace.setWorkspaceId(workspaceId);
@@ -289,8 +317,58 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     public PrometheusWorkspace describeWorkspace(String region, String workspaceId) {
         return storage.get(key(region, workspaceId))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Workspace not found: " + workspaceId, 404));
+                .orElseThrow(() -> workspaceNotFound(workspaceId));
+    }
+
+    private static AwsException workspaceNotFound(String workspaceId) {
+        return new AwsException("ResourceNotFoundException", "Workspace not found: " + workspaceId, 404);
+    }
+
+    /**
+     * The account other than {@code callerAccount} that alone holds the workspace {@code workspaceId} in
+     * {@code region}, read once for the API request being served ({@link ApsWorkspaceOwners}): empty when the caller's
+     * own account holds it, when no other account does, or when more than one does. Workspaces are kept per Region, so
+     * a workspace of another Region is never found. AMP resolves a workspace shared with another account by its id
+     * alone, which it mints unique.
+     */
+    public Optional<String> sharedWorkspaceHolder(String callerAccount, String region, String workspaceId) {
+        return ApsWorkspaceOwners.holder(callerAccount, region, workspaceId, () -> {
+            String key = key(region, workspaceId);
+            if (AccountAwareStorageBackend.readInAccount(storage, callerAccount, key).isPresent()) {
+                return Optional.empty();
+            }
+            Set<String> holders = new HashSet<>();
+            for (AccountEntry<PrometheusWorkspace> entry : AccountAwareStorageBackend.entriesOnceInEveryAccount(
+                    storage, regionResolver.getDefaultAccountId(), key::equals)) {
+                if (!entry.accountId().equals(callerAccount)) {
+                    holders.add(entry.accountId());
+                }
+            }
+            return holders.size() == 1 ? Optional.of(holders.iterator().next()) : Optional.empty();
+        });
+    }
+
+    /** The resource policy document of the workspace {@code workspaceId} of {@code account}, if it has one. */
+    public Optional<String> policyOfWorkspace(String account, String region, String workspaceId) {
+        return AccountAwareStorageBackend.readInAccount(policyStorage, account, key(region, workspaceId))
+                .map(WorkspacePolicy::getPolicyDocument);
+    }
+
+    /**
+     * The workspace the data plane serves for {@code workspaceId}: with {@code shared}, the one of the account IAM
+     * decided the request on when {@link #sharedWorkspaceHolder} named one for it, recorded then and never looked up
+     * again here; otherwise, or when the decision named none, the caller's own. ResourceNotFoundException when neither
+     * is.
+     */
+    public PrometheusWorkspace servedWorkspace(String region, String workspaceId, boolean shared) {
+        if (shared) {
+            Optional<String> holder = ApsWorkspaceOwners.decided(regionResolver.getAccountId(), region, workspaceId);
+            if (holder.isPresent()) {
+                return AccountAwareStorageBackend.readInAccount(storage, holder.get(), key(region, workspaceId))
+                        .orElseThrow(() -> workspaceNotFound(workspaceId));
+            }
+        }
+        return describeWorkspace(region, workspaceId);
     }
 
     /**
@@ -337,6 +415,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             namespaces.add(namespace.getName());
         }
         definitionStorage.delete(key(region, workspaceId));
+        publishKeys.release(tenant);
         configurationStorage.delete(key(region, workspaceId));
         logging.logging().delete(key(region, workspaceId));
         logging.queryLogging().delete(key(region, workspaceId));
@@ -397,7 +476,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         namespace.setName(name);
         namespace.setWorkspaceId(workspaceId);
         namespace.setArn(regionResolver.buildArn("aps", region,
-                "rulegroupsnamespace/" + workspaceId + "/" + name));
+                ApsResourceType.RULE_GROUPS_NAMESPACE.prefix() + workspaceId + "/" + name));
         namespace.setStatus(ACTIVE);
         namespace.setEncodedData(encodedData);
         Instant now = Instant.now();
@@ -474,12 +553,13 @@ public class ApsService implements TagHandler, StoredResourceArns {
     public synchronized AlertManagerDefinition createAlertManagerDefinition(String region, String workspaceId,
                                                                             String encodedData) {
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
-        String forCortex = definitionForCortex(workspace, encodedData);
+        // Refused here when it is to be, Cortex started or not; handed to Cortex below.
+        definitionForCortex(workspace, encodedData);
         if (definitionStorage.get(key(region, workspaceId)).isPresent()) {
             throw new AwsException("ConflictException",
                     "An alert manager definition already exists in workspace " + workspaceId, 409);
         }
-        connected().ifPresent(url -> requireAccepted(putDefinition(url, tenant(workspace), forCortex)));
+        handToCortex(workspace, encodedData);
         AlertManagerDefinition definition = new AlertManagerDefinition();
         definition.setWorkspaceId(workspaceId);
         definition.setStatus(ACTIVE);
@@ -503,8 +583,9 @@ public class ApsService implements TagHandler, StoredResourceArns {
                                                                          String encodedData) {
         AlertManagerDefinition definition = describeAlertManagerDefinition(region, workspaceId);
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
-        String forCortex = definitionForCortex(workspace, encodedData);
-        connected().ifPresent(url -> requireAccepted(putDefinition(url, tenant(workspace), forCortex)));
+        // Refused here when it is to be, Cortex started or not; handed to Cortex below.
+        definitionForCortex(workspace, encodedData);
+        handToCortex(workspace, encodedData);
         definition.setEncodedData(encodedData);
         definition.setStatus(ACTIVE);
         definition.setStatusReason(null);
@@ -532,6 +613,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             }
         }
         definitionStorage.delete(key(region, workspaceId));
+        publishKeys.release(tenant(workspace));
         LOG.infov("Deleted the AMP alert manager definition of workspace {0}", workspaceId);
     }
 
@@ -947,6 +1029,9 @@ public class ApsService implements TagHandler, StoredResourceArns {
         Optional<CortexSidecarManager.Ready> ready = cortex.ready();
         if (ready.isEmpty()) {
             synced = -1;
+            // No Cortex holds the definitions now: their keys are retired, and the next one is handed new ones.
+            publishKeys.releaseAll();
+            keysGeneration = -1;
             return Optional.empty();
         }
         sync(ready.get());
@@ -956,6 +1041,11 @@ public class ApsService implements TagHandler, StoredResourceArns {
     /** Hands the Cortex everything stored, unless it was the last one handed everything. */
     private void sync(CortexSidecarManager.Ready ready) {
         if (synced != ready.generation()) {
+            if (keysGeneration != ready.generation()) {
+                // The Cortex the held keys were handed to is gone or replaced; this one is handed new ones.
+                publishKeys.releaseAll();
+                keysGeneration = ready.generation();
+            }
             reconcile(ready.url());
             // A change Cortex failed while being handed everything is settled the next time.
             synced = unsettledNamespaces.isEmpty() && unsettledDefinitions.isEmpty() ? ready.generation() : -1;
@@ -1018,19 +1108,31 @@ public class ApsService implements TagHandler, StoredResourceArns {
             AlertManagerDefinition definition = entry.value();
             String tenant = tenant(entry.accountId(), definition.getWorkspaceId());
             storedDefinitions.add(tenant);
+            String workspaceArn = AccountAwareStorageBackend.getInAccount(storage, entry.accountId(), entry.key())
+                    .map(PrometheusWorkspace::getArn).orElse(null);
+            ApsPublishKeys.Key key = workspaceArn == null ? null : publishKeys.mint(workspaceArn, entry.accountId());
             String refusal;
             try {
-                refusal = cortex.putAlertManagerDefinition(url, tenant,
-                        ApsAlertManagerDefinitionFile.forCortex(decode(definition.getEncodedData()),
-                                flociEndpoint.get(), entry.accountId()));
+                refusal = key == null ? "The workspace of the alert manager definition does not exist."
+                        : cortex.putAlertManagerDefinition(url, tenant,
+                                forCortex(decode(definition.getEncodedData()), key));
             } catch (AwsException e) {
                 if (!"ValidationException".equals(e.getErrorCode())) {
-                    throw e;
+                    publishKeys.retire(key);
+                    throw ApsHeldPublishKeys.redact(key, e);
                 }
                 refusal = e.getMessage();
+            } catch (RuntimeException e) {
+                publishKeys.retire(key);
+                throw ApsHeldPublishKeys.redact(key, e);
             }
             if (refusal != null) {
+                refusal = ApsHeldPublishKeys.redact(key, refusal);
+                publishKeys.retire(key);
                 cortex.deleteAlertManagerDefinition(url, tenant);
+                publishKeys.release(tenant);
+            } else {
+                publishKeys.hold(tenant, key);
             }
             if (recordOutcome(definition.getStatus(), definition.getStatusReason(), refusal,
                     definition.getCreatedAt(), definition.getModifiedAt(), definition::setStatus,
@@ -1046,6 +1148,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         for (String tenant : unsettledTenants) {
             if (!storedDefinitions.contains(tenant)) {
                 cortex.deleteAlertManagerDefinition(url, tenant);
+                publishKeys.release(tenant);
             }
         }
         if (cortex.keepsData()) {
@@ -1254,12 +1357,61 @@ public class ApsService implements TagHandler, StoredResourceArns {
         }
     }
 
-    private String definitionForCortex(PrometheusWorkspace workspace, String encodedData) {
+    /**
+     * Hands the definition, checked already, to a ready Cortex, starting it if need be. It is written for Cortex only
+     * once Cortex is ready, since the endpoint its receivers publish to is the one the started Cortex reaches Floci
+     * at ({@link CortexSidecarManager#flociEndpoint}).
+     */
+    private void handToCortex(PrometheusWorkspace workspace, String encodedData) {
+        connected().ifPresent(url -> {
+            String tenant = tenant(workspace);
+            ApsPublishKeys.Key key = publishKeys.mint(workspace.getArn(), AwsArnUtils.parse(workspace.getArn())
+                    .accountId());
+            String refusal;
+            try {
+                refusal = putDefinition(url, tenant, forCortex(decode(encodedData), key));
+            } catch (RuntimeException e) {
+                // Cortex may hold it or not; it is handed the stored definition, with a new key, when next used.
+                publishKeys.retire(key);
+                throw ApsHeldPublishKeys.redact(key, e);
+            }
+            if (refusal != null) {
+                // Cortex keeps the definition it had, and the key it publishes with.
+                publishKeys.retire(key);
+                requireAccepted(ApsHeldPublishKeys.redact(key, refusal));
+            }
+            publishKeys.hold(tenant, key);
+        });
+    }
+
+    /** Checks the definition as it is to be handed to Cortex, with no key minted for it. */
+    private void definitionForCortex(PrometheusWorkspace workspace, String encodedData) {
         if (encodedData == null || encodedData.isEmpty()) {
             throw invalid("data must not be empty.");
         }
-        return ApsAlertManagerDefinitionFile.forCortex(decode(encodedData), flociEndpoint.get(),
-                AwsArnUtils.parse(workspace.getArn()).accountId());
+        forCortex(decode(encodedData), UNSENT_KEY);
+    }
+
+    /**
+     * The definition as Cortex is to have it ({@link ApsAlertManagerDefinitionFile#forCortex}), a stored one as a new
+     * one, its receivers publishing with {@code key}. Whatever IAM enforcement is, it must be a file Cortex reads as it
+     * is read here, whose receivers can only publish to Amazon SNS as rewritten
+     * ({@link ApsAlertManagerDefinitionRules#require}).
+     */
+    private String forCortex(byte[] file, ApsPublishKeys.Key key) {
+        ApsAlertManagerDefinitionRules.require(file);
+        return ApsAlertManagerDefinitionFile.forCortex(file, flociEndpoint.get(), key.accessKeyId(),
+                key.secretAccessKey());
+    }
+
+    /** {@code body}, a reply Cortex gave for the tenant, with the secret of its definition's key masked. */
+    byte[] redactPublishKey(String tenant, byte[] body) {
+        return publishKeys.redact(tenant, body);
+    }
+
+    /** {@code text}, such as a line of Cortex's log shipped for the tenant, with its definition's key's secret masked. */
+    String redactPublishKey(String tenant, String text) {
+        return publishKeys.redact(tenant, text);
     }
 
     /** The namespace's rules file, checked as AMP checks it before Cortex reads it. */
@@ -1506,9 +1658,11 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     /**
      * The tags of the workspace or the rule groups namespace whose ARN is {@code arn}, read in place under its key in
-     * the Region the ARN names, in the request's account, where the handlers read: an ARN of another account names
-     * none. A tag change stores a whole new map in a volatile field, so the read, which takes no lock, is of one
-     * whole set.
+     * the Region the ARN names. A workspace's are read in the account its ARN names, its owner's, as its resource policy
+     * is ({@link ApsResourcePolicyProvider}): a request another account's policy shares it with is decided on that ARN,
+     * and a condition on the workspace's tags, a Deny among them, reads the workspace's own. A namespace, which is never
+     * shared, is read in the request's account, where the handlers read: one of another account names none. A tag
+     * change stores a whole new map in a volatile field, so the read, which takes no lock, is of one whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -1516,7 +1670,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId())) {
+        List<String> ids = resourceIds(parsed.resource());
+        if (ids.size() != 1 && !parsed.accountId().equals(regionResolver.getAccountId())) {
             return Map.of();
         }
         if (ApsScraperStore.SCRAPER_TYPE.equals(parsed.resourceType())) {
@@ -1525,7 +1680,6 @@ public class ApsService implements TagHandler, StoredResourceArns {
                     .<Map<String, String>>map(scraper -> new LinkedHashMap<>(scraper.getTags()))
                     .orElse(Map.of());
         }
-        List<String> ids = resourceIds(parsed.resource());
         if (ids.size() == 1) {
             return AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(),
                             key(parsed.region(), ids.get(0)))
