@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -20,12 +21,14 @@ import java.util.Optional;
 /**
  * Whether a rule may deliver to a target EventBridge reaches through the target's execution role, under IAM
  * enforcement: the role is one of the rule's account that trusts EventBridge for the rule, and the request EventBridge
- * sends is one the role may make directly, its identity policies, permissions boundary and service control policies
- * deciding it and, for a resource of another account, the resource's own policy too
- * ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). The EventBridge user guide gives the role as the target's
- * {@code RoleArn}, says "This execution role must be in the same account as the event bus", and that "EventBridge now
- * requires all new cross account event bus targets to add IAM roles". A refusal is an {@code AccessDeniedException},
- * which a delivery does not retry. With enforcement off every delivery is allowed, as before.
+ * sends is one a session of the role may make directly, decided for a session IAM issues for the delivery
+ * ({@link ServiceRoleCallAuthorizer#withRoleSessionForPolicyEvaluation}) as that session's own request is: its identity
+ * policies, permissions boundary and service control policies, and, for a resource of another account, the resource's
+ * own policy too ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). A role of another partition than the rule's
+ * is refused. The EventBridge user guide gives the role as the target's {@code RoleArn}, says "This execution role must
+ * be in the same account as the event bus", and that "EventBridge now requires all new cross account event bus targets
+ * to add IAM roles". A refusal is an {@code AccessDeniedException}, which a delivery does not retry. With enforcement
+ * off every delivery is allowed, as before.
  */
 @ApplicationScoped
 public class EventBridgeTargetAccess {
@@ -45,8 +48,9 @@ public class EventBridgeTargetAccess {
 
     @Inject
     public EventBridgeTargetAccess(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
-                                   RoleResourceAccessAuthorizer roleAccess) {
-        this(config, iamDecision(Objects.requireNonNull(serviceRoles), Objects.requireNonNull(roleAccess)));
+                                   RoleResourceAccessAuthorizer roleAccess, ServiceRoleCallAuthorizer roleSessions) {
+        this(config, iamDecision(Objects.requireNonNull(serviceRoles), Objects.requireNonNull(roleAccess),
+                Objects.requireNonNull(roleSessions)));
     }
 
     private EventBridgeTargetAccess(EmulatorConfig config, RoleDecision decision) {
@@ -82,6 +86,12 @@ public class EventBridgeTargetAccess {
         if (ruleAccount == null || ruleAccount.isBlank()) {
             refuse(ruleArn, targetArn, "No rule account to check the role " + roleArn + " against.");
         }
+        if (!inPartition(roleArn, ruleArn, region)) {
+            refuse(ruleArn, targetArn, "The role " + roleArn + " is not of the rule's partition.");
+        }
+        if (!inPartition(targetArn, ruleArn, region)) {
+            refuse(ruleArn, targetArn, "The target " + targetArn + " is not of the rule's partition.");
+        }
         decision.refusal(roleArn, ruleArn, ruleAccount, targetArn, operation, request, region)
                 .ifPresent(reason -> refuse(ruleArn, targetArn, reason));
     }
@@ -100,23 +110,44 @@ public class EventBridgeTargetAccess {
 
     /**
      * The decision IAM makes: the role trusts EventBridge for the rule, and each check the same request made directly
-     * as the role needs passes, but the one on the rule's account's resource of the target's name when the target is
-     * another account's, which the request table also names for a member taking a name or an ARN and which
-     * EventBridge never sends to.
+     * by a session of the role needs passes, but the one on the rule's account's resource of the target's name when
+     * the target is another account's, which the request table also names for a member taking a name or an ARN and
+     * which EventBridge never sends to.
      */
-    private static RoleDecision iamDecision(ServiceRoleAuthorizer serviceRoles, RoleResourceAccessAuthorizer roleAccess) {
+    private static RoleDecision iamDecision(ServiceRoleAuthorizer serviceRoles, RoleResourceAccessAuthorizer roleAccess,
+                                            ServiceRoleCallAuthorizer roleSessions) {
         return (roleArn, ruleArn, ruleAccount, targetArn, operation, request, region) -> {
             Optional<String> untrusted = serviceRoles.refusal(roleArn, ruleAccount, EVENTS, ruleArn, List.of());
             if (untrusted.isPresent()) {
                 return untrusted;
             }
-            // The handler acts on the ARN's account here: a delivery to another account's target sends to that
-            // account's resource, never to the rule's account's resource of the same name.
-            return roleAccess.requestRefusalAs(operation, SentRequest.json(request), AwsRegions.partitionFor(region),
-                    region, ruleAccount, (check, context) -> namesake(check.resource(), targetArn, ruleAccount)
-                            ? Optional.empty()
-                            : roleAccess.refusal(roleArn, check.action(), check.resource(), region, context, request));
+            // Each check is decided as a request of a session of the role IAM issues for it, so the keys only a
+            // session carries, such as aws:TokenIssueTime, and its session ARN apply as they do to the role's own
+            // request.
+            return roleSessions.withRoleSessionForPolicyEvaluation(roleArn, ruleArn, ruleAccount,
+                    session -> roleAccess.requestRefusalAs(operation, SentRequest.json(request),
+                            AwsRegions.partitionFor(region), region, ruleAccount,
+                            // The handler acts on the ARN's account here: a delivery to another account's target sends
+                            // to that account's resource, never to the rule's account's resource of the same name.
+                            (check, context) -> namesake(check.resource(), targetArn, ruleAccount) ? Optional.empty()
+                                    : roleAccess.sessionRefusal(session.caller(), session.principal(), check.action(),
+                                            check.resource(), region, context, request)),
+                    Optional.of("No session of the role " + roleArn + " could be issued to decide " + operation
+                            + " with."));
         };
+    }
+
+    /**
+     * Whether {@code arn}, a role or a target, is of the partition of the rule {@code ruleArn}, or of {@code region}'s
+     * when the delivery names no rule.
+     */
+    static boolean inPartition(String arn, String ruleArn, String region) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return false;
+        }
+        String rulePartition = AwsArnUtils.isArn(ruleArn) ? AwsArnUtils.parse(ruleArn).partition()
+                : AwsRegions.partitionFor(region);
+        return AwsArnUtils.parse(arn).partition().equals(rulePartition);
     }
 
     /**

@@ -400,7 +400,13 @@ requires all new cross account event bus targets to add IAM roles"). A delivery 
 nothing and fails with `AccessDeniedException`, which is not retried and goes to the target's dead-letter queue.
 The user guide's targets in other accounts are API Gateway APIs, Kinesis streams, Lambda functions, SNS topics
 and SQS queues, so a state machine of another account is refused. Floci does not read Kinesis stream policies
-yet, so a stream of another account is refused too.
+yet, so a stream of another account is refused too. A role or a target of another partition than the rule's is
+refused.
+
+The request is decided for a session IAM issues for the role, as that session's own request would be: a key only a
+session carries, such as `aws:TokenIssueTime`, is in its context, so the Deny IAM adds when the role's sessions are
+revoked applies, and a resource policy sees the session's ARN, so a `NotPrincipal` Deny refuses a role with a
+permissions boundary. The session is retired when the decision is made.
 
 ## API Destination Targets
 

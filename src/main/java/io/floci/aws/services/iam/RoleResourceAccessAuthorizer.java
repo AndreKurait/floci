@@ -364,6 +364,23 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
+     * As {@link #refusal(String, String, String, String, Map, JsonNode)}, for a request of {@code session}, a session
+     * of a role IAM issued and still holds, whose policies are {@code caller}: its own principal keys, such as
+     * {@code aws:TokenIssueTime}, and its session ARN to the resource's policy, as the session's own request has them.
+     */
+    public Optional<String> sessionRefusal(CallerContext caller, IamService.CallerArns session, String action,
+                                           String resourceArn, String requestedRegion,
+                                           Map<String, List<String>> conditionKeys, JsonNode request) {
+        Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
+        String principalTagPrefix = "aws:PrincipalTag/";
+        serviceContext.keySet().removeIf(key ->
+                key.regionMatches(true, 0, principalTagPrefix, 0, principalTagPrefix.length()));
+        session.putPrincipalKeys(serviceContext);
+        return principalRefusal(caller, session.principalArn(), RequestPrincipal.caller(session), session.callerArn(),
+                action, resourceArn, requestedRegion, serviceContext, request);
+    }
+
+    /**
      * The session of {@code role} a service makes a request as, with the principal keys such a session carries. It is
      * "a principal using an IAM role with attached tags", which carries them as {@code aws:PrincipalTag}, and a service
      * that assumes the role passes no session tags. To the principal key values it is an {@code AssumedRole} whose

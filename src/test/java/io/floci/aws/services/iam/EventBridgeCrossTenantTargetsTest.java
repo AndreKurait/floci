@@ -6,6 +6,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.EventBridgeTargetAccess;
@@ -96,8 +97,10 @@ class EventBridgeCrossTenantTargetsTest {
                 ? List.of(new ResourcePolicy(busPolicies.get(resourceArn), OTHER)) : List.of();
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(buses).iterator());
-        ServiceRoleAuthorizer serviceRoles = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator));
+        AssumeRolePolicyEvaluator trust = new AssumeRolePolicyEvaluator(mapper, evaluator);
+        ServiceRoleAuthorizer serviceRoles = new ServiceRoleAuthorizer(config, iamService, evaluator, trust);
+        ServiceRoleCallAuthorizer roleSessions = new ServiceRoleCallAuthorizer(config, iamService, trust, evaluator,
+                providers, scps, clock);
         RoleResourceAccessAuthorizer roleAccess = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,
                 scps, new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
 
@@ -112,7 +115,7 @@ class EventBridgeCrossTenantTargetsTest {
         invoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
                 null, null, kinesisService, eventBridgeService, null, null, stepFunctionsService,
                 mock(RedshiftDataService.class), null, mock(ServiceRegistry.class), resolver, mapper, config, null,
-                null, new EventBridgeTargetAccess(config, serviceRoles, roleAccess));
+                null, new EventBridgeTargetAccess(config, serviceRoles, roleAccess, roleSessions));
     }
 
     // Catches: an event bus of another account delivered to with no role, against the user guide's rule.
@@ -216,6 +219,136 @@ class EventBridgeCrossTenantTargetsTest {
         verify(stepFunctionsService, never()).startExecution(any(), any(), any(), any());
     }
 
+    // Catches: a role of another partition, with the rule's account id, taken for one of the rule's account.
+    @Test
+    void aRoleOfAnotherPartitionIsNotUsed() {
+        role("writer", allow("kinesis:PutRecord", STREAM));
+
+        assertNotOfTheRulesPartition(target(STREAM, otherPartition("writer")));
+
+        verify(kinesisService, never()).putRecordForAccount(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aRoleOfAnotherPartitionSendsToNoBus() {
+        allowPutEventsOnTheOtherBus();
+        role("relay", allow("events:PutEvents", OTHER_BUS));
+
+        assertNotOfTheRulesPartition(target(OTHER_BUS, otherPartition("relay")));
+
+        verify(eventBridgeService, never()).putEvents(anyList(), anyString(), anyString());
+    }
+
+    @Test
+    void aRoleOfAnotherPartitionStartsNoStateMachine() {
+        role("starter", allow("states:StartExecution", MACHINE));
+
+        assertNotOfTheRulesPartition(target(MACHINE, otherPartition("starter")));
+
+        verify(stepFunctionsService, never()).startExecution(any(), any(), any(), any());
+    }
+
+    // Catches: a target of another partition delivered to through a role of the rule's partition allowed everything.
+    @Test
+    void aStreamOfAnotherPartitionIsNotWrittenTo() {
+        String stream = "arn:aws-cn:kinesis:cn-north-1:" + ACCOUNT + ":stream/orders";
+
+        assertTargetNotOfTheRulesPartition(target(stream, role("writer", allow("kinesis:PutRecord", "*"))));
+
+        verify(kinesisService, never()).putRecordForAccount(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aStateMachineOfAnotherPartitionIsNotStarted() {
+        String machine = "arn:aws-cn:states:cn-north-1:" + ACCOUNT + ":stateMachine:orders";
+
+        assertTargetNotOfTheRulesPartition(target(machine, role("starter", allow("states:StartExecution", "*"))));
+
+        verify(stepFunctionsService, never()).startExecution(any(), any(), any(), any());
+    }
+
+    @Test
+    void aBusOfAnotherPartitionIsNotSentTo() {
+        String bus = "arn:aws-cn:events:cn-north-1:" + OTHER + ":event-bus/central";
+        busPolicies.put(bus, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"events:PutEvents",
+                  "Resource":"%s"}]}""".formatted(bus));
+
+        assertTargetNotOfTheRulesPartition(target(bus, role("relay", allow("events:PutEvents", "*"))));
+
+        verify(eventBridgeService, never()).putEvents(anyList(), anyString(), anyString());
+    }
+
+    // Catches: a check made as the role and not as a session of it, which no aws:TokenIssueTime condition matches,
+    // such as the Deny IAM adds when a role's active sessions are revoked.
+    @Test
+    void aRoleWhoseSessionsAreRevokedDeliversNothing() {
+        String writer = role("writer", allow("kinesis:PutRecord", STREAM));
+        revokeSessions("writer");
+
+        refused(target(STREAM, writer));
+
+        verify(kinesisService, never()).putRecordForAccount(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aRoleWhoseSessionsAreRevokedSendsToNoBus() {
+        allowPutEventsOnTheOtherBus();
+        String relay = role("relay", allow("events:PutEvents", OTHER_BUS));
+        revokeSessions("relay");
+
+        refused(target(OTHER_BUS, relay));
+
+        verify(eventBridgeService, never()).putEvents(anyList(), anyString(), anyString());
+    }
+
+    @Test
+    void aRoleWhoseSessionsAreRevokedStartsNoStateMachine() {
+        String starter = role("starter", allow("states:StartExecution", MACHINE));
+        revokeSessions("starter");
+
+        refused(target(MACHINE, starter));
+
+        verify(stepFunctionsService, never()).startExecution(any(), any(), any(), any());
+    }
+
+    // Catches: a check made as the role and not as a session of it, which a grant to the role's sessions alone,
+    // those with an aws:TokenIssueTime, does not allow.
+    @Test
+    void aGrantToSessionsOfTheRoleAllowsItsDelivery() {
+        String writer = role("writer", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kinesis:PutRecord","Resource":"%s",
+                  "Condition":{"Null":{"aws:TokenIssueTime":"false"}}}]}""".formatted(STREAM));
+
+        invoker.invokeTarget(target(STREAM, writer), EVENT, "us-east-1", RULE);
+
+        verify(kinesisService).putRecordForAccount(eq(ACCOUNT), eq("orders"), any(), eq("e-1"), eq("us-east-1"));
+    }
+
+    // Catches: a role with a permissions boundary spared by a NotPrincipal Deny, which the IAM User Guide says "will
+    // always deny any IAM principal that has a permissions boundary policy attached".
+    @Test
+    void aBusPolicysNotPrincipalDenyRefusesARoleWithAPermissionsBoundary() {
+        String relay = role("relay", allow("events:PutEvents", OTHER_BUS));
+        denyAllButTheRelayOnTheOtherBus(relay);
+        String boundary = iamService.createPolicy("limit", "/", null, allow("events:PutEvents", "*"), null).getArn();
+        iamService.putRolePermissionsBoundary("relay", boundary);
+
+        refused(target(OTHER_BUS, relay));
+
+        verify(eventBridgeService, never()).putEvents(anyList(), anyString(), anyString());
+    }
+
+    @Test
+    void aBusPolicysNotPrincipalDenySparesTheRoleItNamesWithoutAPermissionsBoundary() {
+        String relay = role("relay", allow("events:PutEvents", OTHER_BUS));
+        denyAllButTheRelayOnTheOtherBus(relay);
+
+        invoker.invokeTarget(target(OTHER_BUS, relay), EVENT, "us-east-1", RULE);
+
+        verify(eventBridgeService).putEvents(anyList(), eq("us-east-1"), eq(OTHER));
+    }
+
     @Test
     void withoutIamEnforcementEveryTargetIsDeliveredToAsBefore() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
@@ -237,11 +370,43 @@ class EventBridgeCrossTenantTargetsTest {
         return refusal;
     }
 
+    private void assertNotOfTheRulesPartition(Target target) {
+        AwsException refusal = refused(target);
+        assertTrue(refusal.getMessage().contains("The role " + target.getRoleArn() + " is not of the rule's partition"),
+                refusal.getMessage());
+    }
+
+    private void assertTargetNotOfTheRulesPartition(Target target) {
+        AwsException refusal = refused(target);
+        assertTrue(refusal.getMessage().contains("The target " + target.getArn() + " is not of the rule's partition"),
+                refusal.getMessage());
+    }
+
     private void allowPutEventsOnTheOtherBus() {
         busPolicies.put(OTHER_BUS, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                   "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"events:PutEvents","Resource":"%s"}]}"""
                 .formatted(ACCOUNT, OTHER_BUS));
+    }
+
+    /** The other bus allows the rule's account, and denies everyone but that account and {@code relay}. */
+    private void denyAllButTheRelayOnTheOtherBus(String relay) {
+        busPolicies.put(OTHER_BUS, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%1$s:root"},"Action":"events:PutEvents","Resource":"%2$s"},
+                 {"Effect":"Deny","NotPrincipal":{"AWS":["arn:aws:iam::%1$s:root","%3$s"]},
+                  "Action":"events:PutEvents","Resource":"%2$s"}]}""".formatted(ACCOUNT, OTHER_BUS, relay));
+    }
+
+    /** The Deny IAM attaches when the role's active sessions are revoked, for every session issued until 2099. */
+    private void revokeSessions(String roleName) {
+        iamService.putRolePolicy(roleName, "revoke-older-sessions", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*",
+                  "Condition":{"DateLessThan":{"aws:TokenIssueTime":"2099-01-01T00:00:00Z"}}}]}""");
+    }
+
+    private static String otherPartition(String roleName) {
+        return "arn:aws-cn:iam::" + ACCOUNT + ":role/" + roleName;
     }
 
     /** A role of the rule's account that trusts EventBridge, with {@code policy} as its one inline policy. */
