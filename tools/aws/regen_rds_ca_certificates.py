@@ -34,11 +34,10 @@ import hashlib
 import json
 import re
 import sys
-import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 from request_shapes import REPO_ROOT
 
 OUTPUT = REPO_ROOT / "src/main/resources/aws/rds-ca-certificates.json"
@@ -165,16 +164,16 @@ def download(bundles: Path, partitions: Path) -> list[str]:
     failed = []
     for region in commercial_regions(partitions):
         try:
-            with urllib.request.urlopen(BUNDLE_URL.format(region=region), timeout=30) as response:
-                (bundles / f"{region}-bundle.pem").write_bytes(response.read())
+            body = http_fetch.get(BUNDLE_URL.format(region=region), timeout=30)
+            (bundles / f"{region}-bundle.pem").write_bytes(body)
             print(f"saved {region}")
-        except urllib.error.HTTPError as e:
-            if e.code in NO_BUNDLE:
-                print(f"skipped {region}: HTTP {e.code}, no bundle published")
+        except http_fetch.FetchError as e:
+            if e.status in NO_BUNDLE:
+                print(f"skipped {region}: HTTP {e.status}, no bundle published")
             else:
-                print(f"failed {region}: HTTP {e.code}", file=sys.stderr)
+                print(f"failed {region}: {e}", file=sys.stderr)
                 failed.append(region)
-        except OSError as e:  # URLError, a timeout or a refused connection
+        except OSError as e:  # writing the bundle
             print(f"failed {region}: {e}", file=sys.stderr)
             failed.append(region)
     return failed
@@ -246,4 +245,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

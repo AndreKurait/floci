@@ -1,9 +1,13 @@
 """Action coverage and request members for the condition keys read from requests and the resources they act on."""
 import json
 import subprocess
+import urllib.error
+import urllib.request
 
 import pytest
 
+import http_fetch
+import regen_request_condition_keys as m
 from regen_request_condition_keys import (OUTPUT, action_keys, carried_member, input_members, member_shapes, named_candidates,
                                           named_carried, named_member, request_members, validate)
 
@@ -2261,3 +2265,19 @@ def test_a_request_key_table_s_namespace_is_its_keys_and_one_of_two_namespaces_i
             r.available_sources()
     finally:
         r.available_sources.cache_clear()
+
+
+def test_a_busy_service_reference_fails_the_verify_run_with_one_line_and_status_2(monkeypatch, capsys):
+    asked: list[str] = []
+
+    def busy(request, timeout):
+        asked.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 503, "Service Unavailable", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", busy)
+    monkeypatch.setattr(http_fetch.time, "sleep", lambda seconds: None)
+    assert http_fetch.run_main(lambda: m.main(["--verify"])) == 2
+    assert len(asked) == http_fetch.ATTEMPTS
+    captured = capsys.readouterr()
+    assert captured.err.count("\n") == 1 and "HTTP 503 after 5 attempts; the check could not run" in captured.err
+    assert "Traceback" not in captured.err and "matches" not in captured.out

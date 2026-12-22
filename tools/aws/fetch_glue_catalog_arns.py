@@ -55,9 +55,10 @@ import json
 import re
 import shlex
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 ARN_PAGE = "https://docs.aws.amazon.com/glue/latest/dg/glue-specifying-resource-arns.html"
 CATALOG_ID_PAGE = "https://docs.aws.amazon.com/glue/latest/dg/connect-glu-iceberg-rest.html"
@@ -210,9 +211,7 @@ def build(arn_page: str, catalog_id_page: str, command_page: str, statement_page
 
 
 def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str, str, str, str]:
@@ -253,4 +252,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

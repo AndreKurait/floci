@@ -18,6 +18,9 @@ builds their ARNs from the request. Its primary sources answer different questio
 
 Where botocore gives no identifier example, tools/aws/fetch_ec2_id_examples.py copies examples
 from the EC2 API reference. Their XML paths are matched to modeled response members or shapes
+
+import http_fetch
+
 to derive prefixes, without a handwritten prefix-to-resource mapping.
 
 An operation is checked as its own action, or as the action of another name the reference gives it
@@ -7074,7 +7077,6 @@ def minimum_permission_resources(operation: str, checked_as: str, resources: lis
     return rows, {checked_as: known[checked_as], **{action: known[action] for action, _, _ in extra}}
 
 
-
 # A clause of botocore's documentation of an operation saying its request needs an action beside the one it is checked
 # as when it sets a member, in each wording botocore gives one, as GetClusterCredentials': "If the DbGroups parameter
 # is specified, the IAM policy must allow the redshift:JoinGroup action with access to the listed dbgroups." and "In
@@ -10821,4 +10823,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

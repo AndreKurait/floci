@@ -124,6 +124,9 @@ A web identity token's claims are read as the condition keys of the role's trust
 path (`token.actions.githubusercontent.com:sub`), as the IAM user guide's page on condition keys maps them in its
 Default tab, which it says to "use ... if your IdP is not listed in the tab options": each key, the claim it is read
 from and, where the row's own sentence names one, the claim it is read from when that claim has no value ("If no value
+
+import http_fetch
+
 is set for azp, the aud condition key maps to the aud claim"). The guide's page on creating an OIDC identity provider
 names the claim the token's audience, which the provider's client IDs are checked against, is read from: "AWS STS will
 use the value in the azp claim as the aud claim". Both are copied unchanged into
@@ -343,7 +346,6 @@ import json
 import re
 import sys
 import unicodedata
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -598,9 +600,8 @@ MEASURED_VERSIONED: dict[tuple[str, str], tuple[str, str, str, str]] = {
 
 
 def _get_json(url: str):
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        return json.loads(response.read().decode("utf-8"))
+    body = http_fetch.get(url, headers={"Accept": "application/json"}, timeout=FETCH_TIMEOUT_SECONDS)
+    return json.loads(body.decode("utf-8"))
 
 
 def fetch_references(source_dir: Path | None) -> tuple[list[dict], str]:
@@ -1885,7 +1886,6 @@ def bearer_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]
     return dict(sorted(tokens.items()))
 
 
-
 def load_codeartifact_permissions(source: Path = CODEARTIFACT_PERMISSIONS) -> dict:
     """The vendored AWS CodeArtifact guide's permissions. A missing file fails the generation rather than leaving out
     the actions a package manager's requests are checked for."""
@@ -3108,7 +3108,6 @@ def without_permissions(documents: list[dict],
                                      f"which the Service Reference gives the actions {counted}, not one")
                 found[f"{counted[0][0]}:{counted[0][1]}"] = sentence.group(0)
     return dict(sorted(found.items()))
-
 
 
 # The sentence botocore documents an operation's need of another action on a resource its request names with ("You also
@@ -6133,4 +6132,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

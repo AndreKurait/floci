@@ -2,6 +2,7 @@
 """Tests for fetch_member_roles.py, on pages in the AWS API references' and guides' markup."""
 from __future__ import annotations
 
+import io
 import json
 import urllib.error
 import urllib.request
@@ -9,6 +10,7 @@ import urllib.request
 import pytest
 
 import fetch_member_roles as f
+import http_fetch
 
 API = "https://docs.aws.amazon.com/svc/latest/APIReference/"
 GUIDE = "https://docs.aws.amazon.com/svc/latest/userguide/"
@@ -871,24 +873,41 @@ def test_a_redirect_is_followed_only_within_the_site_asked():
             redirects.redirect_request(asked, None, 301, "Moved", {}, elsewhere)
 
 
-def test_a_page_failing_now_and_then_is_asked_for_again(monkeypatch):
-    answers = iter([OSError("HTTP Error 404"), OSError("timed out"), "<html/>"])
-    slept: list[int] = []
+class _Answers:
+    """Stands in for the site's opener: each request is answered in turn by a body or raises the error given."""
 
-    def once(url):
-        answer = next(answers)
-        if isinstance(answer, Exception):
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.requests = 0
+
+    def open(self, request, timeout):
+        self.requests += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
             raise answer
-        return answer
+        return io.BytesIO(answer)
 
-    monkeypatch.setattr(f, "_fetch_once", once)
-    monkeypatch.setattr(f.time, "sleep", slept.append)
+
+def test_a_page_the_site_is_busy_with_is_asked_for_again(monkeypatch):
+    answers = _Answers(urllib.error.HTTPError(INTRO_PAGE, 503, "Service Unavailable", {}, None),
+                       TimeoutError("timed out"), b"<html/>")
+    slept: list[float] = []
+    monkeypatch.setattr(f, "_OPENER", answers)
+    monkeypatch.setattr(http_fetch.time, "sleep", slept.append)
     assert f.fetch_url(INTRO_PAGE) == "<html/>"
-    assert slept == [2, 4]
-    # A page failing every time fails the script.
-    monkeypatch.setattr(f, "_fetch_once", lambda url: (_ for _ in ()).throw(OSError("HTTP Error 404")))
-    with pytest.raises(OSError, match="404"):
+    assert answers.requests == 3
+    assert slept == [1.0, 2.0]
+
+
+def test_a_page_the_site_does_not_have_is_not_asked_for_again(monkeypatch):
+    answers = _Answers(urllib.error.HTTPError(INTRO_PAGE, 404, "Not Found", {}, None))
+    slept: list[float] = []
+    monkeypatch.setattr(f, "_OPENER", answers)
+    monkeypatch.setattr(http_fetch.time, "sleep", slept.append)
+    with pytest.raises(http_fetch.FetchError, match="HTTP 404, which is not retried"):
         f.fetch_url(INTRO_PAGE)
+    assert answers.requests == 1
+    assert slept == []
 
 
 SETTING_PAGE = API + "API_UpdateSetting.html"
