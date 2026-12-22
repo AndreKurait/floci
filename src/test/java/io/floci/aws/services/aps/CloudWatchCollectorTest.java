@@ -31,7 +31,8 @@ class CloudWatchCollectorTest {
         assertEquals(Map.of("prometheus", Map.of("config", Map.of(
                         "global", Map.of("scrape_interval", "30s"),
                         "scrape_configs", List.of(Map.of("job_name", "apiserver",
-                                "kubernetes_sd_configs", List.of(Map.of("role", "endpoints"))))))),
+                                "kubernetes_sd_configs", List.of(Map.of("role", "endpoints")),
+                                "follow_redirects", false))))),
                 collector.get("receivers"));
         assertEquals(Map.of("otlp_http", Map.of("metrics_endpoint", "http://floci:4566/v1/metrics",
                 "auth", Map.of("authenticator", "sigv4auth"),
