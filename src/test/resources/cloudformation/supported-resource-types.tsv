@@ -300,6 +300,8 @@ AWS::VerifiedPermissions::PolicyStore	VerifiedPermissionsCfnProvisioner
 AWS::VerifiedPermissions::PolicyTemplate	VerifiedPermissionsCfnProvisioner
 AWS::WAFv2::IPSet	WafV2CfnProvisioner
 AWS::WAFv2::LoggingConfiguration	WafV2CfnProvisioner
+AWS::WAFv2::RegexPatternSet	WafV2RuleGroupCfnProvisioner
+AWS::WAFv2::RuleGroup	WafV2RuleGroupCfnProvisioner
 AWS::WAFv2::WebACL	WafV2CfnProvisioner
 AWS::WAFv2::WebACLAssociation	WafV2CfnProvisioner
 Custom::DynamoDBReplica	DynamoDbCfnProvisioner

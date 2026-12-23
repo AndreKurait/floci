@@ -300,6 +300,8 @@ AWS::VerifiedPermissions::PolicyStore	own
 AWS::VerifiedPermissions::PolicyTemplate	own
 AWS::WAFv2::IPSet	replay
 AWS::WAFv2::LoggingConfiguration	own
+AWS::WAFv2::RegexPatternSet	replay
+AWS::WAFv2::RuleGroup	replay
 AWS::WAFv2::WebACL	replay
 AWS::WAFv2::WebACLAssociation	own
 Custom::DynamoDBReplica	none:no property is updated in place

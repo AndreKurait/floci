@@ -191,6 +191,7 @@ import io.floci.aws.services.cloudformation.provisioners.StepFunctionsVersionCfn
 import io.floci.aws.services.cloudformation.provisioners.TransferCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WafV2CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.WafV2RuleGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionHandleCfnProvisioner;
 import io.floci.aws.services.cloudfront.CloudFrontService;
@@ -795,6 +796,7 @@ final class CfnProvisionerFixture {
             }
             if (wafV2Service != null) {
                 discovered.add(new WafV2CfnProvisioner(wafV2Service));
+                discovered.add(new WafV2RuleGroupCfnProvisioner(wafV2Service));
             }
             if (ec2Service != null && ssmService != null) {
                 discovered.add(new Ec2KeyPairCfnProvisioner(ec2Service, ssmService));

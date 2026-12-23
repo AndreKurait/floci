@@ -887,6 +887,18 @@
     "a": {"AnalyticsConfig": {"Mode": "DISABLED"}, "MonetizationConfig": {"CurrencyMode": "TEST"}, "OnSourceDDoSProtectionConfig": {"ALBLowReputationMode": "ACTIVE_UNDER_DDOS"}, "DefaultAction": {"Allow": {}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "a"}},
     "b": {"AnalyticsConfig": {"Mode": "CROSS_REGION"}, "MonetizationConfig": {"CurrencyMode": "REAL"}, "OnSourceDDoSProtectionConfig": {"ALBLowReputationMode": "ALWAYS_ON"}, "DefaultAction": {"Block": {}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Description": "changed", "TokenDomains": ["example.com"], "VisibilityConfig": {"SampledRequestsEnabled": false, "CloudWatchMetricsEnabled": false, "MetricName": "b"}, "Rules": [{"Name": "r", "Priority": 1, "Action": {"Count": {}}, "Statement": {"GeoMatchStatement": {"CountryCodes": ["IE"]}}, "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "r"}}]}
   },
+  "RegexPatternSet": {
+    "type": "AWS::WAFv2::RegexPatternSet",
+    "fixed": {"Name": "p{S}", "Scope": "REGIONAL"},
+    "a": {"RegularExpressionList": ["^a", "^b"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"RegularExpressionList": ["^c"], "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "RuleGroup": {
+    "type": "AWS::WAFv2::RuleGroup",
+    "fixed": {"Name": "g{S}", "Scope": "REGIONAL", "Capacity": 10},
+    "a": {"MonetizationConfig": {"CurrencyMode": "TEST"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "a"}},
+    "b": {"MonetizationConfig": {"CurrencyMode": "REAL"}, "Description": "changed", "CustomResponseBodies": {"no": {"ContentType": "TEXT_PLAIN", "Content": "no"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "VisibilityConfig": {"SampledRequestsEnabled": false, "CloudWatchMetricsEnabled": false, "MetricName": "b"}, "Rules": [{"Name": "r", "Priority": 1, "Action": {"Count": {}}, "Statement": {"ByteMatchStatement": {"SearchString": "bad", "FieldToMatch": {"UriPath": {}}, "PositionalConstraint": "CONTAINS", "TextTransformations": [{"Priority": 0, "Type": "NONE"}]}}, "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "r"}}]}
+  },
   "IpSet": {
     "type": "AWS::WAFv2::IPSet",
     "fixed": {"Name": "i{S}", "Scope": "REGIONAL", "IPAddressVersion": "IPV4"},

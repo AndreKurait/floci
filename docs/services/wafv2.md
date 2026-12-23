@@ -72,6 +72,19 @@ WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSy
 
 Every WAF v2 resource accepts at most 50 tags. `TagResource`, `CreateWebACL`, `CreateIPSet`, `CreateRegexPatternSet` and `CreateRuleGroup` reject a request that would leave the resource with more than 50 tags with `WAFLimitsExceededException`; overwriting an existing key does not count toward the limit. Tag keys must be 1-128 characters and values 0-256 characters, both limited to letters, numbers, spaces and `_ . : / = + - @`. An invalid key or value is rejected with `WAFInvalidParameterException` (`Field: TAGS`, or `TAG_KEYS` for `UntagResource`).
 
+## CloudFormation
+
+[`AWS::WAFv2::RuleGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-rulegroup.html)
+and [`AWS::WAFv2::RegexPatternSet`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-regexpatternset.html)
+update in place, except that a new `Name` or `Scope` replaces the resource. An update writes the template's whole rule
+group or set, so a property the template no longer has is gone. A rule group keeps the `Capacity` it was created with,
+which AWS's page says can't be changed. `AvailableLabels` and `ConsumedLabels` are ignored.
+
+The rules of a web ACL or rule group in a template differ from those of the WAF API in the name `Arn` for the resource a
+statement refers to, and in [`SearchString`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-wafv2-webacl-bytematchstatement.html),
+which a template gives as plain text, or encoded as `SearchStringBase64`. `GetWebACL` and `GetRuleGroup` return them as
+`ARN` and as a base64-encoded `SearchString`.
+
 ## Example
 
 ```bash
