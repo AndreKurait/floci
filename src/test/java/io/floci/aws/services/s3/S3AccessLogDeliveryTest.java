@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -209,6 +210,33 @@ class S3AccessLogDeliveryTest {
         }
         s3.deliverAccessLog(captured, "logs/record", BODY);
         assertTrue(s3.listObjects("target", null, null, 100).isEmpty());
+    }
+
+    /** S3 writes the log object itself, over TLS, so a policy that reads the transport key finds it set. */
+    @Test
+    void aPolicyOnSecureTransportAdmitsTheDeliveryS3MakesOverTls() {
+        S3Service s3 = memory();
+        setup(s3);
+        String base = policy("source", ACCOUNT, false);
+        String onTls = base.replace("\"Bool\":{\"aws:PrincipalIsAWSService\":\"true\"}",
+                "\"Bool\":{\"aws:PrincipalIsAWSService\":\"true\",\"aws:SecureTransport\":\"true\"}");
+        assertNotEquals(base, onTls);
+        s3.putBucketPolicy("target", onTls);
+        s3.deliverAccessLog(s3.accessLogTarget("source"), "logs/record", BODY);
+        assertArrayEquals(BODY, s3.getObject("target", "logs/record").getData());
+    }
+
+    @Test
+    void aDenyOfRequestsNotSentOverTlsDoesNotRefuseTheDeliveryS3MakesOverTls() {
+        S3Service s3 = memory();
+        setup(s3);
+        String base = policy("source", ACCOUNT, false);
+        String ifExists = base.replace("\"Bool\":{\"aws:SecureTransport\":\"false\"}",
+                "\"BoolIfExists\":{\"aws:SecureTransport\":\"false\"}");
+        assertNotEquals(base, ifExists);
+        s3.putBucketPolicy("target", ifExists);
+        s3.deliverAccessLog(s3.accessLogTarget("source"), "logs/record", BODY);
+        assertArrayEquals(BODY, s3.getObject("target", "logs/record").getData());
     }
 
     @Test

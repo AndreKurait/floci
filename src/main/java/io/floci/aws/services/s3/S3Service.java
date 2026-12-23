@@ -1393,6 +1393,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 principal, resourceArn, target.account(), sourceArn, target.account(), "s3:PutObject");
         context.put("aws:RequestedRegion", List.of(target.region()));
         context.put("s3:x-amz-server-side-encryption", List.of("AES256"));
+        // S3 writes the log object itself, with no request of the caller behind it, and always sends it over TLS.
+        IamConditionContextResolver.putServiceCallTransport(context);
         String policy = destination.getPolicy();
         ResourcePolicyDecision decision = policy == null || policy.isBlank()
                 ? ResourcePolicyDecision.NEUTRAL
