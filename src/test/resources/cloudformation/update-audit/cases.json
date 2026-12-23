@@ -781,5 +781,40 @@
     "extra": {"X": {"Type": "AWS::ECS::Cluster"}},
     "a": {"CapacityProviders": ["FARGATE"], "DefaultCapacityProviderStrategy": [{"CapacityProvider": "FARGATE", "Weight": 1}]},
     "b": {"CapacityProviders": ["FARGATE", "FARGATE_SPOT"], "DefaultCapacityProviderStrategy": [{"CapacityProvider": "FARGATE_SPOT", "Weight": 2, "Base": 1}]}
+  },
+  "EksAccessEntry": {
+    "type": "AWS::EKS::AccessEntry",
+    "fixed": {"ClusterName": {"Ref": "C"}, "PrincipalArn": "@{RoleBArn}"},
+    "extra": {"C": {"Type": "AWS::EKS::Cluster", "Properties": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}, "AccessConfig": {"AuthenticationMode": "API"}}}},
+    "a": {"Username": "one", "KubernetesGroups": ["viewers"], "AccessPolicies": [{"PolicyArn": "arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy", "AccessScope": {"Type": "cluster"}}, {"PolicyArn": "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy", "AccessScope": {"Type": "cluster"}}], "Tags": [{"Key": "stage", "Value": "old"}]},
+    "b": {"AccessPolicies": [{"PolicyArn": "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy", "AccessScope": {"Type": "namespace", "Namespaces": ["apps"]}}], "Tags": [{"Key": "added", "Value": "y"}]}
+  },
+  "EksAddon": {
+    "type": "AWS::EKS::Addon",
+    "fixed": {"ClusterName": {"Ref": "C"}, "AddonName": "vpc-cni"},
+    "extra": {"C": {"Type": "AWS::EKS::Cluster", "Properties": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}}},
+    "a": {"AddonVersion": "v1.20.4-eksbuild.1", "ServiceAccountRoleArn": "@{RoleAArn}", "ConfigurationValues": "{\"env\": {\"WARM_IP_TARGET\": \"2\"}}", "PodIdentityAssociations": [{"ServiceAccount": "aws-node", "RoleArn": "@{RoleAArn}"}], "ResolveConflicts": "OVERWRITE", "Tags": [{"Key": "stage", "Value": "old"}]},
+    "b": {"AddonVersion": "v1.20.4-eksbuild.2", "ServiceAccountRoleArn": "@{RoleBArn}", "ConfigurationValues": "{\"env\": {\"WARM_IP_TARGET\": \"3\"}}", "PodIdentityAssociations": [{"ServiceAccount": "aws-node", "RoleArn": "@{RoleBArn}"}], "ResolveConflicts": "PRESERVE", "PreserveOnDelete": true, "Tags": [{"Key": "added", "Value": "y"}]}
+  },
+  "EksFargateProfile": {
+    "type": "AWS::EKS::FargateProfile",
+    "fixed": {"ClusterName": {"Ref": "C"}, "FargateProfileName": "{S}", "PodExecutionRoleArn": "@{RoleAArn}", "Subnets": ["@{SubnetA}"], "Selectors": [{"Namespace": "apps"}]},
+    "extra": {"C": {"Type": "AWS::EKS::Cluster", "Properties": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}}},
+    "a": {"Tags": [{"Key": "stage", "Value": "old"}]},
+    "b": {"Tags": [{"Key": "stage", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "EksIdentityProviderConfig": {
+    "type": "AWS::EKS::IdentityProviderConfig",
+    "fixed": {"ClusterName": {"Ref": "C"}, "Type": "oidc", "IdentityProviderConfigName": "{S}", "Oidc": {"ClientId": "kubernetes", "IssuerUrl": "https://issuer.example.com"}},
+    "extra": {"C": {"Type": "AWS::EKS::Cluster", "Properties": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}}},
+    "a": {},
+    "b": {"Tags": [{"Key": "stage", "Value": "new"}]}
+  },
+  "EksPodIdentityAssociation": {
+    "type": "AWS::EKS::PodIdentityAssociation",
+    "fixed": {"ClusterName": {"Ref": "C"}, "Namespace": "apps", "ServiceAccount": "web"},
+    "extra": {"C": {"Type": "AWS::EKS::Cluster", "Properties": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}}},
+    "a": {"RoleArn": "@{RoleAArn}", "TargetRoleArn": "@{RoleBArn}", "DisableSessionTags": true, "Tags": [{"Key": "stage", "Value": "old"}]},
+    "b": {"RoleArn": "@{RoleBArn}", "TargetRoleArn": "@{RoleAArn}", "DisableSessionTags": false, "Tags": [{"Key": "added", "Value": "y"}]}
   }
 }

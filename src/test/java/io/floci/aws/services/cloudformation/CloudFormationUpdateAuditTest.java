@@ -69,14 +69,15 @@ class CloudFormationUpdateAuditTest {
     /** Files that describe a stack, a point in time or a whole account, not the resource. */
     private static final Pattern OTHER_FILES = Pattern.compile("cloudformation|cloudtrail-event|resourceexplorer2|"
             + "cloudwatch-metric|config-|tagging|billing|health|route53-changes|cwlogs-streams|cwalarms|sqs-messages|"
-            + "cloudmap-operations|codedeploy-deployment-configs|scheduler-groups|scheduler-schedule-runs");
+            + "cloudmap-operations|eks-updates|codedeploy-deployment-configs|scheduler-groups|scheduler-schedule-runs");
     /** Fields that differ between any two resources, or tell only when and how often one was changed. */
     private static final Pattern OTHER_FIELDS = Pattern.compile("(?i)associationid|iam-policies\\.attachmentcount|"
             + "ssm-parameters\\.version|revision|lastmodified|lastupdate|updated|modified|created|createdat|creationdate|"
             + "starttime|timestamp|etag|sequence|nonce|expiration|codesha|versionid|clienttoken|clientrequesttoken|"
             + "settledat|launchtime|attachtime|history|macaddress|privatednsname|resourcerecordsetcount|servicescount|"
             + "taskscount|backingkeys|signingsecret|requesttags|delegationnameservers|route53-records\\[]\\.records|"
-            + "certificatebody|privatekey|acm-certificates\\.serial|resourcerecord|availableipaddresscount|"
+            + "certificatebody|privatekey|eks-oidc-keys\\.publickey|acm-certificates\\.serial|resourcerecord|"
+            + "availableipaddresscount|"
             + "lastcompleteddeployment|lastsettleddeployment|versionnumber|hostedzoneid|zones\\.id|rootresourceid|"
             + "loggingtime|lastfiredat|lastaccesseddate|apigateway-\\w+\\.id|cachenamespace|runningcount|pendingcount|"
             + "proxyport|rds-instances\\.endpoint\\.port");
@@ -88,6 +89,8 @@ class CloudFormationUpdateAuditTest {
         GENERATED.put(Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), "<uuid>");
         GENERATED.put(Pattern.compile("\\b(vpc|subnet|sg|sgr|eni|rtb|rtbassoc|igw|nat|eipalloc|eipassoc|vpce|vpce-svc|lt|pl|acl|"
                 + "fl|i|vol|ami|asg|key)-[0-9a-f]{8,}\\b"), "<id>");
+        GENERATED.put(Pattern.compile("(?<=\\.amazonaws\\.com/id/)[0-9A-F]{32}\\b"), "<issuer id>");
+        GENERATED.put(Pattern.compile("(?<=/)a-[0-9a-z]{17}\\b"), "<association id>");
         GENERATED.put(Pattern.compile("\\b[0-9a-f]{16,}\\b"), "<hex>");
         GENERATED.put(Pattern.compile("\\b(AROA|AIDA|ANPA|AIPA|AKIA|ASCA)[A-Z0-9]{12,}\\b"), "<iam id>");
         GENERATED.put(Pattern.compile("\\bdb-[0-9A-F]{24}\\b"), "<id>");
