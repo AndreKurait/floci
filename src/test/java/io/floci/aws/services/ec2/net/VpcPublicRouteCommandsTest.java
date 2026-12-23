@@ -12,7 +12,7 @@ class VpcPublicRouteCommandsTest {
         String script = VpcRoutingCommands.endpoint("10.0.1.10", "eth1",
                 List.of(new VpcRoutingCommands.LocalRoute(VpcRouteSelection.cidr("10.0.0.0/16"), true)), List.of(),
                 List.of("10.0.2.10"), List.of(), List.of(), false, null, List.of());
-        assertTrue(script.contains("ip -4 route replace 10.0.2.10/32 dev eth1 src 10.0.1.10 proto 186"));
+        assertTrue(script.contains("\n10.0.2.10 dev eth1 scope link src 10.0.1.10\n"));
         String drop = "egress ip daddr 10.0.2.10 counter drop";
         assertTrue(script.contains(drop));
         assertTrue(script.indexOf(drop) < script.indexOf("egress ip daddr 10.0.0.0/16 counter accept"));

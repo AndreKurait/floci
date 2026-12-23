@@ -125,7 +125,7 @@ class VpcPublicPeerRoutingTest {
 
         for (String helper : List.of("first", "second")) {
             String script = latest(helper);
-            assertTrue(script.contains("192.0.2.1/32 via 240.0.0.1 dev eth2"));
+            assertTrue(script.contains("\n192.0.2.1 via 240.0.0.1 dev eth2 "));
             assertTrue(script.contains("egress ip daddr 192.0.2.1 oifname \"eth2\" counter accept"));
             assertTrue(script.contains("ip daddr 192.0.2.1 tcp dport 443 dnat to 172.18.0.20:8443"));
             assertTrue(script.contains("type filter hook postrouting priority filter;"));
@@ -189,9 +189,9 @@ class VpcPublicPeerRoutingTest {
     /** Its peer is reached over the transport network, and a destination without a route is lost on the VPC's. */
     private void assertFirstRoutesThrough(String transport, String publicNetwork, String vpc) {
         String script = latest("first");
-        assertTrue(script.contains("ip -4 route replace 172.18.0.3/32 via 240.0.0.3 dev " + transport + " "), script);
+        assertTrue(script.contains("\n172.18.0.3 via 240.0.0.3 dev " + transport + " "), script);
         assertTrue(script.contains("incoming iifname \"" + publicNetwork + "\" ip daddr 172.18.0.2 dnat"), script);
-        assertTrue(script.contains("ip -4 route replace 172.18.0.4/32 dev " + vpc + " "), script);
+        assertTrue(script.contains("\n172.18.0.4 dev " + vpc + " "), script);
     }
 
     @ParameterizedTest
@@ -240,7 +240,7 @@ class VpcPublicPeerRoutingTest {
         when(config.tls().enabled()).thenReturn(true);
         when(config.tls().httpsPort()).thenReturn(443);
         admit("first", 2, true);
-        assertTrue(latest("first").contains("192.0.2.2/32 via 240.0.0.1 dev eth2"));
+        assertTrue(latest("first").contains("\n192.0.2.2 via 240.0.0.1 dev eth2 "));
         assertTrue(latest("first").contains("dnat to 172.18.0.20:8443"));
 
         routes.addFirst(route("192.0.2.2/32", "igw", "blackhole"));
@@ -250,14 +250,14 @@ class VpcPublicPeerRoutingTest {
         routes.removeFirst();
         routes.addFirst(route("192.0.2.1/32", "igw", "blackhole"));
         manager.reconcile();
-        assertTrue(latest("first").contains("192.0.2.2/32 via 240.0.0.1 dev eth2"));
+        assertTrue(latest("first").contains("\n192.0.2.2 via 240.0.0.1 dev eth2 "));
         assertFalse(latest("first").contains("dnat to 172.18.0.20"));
         assertFalse(latest("first").contains("egress ip daddr 172.18.0.20"));
 
         gateway.setAttachments(List.of());
         manager.reconcile();
         assertTrue(latest("first").contains("egress ip daddr 192.0.2.2 counter drop"));
-        assertFalse(latest("first").contains("192.0.2.2/32 via"));
+        assertFalse(latest("first").contains("\n192.0.2.2 via "));
     }
 
     @Test
@@ -268,7 +268,7 @@ class VpcPublicPeerRoutingTest {
         when(config.tls().httpsPort()).thenReturn(443);
         admit("first", 2, true);
 
-        assertTrue(latest("first").contains("192.0.2.1/32 via 240.0.0.1 dev eth2"));
+        assertTrue(latest("first").contains("\n192.0.2.1 via 240.0.0.1 dev eth2 "));
         assertFalse(latest("first").contains("dnat to 172.18.0.20"));
     }
 
@@ -282,7 +282,7 @@ class VpcPublicPeerRoutingTest {
         when(docker.inspectNetworkCmd().withNetworkId("other-network").exec()).thenReturn(other);
         admit("first", 2, true);
 
-        assertTrue(latest("first").contains("192.0.2.1/32 via 240.0.0.1 dev eth2"));
+        assertTrue(latest("first").contains("\n192.0.2.1 via 240.0.0.1 dev eth2 "));
         assertFalse(latest("first").contains("dnat to 172.18.0.20"));
     }
 
@@ -509,7 +509,7 @@ class VpcPublicPeerRoutingTest {
         String device = "eth2";
         String nextHop = "240.0.0.3";
         assertTrue(latest("first").contains(
-                "ip -4 route replace 172.18.0.3/32 via " + nextHop + " dev " + device + " src 10.0.2.10"));
+                "\n172.18.0.3 via " + nextHop + " dev " + device + " src 10.0.2.10\n"));
         assertTrue(latest("first").contains(
                 "egress ip daddr 172.18.0.3 oifname \"" + device + "\" counter accept"));
         assertTrue(latest("first").contains(
@@ -530,16 +530,16 @@ class VpcPublicPeerRoutingTest {
         String bridgeDevice = internalControlNetwork ? "eth1" : "eth0";
         String returnGateway = internalControlNetwork ? "240.0.0.2" : "172.18.0.2";
         String installed = latest("first");
-        assertTrue(installed.contains("ip -4 route replace 192.0.2.1/32 via " + apiNextHop
-                + " dev " + callerDevice + " src 10.0.2.10"));
+        assertTrue(installed.contains("\n192.0.2.1 via " + apiNextHop
+                + " dev " + callerDevice + " src 10.0.2.10\n"));
         assertTrue(installed.contains("egress ip daddr 192.0.2.1 oifname \"" + callerDevice + "\" counter accept"));
         assertTrue(installed.contains("outgoing oifname \"" + callerDevice
                 + "\" ip saddr 10.0.2.10 ip daddr 192.0.2.1 snat to 172.18.0.2"));
-        assertTrue(latest("aws-api").contains("ip -4 route replace 172.18.0.2/32 via "
-                + returnGateway + " dev " + bridgeDevice + " src 192.0.2.1 proto 186"));
+        assertTrue(latest("aws-api").contains("\n172.18.0.2 via "
+                + returnGateway + " dev " + bridgeDevice + " src 192.0.2.1\n"));
         assertTrue(latest("aws-api").contains("ingress iifname \"" + bridgeDevice
                 + "\" ip saddr 172.18.0.2 ip daddr 192.0.2.1 tcp dport { 80, 443 } counter accept"));
-        assertTrue(installed.contains("ip -4 route replace 172.18.0.3/32 via 240.0.0.3 dev eth2"));
+        assertTrue(installed.contains("\n172.18.0.3 via 240.0.0.3 dev eth2 "));
         assertTrue(installed.contains("outgoing oifname \"eth2\" ip saddr 10.0.2.10"
                 + " ip daddr 172.18.0.3 snat to 172.18.0.2"));
         assertFalse(installed.contains("floci_sg"));
@@ -557,7 +557,7 @@ class VpcPublicPeerRoutingTest {
         manager.reconcile();
 
         assertFalse(latest("aws-api").contains("ip saddr 172.18.0.2"));
-        assertFalse(latest("aws-api").contains("route replace 172.18.0.2/32"));
+        assertFalse(latest("aws-api").contains("\n172.18.0.2 via "));
         assertTrue(latest("first").contains("egress ip daddr 192.0.2.1 counter drop"));
         assertFalse(latest("first").contains("ip daddr 192.0.2.1 snat"));
         assertFalse(latest("first").contains("via 172.18.0.254"));
@@ -616,7 +616,7 @@ class VpcPublicPeerRoutingTest {
     }
 
     @Test
-    void peerChangesPreserveOnlyDeclaredResolverTrafficDuringRouteUpdates() {
+    void aPeersChangeReplacesTheRulesInOneTransaction() {
         prepareNamespace("first", 2, true);
         manager.register(identity("first", 2), "first", List.of("172.18.0.1"));
         manager.attachPublicInstance(identity("first", 2), "first", "172.18.0.2");
@@ -625,18 +625,10 @@ class VpcPublicPeerRoutingTest {
         admit("second", 3, true);
 
         List<String> updates = scripts.get("first");
-        assertEquals(1, updates.size(), "The guard and replacement policy must share one exec");
-        String guard = updateGuard(updates.getFirst());
-        assertTrue(guard.contains("policy drop;"));
-        assertEquals(1, guard.lines().filter(line -> line.startsWith("nft ")).count(),
-                "Replacing the guard must install resolver permits in the same nft transaction");
-        for (String protocol : List.of("udp", "tcp")) {
-            assertTrue(guard.contains("egress ip daddr 172.18.0.1 " + protocol + " dport 53 counter accept"));
-            assertTrue(guard.contains("ingress ip saddr 172.18.0.1 " + protocol
-                    + " sport 53 ct state established ct direction reply counter accept"));
-        }
-        assertEquals(4, guard.lines().filter(line -> line.endsWith("counter accept")).count(),
-                "The update guard must not admit peer or unsolicited inbound traffic");
+        assertEquals(1, updates.size(), "The routes and the rules must share one exec");
+        String rules = rules(updates.getFirst());
+        assertTrue(rules.contains("flush chain inet floci_vpc_routes egress"));
+        assertTrue(rules.contains("egress ip daddr 172.18.0.1 udp dport 53 counter accept"));
         assertTrue(latest("first").contains("via 240.0.0.3"));
     }
 
@@ -651,7 +643,7 @@ class VpcPublicPeerRoutingTest {
 
         assertTrue(latest("first").contains("policy drop;"));
         assertFalse(latest("first").contains("accept"),
-                "Failure quarantine must not reuse the temporary update guard");
+                "Failure quarantine must close the resolvers too");
     }
 
     @ParameterizedTest
@@ -699,10 +691,8 @@ class VpcPublicPeerRoutingTest {
         assertEquals(Math.min(4, count), maximum.get());
         for (List<String> updates : scripts.values()) {
             assertEquals(1, updates.size());
-            String guard = updateGuard(updates.getFirst());
-            assertTrue(guard.contains("policy drop;"));
-            assertFalse(guard.contains("ip -4 route"));
-            assertTrue(updates.getFirst().substring(guard.length()).contains("ip -4 route"));
+            assertTrue(updates.getFirst().contains("ip -4 route show"));
+            assertFalse(rules(updates.getFirst()).contains("ip -4 "));
         }
         manager.reconcile();
         for (List<String> updates : scripts.values()) {
@@ -752,11 +742,8 @@ class VpcPublicPeerRoutingTest {
         }
         assertFalse(caller.isAlive());
         assertSame(expected, failure.get());
-        assertEquals(2, scripts.get("first").size(), "Combined guard and route update, then failure quarantine");
-        String firstUpdate = scripts.get("first").getFirst();
-        String guard = updateGuard(firstUpdate);
-        assertTrue(guard.contains("policy drop;"));
-        assertTrue(firstUpdate.substring(guard.length()).contains("ip -4 route"));
+        assertEquals(2, scripts.get("first").size(), "The update, then failure quarantine");
+        assertTrue(rules(scripts.get("first").getFirst()).contains("counter accept"));
         assertEquals(1, scripts.get("second").size());
         for (String helper : List.of("first", "second")) {
             assertFalse(latest(helper).contains("accept"),
@@ -764,11 +751,12 @@ class VpcPublicPeerRoutingTest {
         }
     }
 
-    private String updateGuard(String script) {
-        String delimiter = "\nFLOCI_RULES\n";
-        int guardEnd = script.indexOf(delimiter);
-        assertTrue(guardEnd >= 0, "The guard transaction must end before the replacement policy");
-        return script.substring(0, guardEnd + delimiter.length());
+    /** The rules a script writes. Nothing else in it may take rules away. */
+    private static String rules(String script) {
+        int start = script.indexOf("\nrules='");
+        int end = script.indexOf("\n'\n", start);
+        assertFalse((script.substring(0, start) + script.substring(end)).contains("flush chain"), script);
+        return script.substring(start, end);
     }
 
     private Thread reconcileInBackground(AtomicReference<Throwable> failure) {
@@ -1027,7 +1015,7 @@ class VpcPublicPeerRoutingTest {
             frontend(frontends.get(index), 2 + index);
         }
         frontend("peer", 9);
-        assertTrue(latest("peer").contains("ip -4 route replace 198.51.100.3/32 via 240.0.0.4"));
+        assertTrue(latest("peer").contains("\n198.51.100.3 via 240.0.0.4 "));
         int written = scripts.get("peer").size();
         clearInvocations(ec2);
 
@@ -1119,7 +1107,7 @@ class VpcPublicPeerRoutingTest {
     @ValueSource(booleans = {true, false})
     void publishingTheSamePortsWritesWhatTheShutdownLeftOut(boolean duringThePass) {
         frontend("zone-a", 2);
-        String route = frontend("leaving", 3) + "/32 via";
+        String route = "\n" + frontend("leaving", 3) + " via ";
         List<VpcRoutingManager.FrontendListeners> open = List.of(listeners("zone-a", 2, Set.of(443)));
         manager.publishFrontendListeners(open);
         if (duringThePass) {
@@ -1181,7 +1169,7 @@ class VpcPublicPeerRoutingTest {
         assertNull(failure.get());
         assertEquals("198.51.100.2", attached.get(5, TimeUnit.SECONDS));
         manager.register(identity("frontend", 2), "frontend", List.of());
-        assertTrue(latest("peer").contains("198.51.100.2/32 via 240.0.0.2"));
+        assertTrue(latest("peer").contains("\n198.51.100.2 via 240.0.0.2 "));
     }
 
     private static VpcRoutingManager.FrontendListeners listeners(String helper, int host, Set<Integer> ports) {

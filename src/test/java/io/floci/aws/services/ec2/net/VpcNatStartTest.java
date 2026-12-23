@@ -405,7 +405,7 @@ class VpcNatStartTest {
         changed.get(15, TimeUnit.SECONDS);
 
         assertEquals(List.of("nat-1", "nat-12"), started);
-        assertTrue(latest(1).contains("route replace " + frontend + "/32 via 10.12.1.5 "), latest(1));
+        assertTrue(latest(1).contains("\n" + frontend + " via 10.12.1.5 "), latest(1));
     }
 
     @Test
@@ -576,7 +576,7 @@ class VpcNatStartTest {
         for (int gateway = 1; gateway <= 4; gateway++) {
             assertEquals(1, natScripts(gateway).size());
             String script = natScripts(gateway).getFirst();
-            assertTrue(script.startsWith(VpcRoutingCommands.natGuard()), script);
+            assertFalse(script.startsWith(VpcRoutingCommands.natGuard()), "Its other connections must go on");
             assertTrue(script.contains("ip daddr " + frontend + " snat ip to 203.0.113." + gateway), script);
         }
     }
@@ -726,7 +726,7 @@ class VpcNatStartTest {
     }
 
     private boolean routedThroughNat(int vpc) {
-        return latest(vpc).contains("route replace " + frontend + "/32 via 10." + vpc + ".1.5 ");
+        return latest(vpc).contains("\n" + frontend + " via 10." + vpc + ".1.5 ");
     }
 
     private List<String> natScripts(int gateway) {

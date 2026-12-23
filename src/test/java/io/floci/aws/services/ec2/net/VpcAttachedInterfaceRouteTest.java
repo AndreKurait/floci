@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2.net;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -16,7 +17,7 @@ class VpcAttachedInterfaceRouteTest {
                 new VpcRoutingCommands.LocalRoute(VpcRouteSelection.cidr("0.0.0.0/0"), false));
         return VpcRoutingCommands.endpointWithFrontends("10.212.1.10", "eth1", routes, List.of(), List.of(), List.of(),
                 List.of(), false, null, List.of(), List.of(), null, List.of(), null, List.of(), attached,
-                ClosedDevices.NONE);
+                ClosedDevices.NONE, Map.of(), "");
     }
 
     @Test
