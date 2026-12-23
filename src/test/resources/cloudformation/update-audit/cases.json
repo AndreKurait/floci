@@ -36,6 +36,20 @@
     "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}, "Roles": [{"Ref": "X"}]},
     "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}, "Roles": [{"Ref": "Y"}], "Users": [{"Ref": "U"}]}
   },
+  "IamRolePolicy": {
+    "type": "AWS::IAM::RolePolicy",
+    "extra": {"Owner": {"Type": "AWS::IAM::Role", "Properties": {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}}}},
+    "fixed": {"PolicyName": "p-{S}", "RoleName": {"Ref": "Owner"}},
+    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}},
+    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}
+  },
+  "IamUserPolicy": {
+    "type": "AWS::IAM::UserPolicy",
+    "extra": {"Owner": {"Type": "AWS::IAM::User"}},
+    "fixed": {"PolicyName": "p-{S}", "UserName": {"Ref": "Owner"}},
+    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}},
+    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}
+  },
   "Bucket": {
     "type": "AWS::S3::Bucket",
     "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "PublicAccessBlockConfiguration": {"BlockPublicAcls": true}},

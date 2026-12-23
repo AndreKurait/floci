@@ -169,12 +169,15 @@ AWS::EventsV2::ResourcePolicy	EventsV2ResourcePolicyCfnProvisioner
 AWS::EventsV2::Subscriber	EventsV2CfnProvisioner
 AWS::GuardDuty::MalwareProtectionPlan	GuardDutyMalwareProtectionPlanCfnProvisioner
 AWS::IAM::AccessKey	IamAccessKeyCfnProvisioner
+AWS::IAM::GroupPolicy	IamInlinePolicyCfnProvisioner
 AWS::IAM::InstanceProfile	IamInstanceProfileCfnProvisioner
 AWS::IAM::ManagedPolicy	IamManagedPolicyCfnProvisioner
 AWS::IAM::Policy	IamPolicyCfnProvisioner
 AWS::IAM::Role	IamRoleCfnProvisioner
+AWS::IAM::RolePolicy	IamInlinePolicyCfnProvisioner
 AWS::IAM::ServiceLinkedRole	IamServiceLinkedRoleCfnProvisioner
 AWS::IAM::User	IamUserCfnProvisioner
+AWS::IAM::UserPolicy	IamInlinePolicyCfnProvisioner
 AWS::IoT::Authorizer	IotAuthorizerCfnProvisioner
 AWS::IoT::DomainConfiguration	IotDomainConfigurationCfnProvisioner
 AWS::IoT::Policy	IotCfnProvisioner

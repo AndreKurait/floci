@@ -108,6 +108,7 @@ import io.floci.aws.services.cloudformation.provisioners.EventsV2ResourcePolicyC
 import io.floci.aws.services.cloudformation.provisioners.FirehoseCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyMalwareProtectionPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamAccessKeyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IamInlinePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamInstanceProfileCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamManagedPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamPolicyCfnProvisioner;
@@ -604,6 +605,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new IamAccessKeyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamInstanceProfileCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamInlinePolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
             }
             if (eksService != null) {

@@ -857,6 +857,10 @@
     "UserName",
     "Serial"
   ],
+  "AWS::IAM::GroupPolicy": [
+    "PolicyName",
+    "GroupName"
+  ],
   "AWS::IAM::InstanceProfile": [
     "InstanceProfileName",
     "Path"
@@ -871,11 +875,19 @@
     "Path",
     "RoleName"
   ],
+  "AWS::IAM::RolePolicy": [
+    "PolicyName",
+    "RoleName"
+  ],
   "AWS::IAM::ServiceLinkedRole": [
     "CustomSuffix",
     "AWSServiceName"
   ],
   "AWS::IAM::User": [
+    "UserName"
+  ],
+  "AWS::IAM::UserPolicy": [
+    "PolicyName",
     "UserName"
   ],
   "AWS::IoT::Authorizer": [
