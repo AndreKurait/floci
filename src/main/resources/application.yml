@@ -115,6 +115,7 @@ quarkus:
         - draft-04/schema
         - elb/*.json
         - cloudformation/*.tsv
+        - mwaa/*.tsv
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
@@ -1352,6 +1353,7 @@ floci:
       keep-running-on-shutdown: false
       dag-sync-interval-seconds: 30
       install-requirements: true
+      cloudwatch-metrics-enabled: true     # FLOCI_SERVICES_MWAA_CLOUDWATCH_METRICS_ENABLED - publish AmazonMWAA and AWS/MWAA metrics once a minute
     elb:
       enabled: true
       mock: false

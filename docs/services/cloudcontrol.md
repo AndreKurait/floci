@@ -82,6 +82,10 @@ Cloud Control.
   A role CloudFormation can't assume is an `InvalidCredentialsException`. A create that
   Floci takes up again after a restart no longer has a caller, so all of these are
   refused there.
+  The other calls a resource's handler makes to the service behind it are not checked yet.
+  The permissions each resource type's schema lists for its handlers are vendored in
+  `src/main/resources/aws/cfn-handler-permissions.json` for that check;
+  `make cfn-handler-permissions-sync` regenerates them from AWS's published schemas.
 
 ## Configuration
 
