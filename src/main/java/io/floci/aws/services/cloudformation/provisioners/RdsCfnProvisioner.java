@@ -158,6 +158,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final CreateOnlyInputs DB_INSTANCE_DELETE_BACKUPS = new CreateOnlyInputs(
             "__FlociDbInstanceDeleteAutomatedBackups", "__FlociDbInstanceDeleteAutomatedBackupsPrior");
 
+    /**
+     * The {@code DeleteAutomatedBackups} a DB cluster resource was last provisioned with, {@code true} when the
+     * template leaves it out, as DeleteDBCluster reads it. The delete has the resource and not its template.
+     */
+    private static final CreateOnlyInputs DB_CLUSTER_DELETE_BACKUPS = new CreateOnlyInputs(
+            "__FlociDbClusterDeleteAutomatedBackups", "__FlociDbClusterDeleteAutomatedBackupsPrior");
+
     /** The properties that name what a DB instance gets its data from, next to {@code UseLatestRestorableTime}. */
     private static final List<String> DB_INSTANCE_SOURCES = List.of("DBSnapshotIdentifier", "SourceDBInstanceIdentifier",
             "SourceDbiResourceId", "SourceDBInstanceAutomatedBackupsArn", "RestoreTime");
@@ -267,6 +274,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     "DBInstanceNotFound");
             return;
         }
+        if ("AWS::RDS::DBCluster".equals(resource.getResourceType())
+                && "false".equals(DB_CLUSTER_DELETE_BACKUPS.read(resource.getAttributes()))) {
+            CfnDeletes.safeDelete("DB cluster", id, () -> rdsService.deleteDbCluster(id, region, false),
+                    "DBClusterNotFoundFault");
+            return;
+        }
         delete(resource.getResourceType(), id, region);
     }
 
@@ -339,6 +352,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DB_INSTANCE_STORAGE_ENCRYPTED.restorePrior(resource);
         DB_INSTANCE_KMS_KEY_ID.restorePrior(resource);
         DB_INSTANCE_DELETE_BACKUPS.restorePrior(resource);
+        DB_CLUSTER_DELETE_BACKUPS.restorePrior(resource);
         DB_TAGS.restorePrior(resource);
     }
 
@@ -348,6 +362,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DB_INSTANCE_STORAGE_ENCRYPTED.clearPrior(resource);
         DB_INSTANCE_KMS_KEY_ID.clearPrior(resource);
         DB_INSTANCE_DELETE_BACKUPS.clearPrior(resource);
+        DB_CLUSTER_DELETE_BACKUPS.clearPrior(resource);
         DB_TAGS.clearPrior(resource);
         resource.getAttributes().remove(DB_TAGS_UNDO_ATTR);
         resource.getAttributes().remove(RdsCfnParameters.UNDO_ATTR);
@@ -1520,6 +1535,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // null when the template drops it: an update then keeps the stored value, as AWS's null does
         Boolean requestedDeletionProtection = parseOptionalStrictBoolProp(props, "DeletionProtection", engine);
         boolean deletionProtection = Boolean.TRUE.equals(requestedDeletionProtection);
+        // Read before anything is created, so a malformed value fails first; a template that leaves it out
+        // means the default, which deletes the backups with the cluster.
+        String deleteBackupsRecord = String.valueOf(!Boolean.FALSE.equals(
+                parseOptionalStrictBoolProp(props, "DeleteAutomatedBackups", engine)));
         // An update the template leaves ManageMasterUserPassword out of sends the default, when the previous
         // template declared it; a null leaves the stored setting alone, as a template that never declared it does.
         Boolean requestedManage = parseOptionalStrictBoolProp(props, "ManageMasterUserPassword", engine);
@@ -1662,6 +1681,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put("DBClusterResourceId", cluster.getDbClusterResourceId());
         }
         recordDbClusterCreateOnly(r, ctx, attributesBefore, createOnly);
+        DB_CLUSTER_DELETE_BACKUPS.record(r, ctx, attributesBefore, deleteBackupsRecord);
         recordDeclaredTags(r, ctx, attributesBefore, declaredTags);
         recordTagUndo(r, tagUndo);
         // A provision that left the resource with a new physical id replaced the cluster: the

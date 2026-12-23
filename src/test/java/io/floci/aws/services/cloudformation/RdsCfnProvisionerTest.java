@@ -3388,6 +3388,99 @@ class RdsCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
     }
 
+    private static final String KEEP_BACKUPS = "\"DeleteAutomatedBackups\":false";
+
+    private StackResource createClusterForDelete(String json) {
+        createDbClusterEchoesRequestedId();
+        StackResource created = provision("Cluster", "AWS::RDS::DBCluster", json);
+        assertEquals("CREATE_COMPLETE", created.getStatus(), created.getStatusReason());
+        created.setResourceType("AWS::RDS::DBCluster");
+        return created;
+    }
+
+    /** An in-place UpdateStack of {@code created} from {@code previous} to {@code current}. */
+    private StackResource updateClusterOf(StackResource created, String previous, String current) {
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(mock(DbCluster.class));
+        DbCluster reconciled = mock(DbCluster.class);
+        when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.modifyDbCluster(eq("mycluster"), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any()))
+                .thenReturn(reconciled);
+        StackResource updated = provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(current), engine(),
+                "us-east-1", "000000000000", "my-stack", "mycluster", created.getAttributes(), event -> { },
+                props(previous), null, null, engine());
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        updated.setResourceType("AWS::RDS::DBCluster");
+        return updated;
+    }
+
+    private void verifyClusterDeleted(boolean deletesBackups) {
+        if (deletesBackups) {
+            verify(rdsService).deleteDbCluster("mycluster", "us-east-1");
+            verify(rdsService, never()).deleteDbCluster(any(), any(), anyBoolean());
+        } else {
+            verify(rdsService).deleteDbCluster("mycluster", "us-east-1", false);
+            verify(rdsService, never()).deleteDbCluster(any(), any());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false", "true, true", "'', true"})
+    void aDeleteOfADbClusterKeepsTheAutomatedBackupsTheTemplateSaysToKeep(String declared, boolean deletesBackups) {
+        StackResource created = createClusterForDelete("{" + CLUSTER_BASE
+                + (declared.isEmpty() ? "" : ",\"DeleteAutomatedBackups\":" + declared) + "}");
+
+        provisioner.delete(created, "us-east-1");
+
+        verifyClusterDeleted(deletesBackups);
+    }
+
+    @Test
+    void aDbClusterWhoseDeleteAutomatedBackupsIsNotABooleanFailsBeforeItIsCreated() {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster",
+                "{" + CLUSTER_BASE + ",\"DeleteAutomatedBackups\":\"sometimes\"}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertTrue(r.getStatusReason().contains("DeleteAutomatedBackups must be true or false"), r.getStatusReason());
+        verifyNoClusterCreated();
+    }
+
+    @Test
+    void anUpdateThatTurnsDeleteAutomatedBackupsOffKeepsTheBackupsWhenTheClusterIsDeleted() {
+        StackResource created = createClusterForDelete("{" + CLUSTER_BASE + "}");
+
+        StackResource updated = updateClusterOf(created, "{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + "," + KEEP_BACKUPS + "}");
+        provisioner.delete(updated, "us-east-1");
+
+        verifyClusterDeleted(false);
+    }
+
+    @Test
+    void anUpdateThatDropsDeleteAutomatedBackupsGoesBackToDeletingTheBackupsWithTheCluster() {
+        StackResource created = createClusterForDelete("{" + CLUSTER_BASE + "," + KEEP_BACKUPS + "}");
+
+        StackResource updated = updateClusterOf(created, "{" + CLUSTER_BASE + "," + KEEP_BACKUPS + "}",
+                "{" + CLUSTER_BASE + "}");
+        provisioner.delete(updated, "us-east-1");
+
+        verifyClusterDeleted(true);
+    }
+
+    @Test
+    void aRollbackPutsBackTheDeleteAutomatedBackupsTheClusterHadBeforeTheUpdate() {
+        StackResource created = createClusterForDelete("{" + CLUSTER_BASE + "," + KEEP_BACKUPS + "}");
+        StackResource updated = updateClusterOf(created, "{" + CLUSTER_BASE + "," + KEEP_BACKUPS + "}",
+                "{" + CLUSTER_BASE + "}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+        provisioner.delete(updated, "us-east-1");
+
+        verifyClusterDeleted(false);
+    }
+
     private static final String ROLE_A ="arn:aws:iam::000000000000:role/rds-s3-import";
 
     private static final String ROLE_B = "arn:aws:iam::000000000000:role/rds-s3-export";

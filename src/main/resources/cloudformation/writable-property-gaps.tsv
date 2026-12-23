@@ -215,7 +215,6 @@ AWS::Logs::SubscriptionFilter	FieldSelectionCriteria	explicitly rejected; native
 AWS::Logs::SubscriptionFilter	RoleArn	explicitly rejected; native subscription filters do not support this property
 AWS::Organizations::Account	RoleName	accepted and ignored
 AWS::RDS::DBCluster	DBInstanceParameterGroupName	accepted and ignored
-AWS::RDS::DBCluster	DeleteAutomatedBackups	accepted and ignored
 AWS::RDS::DBCluster	Domain	accepted and ignored
 AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored
 AWS::RDS::DBCluster	EnableGlobalWriteForwarding	accepted and ignored
