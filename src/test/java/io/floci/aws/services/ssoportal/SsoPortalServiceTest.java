@@ -61,7 +61,8 @@ class SsoPortalServiceTest {
                 new Assignment(accountId, permissionSetArn, principalId, "USER")));
         when(organizationsService.findAccount(accountId)).thenReturn(Optional.empty());
         when(ssoAdminService.permissionSetForPortal(permissionSetArn)).thenReturn(new PermissionSet(
-                permissionSetArn, "PlatformAdmins", null, "PT1H", Map.of(), Map.of(), null, null, Map.of(), null));
+                permissionSetArn, "PlatformAdmins", null, "PT1H", null, Map.of(), Map.of(), null, null,
+                Map.of(), null));
 
         String provisionedArn = "arn:aws-cn:iam::" + accountId
                 + ":role/aws-reserved/sso.amazonaws.com/cn-north-1/AWSReservedSSO_PlatformAdmins_1234567890abcdef";

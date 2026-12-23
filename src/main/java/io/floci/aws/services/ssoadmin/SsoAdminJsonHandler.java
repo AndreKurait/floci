@@ -918,6 +918,9 @@ public class SsoAdminJsonHandler {
             node.put("Description", p.description());
         }
         node.put("SessionDuration", p.sessionDuration());
+        if (p.relayState() != null) {
+            node.put("RelayState", p.relayState());
+        }
         node.put("CreatedDate", EpochSeconds.fromMillis(service.createdDateEpochMillis(p)));
         return node;
     }

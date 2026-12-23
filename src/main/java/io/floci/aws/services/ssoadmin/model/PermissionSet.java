@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssoadmin.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.LinkedHashMap;
@@ -7,6 +8,7 @@ import java.util.Map;
 
 @RegisterForReflection
 public record PermissionSet(String arn, String name, String description, String sessionDuration,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) String relayState,
                             Map<String, String> managedPolicies,
                             Map<String, CustomerManagedPolicyReference> customerManagedPolicies,
                             String inlinePolicy,

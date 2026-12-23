@@ -161,7 +161,7 @@ class SsoPermissionSetRoleProvisionerTest {
     }
 
     private PermissionSet permissionSet() {
-        return new PermissionSet("permission-set", "ReadOnly", null, "PT1H", Map.of(), Map.of(),
+        return new PermissionSet("permission-set", "ReadOnly", null, "PT1H", null, Map.of(), Map.of(),
                 null, null, Map.of(), 0L);
     }
 

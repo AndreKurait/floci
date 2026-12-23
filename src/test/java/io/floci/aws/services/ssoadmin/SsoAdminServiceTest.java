@@ -2146,11 +2146,31 @@ class SsoAdminServiceTest {
     }
 
     @Test
+    void permissionSetKeepsItsRelayStateUntilItIsGivenAnother() {
+        ObjectNode request = mapper.createObjectNode().put("InstanceArn", service.getInstanceArn())
+                .put("Name", "Relayed").put("RelayState", "https://console.aws.amazon.com/s3?region=us-east-1");
+        String arn = service.createPermissionSet(request).arn();
+        ObjectNode update = mapper.createObjectNode().put("InstanceArn", service.getInstanceArn())
+                .put("PermissionSetArn", arn);
+
+        service.updatePermissionSet(update.deepCopy().put("Description", "updated"));
+        service.putInlinePolicy(service.getInstanceArn(), arn, "{}");
+        assertEquals("https://console.aws.amazon.com/s3?region=us-east-1",
+                service.getPermissionSet(service.getInstanceArn(), arn).relayState());
+
+        service.updatePermissionSet(update.deepCopy().put("RelayState", "https://example.com/"));
+        assertEquals("https://example.com/", service.getPermissionSet(service.getInstanceArn(), arn).relayState());
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.updatePermissionSet(update.deepCopy().put("RelayState", "<script>")));
+        assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    @Test
     void permissionSetPersistedWithoutCreationTimeReportsItsInstanceCreationTime() {
         PermissionSet stored = createPermissionSet("LegacyAdmins");
         PermissionSet legacy = new PermissionSet(stored.arn(), stored.name(), stored.description(),
-                stored.sessionDuration(), stored.managedPolicies(), stored.customerManagedPolicies(),
-                stored.inlinePolicy(), stored.permissionsBoundary(), stored.tags(), null);
+                stored.sessionDuration(), stored.relayState(), stored.managedPolicies(),
+                stored.customerManagedPolicies(), stored.inlinePolicy(), stored.permissionsBoundary(), stored.tags(), null);
         long instanceCreated = instances.scan(key -> true).stream()
                 .filter(instance -> instance.instanceArn().equals(service.getInstanceArn()))
                 .findFirst().orElseThrow().createdDateEpochMillis();

@@ -87,6 +87,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
     private static final Pattern INSTANCE_ARN_PATTERN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::"
                     + SsoResourceType.INSTANCE.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}");
     private static final Pattern PERMISSION_SET_NAME = Pattern.compile("[\\w+=,.@-]+");
+    private static final Pattern RELAY_STATE = Pattern.compile("[a-zA-Z0-9&$@#\\\\/%?=~\\-_'\"|!:,.;*+\\[\\] (){}]+");
     private static final Pattern PERMISSION_SET_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::" + SsoResourceType.PERMISSION_SET.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/ps-[a-zA-Z0-9-./]{16}");
     private static final Pattern PRINCIPAL_ID = Pattern.compile("([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}");
     /**
@@ -1703,6 +1704,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         String name = validateName(required(request, "Name"));
         String description = optionalDescription(request);
         String sessionDuration = validateSession(valueOr(request, "SessionDuration", "PT1H"));
+        String relayState = optionalRelayState(request);
         Map<String, String> tags = parseTags(request.get("Tags"));
         if (permissionSets.scan(key -> true).stream().anyMatch(p -> name.equals(p.name()))) {
             throw conflict("Permission set already exists: " + name);
@@ -1713,7 +1715,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         String instanceId = AwsArnUtils.afterLastSlash(instance.instanceArn());
         String arn = globalArn("sso", instance.primaryRegion(), "",
                 SsoResourceType.PERMISSION_SET.resource(instanceId + "/ps-" + shortId()));
-        PermissionSet permissionSet = new PermissionSet(arn, name, description, sessionDuration,
+        PermissionSet permissionSet = new PermissionSet(arn, name, description, sessionDuration, relayState,
                 new LinkedHashMap<>(), new LinkedHashMap<>(), null, null, tags, clock.millis());
         permissionSets.put(arn, permissionSet);
         return permissionSet;
@@ -1761,7 +1763,8 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         String description = request.has("Description") ? optionalDescription(request) : current.description();
         String session = request.has("SessionDuration")
                 ? validateSession(required(request, "SessionDuration")) : current.sessionDuration();
-        PermissionSet updated = new PermissionSet(current.arn(), current.name(), description, session,
+        String relayState = request.has("RelayState") ? optionalRelayState(request) : current.relayState();
+        PermissionSet updated = new PermissionSet(current.arn(), current.name(), description, session, relayState,
                 new LinkedHashMap<>(current.managedPolicies()),
                 new LinkedHashMap<>(current.customerManagedPolicies()), current.inlinePolicy(), current.permissionsBoundary(),
                 new LinkedHashMap<>(current.tags()), current.createdDateEpochMillis());
@@ -1861,7 +1864,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         PermissionSet current = getPermissionSet(instanceArn, arn);
         validateInlinePolicy(policy);
         permissionSets.put(arn, new PermissionSet(current.arn(), current.name(), current.description(),
-                current.sessionDuration(), new LinkedHashMap<>(current.managedPolicies()),
+                current.sessionDuration(), current.relayState(), new LinkedHashMap<>(current.managedPolicies()),
                 new LinkedHashMap<>(current.customerManagedPolicies()), policy, current.permissionsBoundary(),
                 new LinkedHashMap<>(current.tags()), current.createdDateEpochMillis()));
         markPermissionSetProvisioningStale(arn);
@@ -1870,7 +1873,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
     public synchronized void deleteInlinePolicy(String instanceArn, String arn) {
         PermissionSet current = getPermissionSet(instanceArn, arn);
         permissionSets.put(arn, new PermissionSet(current.arn(), current.name(), current.description(),
-                current.sessionDuration(), new LinkedHashMap<>(current.managedPolicies()),
+                current.sessionDuration(), current.relayState(), new LinkedHashMap<>(current.managedPolicies()),
                 new LinkedHashMap<>(current.customerManagedPolicies()), null, current.permissionsBoundary(),
                 new LinkedHashMap<>(current.tags()), current.createdDateEpochMillis()));
         markPermissionSetProvisioningStale(arn);
@@ -1890,7 +1893,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
             throw notFound("Permissions boundary not found for permission set: " + permissionSetArn);
         }
         permissionSets.put(permissionSetArn, new PermissionSet(current.arn(), current.name(), current.description(),
-                current.sessionDuration(), new LinkedHashMap<>(current.managedPolicies()),
+                current.sessionDuration(), current.relayState(), new LinkedHashMap<>(current.managedPolicies()),
                 new LinkedHashMap<>(current.customerManagedPolicies()), current.inlinePolicy(), null,
                 new LinkedHashMap<>(current.tags()), current.createdDateEpochMillis()));
         markPermissionSetProvisioningStale(permissionSetArn);
@@ -1934,7 +1937,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         }
 
         permissionSets.put(permissionSetArn, new PermissionSet(current.arn(), current.name(), current.description(),
-                current.sessionDuration(), new LinkedHashMap<>(current.managedPolicies()),
+                current.sessionDuration(), current.relayState(), new LinkedHashMap<>(current.managedPolicies()),
                 new LinkedHashMap<>(current.customerManagedPolicies()), current.inlinePolicy(), boundary,
                 new LinkedHashMap<>(current.tags()), current.createdDateEpochMillis()));
         markPermissionSetProvisioningStale(permissionSetArn);
@@ -2481,6 +2484,17 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
             throw validation("Description must be between 1 and 700 characters.");
         }
         return description;
+    }
+
+    private static String optionalRelayState(JsonNode request) {
+        if (!request.hasNonNull("RelayState")) {
+            return null;
+        }
+        String relayState = text(request, "RelayState");
+        if (relayState == null || relayState.length() > 240 || !RELAY_STATE.matcher(relayState).matches()) {
+            throw validation("RelayState is invalid.");
+        }
+        return relayState;
     }
 
     private static String validateSession(String value) {

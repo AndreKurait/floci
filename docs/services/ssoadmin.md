@@ -60,7 +60,7 @@ Floci supports the SSO Admin operations used to manage IAM Identity Center permi
 | `PutApplicationGrant` | Creates or updates a supported OAuth 2.0 grant configuration for an IAM Identity Center application. |
 | `DeleteApplicationGrant` | Deletes a supported OAuth 2.0 grant configuration from an IAM Identity Center application. |
 | `ListPermissionSets` | Lists permission sets with AWS-compatible pagination. |
-| `CreatePermissionSet` | Creates a permission set. |
+| `CreatePermissionSet` | Creates a permission set. A `RelayState` is kept and described, and the access portal does not redirect to it. |
 | `DeletePermissionSet` | Deletes a permission set and removes its local account-assignment and provisioning state. |
 | `DescribePermissionSet` | Describes a permission set. |
 | `UpdatePermissionSet` | Updates mutable permission-set settings. |
