@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.EcrService.DescribeImagesResult;
 import io.floci.aws.services.ecr.model.ImageDetail;
+import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer.EnvironmentKeyAccess;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
@@ -84,7 +85,7 @@ class LambdaResolvedImageUriServiceTest {
 
     private static LambdaController newController(LambdaService lambda) {
         return new LambdaController(lambda, new RegionResolver(REGION, "000000000000"), new ObjectMapper(), null,
-                mock(IamEnforcementFilter.class));
+                mock(IamEnforcementFilter.class), uncheckedKeys());
     }
 
     private void imageHasDigest(String digest) {
@@ -285,5 +286,11 @@ class LambdaResolvedImageUriServiceTest {
 
         verifyNoInteractions(ecr);
         assertEquals(REPO_URI + "@" + DIGEST, getFunctionCode().get("ResolvedImageUri").asText());
+    }
+
+    private static LambdaEnvironmentKeyAuthorizer uncheckedKeys() {
+        LambdaEnvironmentKeyAuthorizer keys = mock(LambdaEnvironmentKeyAuthorizer.class);
+        when(keys.access(any())).thenReturn(EnvironmentKeyAccess.UNCHECKED);
+        return keys;
     }
 }

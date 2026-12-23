@@ -445,6 +445,10 @@ SQS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sqs-kms-permissions.json"
 SNS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sns-kms-permissions.json"
 # What the AWS KMS developer guide says each KMS condition key holds: tools/aws/fetch_kms_conditions.py copies it.
 KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
+# The Lambda developer guide's AWS KMS permissions a caller needs for a function whose environment variables are
+# encrypted with a customer managed key, the AWS KMS developer guide's kms:ViaService value of Lambda and the encryption
+# context key of Lambda's requests, as tools/aws/fetch_lambda_kms_permissions.py copies them.
+LAMBDA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-kms-permissions.json"
 # The Systems Manager user guide's and the Amazon ECS developer guide's sentences on a parameter referencing a Secrets
 # Manager secret: tools/aws/fetch_ssm_secret_references.py copies them.
 SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.json"
@@ -1519,6 +1523,13 @@ def load_sns_kms_permissions(source: Path = SNS_KMS_PERMISSIONS) -> dict:
     """The vendored Amazon SNS pages' sentences on the AWS KMS permissions a publisher to a topic encrypted
     with a customer managed key needs (`fetch_sns_kms_permissions`). The file is required: without it a
     publish to such a topic would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_lambda_kms_permissions(source: Path = LAMBDA_KMS_PERMISSIONS) -> dict:
+    """The vendored Lambda and AWS KMS pages' sentences on the AWS KMS permissions a caller needs for a function whose
+    environment variables are encrypted with a customer managed key (`fetch_lambda_kms_permissions`). The file is
+    required: without it a read of such a function would need nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -4174,6 +4185,97 @@ def sns_forwarded(documents: list[dict], source: dict, via_services: dict[str, s
     return {"sns": found} if found else {}
 
 
+# The shape of botocore's response holding a function's environment variables, the shape of a request setting them, and
+# the member of a request naming the customer managed key to encrypt them with (`lambda_forwarded`).
+LAMBDA_ENVIRONMENT_RESPONSE = "EnvironmentResponse"
+LAMBDA_ENVIRONMENT_REQUEST = "Environment"
+LAMBDA_KEY_MEMBER = "KMSKeyArn"
+# The principal `aws:CalledVia` names Lambda by in the requests it makes to AWS KMS for its caller.
+LAMBDA_CALLED_VIA = "lambda.amazonaws.com"
+# What the grant Lambda creates carries. No AWS page gives it ("Lambda uses your permissions to create a grant on the
+# key" is all the Lambda guide says), so it is Floci's own: no grantee is named (None), and the one operation the
+# grant's documented use needs, decrypting the variables ("Lambda was unable to decrypt the environment variables").
+# The encryption context constraints are left out, as no page gives them. A loader refuses a grant with no operations.
+LAMBDA_GRANT_REQUEST = {"GranteePrincipal": None, "Operations": ["Decrypt"]}
+
+
+def _shape_reaches(shapes: dict[str, dict], name: str, target: str, seen: set[str] | None = None) -> bool:
+    """Whether the shape `name` of botocore's model holds the shape `target`, in a member, a list or a map."""
+    seen = set() if seen is None else seen
+    if name == target:
+        return True
+    if name in seen:
+        return False
+    seen.add(name)
+    shape = shapes[name]
+    parts = [member["shape"] for member in (shape.get("members") or {}).values()]
+    parts += [shape[part]["shape"] for part in ("member", "key", "value") if part in shape]
+    return any(_shape_reaches(shapes, part, target, seen) for part in parts)
+
+
+def lambda_forwarded(documents: list[dict], source: dict, model: dict | None = None
+                     ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a Lambda operation has Lambda make as the caller, on the customer managed key a function's
+    environment variables are encrypted with, from the vendored pages (`source`, `load_lambda_kms_permissions`) and
+    botocore's model of Lambda (`model`, loaded unless given): "Lambda uses your permissions to create a grant on the
+    key", "kms:CreateGrant, kms:Encrypt - To configure a customer managed key on a function" and "kms:Decrypt - To view
+    and manage environment variables that are encrypted with a customer managed key".
+
+    The operations taking the first are those whose request sets the function's environment variables (`Environment`)
+    and has the member naming the key (`KMSKeyArn`), in the order the page lists the actions: not the event source
+    mapping operations, whose `KMSKeyArn` encrypts a filter criteria. The operations taking the second are those whose
+    response holds the environment variables (`EnvironmentResponse`: "If the operation succeeds, the response contains
+    the environment variables"), after them. An operation the Service Reference does not list is left out, as
+    `forwarded` leaves one out.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the AWS KMS page gives the value `lambda.AWS_region.amazonaws.com`, naming Lambda's endpoint, the
+    principal `aws:CalledVia` names Lambda by (`calledVia`), and the encryption context key the .zip package page gives
+    Lambda's requests, `aws:lambda:FunctionArn`, holding the ARN of the function, on an Encrypt and a Decrypt. The
+    CreateGrant carries no context, since no page gives the constraints of Lambda's grant, and the grantee and
+    operations of `LAMBDA_GRANT_REQUEST`, which no page gives either. An action the reference does not give a key alone,
+    or a page saying other than that, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    lambda_document = by_name.get("lambda")
+    if lambda_document is None or "kms" not in by_name:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "lambda"))
+    via = source["viaService"]
+    if via["key"] != "kms:ViaService" or via["value"] != "lambda.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS condition keys page gives {via['key']} the value {via['value']} for Lambda, not "
+                         f"Lambda's endpoint")
+    carried = source["context"]
+    if carried["key"] != "aws:lambda:FunctionArn" or carried["holds"] != "function":
+        raise ValueError(f"the Lambda .zip package page gives the encryption context key {carried['key']} holding "
+                         f"{carried['holds']}, not aws:lambda:FunctionArn holding the function's ARN")
+    permissions = source["permissions"]
+    listed_operations = {operation.get("Name") for operation in lambda_document.get("Operations") or []}
+    shapes = model["shapes"]
+    found: dict[str, list[dict]] = {}
+    for name, operation in sorted(model["operations"].items()):
+        request = shapes[operation["input"]["shape"]] if "input" in operation else {}
+        members = request.get("members") or {}
+        takes = LAMBDA_KEY_MEMBER in members and any(
+            member["shape"] == LAMBDA_ENVIRONMENT_REQUEST for member in members.values())
+        returns = "output" in operation and _shape_reaches(shapes, operation["output"]["shape"],
+                                                            LAMBDA_ENVIRONMENT_RESPONSE)
+        if name not in listed_operations or not (takes or returns):
+            continue
+        for action in (permissions["configure"]["actions"] if takes else []) + (
+                permissions["view"]["actions"] if returns else []):
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Lambda needs {action}, which the Service Reference does not give a key alone")
+            use = _forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"])
+            use = {**use, "calledVia": LAMBDA_CALLED_VIA}
+            found.setdefault(name, []).append(
+                {**use, "request": {**LAMBDA_GRANT_REQUEST, "Operations": list(LAMBDA_GRANT_REQUEST["Operations"])}}
+                if action == CREATE_GRANT else
+                {**use, "context": {"member": "EncryptionContext", "pairs": {carried["key"]: "arn"}}})
+    return {"lambda": found} if found else {}
+
+
 def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                   ) -> dict[str, dict[str, list[dict]]]:
@@ -5687,7 +5789,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **logs_forwarded(documents, load_logs_kms_permissions()),
                       **dynamodb_forwarded(documents, load_dynamodb_kms_permissions()),
                       **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services()),
-                      **sns_forwarded(documents, load_sns_kms_permissions(), load_via_services())},
+                      **sns_forwarded(documents, load_sns_kms_permissions(), load_via_services()),
+                      **lambda_forwarded(documents, load_lambda_kms_permissions())},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
@@ -6806,6 +6909,13 @@ def main(argv: list[str] | None = None) -> int:
                           f"pages do (run tools/aws/fetch_sns_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_lambda_kms_permissions
+                if fetch_lambda_kms_permissions.stale(load_lambda_kms_permissions(),
+                                                      *fetch_lambda_kms_permissions.fetch_all()):
+                    print(f"error: {LAMBDA_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Lambda "
+                          f"pages do (run tools/aws/fetch_lambda_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_elbv2_access_log_delivery
                 if fetch_elbv2_access_log_delivery.stale(
                         load_elbv2_access_log_delivery(),
@@ -7018,7 +7128,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **logs_forwarded(documents, load_logs_kms_permissions()),
                                   **dynamodb_forwarded(documents, load_dynamodb_kms_permissions()),
                                   **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services()),
-                                  **sns_forwarded(documents, load_sns_kms_permissions(), load_via_services())},
+                                  **sns_forwarded(documents, load_sns_kms_permissions(), load_via_services()),
+                                  **lambda_forwarded(documents, load_lambda_kms_permissions())},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),

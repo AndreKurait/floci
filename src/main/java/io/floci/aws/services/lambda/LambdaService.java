@@ -30,10 +30,12 @@ import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.efs.EfsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.StoredPolicyForm;
+import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer.EnvironmentKeyAccess;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
 import io.floci.aws.services.lambda.durable.DurableWire;
 import io.floci.aws.services.lambda.durable.model.DurableErrorObject;
@@ -256,6 +258,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final RoleResourceAccessAuthorizer roleAccess;
     // null in unit tests, which check no execution role's trust policy
     private final LambdaExecutionRoleTrust executionRoleTrust;
+    // null in unit tests, which check no key the variables of a function are kept under
+    private final LambdaEnvironmentKeyAuthorizer environmentKeys;
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
     private final Set<String> creatingFunctions = ConcurrentHashMap.newKeySet();
@@ -328,6 +332,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.ecrService = ecrService;
         this.roleAccess = null;
         this.executionRoleTrust = null;
+        this.environmentKeys = null;
         this.functionStore = functionStore;
         this.executorService = null;
         this.concurrencyLimiter = new LambdaConcurrencyLimiter();
@@ -474,7 +479,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 roleAccess, null);
     }
 
-    @Inject
     public LambdaService(LambdaFunctionStore functionStore,
                          LambdaExecutorService executorService,
                          LambdaConcurrencyLimiter concurrencyLimiter,
@@ -501,8 +505,44 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          EcrService ecrService,
                          RoleResourceAccessAuthorizer roleAccess,
                          LambdaExecutionRoleTrust executionRoleTrust) {
+        this(functionStore, executorService, concurrencyLimiter, warmPool, codeStore, zipExtractor, config,
+                regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
+                kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
+                customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
+                roleAccess, executionRoleTrust, null);
+    }
+
+    @Inject
+    public LambdaService(LambdaFunctionStore functionStore,
+                         LambdaExecutorService executorService,
+                         LambdaConcurrencyLimiter concurrencyLimiter,
+                         WarmPool warmPool,
+                         CodeStore codeStore,
+                         ZipExtractor zipExtractor,
+                         EmulatorConfig config,
+                         RegionResolver regionResolver,
+                         EsmStore esmStore,
+                         LambdaAliasStore aliasStore,
+                         LambdaTargetResolver targetResolver,
+                         S3Service s3Service,
+                         SqsService sqsService,
+                         SqsEventSourcePoller poller,
+                         KinesisEventSourcePoller kinesisPoller,
+                         DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller,
+                         StorageFactory storageFactory,
+                         LambdaLayerService layerService,
+                         Ec2Service ec2Service,
+                         CustomResourceLiveness customResourceLiveness,
+                         DurableExecutionService durableExecutionService,
+                         ObjectMapper objectMapper,
+                         LambdaCodeSigningConfigService codeSigningConfigService,
+                         EcrService ecrService,
+                         RoleResourceAccessAuthorizer roleAccess,
+                         LambdaExecutionRoleTrust executionRoleTrust,
+                         LambdaEnvironmentKeyAuthorizer environmentKeys) {
         this.roleAccess = roleAccess;
         this.executionRoleTrust = executionRoleTrust;
+        this.environmentKeys = environmentKeys;
         this.ecrService = ecrService;
         this.customResourceLiveness = customResourceLiveness;
         this.durableExecutionService = durableExecutionService;
@@ -662,9 +702,26 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public LambdaFunction createFunction(String region, Map<String, Object> request) {
+        return createFunction(region, request, EnvironmentKeyAccess.UNCHECKED);
+    }
+
+    /**
+     * Creates the function on behalf of {@code caller}, which a customer managed key it names has to allow what
+     * Lambda asks of KMS. For a service of Floci that configures functions as a role it runs as.
+     */
+    public LambdaFunction createFunction(String region, Map<String, Object> request, Caller caller) {
+        return createFunction(region, request, environmentKeyAccess(caller));
+    }
+
+    /**
+     * Creates the function for a caller that a customer managed key it names has to allow what Lambda asks of KMS
+     * ({@code access}, from {@link LambdaEnvironmentKeyAuthorizer#access}). The overload without one is for another
+     * service that has checked its own caller for the key, or has none to check.
+     */
+    public LambdaFunction createFunction(String region, Map<String, Object> request, EnvironmentKeyAccess access) {
         Object codeSigningConfigValue = request.get("CodeSigningConfigArn");
         if (codeSigningConfigValue == null) {
-            return createFunctionInternal(region, request);
+            return createFunctionInternal(region, request, access);
         }
         if (codeSigningConfigService == null) {
             throw new IllegalStateException("Lambda code-signing configuration service is unavailable");
@@ -674,10 +731,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // uses the same lock while checking attached functions, so a concurrent create cannot
         // validate a configuration and then leave a dangling attachment after deletion.
         return codeSigningConfigService.withConfigLock(codeSigningConfigArn,
-                () -> createFunctionInternal(region, request));
+                () -> createFunctionInternal(region, request, access));
     }
 
-    private LambdaFunction createFunctionInternal(String region, Map<String, Object> request) {
+    private LambdaFunction createFunctionInternal(String region, Map<String, Object> request,
+                                                  EnvironmentKeyAccess access) {
         Map<String, Object> environment = structureMember(request, "Environment");
         Map<String, String> environmentVariables = environmentVariables(environment);
         Map<String, Object> ephemeralStorage = structureMember(request, "EphemeralStorage");
@@ -805,7 +863,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (request.containsKey("KMSKeyArn")) {
             Object kmsKeyArn = request.get("KMSKeyArn");
             validatePattern(kmsKeyArn, "kmsKeyArn", KMS_KEY_ARN_PATTERN);
-            fn.setKmsKeyArn((String) kmsKeyArn);
+            fn.setKmsKeyArn(configurableKey(access, (String) kmsKeyArn, fn.getFunctionArn()));
         }
 
         if (vpcConfig != null) {
@@ -1364,6 +1422,30 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public LambdaFunction updateFunctionConfiguration(String region, String functionName, Map<String, Object> request) {
+        return updateFunctionConfiguration(region, functionName, request, EnvironmentKeyAccess.UNCHECKED);
+    }
+
+    /**
+     * Updates the function on behalf of {@code caller}, which the customer managed key of the function, or the one
+     * the request sets, has to allow what Lambda asks of KMS. For a service of Floci that configures functions as a
+     * role it runs as.
+     */
+    public LambdaFunction updateFunctionConfiguration(String region, String functionName, Map<String, Object> request,
+                                                      Caller caller) {
+        return updateFunctionConfiguration(region, functionName, request, environmentKeyAccess(caller));
+    }
+
+    private EnvironmentKeyAccess environmentKeyAccess(Caller caller) {
+        return environmentKeys == null ? EnvironmentKeyAccess.UNCHECKED : environmentKeys.access(caller);
+    }
+
+    /**
+     * Updates the function for a caller that the customer managed key of the function, or the one the request sets,
+     * has to allow what Lambda asks of KMS ({@code access}, from {@link LambdaEnvironmentKeyAuthorizer#access}). The
+     * overload without one is for another service that has checked its own caller for the key, or has none to check.
+     */
+    public LambdaFunction updateFunctionConfiguration(String region, String functionName, Map<String, Object> request,
+                                                      EnvironmentKeyAccess access) {
         // Shape-checked ahead of the lookup, which is where #3051 put these: a malformed member on
         // a function that does not exist reports SerializationException, not 404. Splitting the
         // mutation into a locked body below must not move them behind the lookup, so they stay
@@ -1377,12 +1459,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // Same reason as updateFunctionCode: publishVersion's snapshot copy must not observe a
         // half-applied configuration change (issue #3007).
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-            return updateFunctionConfigurationLocked(region, fn, request);
+            return updateFunctionConfigurationLocked(region, fn, request, access);
         }
     }
 
     private LambdaFunction updateFunctionConfigurationLocked(String region, LambdaFunction fn,
-                                                             Map<String, Object> request) {
+                                                             Map<String, Object> request,
+                                                             EnvironmentKeyAccess access) {
         String functionName = fn.getFunctionName();
         List<String> architectures = validateArchitectures(request.get("Architectures"));
         Map<String, Object> environment = structureMember(request, "Environment");
@@ -1458,6 +1541,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         // Runs after request validation, like AWS, and before any field mutation
         requireMatchingRevisionId(fn, request);
+        String recordedKmsKey = authorizedEnvironmentKey(access, fn, request, kmsKeyArn, environment);
 
         if (request.containsKey("Description")) {
             fn.setDescription((String) request.get("Description"));
@@ -1511,7 +1595,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         if (request.containsKey("KMSKeyArn")) {
-            fn.setKmsKeyArn(kmsKeyArn);
+            fn.setKmsKeyArn(recordedKmsKey);
         }
 
         if (request.containsKey("VpcConfig")) {
@@ -1567,6 +1651,57 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         failedReactiveSyncs.remove(fn.getFunctionArn());
         LOG.infov("Updated configuration for function: {0}", functionName);
         return fn;
+    }
+
+    /**
+     * The key to record for {@code requested} on the function {@code functionArn}: the key an alias names, once
+     * {@code access} allows it to be set, as Lambda "uses your permissions to create a grant on the key". An empty key
+     * is the default one, which needs no permission.
+     */
+    private String configurableKey(EnvironmentKeyAccess access, String requested, String functionArn) {
+        if (environmentKeys == null || requested == null || requested.isBlank()) {
+            return requested;
+        }
+        String key = environmentKeys.recordedKey(requested, functionArn);
+        access.requireConfigurable("CreateFunction", key, functionArn);
+        return key;
+    }
+
+    /**
+     * Checks {@code access} for what an update asks of the key of {@code fn}, and gives the key it records. A key the
+     * request sets is one to configure. Variables it sets under the key the function has are encrypted with it. A
+     * request that takes the function off its key, or onto another, without giving variables of its own leaves the
+     * ones it has to be read out of that key, as a caller allowed to decrypt them would. Nothing is asked of a function
+     * with no key of its own, nor of an update that sets neither.
+     */
+    private String authorizedEnvironmentKey(EnvironmentKeyAccess access, LambdaFunction fn,
+                                            Map<String, Object> request, String requestedKey,
+                                            Map<String, Object> environment) {
+        if (environmentKeys == null) {
+            return requestedKey;
+        }
+        String operation = "UpdateFunctionConfiguration";
+        String functionArn = fn.getFunctionArn();
+        String storedKey = fn.getKmsKeyArn();
+        boolean hasKey = storedKey != null && !storedKey.isBlank();
+        boolean setsKey = request.containsKey("KMSKeyArn");
+        boolean replacesVariables = environment != null && environment.containsKey("Variables");
+        boolean setsVariables = environment != null && environment.get("Variables") instanceof Map<?, ?> variables
+                && !variables.isEmpty();
+        String recorded = requestedKey;
+        if (setsKey && requestedKey != null && !requestedKey.isBlank()) {
+            recorded = environmentKeys.recordedKey(requestedKey, functionArn);
+            access.requireConfigurable(operation, recorded, functionArn);
+        } else if (hasKey && !setsKey && setsVariables) {
+            access.requireEncryptable(operation, storedKey, functionArn);
+        }
+        boolean changesKey = setsKey && !Objects.equals(recorded == null || recorded.isBlank() ? null : recorded,
+                hasKey ? storedKey : null);
+        boolean keepsVariables = fn.getEnvironment() != null && !fn.getEnvironment().isEmpty() && !replacesVariables;
+        if (hasKey && changesKey && keepsVariables) {
+            access.requireDecryptable(operation, storedKey, functionArn);
+        }
+        return recorded;
     }
 
     private static int validatedConfigurationInteger(Object value, String field, int minimum, int maximum) {
@@ -1823,6 +1958,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         InvokeTarget target = resolveInvokeTarget(region, functionName, queryQualifier);
         LambdaFunction fn = target.function();
         String qualifier = target.qualifier();
+        requireDecryptableEnvironment(fn, type);
         reportCustomResourceLiveness(payload);
         InvokeResult durable = invokeIfDurable(fn, region, qualifier, durableExecutionName, payload, type,
                 traceHeader, logTail);
@@ -1853,6 +1989,19 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return executorService.invokeEvent(target.function(), payload, target.qualifier());
     }
 
+    /**
+     * An invocation that waits for the result is refused, with the 502 error of Invoke, when Lambda cannot decrypt the
+     * variables of a function that has a customer managed key. A DryRun runs nothing, and an Event is answered before
+     * the function starts.
+     */
+    private void requireDecryptableEnvironment(LambdaFunction fn, InvocationType type) {
+        if (environmentKeys != null && type == InvocationType.RequestResponse) {
+            environmentKeys.invocationRefusal(fn).ifPresent(error -> {
+                throw error;
+            });
+        }
+    }
+
     /** The function an Invoke runs, and the qualifier it was invoked through. */
     record InvokeTarget(LambdaFunction function, String qualifier) {
     }
@@ -1880,6 +2029,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     InvokeResult invokeStreaming(InvokeTarget target, String region, byte[] payload, String clientContext,
                                  String traceHeader, boolean logTail, ResponseStreamListener listener) {
         LambdaFunction fn = target.function();
+        requireDecryptableEnvironment(fn, InvocationType.RequestResponse);
         reportCustomResourceLiveness(payload);
         InvokeResult durable = invokeIfDurable(fn, region, target.qualifier(), null, payload,
                 InvocationType.RequestResponse, traceHeader, logTail);
@@ -2031,6 +2181,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionArn);
         LambdaFunction fn = targetResolver.resolveInvokeTargetForAccount(
                 arn.accountId(), arn.region(), ref.name(), ref.qualifier());
+        requireDecryptableEnvironment(fn, type);
         InvokeResult durable = invokeIfDurable(fn, arn.region(), ref.qualifier(), null, payload, type, null, false);
         if (durable != null) {
             return durable;

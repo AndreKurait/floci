@@ -5758,6 +5758,180 @@
           }
         }
       ]
+    },
+    "lambda": {
+      "CreateFunction": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "request": {
+            "GranteePrincipal": null,
+            "Operations": [
+              "Decrypt"
+            ]
+          }
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "GetFunction": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "GetFunctionConfiguration": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "ListFunctions": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "ListVersionsByFunction": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "PublishVersion": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "UpdateFunctionCode": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "UpdateFunctionConfiguration": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "request": {
+            "GranteePrincipal": null,
+            "Operations": [
+              "Decrypt"
+            ]
+          }
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ]
     }
   },
   "forwardedKeys": {

@@ -5740,3 +5740,77 @@ def test_the_services_that_publish_to_a_topic_are_given_the_actions_of_its_publi
                     {**source["eventSources"], "sources": {}}):
         with pytest.raises(ValueError, match="services that publish to a topic"):
             r.sns_forwarded(sns_documents(), {**source, "eventSources": changed}, via)
+
+
+def lambda_documents() -> list[dict]:
+    """The Service Reference's Lambda operations and the AWS KMS actions they have Lambda ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    return [{"Name": "lambda", "Operations": [{"Name": name} for name in (
+                "CreateEventSourceMapping", "CreateFunction", "GetFunction", "Invoke", "ListFunctions")]},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in (
+                "CreateGrant", "Decrypt", "Encrypt")]}]
+
+
+def lambda_model() -> dict:
+    """botocore's Lambda model in little: a function's configuration holding `EnvironmentResponse`, which a function's
+    requests set as `Environment` beside `KMSKeyArn`, and an event source mapping's `KMSKeyArn` for its filter criteria."""
+    def shape(**members: str) -> dict:
+        return {"type": "structure", "members": {name: {"shape": each} for name, each in members.items()}}
+    return {"metadata": {"endpointPrefix": "lambda"}, "operations": {
+        "CreateEventSourceMapping": {"input": {"shape": "CreateMappingRequest"}, "output": {"shape": "Mapping"}},
+        "CreateFunction": {"input": {"shape": "CreateFunctionRequest"}, "output": {"shape": "FunctionConfiguration"}},
+        "GetFunction": {"input": {"shape": "GetFunctionRequest"}, "output": {"shape": "GetFunctionResponse"}},
+        "Invoke": {"input": {"shape": "InvocationRequest"}, "output": {"shape": "InvocationResponse"}},
+        "ListFunctions": {"input": {"shape": "ListRequest"}, "output": {"shape": "ListFunctionsResponse"}}},
+        "shapes": {
+            "CreateMappingRequest": shape(KMSKeyArn="String"), "Mapping": shape(KMSKeyArn="String"),
+            "CreateFunctionRequest": shape(Environment="Environment", KMSKeyArn="String"),
+            "FunctionConfiguration": shape(Environment="EnvironmentResponse", KMSKeyArn="String"),
+            "GetFunctionRequest": shape(FunctionName="String"),
+            "GetFunctionResponse": shape(Configuration="FunctionConfiguration"),
+            "InvocationRequest": shape(FunctionName="String"), "InvocationResponse": shape(Payload="String"),
+            "ListRequest": shape(Marker="String"), "ListFunctionsResponse": shape(Functions="FunctionList"),
+            "FunctionList": {"type": "list", "member": {"shape": "FunctionConfiguration"}},
+            "Environment": shape(Variables="String"), "EnvironmentResponse": shape(Variables="String"),
+            "String": {"type": "string"}}}
+
+
+def test_a_lambda_function_read_asks_kms_to_decrypt_and_setting_its_key_to_create_a_grant_and_encrypt() -> None:
+    found = r.lambda_forwarded(lambda_documents(), r.load_lambda_kms_permissions(), lambda_model())
+    plain = {"type": "key", "viaService": "kms:ViaService", "endpoint": "lambda", "calledVia": "lambda.amazonaws.com"}
+    use = {**plain, "context": {"member": "EncryptionContext", "pairs": {"aws:lambda:FunctionArn": "arn"}}}
+    # No AWS page gives the grant's grantee, its operations or its encryption context constraints: it names no grantee,
+    # carries the operation of decrypting the variables, and no context.
+    grant = {"action": "kms:CreateGrant", **plain, "request": {"GranteePrincipal": None, "Operations": ["Decrypt"]}}
+    decrypt = [{"action": "kms:Decrypt", **use}]
+    # An event source mapping's KMSKeyArn encrypts its filter criteria, not environment variables, and Invoke returns
+    # none: neither is given a use.
+    assert found == {"lambda": {
+        "CreateFunction": [grant, {"action": "kms:Encrypt", **use}] + decrypt,
+        "GetFunction": decrypt,
+        "ListFunctions": decrypt}}
+    assert r.lambda_forwarded([document for document in lambda_documents() if document["Name"] != "lambda"],
+                              r.load_lambda_kms_permissions(), lambda_model()) == {}
+
+
+def test_a_lambda_operation_the_reference_does_not_list_is_left_out() -> None:
+    documents = lambda_documents()
+    documents[0]["Operations"] = [{"Name": "CreateFunction"}]
+    assert list(r.lambda_forwarded(documents, r.load_lambda_kms_permissions(), lambda_model())["lambda"]) == [
+        "CreateFunction"]
+
+
+def test_what_the_lambda_pages_give_other_than_lambdas_endpoint_key_and_actions_is_refused() -> None:
+    source = r.load_lambda_kms_permissions()
+    with pytest.raises(ValueError, match="not Lambda's endpoint"):
+        r.lambda_forwarded(lambda_documents(), {**source, "viaService": {**source["viaService"],
+                                                                         "value": "lambda-api.AWS_region"}},
+                           lambda_model())
+    with pytest.raises(ValueError, match="aws:lambda:FunctionArn holding the function's ARN"):
+        r.lambda_forwarded(lambda_documents(), {**source, "context": {**source["context"], "key": "aws:lambda:Name"}},
+                           lambda_model())
+    # An action the Service Reference gives no key alone, or does not list, is no check to drop silently.
+    without_grant = lambda_documents()
+    without_grant[1]["Actions"] = [action for action in without_grant[1]["Actions"] if action["Name"] != "CreateGrant"]
+    with pytest.raises(ValueError, match="kms:CreateGrant, which the Service Reference does not give a key alone"):
+        r.lambda_forwarded(without_grant, source, lambda_model())

@@ -284,6 +284,52 @@ part in authorizing calls to the function:
   so a grant added with `PrincipalOrgID` admits the callers of that organization and no others. A
   caller in no organization carries no value for the key, and such a grant then admits none.
 
+### Environment variables under a customer managed key
+
+A function with a `KMSKeyArn` keeps its environment variables under that key. AWS says users without
+`kms:Decrypt` "can still manage functions, but they can't view environment variables", and that Lambda
+"uses your permissions to create a grant on the key". With IAM enforcement on, Floci checks the KMS
+requests Lambda makes for the variables as the signer of the request, against the caller's policies
+and the key's policy (a key of another account needs both), with `kms:ViaService` set to
+`lambda.<region>.<dns suffix>`, `aws:CalledVia` set to `lambda.amazonaws.com` and the encryption context
+`aws:lambda:FunctionArn` set to the ARN of the function without a qualifier. Which requests an operation makes comes from the generated table in
+`iam-authorized-actions.json` (`forwarded.lambda`), which `make iam-authorized-actions-check` rebuilds from
+the vendored AWS pages and `make iam-data-verify` compares with the live ones.
+
+- A response that carries the configuration of the function (`GetFunction`, `GetFunctionConfiguration`,
+  `ListFunctions`, `ListVersionsByFunction`, `PublishVersion`, `UpdateFunctionCode`,
+  `UpdateFunctionConfiguration` and `CreateFunction`, for a version, an alias or `$LATEST`) is a
+  success for a caller the key does not allow `kms:Decrypt`, and carries `Environment.Error` where
+  `Environment.Variables` would be. `EnvironmentResponse` describes it: "If it fails, the response
+  contains details about the error". The shape, and that the caller cannot view the variables, are AWS's.
+  AWS's pages do not show the `ErrorCode` and `Message` for this case: Floci uses `AccessDeniedException`
+  and a message that names the missing permission and the key, which are its own and are kept in one place
+  (`LambdaEnvironmentKeyAuthorizer.Wording`) so a measured value can replace them.
+- A key that is disabled or pending deletion withholds the variables from every caller, with
+  `KMSDisabledException` or `KMSInvalidStateException` and the wording AWS gives those errors for
+  `Invoke`. A key KMS holds nothing under does the same with `KMSNotFoundException`, only while IAM
+  enforcement is on, so a function that names a placeholder key keeps working without it.
+- `Invoke` and `InvokeWithResponseStream` of a function whose key KMS holds disabled, pending deletion or
+  nothing under (the last only while IAM enforcement is on) answer 502 with `KMSDisabledException`,
+  `KMSInvalidStateException` or `KMSNotFoundException` and the message AWS's `Invoke` page gives each,
+  and run nothing. Neither the invoker nor the execution role is asked about the key, as AWS says Lambda
+  reads the variables through the grant it created. A `DryRun` or an `Event` invocation answers as before.
+- `CreateFunction` and `UpdateFunctionConfiguration` that set a key need `kms:CreateGrant` and
+  `kms:Encrypt` on it, and one that sets variables under the function's key needs `kms:Encrypt`. One that
+  takes the function off its key, or onto another, without new variables needs `kms:Decrypt` on the
+  old key, as the variables it leaves would be read out of it. A refusal is an `AccessDeniedException`
+  with status 403 in KMS's wording, and a key KMS holds nothing under, while IAM enforcement is on, is
+  an `InvalidParameterValueException` with status 400. AWS's pages do not name an error for either, so
+  the statuses, codes and the second message are Floci's own.
+- A key given by an alias ARN is recorded as the key the alias names at that moment.
+- A function with no `KMSKeyArn` is on the AWS managed key and asks nothing of the caller.
+
+Not emulated: the grant Lambda creates, so revoking it does not stop an invocation and
+`KMSAccessDeniedException` is never returned; and a key check on the invocations that no caller waits
+for (event source mappings, durable executions). A CloudFormation stack writes the function as the role it
+runs as, the stack's `RoleARN` or the role its caller signed as; a stack run as an IAM user, a federated
+user or with no signed caller writes it without the check.
+
 ### Qualified reads
 
 `Invoke` and `GetFunction` accept `function:NAME` in the caller's account.
