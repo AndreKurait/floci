@@ -1772,39 +1772,25 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeIamInstanceProfileAssociations(MultivaluedMap<String, String> p, String region) {
-        List<String> associationIds = getList(p, "AssociationId");
-        List<List<String>> instanceFilters = Ec2Service.filterValues(getFiltersList(p), "instance-id");
-
-        List<Reservation> reservations = service.describeInstances(region, List.of(), Map.of());
+        List<IamInstanceProfileAssociation> associations = service.describeIamInstanceProfileAssociations(
+                region, getList(p, "AssociationId"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeIamInstanceProfileAssociationsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("iamInstanceProfileAssociationSet");
-        for (Reservation res : reservations) {
-            for (Instance inst : res.getInstances()) {
-                if (inst.getIamInstanceProfileArn() == null) {
-                    continue;
-                }
-                String assocId = Ec2Service.iamInstanceProfileAssociationId(inst.getInstanceId());
-                if (instanceFilters.stream().anyMatch(values -> !values.contains(inst.getInstanceId()))) {
-                    continue;
-                }
-                if (!associationIds.isEmpty() && !associationIds.contains(assocId)) {
-                    continue;
-                }
-                xml.start("item")
-                        .elem("associationId", assocId)
-                        .elem("instanceId", inst.getInstanceId())
-                        .start("iamInstanceProfile")
-                        .elem("arn", inst.getIamInstanceProfileArn())
-                        .elem("id", inst.getIamInstanceProfileId())
-                        .end("iamInstanceProfile")
-                        .elem("state", "associated");
-                if (inst.getIamInstanceProfileAssociationTime() != null) {
-                    xml.elem("timestamp", ISO_FMT.format(inst.getIamInstanceProfileAssociationTime()));
-                }
-                xml.end("item");
+        for (IamInstanceProfileAssociation association : associations) {
+            xml.start("item")
+                    .elem("associationId", association.associationId())
+                    .elem("instanceId", association.instanceId())
+                    .start("iamInstanceProfile")
+                    .elem("arn", association.arn())
+                    .elem("id", association.id())
+                    .end("iamInstanceProfile")
+                    .elem("state", association.state());
+            if (association.timestamp() != null) {
+                xml.elem("timestamp", ISO_FMT.format(association.timestamp()));
             }
+            xml.end("item");
         }
         xml.end("iamInstanceProfileAssociationSet")
                 .end("DescribeIamInstanceProfileAssociationsResponse");
@@ -2075,7 +2061,7 @@ public class Ec2QueryHandler {
         checkDryRun(p);
         List<String> ids = getList(p, "InstanceId");
         List<Instance> runningInstances = service.describeInstanceStatus(region, ids,
-                includeManagedResources(p));
+                includeManagedResources(p), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInstanceStatusResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

@@ -10196,6 +10196,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** As above; with {@code includeManaged} false, hidden managed instances are left out as in DescribeInstances. */
     public List<Instance> describeInstanceStatus(String region, List<String> instanceIds, boolean includeManaged) {
+        return describeInstanceStatus(region, instanceIds, includeManaged, List.of());
+    }
+
+    /** The filter names DescribeInstanceStatus documents. */
+    static final Set<String> DESCRIBE_INSTANCE_STATUS_FILTER_NAMES = Set.of(
+            "application-status.status", "attached-ebs-status.status", "availability-zone", "availability-zone-id",
+            "event.code", "event.description", "event.instance-event-id", "event.not-after", "event.not-before",
+            "event.not-before-deadline", "instance-state-code", "instance-state-name", "instance-status.reachability",
+            "instance-status.status", "operator.managed", "operator.principal", "system-status.reachability",
+            "system-status.status");
+
+    /**
+     * The documented names the stored instance answers. The status checks of every instance Floci reports are
+     * {@code ok} and {@code passed}; the application status, the status of the attached volumes and the scheduled
+     * events are not reported, so a filter on one of them has nothing to match.
+     */
+    private static final Set<String> INSTANCE_STATUS_INSTANCE_FILTERS = Set.of(
+            "availability-zone", "availability-zone-id", "instance-state-code", "instance-state-name",
+            "operator.managed", "operator.principal");
+
+    /**
+     * As above, keeping the instances that every one of {@code filters} admits. A name DescribeInstanceStatus does not
+     * document is refused, as is a tag filter, and a filter without values admits none.
+     */
+    public List<Instance> describeInstanceStatus(String region, List<String> instanceIds, boolean includeManaged,
+                                                 List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_INSTANCE_STATUS_FILTER_NAMES);
         ensureDefaultResources(region);
         if (config.services().ec2().mock()) {
             instances.scan(k -> true).stream()
@@ -10215,12 +10242,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 all.add(external);
             }
         }
-        return all.stream()
+        List<Instance> running = all.stream()
                 .filter(i -> i.getRegion().equals(region))
                 .filter(i -> instanceIds.isEmpty() || instanceIds.contains(i.getInstanceId()))
                 .filter(i -> includeManaged || !instanceIds.isEmpty() || !hiddenManaged(i))
                 .filter(i -> "running".equals(i.getState().getName()))
                 .collect(Collectors.toList());
+        if (filters == null || filters.isEmpty()) {
+            return running;
+        }
+        Ec2InstanceFilters.Lookups lookups = Ec2InstanceFilters.lookups(this, region, running, callerAccountId());
+        return running.stream()
+                .filter(i -> filters.stream().allMatch(filter ->
+                        matchesInstanceStatusFilter(i, lookups, filter.getKey(), filter.getValue())))
+                .collect(Collectors.toList());
+    }
+
+    private boolean matchesInstanceStatusFilter(Instance instance, Ec2InstanceFilters.Lookups lookups, String name,
+                                                List<String> values) {
+        return switch (name) {
+            case "instance-status.status", "system-status.status" -> matchesValue(values, "ok");
+            case "instance-status.reachability", "system-status.reachability" -> matchesValue(values, "passed");
+            default -> INSTANCE_STATUS_INSTANCE_FILTERS.contains(name)
+                    && Ec2InstanceFilters.matches(instance, lookups, name, values);
+        };
     }
 
     /** The one filter the EC2 model declares for DescribeInstanceCreditSpecifications. */
@@ -10523,6 +10568,43 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return new IamInstanceProfileAssociation(iamInstanceProfileAssociationId(inst.getInstanceId()),
                 inst.getInstanceId(), profileArn, inst.getIamInstanceProfileId(), state,
                 inst.getIamInstanceProfileAssociationTime());
+    }
+
+    /** The filter names DescribeIamInstanceProfileAssociations documents. */
+    static final Set<String> DESCRIBE_IAM_INSTANCE_PROFILE_ASSOCIATIONS_FILTER_NAMES = Set.of("instance-id", "state");
+
+    /**
+     * The associations the {@code associationIds} name (all of them when empty) that every filter admits, each in the
+     * settled {@code associated} state, as the describe action reports it. A name the action does not document is
+     * refused, and a filter without values admits none.
+     */
+    public List<IamInstanceProfileAssociation> describeIamInstanceProfileAssociations(
+            String region, List<String> associationIds, List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_IAM_INSTANCE_PROFILE_ASSOCIATIONS_FILTER_NAMES);
+        List<IamInstanceProfileAssociation> associations = new ArrayList<>();
+        for (Reservation reservation : describeInstances(region, List.of(), Map.of())) {
+            for (Instance inst : reservation.getInstances()) {
+                if (inst.getIamInstanceProfileArn() == null) {
+                    continue;
+                }
+                IamInstanceProfileAssociation association = association(inst, inst.getIamInstanceProfileArn(),
+                        "associated");
+                boolean named = associationIds.isEmpty() || associationIds.contains(association.associationId());
+                if (named && filters.stream().allMatch(filter -> matchesAssociationFilter(association, filter))) {
+                    associations.add(association);
+                }
+            }
+        }
+        return associations;
+    }
+
+    private boolean matchesAssociationFilter(IamInstanceProfileAssociation association,
+                                             Map.Entry<String, List<String>> filter) {
+        return switch (filter.getKey()) {
+            case "instance-id" -> matchesValue(filter.getValue(), association.instanceId());
+            case "state" -> matchesValue(filter.getValue(), association.state());
+            default -> false;
+        };
     }
 
     /**
