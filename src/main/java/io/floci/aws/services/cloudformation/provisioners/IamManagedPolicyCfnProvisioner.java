@@ -20,12 +20,14 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -47,7 +49,10 @@ import java.util.stream.Collectors;
  * exists, so {@code PolicyDocument} is applied as a new default version in place (pruning the
  * oldest versions to stay under IAM's five-version cap) and principals no longer listed are detached,
  * matching CloudFormation. A failure mid-update restores the version and attachment state this pass
- * changed rather than leaving the policy half-migrated.
+ * changed rather than leaving the policy half-migrated. When a later resource fails the stack update, the
+ * same undo runs from {@link CfnRollback#IAM_MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR}: the previous default version
+ * is the default again, the version the update created is gone, the pruned documents are back, and the
+ * principals it attached or detached are as they were.
  *
  * <p>{@code ManagedPolicyName}, {@code Path} and {@code Description} are create-only, so an update
  * that changes one of them creates a new policy. {@link ReplacementCleanup} deletes the old policy
@@ -61,6 +66,10 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(IamManagedPolicyCfnProvisioner.class);
     private static final String TYPE = "AWS::IAM::ManagedPolicy";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String SNAPSHOT = CfnRollback.IAM_MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR;
+    private static final List<String> TARGET_ATTRIBUTES = List.of(
+            "ManagedPolicyRoleTargets", "ManagedPolicyUserTargets", "ManagedPolicyGroupTargets",
+            "ManagedPolicyRoleTargetIds", "ManagedPolicyUserTargetIds", "ManagedPolicyGroupTargetIds");
     /**
      * The PolicyId and targets of both policies of a replacement, by policy ARN. The replacement cleanup only hands
      * back an ARN, and the public attributes describe the live policy.
@@ -87,6 +96,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         if (update.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(r);
         }
+        r.getAttributes().remove(SNAPSHOT);
         // Ref is the ARN, but the create-only property is the name in it. Compared by name alone: a
         // stack provisioned before Path was applied owns its policy at "/".
         ProvisionContext ctx = update.isUpdate()
@@ -125,6 +135,13 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         String previousRoleTargetIds = r.getAttributes().get("ManagedPolicyRoleTargetIds");
         String previousUserTargetIds = r.getAttributes().get("ManagedPolicyUserTargetIds");
         String previousGroupTargetIds = r.getAttributes().get("ManagedPolicyGroupTargetIds");
+        Map<String, String> previousTargets = new LinkedHashMap<>();
+        for (String attribute : TARGET_ATTRIBUTES) {
+            String value = r.getAttributes().get(attribute);
+            if (value != null) {
+                previousTargets.put(attribute, value);
+            }
+        }
         boolean stackAlreadyOwnsPolicy = !change.replaces() && existingArn != null
                 && policyName(existingArn).equals(policyName);
         try {
@@ -274,6 +291,10 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
             }
             throw failure;
         }
+        if (priorEntities != null) {
+            saveSnapshot(r, previousDefaultVersionId, createdVersionForRollback, prunedVersionsForRollback, changes,
+                    previousTargets);
+        }
     }
 
     private static String policyName(String policyArn) {
@@ -306,54 +327,11 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                                          String previousGroupTargetIds, String previousDefaultVersionId,
                                         PolicyVersion createdVersionForRollback,
                                         List<PolicyVersion> prunedVersionsForRollback) {
-        boolean cleanupSucceeded = true;
-        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "group", changes.attachedGroups,
-                name -> iam.detachGroupPolicy(name, policyArn), "detach");
-        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "user", changes.attachedUsers,
-                name -> iam.detachUserPolicy(name, policyArn), "detach");
-        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "role", changes.attachedRoles,
-                name -> iam.detachRolePolicy(name, policyArn), "detach");
-        if (createdPolicy
-                && !CfnRollback.attemptIamCleanup(failure, "delete policy " + policyArn,
-                        () -> iam.deletePolicy(policyArn))) {
-            cleanupSucceeded = false;
-        }
-        // An adopted update may already have detached targets and replaced the default version.
-        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "group", changes.detachedGroups,
-                name -> iam.attachGroupPolicy(name, policyArn), "reattach");
-        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "user", changes.detachedUsers,
-                name -> iam.attachUserPolicy(name, policyArn), "reattach");
-        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "role", changes.detachedRoles,
-                name -> iam.attachRolePolicy(name, policyArn), "reattach");
-        if (previousDefaultVersionId != null) {
-            String restoredVersionId = previousDefaultVersionId;
-            String restoreDescription = "restore default policy version " + restoredVersionId + " on " + policyArn;
-            if (!CfnRollback.attemptIamCleanup(failure, restoreDescription,
-                    () -> iam.setDefaultPolicyVersion(policyArn, restoredVersionId))) {
-                cleanupSucceeded = false;
-            }
-            if (createdVersionForRollback != null) {
-                String strayVersionId = createdVersionForRollback.getVersionId();
-                String pruneDescription = "delete stray policy version " + strayVersionId + " on " + policyArn;
-                if (!CfnRollback.attemptIamCleanup(failure, pruneDescription,
-                        () -> iam.deletePolicyVersion(policyArn, strayVersionId))) {
-                    cleanupSucceeded = false;
-                }
-            }
-            // Versions pruned to stay under IAM's 5-version cap before publishing this attempt's new
-            // default are gone for good under their original version id, but the document itself
-            // must not be: restoring only the default and deleting the stray version above frees
-            // exactly the slot(s) needed to recreate their content now, so a "successful" rollback
-            // does not quietly destroy policy history that predates this update.
-            for (PolicyVersion prunedVersion : prunedVersionsForRollback) {
-                String document = prunedVersion.getDocument();
-                String restoreContentDescription = "restore pruned policy version content on " + policyArn;
-                if (!CfnRollback.attemptIamCleanup(failure, restoreContentDescription,
-                        () -> iam.restorePolicyVersion(policyArn, document, false))) {
-                    cleanupSucceeded = false;
-                }
-            }
-        }
+        boolean cleanupSucceeded = undoPolicyChanges(failure, policyArn, createdPolicy, changes,
+                previousDefaultVersionId, createdVersionForRollback == null
+                        ? null : createdVersionForRollback.getVersionId(),
+                prunedVersionsForRollback.stream().map(PolicyVersion::getDocument)
+                        .collect(Collectors.toCollection(ArrayList::new)));
         if (cleanupSucceeded && createdPolicy) {
             r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         } else if (cleanupSucceeded) {
@@ -376,6 +354,126 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                     : failure.getClass().getSimpleName();
             r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
         }
+    }
+
+    /**
+     * Puts the policy back as it was before this update attempt: detaches what the attempt attached,
+     * deletes a policy it created, re-attaches what it detached, makes the previous version the
+     * default again, drops the version it published and recreates the documents it pruned. Every
+     * step may run twice, so a failed rollback can be retried; the documents still owed are the ones
+     * left in {@code prunedDocuments}. Returns whether every step succeeded, adding the failures to
+     * {@code failure} as suppressed.
+     */
+    private boolean undoPolicyChanges(RuntimeException failure, String policyArn, boolean createdPolicy,
+                                      AttachmentChanges changes, String previousDefaultVersionId,
+                                      String createdVersionId, List<String> prunedDocuments) {
+        boolean cleanupSucceeded = true;
+        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "group", changes.attachedGroups,
+                tolerateGone(name -> iam.detachGroupPolicy(name, policyArn)), "detach");
+        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "user", changes.attachedUsers,
+                tolerateGone(name -> iam.detachUserPolicy(name, policyArn)), "detach");
+        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "role", changes.attachedRoles,
+                tolerateGone(name -> iam.detachRolePolicy(name, policyArn)), "detach");
+        if (createdPolicy
+                && !CfnRollback.attemptIamCleanup(failure, "delete policy " + policyArn,
+                        () -> iam.deletePolicy(policyArn))) {
+            cleanupSucceeded = false;
+        }
+        // An adopted update may already have detached targets and replaced the default version.
+        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "group", changes.detachedGroups,
+                name -> iam.attachGroupPolicy(name, policyArn), "reattach");
+        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "user", changes.detachedUsers,
+                name -> iam.attachUserPolicy(name, policyArn), "reattach");
+        cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "role", changes.detachedRoles,
+                name -> iam.attachRolePolicy(name, policyArn), "reattach");
+        if (previousDefaultVersionId != null) {
+            String restoreDescription = "restore default policy version " + previousDefaultVersionId + " on "
+                    + policyArn;
+            if (!CfnRollback.attemptIamCleanup(failure, restoreDescription,
+                    () -> iam.setDefaultPolicyVersion(policyArn, previousDefaultVersionId))) {
+                cleanupSucceeded = false;
+            }
+            if (createdVersionId != null) {
+                String pruneDescription = "delete stray policy version " + createdVersionId + " on " + policyArn;
+                if (!CfnRollback.attemptIamCleanup(failure, pruneDescription,
+                        () -> tolerateGone(version -> iam.deletePolicyVersion(policyArn, version))
+                                .accept(createdVersionId))) {
+                    cleanupSucceeded = false;
+                }
+            }
+            // Versions pruned to stay under IAM's 5-version cap before publishing this attempt's new
+            // default are gone for good under their original version id, but the document itself
+            // must not be: restoring only the default and deleting the stray version above frees
+            // exactly the slot(s) needed to recreate their content now, so a "successful" rollback
+            // does not quietly destroy policy history that predates this update.
+            for (String document : new ArrayList<>(prunedDocuments)) {
+                String restoreContentDescription = "restore pruned policy version content on " + policyArn;
+                if (CfnRollback.attemptIamCleanup(failure, restoreContentDescription,
+                        () -> iam.restorePolicyVersion(policyArn, document, false))) {
+                    prunedDocuments.remove(document);
+                } else {
+                    cleanupSucceeded = false;
+                }
+            }
+        }
+        return cleanupSucceeded;
+    }
+
+    /** Wraps an undo step so that an entity already gone, as a repeated rollback finds it, is not a failure. */
+    private static Consumer<String> tolerateGone(Consumer<String> step) {
+        return name -> {
+            try {
+                step.accept(name);
+            } catch (AwsException e) {
+                if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                LOG.debugv("Rollback step on {0} found it already gone", name);
+            }
+        };
+    }
+
+    /**
+     * Records what an update in place changed, for the rollback of a later failure in the same
+     * stack update: the default version it replaced and the one it published, the documents it
+     * pruned, the principals it attached and detached, and the target attributes it replaced.
+     */
+    private static void saveSnapshot(StackResource r, String previousDefaultVersionId,
+                                     PolicyVersion createdVersion, List<PolicyVersion> pruned,
+                                     AttachmentChanges changes, Map<String, String> previousTargets) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("defaultVersionId", previousDefaultVersionId);
+        if (createdVersion != null) {
+            snapshot.put("createdVersionId", createdVersion.getVersionId());
+        }
+        writePruned(snapshot, pruned.stream().map(PolicyVersion::getDocument).toList());
+        ObjectNode attached = snapshot.putObject("attached");
+        putNames(attached, "roles", changes.attachedRoles);
+        putNames(attached, "users", changes.attachedUsers);
+        putNames(attached, "groups", changes.attachedGroups);
+        ObjectNode detached = snapshot.putObject("detached");
+        putNames(detached, "roles", changes.detachedRoles);
+        putNames(detached, "users", changes.detachedUsers);
+        putNames(detached, "groups", changes.detachedGroups);
+        ObjectNode attributes = snapshot.putObject("attributes");
+        previousTargets.forEach(attributes::put);
+        r.getAttributes().put(SNAPSHOT, snapshot.toString());
+    }
+
+    private static void writePruned(ObjectNode snapshot, Collection<String> documents) {
+        ArrayNode array = snapshot.putArray("pruned");
+        documents.forEach(array::add);
+    }
+
+    private static void putNames(ObjectNode parent, String field, Collection<String> names) {
+        ArrayNode array = parent.putArray(field);
+        names.forEach(array::add);
+    }
+
+    private static List<String> snapshotNames(JsonNode parent, String field) {
+        List<String> names = new ArrayList<>();
+        parent.path(field).forEach(name -> names.add(JsonNodes.asText(name)));
+        return names;
     }
 
     private static void setTargetAttribute(StackResource resource, String key, String value) {
@@ -425,21 +523,63 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
         return ReplacementCleanup.complete(resource, (type, policyArn, region) -> deleteReplaced(resource, policyArn));
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
         ReplacementCleanup.clear(resource);
         keepOwedTargets(resource, replacementTargets(resource));
     }
 
+    /**
+     * Undoes an update in place from its snapshot. The snapshot stays on the resource when a step
+     * fails, so that a ContinueUpdateRollback runs the steps again. An update that replaced the
+     * policy has no snapshot, and its new policy is the replacement cleanup's to delete.
+     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        boolean rolledBack = ReplacementCleanup.rollback(resource,
-                (type, policyArn, region) -> deleteReplaced(resource, policyArn));
-        keepOwedTargets(resource, replacementTargets(resource));
-        return rolledBack;
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
+        if (snapshot == null) {
+            boolean rolledBack = ReplacementCleanup.rollback(resource,
+                    (type, policyArn, region) -> deleteReplaced(resource, policyArn));
+            keepOwedTargets(resource, replacementTargets(resource));
+            return rolledBack;
+        }
+        String policyArn = resource.getPhysicalId();
+        AttachmentChanges changes = new AttachmentChanges();
+        changes.attachedRoles.addAll(snapshotNames(snapshot.path("attached"), "roles"));
+        changes.attachedUsers.addAll(snapshotNames(snapshot.path("attached"), "users"));
+        changes.attachedGroups.addAll(snapshotNames(snapshot.path("attached"), "groups"));
+        changes.detachedRoles.addAll(snapshotNames(snapshot.path("detached"), "roles"));
+        changes.detachedUsers.addAll(snapshotNames(snapshot.path("detached"), "users"));
+        changes.detachedGroups.addAll(snapshotNames(snapshot.path("detached"), "groups"));
+        List<String> prunedDocuments = snapshotNames(snapshot, "pruned");
+        IllegalStateException failure = new IllegalStateException(
+                "Could not restore managed policy " + policyArn + " to the state before the update");
+        String previousDefaultVersionId = CfnRollback.snapshotText(snapshot, "defaultVersionId");
+        boolean restored = undoPolicyChanges(failure, policyArn, false, changes, previousDefaultVersionId,
+                CfnRollback.snapshotText(snapshot, "createdVersionId"), prunedDocuments);
+        if (!restored) {
+            // A document restored now is not recreated again by the retry, which would exceed the version cap.
+            ObjectNode remaining = (ObjectNode) snapshot;
+            writePruned(remaining, prunedDocuments);
+            resource.getAttributes().put(SNAPSHOT, remaining.toString());
+            Throwable first = failure.getSuppressed()[0];
+            for (int i = 1; i < failure.getSuppressed().length; i++) {
+                first.addSuppressed(failure.getSuppressed()[i]);
+            }
+            throw first instanceof RuntimeException runtime ? runtime : failure;
+        }
+        JsonNode attributes = snapshot.path("attributes");
+        for (String attribute : TARGET_ATTRIBUTES) {
+            setTargetAttribute(resource, attribute, CfnRollback.snapshotText(attributes, attribute));
+        }
+        setTargetAttribute(resource, "DefaultVersionId", previousDefaultVersionId);
+        resource.getAttributes().remove(SNAPSHOT);
+        return true;
     }
 
     /** Carries a new policy the failed update could not remove, with the targets its delete detaches. */
