@@ -378,8 +378,9 @@ tell an empty answer from a member Floci never wrote. `taskSets` holds the servi
 same ones `DescribeTaskSets` returns, which is where a blue/green deploy tool reads them from.
 `events` is derived from the service's current state rather than replayed from a rollout, the same
 way `deployments` is: a service that has converged reports the one event tools poll for,
-`(service <name>) has reached a steady state.`, with an id stable across calls; one still
-converging reports none. Each `deployments` entry carries the placement it runs under, its
+`(service <name>) has reached a steady state.`, with an id stable across calls; one that finds no
+container instance in its cluster reports that it `was unable to place a task` and why, and goes on
+trying, at once when an instance registers; any other one still converging reports none. Each `deployments` entry carries the placement it runs under, its
 `launchType` or `capacityProviderStrategy`, `platformVersion`, `platformFamily` and
 `networkConfiguration`, not only its id and counts.
 
