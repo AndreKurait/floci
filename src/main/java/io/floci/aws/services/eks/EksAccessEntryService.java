@@ -374,11 +374,7 @@ public class EksAccessEntryService {
             return;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(nodeRoleArn);
-        String name = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
-        Optional<String> roleId = arn.resource().startsWith(IamResourceType.ROLE.prefix())
-                ? iam.findRole(arn.accountId(), name).filter(found -> nodeRoleArn.equals(found.getArn()))
-                        .map(IamRole::getRoleId)
-                : Optional.empty();
+        Optional<String> roleId = nodeRole(arn, nodeRoleArn).map(IamRole::getRoleId);
         if (roleId.isEmpty()) {
             return;
         }
@@ -388,6 +384,22 @@ public class EksAccessEntryService {
         String policy = accessPolicyArn(AwsArnUtils.parse(cluster.getArn()).partition(), AUTO_MODE_NODE_POLICY);
         entries.put(key, new StoredEntry(entry, roleId.get(), null,
                 List.of(new AssociatedAccessPolicy(policy, new AccessScope("cluster", List.of()), now, now))));
+    }
+
+    /** Whether {@code roleArn} is, path included, the ARN of an IAM role that exists in {@code accountId}. */
+    public boolean isRoleOf(String accountId, String roleArn) {
+        if (!AwsArnUtils.isArn(roleArn)) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(roleArn);
+        return arn.accountId().equals(accountId) && nodeRole(arn, roleArn).isPresent();
+    }
+
+    private Optional<IamRole> nodeRole(AwsArnUtils.Arn arn, String roleArn) {
+        return arn.resource().startsWith(IamResourceType.ROLE.prefix())
+                ? iam.findRole(arn.accountId(), AwsArnUtils.afterLastSlash(roleArn))
+                        .filter(found -> roleArn.equals(found.getArn()))
+                : Optional.empty();
     }
 
     synchronized Optional<AccessEntry> workerEntry(Cluster cluster, String accountId, String principal, String roleId) {

@@ -888,6 +888,37 @@ class EksServiceTest {
         verify(clusterManager, never()).podIdentityAgentChanged(any());
     }
 
+    @Test
+    void underIamEnforcementAnUpdateKeepsOnlyANodeRoleOfTheClustersAccount() {
+        // Catches: a cluster stored with a role's bare name giving that role to the nodes of every later node pool.
+        Cluster cluster = activeCluster();
+        cluster.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"), "node"));
+        cluster.setStorageConfig(new StorageConfig(new BlockStorage(true)));
+        KubernetesNetworkConfig loadBalancing = new KubernetesNetworkConfig();
+        loadBalancing.setElasticLoadBalancing(new ElasticLoadBalancing(true));
+        cluster.setKubernetesNetworkConfig(loadBalancing);
+        EksAddonService addons = mock(EksAddonService.class);
+        when(addons.recordUpdate(any(), anyString(), any(), any(), any()))
+                .thenReturn(new Update("u", "Successful", "AutoModeUpdate", List.of(), 0, List.of()));
+        EksService enforced = track(new EksService(fixedStorageFactory(clusterStoreWith(cluster)),
+                testConfig(true, false, true), new RegionResolver("us-east-1", "000000000000"),
+                mock(EksClusterManager.class), null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class), addons));
+        KubernetesNetworkConfig off = new KubernetesNetworkConfig();
+        off.setElasticLoadBalancing(new ElasticLoadBalancing(false));
+
+        AwsException refused = assertThrows(AwsException.class, () -> enforced.updateClusterConfig("running-cluster",
+                new UpdateClusterConfigRequest(null, null, null, null, null, new ComputeConfig(true, List.of(), null),
+                        new StorageConfig(new BlockStorage(true)), loadBalancing)));
+
+        assertEquals("nodeRoleArn must be the ARN of an IAM role in the cluster's account", refused.getMessage());
+        enforced.updateClusterConfig("running-cluster", new UpdateClusterConfigRequest(null, null, null, null, null,
+                new ComputeConfig(false, List.of(), null), new StorageConfig(new BlockStorage(false)), off));
+        assertEquals(false, enforced.describeCluster("running-cluster").getComputeConfig().enabled());
+    }
+
     /** An authentication change whose node entry failed makes it on the retry the client token returns. */
     @Test
     void aRetriedAuthenticationChangeMakesTheNodeEntryTheFirstAttemptMissed() {

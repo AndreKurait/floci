@@ -1073,6 +1073,22 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
+    /**
+     * Under IAM enforcement, refuses an EKS Auto Mode node role that is not, path included, the ARN of a role that
+     * exists in the cluster's account. {@code iam:PassRole} is checked on the ARN a request gives, while the NodeClass
+     * gives the nodes the role by its name, so any other text would give them a role nobody was checked for.
+     */
+    private void requireClusterAccountNodeRole(String accountId, ComputeConfig compute) {
+        String nodeRole = compute == null ? null : compute.nodeRoleArn();
+        if (!config.services().iam().enforcementEnabled() || nodeRole == null || nodeRole.isEmpty()) {
+            return;
+        }
+        if (accessEntries == null || !accessEntries.isRoleOf(accountId, nodeRole)) {
+            throw new AwsException("InvalidParameterException",
+                    "nodeRoleArn must be the ARN of an IAM role in the cluster's account", 400);
+        }
+    }
+
     /** Node pools launch their nodes with the node role, so a compute configuration naming pools names it. */
     private static void requireNodePoolsWithRole(ComputeConfig compute) {
         if (compute == null) {
@@ -1111,6 +1127,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String resolvedVpcId = validateSubnetsAndResolveVpcId(region, request.getResourcesVpcConfig());
         String accountId = regionResolver.getAccountId();
         requireClusterAccountRole(accountId, request.getRoleArn());
+        requireClusterAccountNodeRole(accountId, request.getComputeConfig());
         String arn = AwsArnUtils.Arn.of("eks", region, accountId, EksResourceType.CLUSTER.prefix() + name).toString();
 
         Cluster cluster = new Cluster();
@@ -1658,6 +1675,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     + "change the supportType", 400);
         }
         AutoMode nextAutoMode = request.changesAutoMode() ? requireAutoModeChange(cluster, request) : null;
+        if (nextAutoMode != null) {
+            // What the update leaves: a role the request omits is the stored one.
+            requireClusterAccountNodeRole(AwsArnUtils.parse(cluster.getArn()).accountId(), nextAutoMode.compute());
+        }
         ZonalShiftConfig zonalShift = named(request.zonalShiftConfig());
         ControlPlaneScalingConfig scaling = requireTier(request.controlPlaneScalingConfig());
         // Both lists empty is the request that removes the configuration; neither list names nothing to change.

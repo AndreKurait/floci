@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
@@ -1195,6 +1196,40 @@ class IamPassRoleEnforcementIntegrationTest {
         String name = user.rest("eks").body(body).post("/clusters").then().statusCode(200)
                 .extract().path("cluster.name");
         cleanup.register(() -> admin("eks").delete("/clusters/" + name));
+    }
+
+    @Test
+    void anEksAutoModeNodeRoleIsTheArnOfARoleOfTheClustersAccount() {
+        // Catches: nodes given a role by its name, when iam:PassRole was asked for another ARN or for none.
+        String node = role("auto-node");
+        String nodeName = node.substring(node.lastIndexOf('/') + 1);
+        String otherPath = "arn:aws:iam::" + ACCOUNT + ":role/other/" + nodeName;
+        String otherAccount = "arn:aws:iam::444455556666:role/" + nodeName;
+        String autoMode = """
+                "computeConfig":{"enabled":true,"nodePools":["general-purpose"],"nodeRoleArn":"%s"},
+                "kubernetesNetworkConfig":{"elasticLoadBalancing":{"enabled":true}},
+                "storageConfig":{"blockStorage":{"enabled":true}}}""";
+        String cluster = eksCluster();
+        User user = user("passrole-eks-node");
+        user.policy(allow("eks:CreateCluster", "*") + "," + allow("eks:UpdateClusterConfig", "*") + ","
+                + passRole("arn:aws:iam::" + ACCOUNT + ":role/passrole-cluster", "eks.amazonaws.com") + ","
+                + passRole(otherPath, "ec2.amazonaws.com") + "," + passRole(otherAccount, "ec2.amazonaws.com"));
+
+        for (String text : List.of(nodeName, otherPath, otherAccount)) {
+            String create = "{\"name\":\"passrole-node-" + suffix() + "\",\"roleArn\":\"arn:aws:iam::" + ACCOUNT
+                    + ":role/passrole-cluster\"," + autoMode.formatted(text);
+            user.rest("eks").body(create).post("/clusters").then().statusCode(400)
+                    .body("message", containsString("nodeRoleArn must be the ARN of an IAM role"));
+            user.rest("eks").body(("{" + autoMode).formatted(text)).post("/clusters/" + cluster + "/update-config")
+                    .then().statusCode(400)
+                    .body("message", containsString("nodeRoleArn must be the ARN of an IAM role"));
+        }
+
+        denied(user.rest("eks").body(("{" + autoMode).formatted(node)).post("/clusters/" + cluster + "/update-config")
+                .then());
+        user.policy(allow("eks:UpdateClusterConfig", "*") + "," + passRole(node, "ec2.amazonaws.com"));
+        user.rest("eks").body(("{" + autoMode).formatted(node)).post("/clusters/" + cluster + "/update-config").then()
+                .statusCode(200);
     }
 
     private String eksCluster() {
