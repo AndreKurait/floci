@@ -10027,7 +10027,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ContainerTeardowns.stopEach(stopping, entry -> stopManagedInstance(entry, ephemeral),
                 "Could not stop every EC2 instance");
         if (shuttingDown.get() && volumeBlockDeviceManager != null) {
-            reportAttachedVolumesForShutdown();
+            reportVolumesForShutdown(ephemeral);
         }
     }
 
@@ -10057,8 +10057,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * outlive the shutdown, and its loop devices are released with the rest. An inventory that fails, such as a node's
      * attachments changing while it is read, is not reported: the manager then keeps every loop device rather than
      * release ones still in use.
+     *
+     * <p>When the records of volumes and snapshots end with the process ({@code ephemeral}), it tells it theirs too, so
+     * their storage ends with them.
      */
-    private void reportAttachedVolumesForShutdown() {
+    private void reportVolumesForShutdown(boolean ephemeral) {
         boolean clustersKeepRunning = config.services().eks().keepRunningOnShutdown();
         Map<String, String> volumeContainers = new HashMap<>();
         try {
@@ -10075,6 +10078,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         volumeBlockDeviceManager.attachedAtShutdown(volumeContainers);
+        if (ephemeral) {
+            volumeBlockDeviceManager.forgottenAtShutdown(
+                    entriesOfEveryAccount(volumes).stream().map(entry -> entry.value().getVolumeId()).toList(),
+                    entriesOfEveryAccount(snapshots).stream().map(entry -> entry.value().getSnapshotId()).toList());
+        }
     }
 
     /** Whether {@code principal} manages the instance, as its operator says. */

@@ -12,11 +12,15 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.util.ConcurrentModificationException;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -33,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -224,6 +229,32 @@ class Ec2ShutdownTest {
         verify(volumeManager, never()).attachedAtShutdown(anyMap());
     }
 
+    /**
+     * Records in memory end with the process, so the volume manager hears which volumes and snapshots, of any account,
+     * no later process can find. Records on disk do not end, and nothing is reported.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "persistent"})
+    void shutdownReportsTheVolumesAndSnapshotsWhoseRecordsEndWithIt(String mode) throws Exception {
+        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
+        EmulatorConfig seeds = config(dir, false, true);
+        seedVolumes(seeds, ACCOUNT, availableVolume("vol-0123456789abcdef0"));
+        seedVolumes(seeds, OTHER_ACCOUNT, availableVolume("vol-0123456789abcdef1"));
+        Ec2Service service = service(true, mock(Ec2ContainerManager.class), volumeManager, mode);
+        String snapshotId = service.createSnapshot(REGION, "vol-0123456789abcdef0", null, List.of(), false)
+                .getSnapshotId();
+
+        service.beginShutdown();
+        service.stopManagedContainers();
+
+        if ("memory".equals(mode)) {
+            verify(volumeManager).forgottenAtShutdown(argThat(ids -> Set.of("vol-node", "vol-plain", "vol-root",
+                    "vol-0123456789abcdef0", "vol-0123456789abcdef1").equals(Set.copyOf(ids))), eq(List.of(snapshotId)));
+        } else {
+            verify(volumeManager, never()).forgottenAtShutdown(any(), any());
+        }
+    }
+
     /** A reset or nuke releases every loop device, so EC2 reports nothing for it to keep. */
     @Test
     void aResetReportsNoVolumesToKeep() throws Exception {
@@ -246,7 +277,14 @@ class Ec2ShutdownTest {
      */
     private Ec2Service service(boolean eksKeepsRunning, Ec2ContainerManager containers,
                                Ec2VolumeBlockDeviceManager volumeManager) {
+        return service(eksKeepsRunning, containers, volumeManager, "persistent");
+    }
+
+    /** As above, in a Floci whose storage mode is {@code mode}. */
+    private Ec2Service service(boolean eksKeepsRunning, Ec2ContainerManager containers,
+                               Ec2VolumeBlockDeviceManager volumeManager, String mode) {
         EmulatorConfig config = config(dir, false, true);
+        when(config.storage().mode()).thenReturn(mode);
         when(config.services().eks().keepRunningOnShutdown()).thenReturn(eksKeepsRunning);
         Instance node = instance("i-node", InstanceState.running(), "c-node");
         node.setOperator(new InstanceOperator(true, ServicePrincipals.of("eks"), true));
@@ -262,6 +300,15 @@ class Ec2ShutdownTest {
         }
         return new Ec2Service(config, containers, mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class),
                 mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage, null, null, volumeManager);
+    }
+
+    private static Volume availableVolume(String volumeId) {
+        Volume volume = new Volume();
+        volume.setVolumeId(volumeId);
+        volume.setRegion(REGION);
+        volume.setState("available");
+        volume.setSize(1);
+        return volume;
     }
 
     private static Volume attachedVolume(String volumeId, String instanceId, String device) {
