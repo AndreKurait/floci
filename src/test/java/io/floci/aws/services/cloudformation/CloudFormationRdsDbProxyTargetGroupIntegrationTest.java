@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.ConnectionPoolConfigurationInfo;
 import software.amazon.awssdk.services.rds.model.DBProxyTarget;
 import software.amazon.awssdk.services.rds.model.DBProxyTargetGroup;
 import software.amazon.awssdk.services.rds.model.DbProxyNotFoundException;
@@ -110,7 +111,7 @@ class CloudFormationRdsDbProxyTargetGroupIntegrationTest {
     }
 
     private String pool(String proxy) {
-        var pool = group(proxy).connectionPoolConfig();
+        ConnectionPoolConfigurationInfo pool = group(proxy).connectionPoolConfig();
         return pool.maxConnectionsPercent() + " " + pool.maxIdleConnectionsPercent() + " "
                 + pool.connectionBorrowTimeout() + " " + pool.initQuery() + " " + pool.sessionPinningFilters();
     }

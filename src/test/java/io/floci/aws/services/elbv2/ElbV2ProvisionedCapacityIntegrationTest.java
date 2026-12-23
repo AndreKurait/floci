@@ -90,7 +90,7 @@ class ElbV2ProvisionedCapacityIntegrationTest {
     void anotherAccountCannotReadAnExistingOwnersLoadBalancer() {
         String arn = loadBalancer();
         query("222222222222", ACTION).formParam("LoadBalancerArn", arn).post("/").then()
-                .statusCode(400).body("ErrorResponse.Error.Code", equalTo("LoadBalancerNotFound"));
+                .statusCode(403).body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
         query(ACCOUNT, ACTION).formParam("LoadBalancerArn", arn).post("/").then().statusCode(200);
     }
 

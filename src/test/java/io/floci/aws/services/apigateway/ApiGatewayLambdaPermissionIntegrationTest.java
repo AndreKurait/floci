@@ -244,17 +244,20 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
     }
 
+    /** Nobody can pass a role of another account, so the integration never gets it. */
     @Test
     void roleOfAnotherAccountIsRefused() {
         String functionArn = createFunction("role-" + suffix());
         String role = createRole("111111111111", "apigateway.amazonaws.com", null, rolePolicy("lambda:InvokeFunction", functionArn));
-        String apiId = createApi("AWS_PROXY", functionArn, role);
+        String apiId = createApi("AWS_PROXY", functionArn, null);
+        String resourceId = apiGateway().get("/restapis/" + apiId + "/resources").then().statusCode(200)
+                .extract().path("item.find { it.path == '/items' }.id");
 
-        execute(apiId)
-                .statusCode(500)
-                .body("message", equalTo("Internal server error"));
-
-        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+        apiGateway().body(Map.of("type", "AWS_PROXY", "httpMethod", "POST", "credentials", role,
+                        "uri", "arn:aws:apigateway:" + REGION + ":lambda:path/2015-03-31/functions/" + functionArn
+                                + "/invocations"))
+                .put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET/integration")
+                .then().statusCode(403);
     }
 
     @Test
