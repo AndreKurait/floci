@@ -208,7 +208,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
 
     /**
      * {@link #register} for new namespaces that start together, such as a load balancer's zones: their devices are
-     * found side by side and one pass writes all their routes. None is routed when the guard of one fails.
+     * found side by side and one pass writes all their routes, together with those of whatever else has arrived. None is
+     * routed when the guard of one fails.
      */
     public void registerAll(List<Namespace> batch, List<String> resolvers) {
         if (!enabled() || batch.isEmpty()) {
@@ -234,12 +235,21 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             RequestScopes.runAs(identity.accountId(), identity.region(),
                     () -> restoreNats(identity.accountId(), identity.region(), identity.vpcId()));
         }
+        List<Arrival> arriving = batch.stream()
+                .map(member -> new Arrival(key(member.identity()), guarded.get(member))).toList();
+        arrivals.addAll(arriving);
         long asked = System.nanoTime();
         synchronized (this) {
             StartTimes.since(StartTimes.Step.WAITING, asked);
+            admitArrivals();
+            if (draining) {
+                arriving.forEach(arrival -> endpoints.remove(arrival.key(), arrival.endpoint()));
+            }
             requireActive();
-            batch.forEach(member -> endpoints.put(key(member.identity()), guarded.get(member)));
-            reconcileUnlessStopping();
+            // A pass that began while the batch waited for the monitor has routed it already.
+            if (guarded.values().stream().anyMatch(endpoint -> endpoint.applied == null)) {
+                reconcileUnlessStopping();
+            }
             if (guarded.values().stream().anyMatch(endpoint -> endpoint.applied == null)) {
                 requireRunning();
             }

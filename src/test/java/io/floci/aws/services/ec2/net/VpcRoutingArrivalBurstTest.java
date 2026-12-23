@@ -31,6 +31,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -190,6 +191,38 @@ class VpcRoutingArrivalBurstTest {
         assertEquals(Set.of("helper-1", "helper-2", "helper-3"), Set.copyOf(routed));
         assertEquals(3, routed.size());
         verify(ec2, times(1)).describeRouteTables(REGION, List.of(), Map.of());
+    }
+
+    @Test
+    void batchesThatArriveDuringAPassAreAllRoutedByTheNextOne() throws Exception {
+        CountDownLatch firstPass = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch together = new CountDownLatch(6);
+        beforeExec = (helper, guard) -> {
+            if (guard) {
+                return;
+            }
+            if (helper.equals("helper-0")) {
+                firstPass.countDown();
+                await(release);
+            } else {
+                // Only one pass that writes both batches lets every write get past here.
+                together.countDown();
+                await(together);
+            }
+        };
+        CompletableFuture<Void> first = register(0);
+        assertTrue(firstPass.await(15, TimeUnit.SECONDS));
+        List<CompletableFuture<Void>> batches = List.of(registerAll(1, 2, 3), registerAll(4, 5, 6));
+        waitUntil(() -> waiting() == 2);
+        assertEquals(List.of(), routed);
+        release.countDown();
+
+        first.get(15, TimeUnit.SECONDS);
+        for (CompletableFuture<Void> batch : batches) {
+            batch.get(15, TimeUnit.SECONDS);
+        }
+        assertEquals(7, routed.size(), "each namespace's routes are written once: " + routed);
     }
 
     @Test
@@ -459,6 +492,15 @@ class VpcRoutingArrivalBurstTest {
         return CompletableFuture.runAsync(() -> {
             arrivalThreads.add(Thread.currentThread());
             manager.register(identity, "helper-" + index, List.of());
+        }, threads);
+    }
+
+    private CompletableFuture<Void> registerAll(int... indexes) {
+        List<VpcRoutingManager.Namespace> batch = Arrays.stream(indexes)
+                .mapToObj(VpcRoutingArrivalBurstTest::namespace).toList();
+        return CompletableFuture.runAsync(() -> {
+            arrivalThreads.add(Thread.currentThread());
+            manager.registerAll(batch, List.of());
         }, threads);
     }
 
