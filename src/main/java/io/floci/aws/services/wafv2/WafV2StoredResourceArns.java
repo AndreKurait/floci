@@ -1,5 +1,6 @@
 package io.floci.aws.services.wafv2;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -7,6 +8,7 @@ import jakarta.inject.Inject;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 /**
  * What IAM asks WAF v2 of the resources a request names: the web ACL, IP set, regex pattern set or rule group an
@@ -35,6 +37,16 @@ public class WafV2StoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /** A request gives the scope in its own words, and an ARN has {@code regional} or {@code global} for it. */
+    @Override
+    public Optional<String> spelled(String arn) {
+        AwsArnUtils.Arn given = AwsArnUtils.parse(arn);
+        return Stream.of(WafV2Scope.values()).filter(scope -> given.resource().startsWith(scope.name() + "/"))
+                .map(scope -> new AwsArnUtils.Arn(given.partition(), given.service(), given.region(),
+                        given.accountId(), scope.prefix() + given.resource().substring(scope.name().length() + 1))
+                        .toString()).findFirst();
     }
 
     @Override

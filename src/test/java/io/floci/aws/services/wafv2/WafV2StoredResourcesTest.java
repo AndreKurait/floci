@@ -1,12 +1,16 @@
 package io.floci.aws.services.wafv2;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
@@ -28,6 +32,18 @@ class WafV2StoredResourcesTest {
     private final AccountAwareStorageBackend<WebAcl> webAcls = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final AccountAwareStorageBackend<IpSet> ipSets = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final WafV2Service service = service();
+
+    /** A policy names the resources of a scope as their ARNs do, {@code regional} or {@code global}. */
+    @ParameterizedTest
+    @CsvSource({"REGIONAL, regional", "CLOUDFRONT, global"})
+    void aRequestIsCheckedOnTheArnItsScopeGives(String scope, String inArn) {
+        List<RequestChecks.Check> checks = RequestChecks.of("wafv2:CreateIPSet",
+                JacksonConfig.jsonMapper().createObjectNode().put("Name", "office").put("Scope", scope), "aws",
+                "us-east-1", ACCOUNT, new WafV2StoredResourceArns(service), new PassedRoleLookups(null, List.of()));
+
+        assertEquals(List.of(ARNS + ACCOUNT + ":" + inArn + "/ipset/*/*"),
+                checks.stream().map(RequestChecks.Check::resource).toList());
+    }
 
     /**
      * A regional web ACL and a global IP set answer the tags WAF v2 keeps on them, in the account the ARN names;

@@ -55,7 +55,9 @@ the ARN member a request gives (`ARN`, `ResourceARN`, `ResourceArn`, `WebACLArn`
 mints. `UpdateWebACL` and `UpdateRuleGroup` are checked on the resource whose current `LockToken`
 they give, of either scope the request's Region reaches. A request naming a resource by its `Name`,
 `Scope` and `Id` alone, and `CreateIPSet` and `CreateRegexPatternSet`, are checked on
-`<Scope>/<type>/*/*`, the scope as the request spells it (`REGIONAL` or `CLOUDFRONT`), and
+`<scope>/<type>/*/*`, the scope as
+[the ARNs spell it](https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html)
+(`regional`, or `global` for `CLOUDFRONT`), and
 `CreateWebACL` and `CreateRuleGroup` on `*`, as the generated table reads them. An
 `aws:ResourceTag` condition reads the tags Floci keeps on the web ACL, IP set, regex pattern set or
 rule group.
