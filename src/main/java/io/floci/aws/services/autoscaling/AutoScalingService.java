@@ -48,6 +48,7 @@ import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -81,6 +82,9 @@ public class AutoScalingService implements PassedRoleLookup {
         return "Pending".equals(state) || "Pending:Wait".equals(state) || "Pending:Proceed".equals(state);
     }
 
+    /** How long a force-delete waits for its instances at most: less than an SDK waits for an answer. */
+    private static final Duration FORCE_DELETE_WAIT = Duration.ofSeconds(25);
+
     private static final Set<String> DETACHABLE_STATES = Set.of("InService", "Standby", "Pending:Retained",
             "Terminating:Retained", "Warmed:Pending:Retained", "Warmed:Terminating:Retained");
 
@@ -89,6 +93,8 @@ public class AutoScalingService implements PassedRoleLookup {
     private final int maxCapacityReservationIds;
     private final List<String> multipleCapacityReservationScopes;
     private final Clock clock;
+    // Not final: only the CDI constructor has the configuration.
+    private boolean forceDeleteAwaitsInstances;
 
     public AutoScalingService() {
         this((Event<AutoScalingGroupChanged>) null, null);
@@ -116,6 +122,7 @@ public class AutoScalingService implements PassedRoleLookup {
         this(groupChanges, elbV2Service, config.services().autoscaling().maxCapacityReservationIds(),
                 config.services().autoscaling().multipleCapacityReservationScopes().orElse(List.of()),
                 elbClassicService, Clock.systemUTC(), eventPublisher, lifecycleNotifier);
+        this.forceDeleteAwaitsInstances = config.services().autoscaling().forceDeleteAwaitsInstances();
     }
 
     AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service) {
@@ -846,10 +853,16 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     public void deleteAutoScalingGroup(String region, String name, boolean forceDelete) {
-        withRegionLockForEksGroup(region, name, () -> deleteGroup(region, name, forceDelete));
+        List<String> terminating = new ArrayList<>();
+        withRegionLockForEksGroup(region, name, () -> deleteGroup(region, name, forceDelete, terminating));
+        if (forceDeleteAwaitsInstances && !terminating.isEmpty()) {
+            // The group is gone and its lock free, so this holds up nothing but the answer.
+            ec2Service.awaitTermination(region, terminating, FORCE_DELETE_WAIT);
+        }
     }
 
-    private void deleteGroup(String region, String name, boolean forceDelete) {
+    /** Adds the instances whose termination it starts to {@code terminating}. */
+    private void deleteGroup(String region, String name, boolean forceDelete, List<String> terminating) {
         String key = asgKey(region, name);
         synchronized (lockFor(key)) {
             AutoScalingGroup asg = requireGroup(region, name);
@@ -892,6 +905,7 @@ public class AutoScalingService implements PassedRoleLookup {
                             try {
                                 AutoScalingEventPublisher.Termination termination =
                                         terminateEc2Instances(asg, ec2Service, List.of(instanceId));
+                                terminating.add(instanceId);
                                 if (termination != null) {
                                     try {
                                         ScalingActivity activity = recordActivity(region, name,

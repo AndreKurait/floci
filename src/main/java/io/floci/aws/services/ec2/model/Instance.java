@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -134,6 +135,10 @@ public class Instance {
     private String encodedUserData;
     private int sshHostPort;
     private long terminatedAt;
+    // Whether the guest of this terminating instance has stopped, which is when EC2 takes its interfaces from it. Not
+    // stored: it says what a teardown under way has done.
+    @JsonIgnore
+    private volatile boolean interfacesFreed;
 
     // Security-group ingress ports published on the host via socat sidecars:
     // container app port -> allocated host port. Not part of the AWS wire format.
@@ -328,6 +333,9 @@ public class Instance {
 
     public int getSshHostPort() { return sshHostPort; }
     public void setSshHostPort(int sshHostPort) { this.sshHostPort = sshHostPort; }
+
+    public boolean isInterfacesFreed() { return interfacesFreed; }
+    public void setInterfacesFreed(boolean interfacesFreed) { this.interfacesFreed = interfacesFreed; }
 
     public long getTerminatedAt() { return terminatedAt; }
     public void setTerminatedAt(long terminatedAt) { this.terminatedAt = terminatedAt; }

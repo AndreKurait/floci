@@ -313,6 +313,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // A first launch may need to pull a large AMI-backed image. Keep a finite CloudFormation
     // bound, but allow enough time for that legitimate cold-start path before cancellation.
     private static final Duration CONTAINER_LAUNCH_TIMEOUT = Duration.ofMinutes(5);
+    private static final Duration TERMINATION_POLL = Duration.ofMillis(20);
     /** How long a terminated instance stays describable before {@link #pruneTerminatedInstances} removes it. */
 
     private static final Set<String> VPN_GATEWAY_FILTERS = Set.of(
@@ -7697,6 +7698,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw launchFailure(instance, "it did not reach running state before the launch timeout");
             }
         }
+    }
+
+    /**
+     * Waits until each of these instances is terminated and has no network interface any more, for {@code timeout} at
+     * most. What has not ended by then goes on ending.
+     */
+    public void awaitTermination(String region, List<String> instanceIds, Duration timeout) {
+        long deadline = launchDeadline.nanoTime() + timeout.toNanos();
+        for (String id : instanceIds) {
+            // Asked again each time: a store may answer with a copy, and the interfaces go after the last notification.
+            for (Instance instance = instances.get(key(region, id)).orElse(null);
+                    instance != null && !hasEnded(instance);
+                    instance = instances.get(key(region, id)).orElse(null)) {
+                long remaining = deadline - launchDeadline.nanoTime();
+                if (remaining <= 0) {
+                    LOG.warnv("EC2 instance {0} is still being terminated after {1} s", id, timeout.toSeconds());
+                    return;
+                }
+                synchronized (instance) {
+                    try {
+                        launchDeadline.waitOn(instance, Math.min(remaining, TERMINATION_POLL.toNanos()));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean hasEnded(Instance instance) {
+        return "terminated".equals(instance.getState().getName()) && instance.getNetworkInterfaces().isEmpty();
     }
 
     private static AwsException launchFailure(Instance instance, String reason) {
@@ -26471,6 +26504,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String safeAccount = accountId != null ? accountId : callerAccountId();
         List<NetworkInterface> result = new ArrayList<>();
         Set<String> foundIds = new HashSet<>();
+        Set<String> freedIds = new HashSet<>();
         List<Instance> scopedInstances = instances instanceof AccountAwareStorageBackend<Instance> aware
                 ? aware.scanForAccount(safeAccount, k -> true)
                 : instances.scan(k -> true);
@@ -26500,11 +26534,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 Optional<NetworkInterface> standaloneNi = networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware
                         ? aware.getForAccount(safeAccount, key(region, eni.getNetworkInterfaceId()))
                         : networkInterfaces.get(key(region, eni.getNetworkInterfaceId()));
+                if (isFreed(inst, eni)) {
+                    freedIds.add(eni.getNetworkInterfaceId());
+                }
                 if (standaloneNi.isPresent()) {
                     continue;
                 }
                 foundIds.add(eni.getNetworkInterfaceId());
                 NetworkInterface ni = instanceNetworkInterface(safeAccount, region, inst, eni);
+                if (freedIds.contains(eni.getNetworkInterfaceId())) {
+                    markReleased(ni);
+                }
 
                 // Phase 4: apply filters
                 if (!matchesFilters(ni, filters, region)) {
@@ -26541,6 +26581,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (NetworkInterface standalone : standaloneInterfaces) {
             NetworkInterface ni = readOnly ? releasedIfHostIsGone(safeAccount, region, standalone)
                     : releaseIfHostIsGone(safeAccount, region, standalone);
+            if (freedIds.contains(ni.getNetworkInterfaceId())) {
+                ni = ni.copy();
+                markReleased(ni);
+            }
             if (foundIds.contains(ni.getNetworkInterfaceId())) {
                 continue;
             }
@@ -26661,6 +26705,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
 
         return new NetworkInterfaceListResult(result, null);
+    }
+
+    /**
+     * Whether an interface that goes with its terminating instance is free already. EC2 takes it from the instance once
+     * the guest has stopped, and shows it as available, without an attachment, until it deletes it. One that outlives
+     * the instance can be used again as soon as it is free, so it is in use here until its address is free too.
+     */
+    private static boolean isFreed(Instance host, InstanceNetworkInterface eni) {
+        return host.isInterfacesFreed() && eni.isDeleteOnTermination();
+    }
+
+    /** The interfaces EC2 lists with an instance. */
+    static List<InstanceNetworkInterface> listedInterfaces(Instance instance) {
+        return instance.getNetworkInterfaces().stream().filter(eni -> !isFreed(instance, eni)).toList();
     }
 
     private NetworkInterface instanceNetworkInterface(String safeAccount, String region,

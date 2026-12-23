@@ -187,7 +187,7 @@ final class Ec2InstanceFilters {
         }
 
         Stream<InstanceNetworkInterface> interfaces() {
-            return instance.getNetworkInterfaces().stream();
+            return Ec2Service.listedInterfaces(instance).stream();
         }
 
         Stream<String> eni(Function<InstanceNetworkInterface, String> getter) {
