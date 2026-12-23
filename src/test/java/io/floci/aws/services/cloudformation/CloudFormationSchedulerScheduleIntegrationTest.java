@@ -720,7 +720,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         doThrow(new AwsException("InternalServerException", "orphan deletion unavailable", 500))
                 .when(scheduler).deleteSchedule(name, group, "us-east-1");
         doCallRealMethod().doThrow(new AwsException("InternalServerException", "original restore unavailable", 500))
-                .when(scheduler).updateSchedule(argThat(request -> name.equals(request.getName())
+                .when(scheduler).updateScheduleWithoutRoleCheck(argThat(request -> name.equals(request.getName())
                         && "default".equals(request.getGroupName())
                         && "rate(5 minutes)".equals(request.getScheduleExpression())), eq("us-east-1"));
         cloudFormation(stack, "UpdateStack", externalQueueTemplate(FAILURE, queue),
@@ -737,7 +737,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertEquals("out-of-band", request.getTarget().getInput());
             pausedRecreatedDestination.set(true);
             return invocation.callRealMethod();
-        }).when(scheduler).updateSchedule(argThat(request -> name.equals(request.getName())
+        }).when(scheduler).updateScheduleWithoutRoleCheck(argThat(request -> name.equals(request.getName())
                 && group.equals(request.getGroupName())), eq("us-east-1"));
 
         try {
@@ -1050,7 +1050,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         cloudFormation(stack, "CreateStack", externalQueueTemplate("", queue), Map.of("Name", name));
         outputs(stack, "CREATE_COMPLETE");
         doThrow(new AwsException("InternalServerException", "original restore unavailable", 500))
-                .when(scheduler).updateSchedule(argThat(request -> name.equals(request.getName())
+                .when(scheduler).updateScheduleWithoutRoleCheck(argThat(request -> name.equals(request.getName())
                         && "rate(5 minutes)".equals(request.getScheduleExpression())), eq("us-east-1"));
         cloudFormation(stack, "UpdateStack", externalQueueTemplate(FAILURE, queue),
                 Map.of("Name", name, "Expression", "rate(10 minutes)", "Payload", "changed"));
@@ -1061,8 +1061,9 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     }
 
     private void allowOriginalRestore(String name) {
-        doCallRealMethod().when(scheduler).updateSchedule(argThat(request -> name.equals(request.getName())
-                && "rate(5 minutes)".equals(request.getScheduleExpression())), eq("us-east-1"));
+        doCallRealMethod().when(scheduler).updateScheduleWithoutRoleCheck(
+                argThat(request -> name.equals(request.getName())
+                        && "rate(5 minutes)".equals(request.getScheduleExpression())), eq("us-east-1"));
     }
 
     private StackResource scheduleResource(String stack) {

@@ -136,6 +136,25 @@ class SchedulerServiceRoleTrustTest {
     }
 
     @Test
+    void theUpdateTheStackUsesToPutAScheduleBackDoesNotAskAboutARoleThatLostItsTrust() {
+        SchedulerService service = serviceEnforcing(true);
+        trusted.put(ROLE, Set.of(GROUP_ARN_PREFIX + "default"));
+        service.createSchedule(request("nightly", null, "rate(1 hour)", ROLE), REGION);
+        trusted.remove(ROLE);
+        ScheduleRequest paused = request("nightly", null, "rate(1 hour)", ROLE);
+        paused.setState("DISABLED");
+
+        assertNotAssumable(assertThrows(AwsException.class, () -> service.updateSchedule(paused, REGION)));
+        assertEquals("ENABLED", service.getSchedule("nightly", null, REGION).getState());
+
+        service.updateScheduleWithoutRoleCheck(paused, REGION);
+
+        Schedule kept = service.getSchedule("nightly", null, REGION);
+        assertEquals("DISABLED", kept.getState());
+        assertEquals(ROLE, kept.getTarget().getRoleArn());
+    }
+
+    @Test
     void aRoleTrustingTheDefaultGroupOnlyIsRefusedForAScheduleInANamedGroup() {
         SchedulerService service = serviceEnforcing(true);
         service.createScheduleGroup("team", Map.of(), REGION);

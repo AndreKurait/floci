@@ -63,6 +63,8 @@ class SchedulerScheduleCfnProvisionerTest {
             return result;
         });
         when(scheduler.updateSchedule(any(), eq(REGION))).thenAnswer(inv -> schedule(inv.getArgument(0)));
+        when(scheduler.updateScheduleWithoutRoleCheck(any(), eq(REGION)))
+                .thenAnswer(inv -> schedule(inv.getArgument(0)));
     }
 
     @Test
@@ -175,6 +177,7 @@ class SchedulerScheduleCfnProvisionerTest {
         verify(scheduler).deleteSchedule("old", "default", REGION);
         verify(scheduler, never()).deleteSchedule(generated, "default", REGION);
         verify(scheduler, never()).updateSchedule(any(), eq(REGION));
+        verify(scheduler, never()).updateScheduleWithoutRoleCheck(any(), eq(REGION));
     }
 
     @Test
@@ -208,8 +211,9 @@ class SchedulerScheduleCfnProvisionerTest {
         verify(scheduler).updateSchedule(argThat(request -> "rate(5 minutes)".equals(request.getScheduleExpression())
                 && "same".equals(request.getName()) && "a".equals(request.getGroupName())), eq(REGION));
         assertTrue(provisioner.rollbackUpdate(resource));
-        verify(scheduler).updateSchedule(argThat(request -> "rate(30 minutes)".equals(request.getScheduleExpression())
-                && "DISABLED".equals(request.getState())), eq(REGION));
+        verify(scheduler).updateScheduleWithoutRoleCheck(argThat(request ->
+                "rate(30 minutes)".equals(request.getScheduleExpression()) && "DISABLED".equals(request.getState())),
+                eq(REGION));
         assertEquals("same", resource.getPhysicalId());
         assertFalse(provisioner.retainsFailedUpdateState(resource));
     }
@@ -337,6 +341,7 @@ class SchedulerScheduleCfnProvisionerTest {
         assertEquals(before, resource.getAttributes());
         verify(scheduler, never()).createSchedule(argThat(request -> "new".equals(request.getName())), eq(REGION));
         verify(scheduler, never()).updateSchedule(any(), eq(REGION));
+        verify(scheduler, never()).updateScheduleWithoutRoleCheck(any(), eq(REGION));
         verify(scheduler, never()).deleteSchedule(any(), any(), eq(REGION));
     }
 
@@ -354,6 +359,7 @@ class SchedulerScheduleCfnProvisionerTest {
         assertEquals(before, resource.getAttributes());
         verify(scheduler, times(1)).createSchedule(any(), eq(REGION));
         verify(scheduler, never()).updateSchedule(any(), eq(REGION));
+        verify(scheduler, never()).updateScheduleWithoutRoleCheck(any(), eq(REGION));
         verify(scheduler, never()).deleteSchedule(any(), any(), eq(REGION));
     }
 
@@ -651,7 +657,7 @@ class SchedulerScheduleCfnProvisionerTest {
         provisioner.provision(resource, properties("same", "b"), context("same"));
 
         InOrder order = inOrder(scheduler);
-        order.verify(scheduler).updateSchedule(argThat(r -> "a".equals(r.getGroupName())
+        order.verify(scheduler).updateScheduleWithoutRoleCheck(argThat(r -> "a".equals(r.getGroupName())
                 && "DISABLED".equals(r.getState())), eq(REGION));
         order.verify(scheduler).createSchedule(argThat(r -> "b".equals(r.getGroupName())), eq(REGION));
 
@@ -677,7 +683,8 @@ class SchedulerScheduleCfnProvisionerTest {
                 () -> provisioner.provision(resource, properties("same", "b"), context("same")));
 
         ArgumentCaptor<ScheduleRequest> requests = ArgumentCaptor.forClass(ScheduleRequest.class);
-        verify(scheduler, times(2)).updateSchedule(requests.capture(), eq(REGION));
+        verify(scheduler, times(2)).updateScheduleWithoutRoleCheck(requests.capture(), eq(REGION));
+        verify(scheduler, never()).updateSchedule(any(), eq(REGION));
         assertEquals("DISABLED", requests.getAllValues().getFirst().getState());
         assertEquals("ENABLED", requests.getAllValues().getLast().getState());
         verify(scheduler, never()).deleteSchedule("same", "b", REGION);
@@ -703,10 +710,10 @@ class SchedulerScheduleCfnProvisionerTest {
         assertEquals("same", resource.getPhysicalId());
         assertTrue(resource.getAttributes().get("Arn").endsWith("/a/same"));
         InOrder order = inOrder(scheduler);
-        order.verify(scheduler).updateSchedule(argThat(r -> "b".equals(r.getGroupName())
+        order.verify(scheduler).updateScheduleWithoutRoleCheck(argThat(r -> "b".equals(r.getGroupName())
                 && "DISABLED".equals(r.getState())), eq(REGION));
         order.verify(scheduler).deleteSchedule("same", "b", REGION);
-        order.verify(scheduler).updateSchedule(argThat(r -> "a".equals(r.getGroupName())
+        order.verify(scheduler).updateScheduleWithoutRoleCheck(argThat(r -> "a".equals(r.getGroupName())
                 && "ENABLED".equals(r.getState())), eq(REGION));
         assertTrue(provisioner.completeUpdate(resource).complete());
         verify(scheduler, times(2)).deleteSchedule("same", "b", REGION);
@@ -741,11 +748,14 @@ class SchedulerScheduleCfnProvisionerTest {
                 () -> provisioner.provision(resource, properties("same", "c"), context("same")));
 
         verify(scheduler, never()).getSchedule("same", "c", REGION);
-        verify(scheduler, never()).updateSchedule(argThat(r -> "c".equals(r.getGroupName())), eq(REGION));
+        verify(scheduler, never()).updateSchedule(any(), eq(REGION));
+        verify(scheduler, never()).updateScheduleWithoutRoleCheck(argThat(r -> "c".equals(r.getGroupName())),
+                eq(REGION));
         verify(scheduler, never()).deleteSchedule("same", "c", REGION);
         ArgumentCaptor<ScheduleRequest> requests = ArgumentCaptor.forClass(ScheduleRequest.class);
-        verify(scheduler, times(4)).updateSchedule(argThat(r -> "a".equals(r.getGroupName())), eq(REGION));
-        verify(scheduler, times(5)).updateSchedule(requests.capture(), eq(REGION));
+        verify(scheduler, times(4)).updateScheduleWithoutRoleCheck(argThat(r -> "a".equals(r.getGroupName())),
+                eq(REGION));
+        verify(scheduler, times(5)).updateScheduleWithoutRoleCheck(requests.capture(), eq(REGION));
         assertEquals("a", requests.getAllValues().getLast().getGroupName());
         assertEquals("ENABLED", requests.getAllValues().getLast().getState());
         assertEquals("same", resource.getPhysicalId());
@@ -766,7 +776,7 @@ class SchedulerScheduleCfnProvisionerTest {
         when(scheduler.getSchedule("same", "a", REGION)).thenReturn(original);
         when(scheduler.createSchedule(argThat(r -> "b".equals(r.getGroupName())), eq(REGION)))
                 .thenThrow(new AwsException("ConflictException", "destination exists", 409));
-        when(scheduler.updateSchedule(argThat(r -> "a".equals(r.getGroupName())
+        when(scheduler.updateScheduleWithoutRoleCheck(argThat(r -> "a".equals(r.getGroupName())
                 && "ENABLED".equals(r.getState())), eq(REGION)))
                 .thenThrow(new AwsException("InternalServerException", "restore failed", 500))
                 .thenAnswer(inv -> schedule(inv.getArgument(0)));
@@ -778,7 +788,7 @@ class SchedulerScheduleCfnProvisionerTest {
         assertTrue(resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         assertTrue(provisioner.rollbackUpdate(resource));
         assertFalse(provisioner.retainsFailedUpdateState(resource));
-        verify(scheduler, times(2)).updateSchedule(argThat(r -> "a".equals(r.getGroupName())
+        verify(scheduler, times(2)).updateScheduleWithoutRoleCheck(argThat(r -> "a".equals(r.getGroupName())
                 && "ENABLED".equals(r.getState())), eq(REGION));
     }
 
@@ -789,7 +799,8 @@ class SchedulerScheduleCfnProvisionerTest {
         AtomicReference<Schedule> current = trackScheduleUpdates("same", "a");
         provisioner.provision(resource, properties("same", "a").put("ScheduleExpression", "rate(10 minutes)"),
                 context("same"));
-        when(scheduler.updateSchedule(argThat(r -> "rate(5 minutes)".equals(r.getScheduleExpression())), eq(REGION)))
+        when(scheduler.updateScheduleWithoutRoleCheck(
+                argThat(r -> "rate(5 minutes)".equals(r.getScheduleExpression())), eq(REGION)))
                 .thenThrow(new AwsException("InternalServerException", "restore failed", 500))
                 .thenAnswer(inv -> {
                     Schedule restored = schedule(inv.getArgument(0));
@@ -817,7 +828,8 @@ class SchedulerScheduleCfnProvisionerTest {
         AtomicReference<Schedule> current = trackScheduleUpdates("same", "a");
         provisioner.provision(resource, properties("same", "a").put("ScheduleExpression", "rate(10 minutes)"),
                 context("same"));
-        when(scheduler.updateSchedule(argThat(r -> "rate(5 minutes)".equals(r.getScheduleExpression())), eq(REGION)))
+        when(scheduler.updateScheduleWithoutRoleCheck(
+                argThat(r -> "rate(5 minutes)".equals(r.getScheduleExpression())), eq(REGION)))
                 .thenThrow(new AwsException("InternalServerException", "restore failed", 500))
                 .thenThrow(new AwsException("InternalServerException", "restore still unavailable", 500))
                 .thenAnswer(inv -> {
@@ -849,7 +861,8 @@ class SchedulerScheduleCfnProvisionerTest {
         trackScheduleUpdates("same", "a");
         provisioner.provision(resource, properties("same", "a").put("ScheduleExpression", "rate(10 minutes)"),
                 context("same"));
-        when(scheduler.updateSchedule(argThat(r -> "rate(5 minutes)".equals(r.getScheduleExpression())), eq(REGION)))
+        when(scheduler.updateScheduleWithoutRoleCheck(
+                argThat(r -> "rate(5 minutes)".equals(r.getScheduleExpression())), eq(REGION)))
                 .thenThrow(new AwsException("InternalServerException", "restore failed", 500));
         assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
         resource.setStatus("UPDATE_FAILED");
@@ -870,7 +883,8 @@ class SchedulerScheduleCfnProvisionerTest {
         trackScheduleUpdates("same", "a");
         provisioner.provision(resource, properties("same", "a").put("ScheduleExpression", "rate(10 minutes)"),
                 context("same"));
-        when(scheduler.updateSchedule(argThat(r -> "rate(5 minutes)".equals(r.getScheduleExpression())), eq(REGION)))
+        when(scheduler.updateScheduleWithoutRoleCheck(
+                argThat(r -> "rate(5 minutes)".equals(r.getScheduleExpression())), eq(REGION)))
                 .thenThrow(new AwsException("InternalServerException", "restore failed", 500));
         assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
         resource.setStatus("UPDATE_FAILED");
@@ -887,7 +901,7 @@ class SchedulerScheduleCfnProvisionerTest {
         provisioner.delete(resource, REGION);
 
         assertFalse(provisioner.retainsFailedUpdateState(resource));
-        verify(scheduler, times(1)).updateSchedule(
+        verify(scheduler, times(1)).updateScheduleWithoutRoleCheck(
                 argThat(r -> "rate(5 minutes)".equals(r.getScheduleExpression())), eq(REGION));
     }
 
@@ -1110,8 +1124,9 @@ class SchedulerScheduleCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
 
         ArgumentCaptor<ScheduleRequest> requests = ArgumentCaptor.forClass(ScheduleRequest.class);
-        verify(scheduler, times(2)).updateSchedule(requests.capture(), eq(REGION));
-        ScheduleRequest restored = requests.getAllValues().get(1);
+        verify(scheduler).updateSchedule(any(), eq(REGION));
+        verify(scheduler).updateScheduleWithoutRoleCheck(requests.capture(), eq(REGION));
+        ScheduleRequest restored = requests.getValue();
         assertEquals("rate(5 minutes)", restored.getScheduleExpression());
         assertEquals("DISABLED", restored.getState());
         assertEquals(old.getStartDate(), restored.getStartDate());
@@ -1167,6 +1182,7 @@ class SchedulerScheduleCfnProvisionerTest {
             assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, context("same")));
         }
         verify(scheduler, never()).updateSchedule(any(), eq(REGION));
+        verify(scheduler, never()).updateScheduleWithoutRoleCheck(any(), eq(REGION));
     }
 
     @Test
@@ -1210,12 +1226,17 @@ class SchedulerScheduleCfnProvisionerTest {
     private AtomicReference<Schedule> trackScheduleUpdates(String name, String group) {
         AtomicReference<Schedule> current = new AtomicReference<>(schedule(request(name, group, "rate(5 minutes)")));
         when(scheduler.getSchedule(name, group, REGION)).thenAnswer(inv -> current.get());
-        when(scheduler.updateSchedule(any(), eq(REGION))).thenAnswer(inv -> {
-            Schedule updated = schedule(inv.getArgument(0));
-            current.set(updated);
-            return updated;
-        });
+        when(scheduler.updateSchedule(any(), eq(REGION)))
+                .thenAnswer(inv -> recordUpdate(current, inv.getArgument(0)));
+        when(scheduler.updateScheduleWithoutRoleCheck(any(), eq(REGION)))
+                .thenAnswer(inv -> recordUpdate(current, inv.getArgument(0)));
         return current;
+    }
+
+    private Schedule recordUpdate(AtomicReference<Schedule> current, ScheduleRequest request) {
+        Schedule updated = schedule(request);
+        current.set(updated);
+        return updated;
     }
 
     private ProvisionContext context(String prior) {

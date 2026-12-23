@@ -323,6 +323,20 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     public synchronized Schedule updateSchedule(ScheduleRequest req, String region) {
+        return update(req, region, true);
+    }
+
+    /**
+     * Updates a schedule without asking whether its role can still be assumed. Only the CloudFormation
+     * provisioner uses it, to pause a schedule it holds or to put back what it held: the role there is the
+     * one the schedule already had, and a role whose trust changed since must not keep a stack from
+     * pausing or rolling back.
+     */
+    public synchronized Schedule updateScheduleWithoutRoleCheck(ScheduleRequest req, String region) {
+        return update(req, region, false);
+    }
+
+    private Schedule update(ScheduleRequest req, String region, boolean checkRole) {
         validateName(req.getName());
         validateScheduleRequest(req);
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
@@ -351,7 +365,9 @@ public class SchedulerService implements StoredResourceArns {
         updated.setLastModificationDate(now);
         updated.setLastFiredAt(existing.getLastFiredAt());
 
-        requireAssumableRole(updated);
+        if (checkRole) {
+            requireAssumableRole(updated);
+        }
         scheduleStore.put(key, updated);
         LOG.infov("Updated schedule: {0} in group {1}", req.getName(), effectiveGroup);
         return updated;

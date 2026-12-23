@@ -114,7 +114,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             try {
                 // Keep a moving schedule from firing at both addresses while the stack update
                 // waits for its other resources. The original is restored if creation fails.
-                schedulerService.updateSchedule(paused, ctx.region());
+                schedulerService.updateScheduleWithoutRoleCheck(paused, ctx.region());
                 schedule = schedulerService.createSchedule(request, ctx.region());
             } catch (RuntimeException failure) {
                 restoreAfterFailure(resource, failure);
@@ -511,7 +511,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot != null) {
             try {
                 ScheduleRequest request = MAPPER.treeToValue(snapshot.get("request"), ScheduleRequest.class);
-                schedulerService.updateSchedule(request, JsonNodes.asText(snapshot.path("region")));
+                schedulerService.updateScheduleWithoutRoleCheck(request, JsonNodes.asText(snapshot.path("region")));
                 resource.getAttributes().remove(SNAPSHOT_ATTR);
             } catch (RuntimeException restoreFailure) {
                 if (cleanupFailure != null && cleanupFailure != restoreFailure) {
@@ -550,7 +550,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         try {
             ScheduleRequest request = requestFrom(schedulerService.getSchedule(name, group, region));
             request.setState("DISABLED");
-            schedulerService.updateSchedule(request, region);
+            schedulerService.updateScheduleWithoutRoleCheck(request, region);
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
