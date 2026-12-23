@@ -403,6 +403,39 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
         }
     }
 
+    /**
+     * Gives entries of {@code followers} saved before accounts, whose values name no owner, to the account owning the
+     * entry of {@code leaders} they belong to, as a parameter's history belongs to its parameter: for each leader still
+     * under a key with no account prefix, the follower under the key {@code followerKey} makes of that key and leader.
+     * Where the owner already holds that leader or that follower, its own stay and the old follower is dropped. A
+     * follower of no such leader stays the default account's.
+     *
+     * <p>To be called before the leaders register {@code owner} themselves ({@link #registerLegacyOwner}): a stop
+     * between the two leaves the leader in place, to say at the next start whose the rest is.
+     */
+    public static <L, F> void moveLegacyFollowers(StorageBackend<String, L> leaders, Function<L, String> owner,
+                                                  StorageBackend<String, F> followers,
+                                                  BiFunction<String, L, String> followerKey) {
+        if (!(leaders instanceof AccountAwareStorageBackend<L> leading)
+                || !(followers instanceof AccountAwareStorageBackend<F> following)) {
+            return;
+        }
+        leading.scanAllAccountsWithRawKeys().forEach((rawKey, leader) -> {
+            String account = owner.apply(leader);
+            if (hasAccountPrefix(rawKey) || !AccountResolver.isAccountId(account)
+                    || account.equals(following.defaultAccountId)) {
+                return;
+            }
+            String key = followerKey.apply(rawKey, leader);
+            following.getLegacyForAccount(following.defaultAccountId, key).ifPresent(follower -> {
+                boolean ownerHasItsOwn = leading.getForAccount(account, rawKey).isPresent()
+                        || following.getForAccount(account, key).isPresent();
+                following.applyRemovingLegacy(account,
+                        StorageBatch.puts(ownerHasItsOwn ? Map.of() : Map.of(key, follower)), Set.of(key));
+            });
+        });
+    }
+
     /** The account owning an entry under a key with no account prefix, from its value. Never null. */
     private String legacyOwnerOf(V value) {
         Function<V, String> owner = legacyEntryOwner;
