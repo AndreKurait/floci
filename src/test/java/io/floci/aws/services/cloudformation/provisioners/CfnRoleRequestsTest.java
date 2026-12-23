@@ -105,6 +105,7 @@ class CfnRoleRequestsTest {
             AWS::RDS::DBCluster | {"MonitoringRoleArn":"@a","DomainIAMRoleName":"b","AssociatedRoles":[{"RoleArn":"@c"}]} | a>rds b>rds c>rds
             AWS::RDS::DBInstance | {"MonitoringRoleArn":"@a","DomainIAMRoleName":"b","AssociatedRoles":[{"RoleArn":"@c"},{"RoleArn":"@d"}]} | a>rds b>rds c>rds d>rds
             AWS::RDS::DBProxy | {"RoleArn":"@a"} | a>rds
+            AWS::RDS::OptionGroup | {"OptionConfigurations":[{"OptionName":"SQLSERVER_BACKUP_RESTORE","OptionSettings":[{"Name":"IAM_ROLE_ARN","Value":"@a"}]},{"OptionName":"SQLSERVER_AUDIT","OptionSettings":[{"Name":"S3_BUCKET_ARN","Value":"@c"},{"Name":"IAM_ROLE_ARN","Value":"@b"}]}]} | a>rds b>rds
             AWS::Redshift::Cluster | {"IamRoles":["@a","@b"]} | a>redshift b>redshift
             AWS::RedshiftServerless::Namespace | {"DefaultIamRoleArn":"@a","IamRoles":["@a","@b"]} | a>redshift-serverless b>redshift-serverless
             AWS::S3::Bucket | {"ReplicationConfiguration":{"Role":"@a"}} | a>s3

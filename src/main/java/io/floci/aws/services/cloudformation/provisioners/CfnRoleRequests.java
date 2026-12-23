@@ -116,6 +116,8 @@ final class CfnRoleRequests {
             entry("AWS::RDS::DBInstance", new Roles(List.of("MonitoringRoleArn", "DomainIAMRoleName",
                     "AssociatedRoles"), CfnRoleRequests::dbInstance)),
             entry("AWS::RDS::DBProxy", same("rds:CreateDBProxy", "RoleArn")),
+            entry("AWS::RDS::OptionGroup",
+                    new Roles(List.of("OptionConfigurations"), CfnRoleRequests::optionGroup)),
             entry("AWS::Redshift::Cluster", same("redshift:CreateCluster", "IamRoles")),
             entry("AWS::RedshiftServerless::Namespace",
                     lower("redshift-serverless:CreateNamespace", "DefaultIamRoleArn", "IamRoles")),
@@ -267,6 +269,13 @@ final class CfnRoleRequests {
         requests.add(new RoleRequest("rds:CreateDBInstance", props));
         props.path("AssociatedRoles").forEach(role -> requests.add(new RoleRequest("rds:AddRoleToDBInstance", role)));
         return requests;
+    }
+
+    /** The options, whose settings name the roles, are added once the group exists. */
+    private static List<RoleRequest> optionGroup(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("OptionsToInclude", props.path("OptionConfigurations"));
+        return List.of(new RoleRequest("rds:ModifyOptionGroup", body));
     }
 
     private static List<RoleRequest> topic(ObjectNode props) {

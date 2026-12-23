@@ -10551,6 +10551,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return group;
     }
 
+    /** Gives the group exactly {@code options}, as a rollback puts back the ones it had. */
+    public OptionGroup replaceOptionGroupOptions(String name, List<OptionGroupOption> options, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        OptionGroup group = getOptionGroup(name, effectiveRegion);
+        group.setOptions(new ArrayList<>(options));
+        putOptionGroupForRegion(name, effectiveRegion, group);
+        return group;
+    }
+
     public void deleteOptionGroup(String name) {
         deleteOptionGroup(name, regionResolver.getDefaultRegion());
     }

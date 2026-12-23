@@ -1061,6 +1061,12 @@
   "AWS::RDS::DBSubnetGroup": [
     "DBSubnetGroupName"
   ],
+  "AWS::RDS::OptionGroup": [
+    "EngineName",
+    "MajorEngineVersion",
+    "OptionGroupDescription",
+    "OptionGroupName"
+  ],
   "AWS::Redshift::Cluster": [
     "ClusterIdentifier",
     "OwnerAccount",

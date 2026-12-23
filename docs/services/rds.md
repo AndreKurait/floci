@@ -982,6 +982,15 @@ aws rds describe-option-groups \
 Deleting a group that is still attached to a DB instance fails with
 `InvalidOptionGroupStateFault`, matching AWS.
 
+A CloudFormation stack makes the group with `AWS::RDS::OptionGroup`; `Ref` is its name, in lower
+case. An update sends the options the template gained or changed and removes the ones it dropped,
+and leaves options and tags added outside the stack alone. A setting dropped from an option that
+stays keeps its value, as `ModifyOptionGroup` has no way to unset one. A change to the engine, its
+major version, the description or the name replaces the group. With
+[IAM enforcement](iam.md) on, an option added or changed with an `IAM_ROLE_ARN` setting needs
+`iam:PassRole` on that role, as `ModifyOptionGroup` does: of the stack's execution role, or of whoever
+runs the operation when it has none. It is checked before the group is created or changed.
+
 Known gaps, all deliberate:
 
 | Behavior | Status |

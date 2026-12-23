@@ -59,7 +59,12 @@ class CloudFormationRdsRolePassIamIntegrationTest {
                   "AvailabilityZone": "us-east-1b"}},
                 "Proxy": {"Type": "AWS::RDS::DBProxy", "Properties": {"DBProxyName": {"Ref": "AWS::StackName"},
                   "EngineFamily": "POSTGRESQL", "DefaultAuthScheme": "IAM_AUTH", "RoleArn": "%s",
-                  "VpcSubnetIds": [{"Ref": "A"}, {"Ref": "B"}]}}""");
+                  "VpcSubnetIds": [{"Ref": "A"}, {"Ref": "B"}]}}"""),
+        OPTION_GROUP("""
+                "Options": {"Type": "AWS::RDS::OptionGroup", "Properties": {"EngineName": "sqlserver-se",
+                  "MajorEngineVersion": "15.00", "OptionGroupDescription": "native backups", "OptionConfigurations": [
+                    {"OptionName": "SQLSERVER_BACKUP_RESTORE",
+                     "OptionSettings": [{"Name": "IAM_ROLE_ARN", "Value": "%s"}]}]}}""");
 
         private final String resources;
 
