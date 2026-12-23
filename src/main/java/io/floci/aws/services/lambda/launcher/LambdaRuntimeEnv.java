@@ -35,7 +35,8 @@ public final class LambdaRuntimeEnv {
     }
 
     /**
-     * Adds the function's own {@code Environment} and its version after the SDK baseline. Credential
+     * Adds the function's own {@code Environment}, its version and its initialization type after the SDK
+     * baseline. The type is {@code on-demand}, which a launcher replaces for provisioned concurrency. Credential
      * injection is all-or-nothing: a partial override (only {@code AWS_ACCESS_KEY_ID}, say) must never
      * join the baseline's other two values, which would pair a user-chosen key with the baseline's
      * secret and session token, a tuple nothing can verify. The function's credentials apply only as a
@@ -55,5 +56,7 @@ public final class LambdaRuntimeEnv {
         }
         env.removeIf(value -> value.startsWith("AWS_LAMBDA_FUNCTION_VERSION="));
         env.add("AWS_LAMBDA_FUNCTION_VERSION=" + fn.getVersion());
+        env.removeIf(value -> value.startsWith("AWS_LAMBDA_INITIALIZATION_TYPE="));
+        env.add("AWS_LAMBDA_INITIALIZATION_TYPE=on-demand");
     }
 }

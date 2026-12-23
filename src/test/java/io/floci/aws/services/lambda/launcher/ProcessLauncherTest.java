@@ -131,6 +131,7 @@ class ProcessLauncherTest {
                 "_HANDLER=function.handler",
                 "AWS_LAMBDA_FUNCTION_NAME=fn",
                 "AWS_LAMBDA_FUNCTION_VERSION=$LATEST",
+                "AWS_LAMBDA_INITIALIZATION_TYPE=on-demand",
                 "AWS_ENDPOINT_URL=http://127.0.0.1:4566",
                 "GREETING=hello",
                 "TZ=:UTC",
