@@ -29,8 +29,10 @@ import java.util.regex.Pattern;
  * the template properties {@code ArchiveName} and {@code SourceArn} to decide replacement because
  * both are create-only. An update that keeps both changes the archive in place through UpdateArchive,
  * sending only the properties the template declares, so a property dropped from the template keeps its
- * stored value, and keeps the description, pattern and retention it replaces on the resource so a
- * failed stack update can put them back. An update that changes either, or drops an explicit name
+ * stored value, and keeps the description, pattern, key and retention it replaces on the resource so a
+ * failed stack update can put them back. {@code KmsKeyIdentifier} is stored and returned by
+ * DescribeArchive as the template gives it; as for CreateArchive, the key is not looked up and the
+ * caller's permissions on it are not checked. An update that changes either, or drops an explicit name
  * for a generated one, creates the new archive and leaves the displaced one to the
  * {@link ReplacementCleanup} record; a replacement that would keep an explicit name is refused, as
  * CloudFormation refuses it for any custom-named resource, and so is declaring a generated name
@@ -79,6 +81,7 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
         if (eventPattern != null && eventPattern.isBlank()) {
             eventPattern = null;
         }
+        String kmsKeyIdentifier = resolvePresent(props, "KmsKeyIdentifier", ctx);
         Integer retentionDays = retentionDays(props, ctx);
 
         // A stack from before this type had a provisioner holds the dispatcher's stub here, which
@@ -93,10 +96,11 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             Archive prior = eventBridgeService.describeArchive(name, ctx.region());
             snapshotBeforeUpdate(r, prior, ctx.region());
-            archive = eventBridgeService.updateArchive(name, description, eventPattern, retentionDays, ctx.region());
+            archive = eventBridgeService.updateArchive(name, description, eventPattern, kmsKeyIdentifier,
+                    retentionDays, ctx.region());
         } else {
             archive = eventBridgeService.createArchive(name, sourceArn, description, eventPattern,
-                    retentionDays == null ? 0 : retentionDays, ctx.region());
+                    retentionDays == null ? 0 : retentionDays, kmsKeyIdentifier, ctx.region());
         }
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", archive.getArchiveArn());
@@ -128,7 +132,7 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Keeps the description, pattern and retention the archive has before an in-place update
+     * Keeps the description, pattern, key and retention the archive has before an in-place update
      * changes them, so {@link #rollbackUpdate} can put them back.
      */
     private static void snapshotBeforeUpdate(StackResource r, Archive current, String region) {
@@ -137,6 +141,7 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("name", current.getArchiveName());
         snapshot.put("description", current.getDescription());
         snapshot.put("eventPattern", current.getEventPattern());
+        snapshot.put("kmsKeyIdentifier", current.getKmsKeyIdentifier());
         snapshot.put("retentionDays", current.getRetentionDays());
         r.getAttributes().put(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
@@ -199,6 +204,7 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
         eventBridgeService.updateArchive(JsonNodes.asText(snapshot.path("name")),
                 textOrEmpty(snapshot.path("description")),
                 textOrEmpty(snapshot.path("eventPattern")),
+                textOrEmpty(snapshot.path("kmsKeyIdentifier")),
                 JsonNodes.asInt(snapshot.path("retentionDays"), 0),
                 JsonNodes.asText(snapshot.path("region")));
         resource.getAttributes().remove(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR);

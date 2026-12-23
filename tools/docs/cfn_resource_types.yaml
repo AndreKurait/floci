@@ -290,7 +290,7 @@ notes:
   AWS::SES::ConfigurationSet: 'Ref returns the set name; `Tags` and every option property are applied on create and updated in place, a dropped option goes back to its default and only the tag keys the stack declared are removed; `SuppressionOptions.ValidationOptions` is accepted and not stored'
   AWS::SES::EmailIdentity: 'BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS''s region- and identity-specific zone assignment'
   AWS::SES::ReceiptRule: 'stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery'
-  AWS::Events::Archive: '`KmsKeyIdentifier` is ignored'
+  AWS::Events::Archive: '`KmsKeyIdentifier` is stored and returned by DescribeArchive, and the archived events are not encrypted with it'
   AWS::Events::Connection: 'Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied'
   AWS::EventsV2::ResourcePolicy: 'Ref returns the bus ARN'
   AWS::EventsV2::Subscriber: 'delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions; `Transformer` RAW or WITH_METADATA; a target parameter takes a literal or a `$events` path'

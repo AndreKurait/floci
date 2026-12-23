@@ -808,6 +808,58 @@ class EventBridgeServiceTest {
         assertEquals(0, archive.getRetentionDays());
     }
 
+    @Test
+    void archiveKmsKeyIdentifierIsStoredReplacedClearedAndLeftAloneWhenOmitted() {
+        String keyArn = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+        service.createArchive("orders-archive", DEFAULT_BUS, null, null, 0, "alias/orders", REGION);
+        assertEquals("alias/orders", service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
+
+        service.updateArchive("orders-archive", "described", null, null, null, REGION);
+        assertEquals("alias/orders", service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
+
+        service.updateArchive("orders-archive", null, null, keyArn, null, REGION);
+        assertEquals(keyArn, service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
+
+        service.updateArchive("orders-archive", null, null, "", null, REGION);
+        assertNull(service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
+        assertEquals("described", service.describeArchive("orders-archive", REGION).getDescription());
+    }
+
+    @Test
+    void createArchiveWithAnEmptyOrNoKmsKeyIdentifierStoresNoKey() {
+        service.createArchive("empty-key", DEFAULT_BUS, null, null, 0, "", REGION);
+        service.createArchive("no-key", DEFAULT_BUS, null, null, 0, REGION);
+
+        assertNull(service.describeArchive("empty-key", REGION).getKmsKeyIdentifier());
+        assertNull(service.describeArchive("no-key", REGION).getKmsKeyIdentifier());
+    }
+
+    @Test
+    void archiveKmsKeyIdentifierOutsideItsShapeIsRejectedOnCreateAndUpdate() {
+        service.createArchive("orders-archive", DEFAULT_BUS, null, null, 0, "alias/orders", REGION);
+        String tooLong = "k".repeat(2049);
+        String expectedPattern = "1 validation error detected: Value 'bad key!' at 'kmsKeyIdentifier' failed to "
+                + "satisfy constraint: Member must satisfy regular expression pattern: ^[a-zA-Z0-9_\\-/:]*$";
+
+        AwsException badOnCreate = assertThrows(AwsException.class, () -> service.createArchive(
+                "bad-archive", DEFAULT_BUS, null, null, 0, "bad key!", REGION));
+        AwsException badOnUpdate = assertThrows(AwsException.class, () -> service.updateArchive(
+                "orders-archive", null, null, "bad key!", null, REGION));
+        AwsException longOnCreate = assertThrows(AwsException.class, () -> service.createArchive(
+                "long-archive", DEFAULT_BUS, null, null, 0, tooLong, REGION));
+        AwsException longOnUpdate = assertThrows(AwsException.class, () -> service.updateArchive(
+                "orders-archive", null, null, tooLong, null, REGION));
+
+        assertEquals("ValidationException", badOnCreate.getErrorCode());
+        assertEquals(expectedPattern, badOnCreate.getMessage());
+        assertEquals(expectedPattern, badOnUpdate.getMessage());
+        assertTrue(longOnCreate.getMessage().endsWith("failed to satisfy constraint: "
+                + "Member must have length less than or equal to 2048"), longOnCreate.getMessage());
+        assertTrue(longOnUpdate.getMessage().contains("at 'kmsKeyIdentifier'"), longOnUpdate.getMessage());
+        assertEquals("alias/orders", service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
+        assertEquals(1, service.listArchives(null, null, null, REGION).size());
+    }
+
     private static String patternOfLength(int length) {
         String pattern = "{\"source\":[\"" + "a".repeat(length - 15) + "\"]}";
         assertEquals(length, pattern.length());

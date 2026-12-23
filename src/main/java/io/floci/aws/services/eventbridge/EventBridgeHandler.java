@@ -562,9 +562,10 @@ public class EventBridgeHandler {
         String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
         String description = JsonNodes.asText(request.path("Description"), null);
         String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
+        String kmsKeyIdentifier = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         int retentionDays = JsonNodes.asInt(request.path("RetentionDays"), 0);
         Archive archive = eventBridgeService.createArchive(
-                archiveName, eventSourceArn, description, eventPattern, retentionDays, region);
+                archiveName, eventSourceArn, description, eventPattern, retentionDays, kmsKeyIdentifier, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ArchiveArn", archive.getArchiveArn());
         response.put("State", archive.getState().name());
@@ -582,10 +583,11 @@ public class EventBridgeHandler {
         String archiveName = JsonNodes.asText(request.path("ArchiveName"), null);
         String description = JsonNodes.asText(request.path("Description"), null);
         String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
+        String kmsKeyIdentifier = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         Integer retentionDays = request.hasNonNull("RetentionDays")
                 ? JsonNodes.asInt(request.get("RetentionDays"), 0) : null;
         Archive archive = eventBridgeService.updateArchive(
-                archiveName, description, eventPattern, retentionDays, region);
+                archiveName, description, eventPattern, kmsKeyIdentifier, retentionDays, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ArchiveArn", archive.getArchiveArn());
         response.put("State", archive.getState().name());
@@ -951,6 +953,9 @@ public class EventBridgeHandler {
             }
             if (archive.getEventPattern() != null) {
                 node.put("EventPattern", archive.getEventPattern());
+            }
+            if (archive.getKmsKeyIdentifier() != null) {
+                node.put("KmsKeyIdentifier", archive.getKmsKeyIdentifier());
             }
             if (archive.getStateReason() != null) {
                 node.put("StateReason", archive.getStateReason());

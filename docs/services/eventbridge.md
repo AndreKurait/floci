@@ -30,9 +30,9 @@
 | `UntagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `PutPermission` | - |
 | `RemovePermission` | - |
-| `CreateArchive` | A non-empty `Tags` list answers 400 `UnknownOperationException` "Operation is disabled in this region." and creates nothing; an empty list is accepted |
-| `DescribeArchive` | - |
-| `UpdateArchive` | - |
+| `CreateArchive` | A non-empty `Tags` list answers 400 `UnknownOperationException` "Operation is disabled in this region." and creates nothing; an empty list is accepted; `KmsKeyIdentifier` (up to 2048 characters of `a-zA-Z0-9_-/:`) is stored and returned by `DescribeArchive`, the key is not looked up or checked and the archived events are not encrypted with it |
+| `DescribeArchive` | Returns the `KmsKeyIdentifier` the archive was given, when it has one |
+| `UpdateArchive` | A `KmsKeyIdentifier` replaces the stored one and an empty one removes it; an omitted one is left as it is |
 | `DeleteArchive` | - |
 | `ListArchives` | List archives in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `CreateConnection` | Create a connection for API destinations (credential values are stored but never returned) |

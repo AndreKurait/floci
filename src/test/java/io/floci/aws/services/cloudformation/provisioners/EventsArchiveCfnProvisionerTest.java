@@ -51,6 +51,8 @@ class EventsArchiveCfnProvisionerTest {
     private static final String BUS_ARN = "arn:aws:events:us-east-1:000000000000:event-bus/orders";
     private static final String OTHER_BUS_ARN = "arn:aws:events:us-east-1:000000000000:event-bus/billing";
     private static final String PATTERN = "{\"source\":[\"app.orders\"]}";
+    private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+    private static final String OTHER_KEY = "alias/archives";
 
     private EventBridgeService events;
     private CloudFormationTemplateEngine engine;
@@ -82,9 +84,9 @@ class EventsArchiveCfnProvisionerTest {
             }
             return node.isString() ? node.asString() : node.toString();
         });
-        when(events.createArchive(anyString(), anyString(), any(), any(), anyInt(), eq(REGION))).thenAnswer(i -> {
+        when(events.createArchive(anyString(), anyString(), any(), any(), anyInt(), any(), eq(REGION))).thenAnswer(i -> {
             Archive archive = archive(i.getArgument(0), i.getArgument(1), i.getArgument(2), i.getArgument(3),
-                    i.getArgument(4));
+                    i.getArgument(4), i.getArgument(5));
             archives.put(archive.getArchiveName(), archive);
             return archive;
         });
@@ -95,7 +97,7 @@ class EventsArchiveCfnProvisionerTest {
             }
             return archive;
         });
-        when(events.updateArchive(anyString(), any(), any(), any(), eq(REGION))).thenAnswer(i ->
+        when(events.updateArchive(anyString(), any(), any(), any(), any(), eq(REGION))).thenAnswer(i ->
                 archives.get(i.<String>getArgument(0)));
         provisioner = new EventsArchiveCfnProvisioner(events);
     }
@@ -112,7 +114,7 @@ class EventsArchiveCfnProvisionerTest {
                 .put("RetentionDays", 7)
                 .set("EventPattern", pattern()));
 
-        verify(events).createArchive("orders-archive", BUS_ARN, "orders", PATTERN, 7, REGION);
+        verify(events).createArchive("orders-archive", BUS_ARN, "orders", PATTERN, 7, null, REGION);
         assertEquals("orders-archive", resource.getPhysicalId());
         assertEquals(Map.of("Arn", arn("orders-archive")), resource.getAttributes());
     }
@@ -121,7 +123,78 @@ class EventsArchiveCfnProvisionerTest {
     void createWithoutRetentionDaysStoresZero() {
         create(props("orders-archive", BUS_ARN));
 
-        verify(events).createArchive("orders-archive", BUS_ARN, null, null, 0, REGION);
+        verify(events).createArchive("orders-archive", BUS_ARN, null, null, 0, null, REGION);
+    }
+
+    @Test
+    void createPassesTheKmsKeyIdentifierThrough() {
+        create(props("orders-archive", BUS_ARN).put("KmsKeyIdentifier", KEY));
+
+        verify(events).createArchive("orders-archive", BUS_ARN, null, null, 0, KEY, REGION);
+    }
+
+    @Test
+    void noValueKmsKeyIdentifierIsAbsentOnCreate() {
+        ObjectNode properties = props("orders-archive", BUS_ARN);
+        properties.set("KmsKeyIdentifier", noValue());
+
+        create(properties);
+
+        verify(events).createArchive("orders-archive", BUS_ARN, null, null, 0, null, REGION);
+    }
+
+    @Test
+    void inPlaceUpdateSendsAChangedKmsKeyIdentifier() {
+        StackResource resource = create(props("orders-archive", BUS_ARN).put("KmsKeyIdentifier", KEY));
+        clearInvocations(events);
+
+        update(resource, props("orders-archive", BUS_ARN).put("KmsKeyIdentifier", OTHER_KEY));
+
+        verify(events).updateArchive("orders-archive", null, null, OTHER_KEY, null, REGION);
+        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), any(), anyString());
+        assertFalse(provisioner.hasReplacementUpdate(resource));
+    }
+
+    @Test
+    void droppedKmsKeyIdentifierIsNotSentOnUpdateSoTheArchiveKeepsIt() {
+        StackResource resource = create(props("orders-archive", BUS_ARN).put("KmsKeyIdentifier", KEY));
+        clearInvocations(events);
+
+        update(resource, props("orders-archive", BUS_ARN).put("RetentionDays", 30));
+
+        verify(events).updateArchive("orders-archive", null, null, null, 30, REGION);
+    }
+
+    @Test
+    void literalEmptyKmsKeyIdentifierIsSentOnUpdateToClearIt() {
+        StackResource resource = create(props("orders-archive", BUS_ARN).put("KmsKeyIdentifier", KEY));
+        clearInvocations(events);
+
+        update(resource, props("orders-archive", BUS_ARN).put("KmsKeyIdentifier", ""));
+
+        verify(events).updateArchive("orders-archive", null, null, "", null, REGION);
+    }
+
+    @Test
+    void rollbackUpdateRestoresThePriorKmsKeyIdentifier() {
+        StackResource resource = create(props("orders-archive", BUS_ARN).put("KmsKeyIdentifier", KEY));
+        update(resource, props("orders-archive", BUS_ARN).put("KmsKeyIdentifier", OTHER_KEY));
+        clearInvocations(events);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(events).updateArchive("orders-archive", "", "", KEY, 0, REGION);
+    }
+
+    @Test
+    void rollbackUpdateClearsAKmsKeyIdentifierTheUpdateAdded() {
+        StackResource resource = create(props("orders-archive", BUS_ARN));
+        update(resource, props("orders-archive", BUS_ARN).put("KmsKeyIdentifier", KEY));
+        clearInvocations(events);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(events).updateArchive("orders-archive", "", "", "", 0, REGION);
     }
 
     @Test
@@ -133,7 +206,7 @@ class EventsArchiveCfnProvisionerTest {
         String name = resource.getPhysicalId();
         assertTrue(name.length() <= 48, name);
         assertTrue(name.matches("[.\\-_A-Za-z0-9]+-[0-9a-f]{12}"), name);
-        verify(events).createArchive(name, BUS_ARN, null, null, 0, REGION);
+        verify(events).createArchive(name, BUS_ARN, null, null, 0, null, REGION);
         assertEquals(arn(name), resource.getAttributes().get("Arn"));
     }
 
@@ -154,7 +227,7 @@ class EventsArchiveCfnProvisionerTest {
         StackResource resource = create(props("a.b-c_D9", BUS_ARN));
 
         assertEquals("a.b-c_D9", resource.getPhysicalId());
-        verify(events).createArchive("a.b-c_D9", BUS_ARN, null, null, 0, REGION);
+        verify(events).createArchive("a.b-c_D9", BUS_ARN, null, null, 0, null, REGION);
     }
 
     @Test
@@ -175,7 +248,7 @@ class EventsArchiveCfnProvisionerTest {
 
         create(properties);
 
-        verify(events).createArchive("orders-archive", BUS_ARN, null, null, 0, REGION);
+        verify(events).createArchive("orders-archive", BUS_ARN, null, null, 0, null, REGION);
     }
 
     @Test
@@ -190,7 +263,7 @@ class EventsArchiveCfnProvisionerTest {
 
         update(resource, properties);
 
-        verify(events).updateArchive("orders-archive", null, null, 30, REGION);
+        verify(events).updateArchive("orders-archive", null, null, null, 30, REGION);
     }
 
     @Test
@@ -201,8 +274,8 @@ class EventsArchiveCfnProvisionerTest {
         AwsException error = assertThrows(AwsException.class, () -> update(resource, props("", BUS_ARN)));
 
         assertEquals("ValidationError", error.getErrorCode());
-        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), anyString());
-        verify(events, never()).updateArchive(anyString(), any(), any(), any(), anyString());
+        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), any(), anyString());
+        verify(events, never()).updateArchive(anyString(), any(), any(), any(), any(), anyString());
         verify(events, never()).deleteArchive(anyString(), anyString());
         assertEquals("orders-archive", resource.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(resource));
@@ -215,7 +288,7 @@ class EventsArchiveCfnProvisionerTest {
 
         update(resource, props("orders-archive", BUS_ARN).put("Description", ""));
 
-        verify(events).updateArchive("orders-archive", "", null, null, REGION);
+        verify(events).updateArchive("orders-archive", "", null, null, null, REGION);
     }
 
     @Test
@@ -237,8 +310,8 @@ class EventsArchiveCfnProvisionerTest {
 
         update(resource, props("orders-archive", BUS_ARN).put("RetentionDays", 30));
 
-        verify(events).updateArchive("orders-archive", null, null, 30, REGION);
-        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), anyString());
+        verify(events).updateArchive("orders-archive", null, null, null, 30, REGION);
+        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), any(), anyString());
         assertEquals("orders-archive", resource.getPhysicalId());
         assertEquals(arn("orders-archive"), resource.getAttributes().get("Arn"));
         assertFalse(provisioner.hasReplacementUpdate(resource));
@@ -254,8 +327,8 @@ class EventsArchiveCfnProvisionerTest {
         update(resource, props(null, BUS_ARN).put("Description", "orders"));
 
         assertEquals(generated, resource.getPhysicalId());
-        verify(events).updateArchive(generated, "orders", null, null, REGION);
-        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), anyString());
+        verify(events).updateArchive(generated, "orders", null, null, null, REGION);
+        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), any(), anyString());
         assertFalse(provisioner.hasReplacementUpdate(resource));
         assertFalse(resource.getAttributes().containsKey("FlociArchiveNameMode"));
         assertTrue(resource.getAttributes().containsKey(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR));
@@ -274,7 +347,7 @@ class EventsArchiveCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
-        verify(events).updateArchive("orders-archive", "orders", "", 5, REGION);
+        verify(events).updateArchive("orders-archive", "orders", "", "", 5, REGION);
         assertFalse(resource.getAttributes().containsKey(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR));
     }
 
@@ -320,8 +393,8 @@ class EventsArchiveCfnProvisionerTest {
 
         String replacement = resource.getPhysicalId();
         assertNotEquals(original, replacement);
-        verify(events).createArchive(replacement, OTHER_BUS_ARN, null, null, 0, REGION);
-        verify(events, never()).updateArchive(anyString(), any(), any(), any(), anyString());
+        verify(events).createArchive(replacement, OTHER_BUS_ARN, null, null, 0, null, REGION);
+        verify(events, never()).updateArchive(anyString(), any(), any(), any(), any(), anyString());
         verify(events, never()).deleteArchive(anyString(), anyString());
         assertEquals(arn(replacement), resource.getAttributes().get("Arn"));
         assertTrue(provisioner.hasReplacementUpdate(resource));
@@ -343,8 +416,8 @@ class EventsArchiveCfnProvisionerTest {
 
         String replacement = resource.getPhysicalId();
         assertNotEquals(original, replacement);
-        verify(events).createArchive(replacement, OTHER_BUS_ARN, null, null, 0, REGION);
-        verify(events, never()).updateArchive(anyString(), any(), any(), any(), anyString());
+        verify(events).createArchive(replacement, OTHER_BUS_ARN, null, null, 0, null, REGION);
+        verify(events, never()).updateArchive(anyString(), any(), any(), any(), any(), anyString());
         assertEquals(original, provisioner.updateCleanupPhysicalId(resource));
     }
 
@@ -359,8 +432,8 @@ class EventsArchiveCfnProvisionerTest {
         assertEquals("ValidationError", error.getErrorCode());
         assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing. "
                 + "Rename orders-archive and update the stack again.", error.getMessage());
-        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), anyString());
-        verify(events, never()).updateArchive(anyString(), any(), any(), any(), anyString());
+        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), any(), anyString());
+        verify(events, never()).updateArchive(anyString(), any(), any(), any(), any(), anyString());
         verify(events, never()).deleteArchive(anyString(), anyString());
         assertEquals("orders-archive", resource.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(resource));
@@ -375,8 +448,8 @@ class EventsArchiveCfnProvisionerTest {
 
         String generated = resource.getPhysicalId();
         assertTrue(generated.startsWith(STACK + "-Archive-"), generated);
-        verify(events).createArchive(generated, BUS_ARN, null, null, 0, REGION);
-        verify(events, never()).updateArchive(anyString(), any(), any(), any(), anyString());
+        verify(events).createArchive(generated, BUS_ARN, null, null, 0, null, REGION);
+        verify(events, never()).updateArchive(anyString(), any(), any(), any(), any(), anyString());
         verify(events, never()).deleteArchive(anyString(), anyString());
         assertTrue(provisioner.hasReplacementUpdate(resource));
         assertEquals("orders-archive", provisioner.updateCleanupPhysicalId(resource));
@@ -399,9 +472,9 @@ class EventsArchiveCfnProvisionerTest {
         String generated = resource.getPhysicalId();
         assertTrue(generated.startsWith(STACK + "-Archive-"), generated);
         assertEquals(arn(generated), resource.getAttributes().get("Arn"));
-        verify(events).createArchive(generated, BUS_ARN, null, null, 0, REGION);
+        verify(events).createArchive(generated, BUS_ARN, null, null, 0, null, REGION);
         verify(events, never()).describeArchive(anyString(), anyString());
-        verify(events, never()).updateArchive(anyString(), any(), any(), any(), anyString());
+        verify(events, never()).updateArchive(anyString(), any(), any(), any(), any(), anyString());
         commit(resource);
         verify(events, never()).deleteArchive(anyString(), anyString());
     }
@@ -414,7 +487,7 @@ class EventsArchiveCfnProvisionerTest {
         update(resource, props("orders-archive-v2", OTHER_BUS_ARN));
 
         assertEquals("orders-archive-v2", resource.getPhysicalId());
-        verify(events).createArchive("orders-archive-v2", OTHER_BUS_ARN, null, null, 0, REGION);
+        verify(events).createArchive("orders-archive-v2", OTHER_BUS_ARN, null, null, 0, null, REGION);
         assertEquals("orders-archive", provisioner.updateCleanupPhysicalId(resource));
     }
 
@@ -442,7 +515,7 @@ class EventsArchiveCfnProvisionerTest {
                 () -> update(resource, props("orders-archive", BUS_ARN)));
 
         assertEquals("ResourceNotFoundException", error.getErrorCode());
-        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), anyString());
+        verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), any(), anyString());
     }
 
     @Test
@@ -527,13 +600,14 @@ class EventsArchiveCfnProvisionerTest {
     }
 
     private static Archive archive(String name, String sourceArn, String description, String eventPattern,
-                                   int retentionDays) {
+                                   int retentionDays, String kmsKeyIdentifier) {
         Archive archive = new Archive();
         archive.setArchiveName(name);
         archive.setArchiveArn(arn(name));
         archive.setEventSourceArn(sourceArn);
         archive.setDescription(description);
         archive.setEventPattern(eventPattern);
+        archive.setKmsKeyIdentifier(kmsKeyIdentifier);
         archive.setRetentionDays(retentionDays);
         return archive;
     }

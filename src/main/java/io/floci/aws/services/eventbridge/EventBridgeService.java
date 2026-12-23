@@ -2248,9 +2248,22 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     // ──────────────────────────── Archives ────────────────────────────
 
+    /** The KmsKeyIdentifier shape of CreateArchive and UpdateArchive: a key id, ARN, alias or alias ARN. */
+    private static final Pattern ARCHIVE_KMS_KEY_IDENTIFIER = Pattern.compile("^[a-zA-Z0-9_\\-/:]*$");
+    private static final int ARCHIVE_KMS_KEY_IDENTIFIER_MAX_LENGTH = 2048;
+
     public Archive createArchive(String archiveName, String eventSourceArn, String description,
                                  String eventPattern, int retentionDays, String region) {
-        requireArchiveFields(description, eventPattern, retentionDays);
+        return createArchive(archiveName, eventSourceArn, description, eventPattern, retentionDays, null, region);
+    }
+
+    /**
+     * The customer managed key is stored and returned by DescribeArchive as given, and an empty one is no key. As
+     * CreateEventBus does, Floci neither looks the key up nor checks the caller's permissions on it.
+     */
+    public Archive createArchive(String archiveName, String eventSourceArn, String description,
+                                 String eventPattern, int retentionDays, String kmsKeyIdentifier, String region) {
+        requireArchiveFields(description, eventPattern, kmsKeyIdentifier, retentionDays);
         if (archiveName == null || archiveName.isBlank()) {
             throw new AwsException("ValidationException", "ArchiveName is required.", 400);
         }
@@ -2273,6 +2286,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             archive.setEventSourceArn(eventSourceArn);
             archive.setDescription(description);
             archive.setEventPattern(eventPattern);
+            archive.setKmsKeyIdentifier(kmsKeyIdentifier == null || kmsKeyIdentifier.isEmpty() ? null : kmsKeyIdentifier);
             archive.setRetentionDays(retentionDays);
             archive.setState(ArchiveState.ENABLED);
             archive.setCreationTime(clock.instant());
@@ -2286,7 +2300,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      * The request constraints CreateArchive and UpdateArchive enforce before any other check, all
      * violations reported together in AWS's order. A null argument is absent and not checked.
      */
-    private void requireArchiveFields(String description, String eventPattern, Integer retentionDays) {
+    private void requireArchiveFields(String description, String eventPattern, String kmsKeyIdentifier,
+                                      Integer retentionDays) {
         List<String> violations = new ArrayList<>();
         if (retentionDays != null && retentionDays < 0) {
             violations.add("Value '" + retentionDays + "' at 'retentionDays' failed to satisfy constraint: "
@@ -2301,6 +2316,17 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 : SmithyValidationErrors.lengthOutOfRange("eventPattern", eventPattern, 0, 4096);
         if (eventPatternViolation != null) {
             violations.add(eventPatternViolation);
+        }
+        if (kmsKeyIdentifier != null) {
+            String lengthViolation = SmithyValidationErrors.lengthOutOfRange("kmsKeyIdentifier", kmsKeyIdentifier, 0,
+                    ARCHIVE_KMS_KEY_IDENTIFIER_MAX_LENGTH);
+            if (lengthViolation != null) {
+                violations.add(lengthViolation);
+            }
+            if (!ARCHIVE_KMS_KEY_IDENTIFIER.matcher(kmsKeyIdentifier).matches()) {
+                violations.add(SmithyValidationErrors.pattern("kmsKeyIdentifier", kmsKeyIdentifier,
+                        ARCHIVE_KMS_KEY_IDENTIFIER.pattern()));
+            }
         }
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
@@ -2339,13 +2365,18 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
     }
 
-    /**
-     * A partial update, as on AWS: a null argument leaves the stored value alone, and an empty
-     * description or event pattern clears it.
-     */
     public Archive updateArchive(String archiveName, String description,
                                  String eventPattern, Integer retentionDays, String region) {
-        requireArchiveFields(description, eventPattern, retentionDays);
+        return updateArchive(archiveName, description, eventPattern, null, retentionDays, region);
+    }
+
+    /**
+     * A partial update, as on AWS: a null argument leaves the stored value alone, and an empty
+     * description, event pattern or key identifier clears it.
+     */
+    public Archive updateArchive(String archiveName, String description, String eventPattern,
+                                 String kmsKeyIdentifier, Integer retentionDays, String region) {
+        requireArchiveFields(description, eventPattern, kmsKeyIdentifier, retentionDays);
         String key = archiveKey(region, archiveName);
         // The archive lock, with the archive read under it, so the update neither overwrites another update's change nor is
         // overwritten by it.
@@ -2357,6 +2388,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             if (eventPattern != null) {
                 archive.setEventPattern(eventPattern.isEmpty() ? null : eventPattern);
+            }
+            if (kmsKeyIdentifier != null) {
+                archive.setKmsKeyIdentifier(kmsKeyIdentifier.isEmpty() ? null : kmsKeyIdentifier);
             }
             if (retentionDays != null) {
                 archive.setRetentionDays(retentionDays);

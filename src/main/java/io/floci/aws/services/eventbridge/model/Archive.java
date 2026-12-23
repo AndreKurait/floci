@@ -14,6 +14,7 @@ public class Archive {
     private String eventSourceArn;
     private String description;
     private String eventPattern;
+    private String kmsKeyIdentifier;
     private int retentionDays;
     private ArchiveState state;
     private String stateReason;
@@ -38,6 +39,9 @@ public class Archive {
 
     public String getEventPattern() { return eventPattern; }
     public void setEventPattern(String eventPattern) { this.eventPattern = eventPattern; }
+
+    public String getKmsKeyIdentifier() { return kmsKeyIdentifier; }
+    public void setKmsKeyIdentifier(String kmsKeyIdentifier) { this.kmsKeyIdentifier = kmsKeyIdentifier; }
 
     public int getRetentionDays() { return retentionDays; }
     public void setRetentionDays(int retentionDays) { this.retentionDays = retentionDays; }

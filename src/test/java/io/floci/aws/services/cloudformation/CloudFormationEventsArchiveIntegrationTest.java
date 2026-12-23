@@ -31,8 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Provisions an {@code AWS::Events::Archive} through a CloudFormation stack and reads it back
  * through the EventBridge API. {@code Ref} is the archive name and {@code Fn::GetAtt Arn} its ARN;
- * a description, pattern or retention change updates the archive in place, a property removed
- * from the template keeps its value, and a later resource failing rolls the change back; a source
+ * a description, pattern, key identifier or retention change updates the archive in place, a
+ * property removed from the template keeps its value, and a later resource failing rolls the
+ * change back; a source
  * change replaces the archive, and is refused for an explicitly named one, as is declaring a
  * generated name explicitly; an update of a stack whose archive was stubbed creates a real one;
  * a description EventBridge rejects fails the create with its validation message; and the stack
@@ -48,6 +49,8 @@ class CloudFormationEventsArchiveIntegrationTest {
     private static final String EVENTS_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261001/us-east-1/events/aws4_request";
     private static final String PATTERN = "{\"source\":[\"app.orders\"]}";
+    private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+    private static final String OTHER_KEY = "alias/archives";
     private final List<String> stacks = new ArrayList<>();
     private final List<String> buses = new ArrayList<>();
 
@@ -144,6 +147,33 @@ class CloudFormationEventsArchiveIntegrationTest {
         assertEquals(30, archive.getInt("RetentionDays"));
         assertEquals("orders archive", archive.getString("Description"));
         assertEquals(PATTERN, archive.getString("EventPattern"));
+    }
+
+    @Test
+    void kmsKeyIdentifierIsStoredChangedInPlaceAndKeptWhenRemovedFromTheTemplate() throws Exception {
+        String bus = createBus();
+        String name = "orders-" + suffix();
+        Map<String, Object> created = archiveProperties(name, bus);
+        created.put("KmsKeyIdentifier", KEY);
+        String stack = createStack(template(created), "CREATE_COMPLETE");
+        String arn = output(awaitStatus(stack, "CREATE_COMPLETE"), "ArchiveArn");
+        assertEquals(KEY, describeArchive(name).then().statusCode(200).extract().jsonPath()
+                .getString("KmsKeyIdentifier"), "the key written in the template is returned by DescribeArchive");
+
+        Map<String, Object> changed = archiveProperties(name, bus);
+        changed.put("KmsKeyIdentifier", OTHER_KEY);
+        updateStack(stack, template(changed));
+        String body = awaitStatus(stack, "UPDATE_COMPLETE");
+
+        assertEquals(arn, output(body, "ArchiveArn"), "a key change updates the archive in place");
+        assertEquals(OTHER_KEY, describeArchive(name).then().statusCode(200).extract().jsonPath()
+                .getString("KmsKeyIdentifier"));
+
+        updateStack(stack, template(archiveProperties(name, bus)));
+        awaitStatus(stack, "UPDATE_COMPLETE");
+
+        assertEquals(OTHER_KEY, describeArchive(name).then().statusCode(200).extract().jsonPath()
+                .getString("KmsKeyIdentifier"), "a property removed from the template keeps its value");
     }
 
     @Test

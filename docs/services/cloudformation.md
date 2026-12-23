@@ -556,7 +556,7 @@ cross-resource references.
 | Verified Permissions | `PolicyStore`, `PolicyTemplate`, `Policy` |
 | ACM | `Certificate` |
 | AWS Private CA | `CertificateAuthority`, `Permission` |
-| EventBridge | `Rule`, `EventBus`, `EventBusPolicy`, `ApiDestination`, `Archive` (`KmsKeyIdentifier` is ignored), `Connection` (Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied) |
+| EventBridge | `Rule`, `EventBus`, `EventBusPolicy`, `ApiDestination`, `Archive` (`KmsKeyIdentifier` is stored and returned by DescribeArchive, and the archived events are not encrypted with it), `Connection` (Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied) |
 | EventBridge V2 | `EventBus`, `ResourcePolicy` (Ref returns the bus ARN), `Subscriber` (delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions; `Transformer` RAW or WITH_METADATA; a target parameter takes a literal or a `$events` path) |
 | EventBridge Scheduler | `Schedule`, `ScheduleGroup` |
 | Transfer Family | `Server` (management plane only; Ref returns the server ARN; Arn, ServerId and State attributes supported; AS2 managed egress IPs are not modeled; Domain replacement and IdentityProviderType changes are not supported), `User` (management plane only; Ref returns the user ARN; Arn attribute supported; a ServerId or UserName change replaces the user) |
@@ -769,12 +769,16 @@ existing event bus in the stack's account and region, as `CreateArchive` require
 optional; when omitted, CloudFormation generates a name and keeps it across updates. `Ref` returns
 the archive name and `Fn::GetAtt Arn` the archive ARN. A missing `RetentionDays` stores 0, and an
 `EventPattern` object reads back from `DescribeArchive` as a compact JSON string.
-`KmsKeyIdentifier` is ignored. A `Description` over 512 characters, an `EventPattern` over 4096, or a
-negative `RetentionDays` fails the resource with the `CreateArchive` or `UpdateArchive` validation
-message, as on AWS.
+`KmsKeyIdentifier` is stored and returned by `DescribeArchive` as written, as `CreateArchive` and
+`UpdateArchive` take it; the key is not looked up, the caller's permissions on it are not checked,
+and the archived events are not encrypted with it. A `Description` over 512 characters, an
+`EventPattern` over 4096, a `KmsKeyIdentifier` over 2048 characters or outside
+`^[a-zA-Z0-9_\-/:]*$`, or a negative `RetentionDays` fails the resource with the `CreateArchive` or
+`UpdateArchive` validation message, as on AWS.
 
-Changing `Description`, `EventPattern`, or `RetentionDays` updates the archive in place. A property
-removed from the template is not sent, so the archive keeps its previous value, as on AWS. Changing
+Changing `Description`, `EventPattern`, `KmsKeyIdentifier`, or `RetentionDays` updates the archive
+in place, and a failed stack update puts the previous values back. A property removed from the
+template is not sent, so the archive keeps its previous value, as on AWS. Changing
 `SourceArn` or `ArchiveName`, or dropping an explicit `ArchiveName`, replaces the archive: the new
 archive is created during the update and the previous one is deleted once the update commits. A
 replacement that keeps the same explicit `ArchiveName`, or declares the generated name explicitly,
