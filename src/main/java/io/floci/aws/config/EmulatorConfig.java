@@ -3898,6 +3898,27 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean mock();
 
         /**
+         * Shape of the {@code Endpoint} a domain reports.
+         * <ul>
+         *   <li>{@code floci}: the address of the domain's container, or of its SigV4 front, {@code <host>:<port>},
+         *       over plain HTTP.</li>
+         *   <li>{@code aws}: the AWS form, {@code search-<name>-<id>.<region>.es.<dnsSuffix>}, with the DNS suffix of
+         *       the region's partition. AWS serves it over HTTPS on port 443, and so does Floci where that name
+         *       resolves to it.</li>
+         * </ul>
+         * Floci serves a domain at the AWS form's host on its own ports under either setting.
+         *
+         * Env var: FLOCI_SERVICES_OPENSEARCH_ENDPOINT_STRATEGY
+         */
+        @WithDefault("floci")
+        EndpointStrategy endpointStrategy();
+
+        enum EndpointStrategy {
+            FLOCI,
+            AWS
+        }
+
+        /**
          * Optional fixed image used for every domain regardless of the
          * requested {@code EngineVersion}. Useful for operators running a
          * private registry mirror or pinning a specific patch tag. When unset

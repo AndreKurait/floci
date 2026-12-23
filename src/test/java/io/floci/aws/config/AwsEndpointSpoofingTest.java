@@ -96,6 +96,14 @@ class AwsEndpointSpoofingTest {
     }
 
     @Test
+    void certificateSansNameTheHostsOfOpenSearchDomainsUnderEachRegionsOwnSuffix() {
+        List<String> sans = AwsEndpointSpoofing.certificateSans();
+        assertTrue(sans.contains("*.eu-west-1.es.amazonaws.com"));
+        assertTrue(sans.contains("*.cn-north-1.es.amazonaws.com.cn"));
+        assertFalse(sans.contains("*.cn-north-1.es.amazonaws.com"));
+    }
+
+    @Test
     void hostedZoneNamesAreTheNamesUnderAnAwsSuffixThatNoEndpointHas() {
         for (String name : List.of("app.us-east-1.example.amazonaws.com", "app.cn-north-1.example.amazonaws.com.cn",
                 "alb-1.us-east-1.elb.amazonaws.com")) {
@@ -103,7 +111,8 @@ class AwsEndpointSpoofingTest {
         }
         for (String name : List.of("amazonaws.com", "sts.amazonaws.com", "sts.us-east-1.amazonaws.com",
                 "api1.execute-api.us-east-1.amazonaws.com", "bucket.s3.us-east-1.amazonaws.com",
-                "oidc.eks.us-east-1.amazonaws.com", "app.us-east-1.example.test", "localhost")) {
+                "oidc.eks.us-east-1.amazonaws.com", "search-logs-1.us-east-1.es.amazonaws.com",
+                "app.us-east-1.example.test", "localhost")) {
             assertFalse(AwsEndpointSpoofing.isHostedZoneName(name), name);
         }
     }

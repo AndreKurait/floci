@@ -47,6 +47,9 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
      */
     private static final List<String> TWO_LABEL_REGIONAL_HOSTS = List.of("oidc.eks");
 
+    /** Service labels AWS puts behind the region, after a label for the resource: an OpenSearch domain's host. */
+    private static final List<String> LABELS_BEHIND_THE_REGION = List.of("es");
+
     /** Regionless S3 transfer-acceleration endpoints, with and without dualstack. */
     private static final List<String> REGIONLESS_S3_INFIXES = List.of("s3-accelerate", "s3-accelerate.dualstack");
 
@@ -124,7 +127,8 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
      * {@code <account>.s3-control.<region>.amazonaws.com}, and
      * {@code <bucket>.s3.dualstack.<region>.amazonaws.com}. Each needs its own
      * {@code *.<infix>.<region>.amazonaws.com} SAN. A two-label name with no resource id, the EKS issuer host
-     * {@code oidc.eks.<region>.amazonaws.com}, is named exactly instead.
+     * {@code oidc.eks.<region>.amazonaws.com}, is named exactly instead. An OpenSearch domain's host has its service
+     * label behind the region, {@code search-<name>-<id>.<region>.es.amazonaws.com}.
      *
      * <p>S3 publishes several more forms: some join the region with a hyphen
      * ({@code <bucket>.s3-<region>.amazonaws.com}, {@code <bucket>.s3-website-<region>.amazonaws.com}),
@@ -167,6 +171,9 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
             }
             for (String host : TWO_LABEL_REGIONAL_HOSTS) {
                 sans.add(AwsEndpoints.host(host, region));
+            }
+            for (String label : LABELS_BEHIND_THE_REGION) {
+                sans.add("*." + region + "." + label + "." + suffix);
             }
         }
         return sans;

@@ -7,16 +7,17 @@ import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServerRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The SigV4 fronts of the domains that have one, by domain ARN, and the ports they listen on, in
@@ -35,7 +36,8 @@ public class OpenSearchSecurityFronts {
     private final PortAllocator portAllocator;
     private final EmulatorConfig config;
     private final HostListenerAddresses listenerAddresses;
-    private final Map<String, OpenSearchSecurityFront> fronts = new HashMap<>();
+    /** Read without the lock the changes take: a front that starts under it waits for the event loop, which serves. */
+    private final Map<String, OpenSearchSecurityFront> fronts = new ConcurrentHashMap<>();
 
     /** Knows the VPCs a domain is reached in, looked up as connections open: it is built on what uses this. */
     @Inject
@@ -112,6 +114,16 @@ public class OpenSearchSecurityFronts {
     public Optional<String> endpoint(Domain domain) {
         Integer port = domain.getSecurityFrontPort();
         return port == null ? Optional.empty() : Optional.of(config.hostname().orElse("localhost") + ":" + port);
+    }
+
+    /** Answers a request that reached the domain elsewhere as its front does; false when the domain has no front now. */
+    boolean serve(Domain domain, HttpServerRequest request) {
+        OpenSearchSecurityFront front = fronts.get(domain.getArn());
+        if (front == null) {
+            return false;
+        }
+        front.handle(request);
+        return true;
     }
 
     private int reservePort(Domain domain) {

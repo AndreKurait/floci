@@ -1,0 +1,62 @@
+package io.floci.aws.services.opensearch;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.Digests;
+import io.floci.aws.services.opensearch.model.Domain;
+
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The host of a domain in AWS's form, {@code search-<name>-<id>.<region>.es.<dnsSuffix>}, or {@code vpc-<name>-<id>...}
+ * for a domain in a VPC, with the DNS suffix of the Region's partition. The id is 26 characters, which Floci takes from
+ * the domain's ARN, so a domain keeps its host across a restart, and two accounts' domains of one name have two.
+ *
+ * @param id what tells the domains of one name apart
+ */
+record OpenSearchDomainHost(String domainName, String id, String region) {
+
+    private static final int ID_LENGTH = 26;
+    private static final int ID_BYTES = 16;
+    private static final Pattern FORM = Pattern.compile("(?:search|vpc)-([a-z][a-z0-9-]*)-([a-z0-9]{" + ID_LENGTH
+            + "})\\.([a-z0-9-]+)\\.es\\.[a-z0-9.-]+(?::[0-9]+)?");
+
+    /** The host Floci gives {@code domain}. */
+    static String of(Domain domain) {
+        String region = regionOf(domain);
+        return (domain.getVpcOptions() != null ? "vpc-" : "search-") + domain.getDomainName() + "-" + idOf(domain) + "."
+                + region + ".es." + AwsRegions.dnsSuffixFor(region);
+    }
+
+    /** What a request's host names, whatever its case and with or without a port; empty when it isn't a domain's. */
+    static Optional<OpenSearchDomainHost> parse(String host) {
+        Matcher form = FORM.matcher(host.toLowerCase(Locale.ROOT));
+        return form.matches()
+                ? Optional.of(new OpenSearchDomainHost(form.group(1), form.group(2), form.group(3))) : Optional.empty();
+    }
+
+    /** Whether {@code domain} has the name and is in the Region this host names. */
+    boolean namesOneLike(Domain domain) {
+        return domainName.equals(domain.getDomainName()) && region.equals(regionOf(domain));
+    }
+
+    /** Whether Floci gave {@code domain} this host's id. */
+    boolean hasIdOf(Domain domain) {
+        return id.equals(idOf(domain));
+    }
+
+    private static String idOf(Domain domain) {
+        byte[] digest = Digests.sha256(domain.getArn().getBytes(StandardCharsets.UTF_8));
+        String id = new BigInteger(1, digest, 0, ID_BYTES).toString(32);
+        return "0".repeat(ID_LENGTH - id.length()) + id;
+    }
+
+    private static String regionOf(Domain domain) {
+        return AwsArnUtils.parse(domain.getArn()).region();
+    }
+}

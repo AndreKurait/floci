@@ -1,6 +1,7 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.OpenSearchServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
@@ -120,6 +121,50 @@ class OpenSearchServiceTest {
                 new OpenSearchService.DomainOptions(null, withoutMaster, null, null, null), US_EAST_1);
         assertEquals("master", service.describeDomain("secured", US_EAST_1).getSecurityPluginMasterUser(),
                 "an update that leaves MasterUserOptions out keeps the plugin's master user");
+    }
+
+    @Test
+    void aDomainReportsTheEndpointTheStrategyAsksForOnceItHasOne() {
+        Domain domain = service.createDomain("logs", "OpenSearch_2.19", null, null, null, null, null, US_EAST_1);
+        when(domainManager.clientEndpoint(domain)).thenReturn("http://floci:9400");
+
+        assertEquals("floci:9400", service.endpointHost(domain));
+        when(osConfig.endpointStrategy()).thenReturn(EndpointStrategy.AWS);
+        OpenSearchService inAwssForm = new OpenSearchService(domainStore, config, new RegionResolver(US_EAST_1, ACCOUNT),
+                domainManager);
+        assertEquals(OpenSearchDomainHost.of(domain), inAwssForm.endpointHost(domain));
+
+        for (OpenSearchService either : List.of(service, inAwssForm)) {
+            when(domainManager.clientEndpoint(domain)).thenReturn("");
+            assertEquals("", either.endpointHost(domain), "a domain that still starts has no endpoint");
+            when(domainManager.clientEndpoint(domain)).thenReturn(null);
+            assertEquals("", either.endpointHost(domain));
+        }
+    }
+
+    @Test
+    void aRequestsHostFindsItsDomainByNameAndByIdWhereTwoAccountsHaveOne() {
+        Domain own = service.createDomain("logs", "OpenSearch_2.19", null, null, null, null, null, US_EAST_1);
+        OpenSearchDomainHost ownHost = OpenSearchDomainHost.parse(OpenSearchDomainHost.of(own)).orElseThrow();
+        OpenSearchDomainHost copiedFromAws = OpenSearchDomainHost
+                .parse("search-logs-u7ly3ifw6cq2367bzbf4cdly64.us-east-1.es.amazonaws.com").orElseThrow();
+
+        assertEquals(own.getArn(), service.findDomainByHost(ownHost).orElseThrow().getArn());
+        assertEquals(own.getArn(), service.findDomainByHost(copiedFromAws).orElseThrow().getArn());
+        assertTrue(service.findDomainByHost(new OpenSearchDomainHost("logs", ownHost.id(), EU_WEST_1)).isEmpty());
+
+        Domain foreign = new Domain();
+        foreign.setDomainName("logs");
+        foreign.setArn("arn:aws:es:us-east-1:" + OTHER_ACCOUNT + ":domain/logs");
+        domainStore.putForAccount(OTHER_ACCOUNT, "us-east-1::logs", foreign);
+        OpenSearchDomainHost foreignHost = OpenSearchDomainHost.parse(OpenSearchDomainHost.of(foreign)).orElseThrow();
+        assertEquals(own.getArn(), service.findDomainByHost(ownHost).orElseThrow().getArn());
+        assertEquals(foreign.getArn(), service.findDomainByHost(foreignHost).orElseThrow().getArn());
+        assertTrue(service.findDomainByHost(copiedFromAws).isEmpty(), "nothing tells whose it is");
+
+        foreign.setDeleted(true);
+        domainStore.putForAccount(OTHER_ACCOUNT, "us-east-1::logs", foreign);
+        assertEquals(own.getArn(), service.findDomainByHost(copiedFromAws).orElseThrow().getArn());
     }
 
     @Test

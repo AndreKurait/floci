@@ -32,6 +32,7 @@ The profile sets:
 | `floci.services.elbv2.dns-name-strategy` | `FLOCI_SERVICES_ELBV2_DNS_NAME_STRATEGY` | `aws` |
 | `floci.services.elbv2.alb-zone-rule` | `FLOCI_SERVICES_ELBV2_ALB_ZONE_RULE` | `aws` |
 | `floci.services.sqs.endpoint-strategy` | `FLOCI_SERVICES_SQS_ENDPOINT_STRATEGY` | `aws` |
+| `floci.services.opensearch.endpoint-strategy` | `FLOCI_SERVICES_OPENSEARCH_ENDPOINT_STRATEGY` | `aws` |
 | `floci.services.cloudformation.allow-stub-unsupported-resource-types` | `FLOCI_SERVICES_CLOUDFORMATION_ALLOW_STUB_UNSUPPORTED_RESOURCE_TYPES` | `false` |
 | `floci.services.cloudformation.allow-stub-lambda-code` | `FLOCI_SERVICES_CLOUDFORMATION_ALLOW_STUB_LAMBDA_CODE` | `false` |
 | `floci.services.acm.expiry-sweep-enabled` | `FLOCI_SERVICES_ACM_EXPIRY_SWEEP_ENABLED` | `true` |

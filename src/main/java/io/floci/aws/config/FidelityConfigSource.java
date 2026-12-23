@@ -83,6 +83,7 @@ public class FidelityConfigSource implements ConfigSource {
         aws.put("floci.services.elbv2.alb-zone-rule", "aws");
         // Other services
         aws.put("floci.services.sqs.endpoint-strategy", "aws");
+        aws.put("floci.services.opensearch.endpoint-strategy", "aws");
         aws.put("floci.services.cloudformation.allow-stub-unsupported-resource-types", "false");
         aws.put("floci.services.cloudformation.allow-stub-lambda-code", "false");
         aws.put("floci.services.acm.expiry-sweep-enabled", "true");
