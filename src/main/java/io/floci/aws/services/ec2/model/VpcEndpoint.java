@@ -5,7 +5,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -40,6 +42,10 @@ public class VpcEndpoint {
     private String resourceConfigurationArn;
     private String serviceNetworkArn;
     private List<Tag> tags = new ArrayList<>();
+    /** The token of the request that made the endpoint, with its parameters and tags, for a request that repeats it. */
+    private String clientToken;
+    private List<String> creationParameters = new ArrayList<>();
+    private Map<String, String> creationTags = new HashMap<>();
 
     public VpcEndpoint() {}
 
@@ -106,4 +112,17 @@ public class VpcEndpoint {
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
+
+    public String getClientToken() { return clientToken; }
+    public void setClientToken(String clientToken) { this.clientToken = clientToken; }
+
+    public List<String> getCreationParameters() { return creationParameters; }
+    public void setCreationParameters(List<String> creationParameters) {
+        this.creationParameters = creationParameters != null ? creationParameters : new ArrayList<>();
+    }
+
+    public Map<String, String> getCreationTags() { return creationTags; }
+    public void setCreationTags(Map<String, String> creationTags) {
+        this.creationTags = creationTags != null ? creationTags : new HashMap<>();
+    }
 }

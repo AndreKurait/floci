@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * DryRun on the VPC endpoint actions: AWS answers 412 DryRunOperation ("Request would have succeeded, but DryRun
@@ -73,6 +74,21 @@ class Ec2VpcEndpointDryRunIntegrationTest {
             .then()
                 .statusCode(200)
                 .body("DescribeVpcEndpointsResponse.vpcEndpointSet", emptyOrNullString());
+    }
+
+    /** A repeated ClientToken returns the first endpoint, but a dry run says only whether the request would succeed. */
+    @Test
+    void aDryRunWithAUsedClientTokenAnswersDryRunOperation() {
+        String vpcId = vpc("10.94.0.0/16");
+        String subnetId = subnet(vpcId, "10.94.1.0/24");
+        String endpointId = createEndpoint(vpcId, subnetId, "ClientToken", "dry-run-once");
+
+        assertEquals(endpointId, createEndpoint(vpcId, subnetId, "ClientToken", "dry-run-once"));
+        assertEquals("dry-run-once", ec2Value("CreateVpcEndpoint", "CreateVpcEndpointResponse.clientToken",
+                "VpcId", vpcId, "ServiceName", "com.amazonaws.us-east-1.ecs", "VpcEndpointType", "Interface",
+                "SubnetId.1", subnetId, "ClientToken", "dry-run-once"));
+        expectDryRunOperation("CreateVpcEndpoint", "VpcId", vpcId, "ServiceName", "com.amazonaws.us-east-1.ecs",
+                "VpcEndpointType", "Interface", "SubnetId.1", subnetId, "ClientToken", "dry-run-once");
     }
 
     @Test
