@@ -6991,6 +6991,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         .filter(session -> hasMatchingSessionToken(session, sessionToken))
                         .map(session -> new OwnedSecretKey(session.getSecretAccessKey(), null)))
                 .or(() -> activeAccessKeyInAnyAccount(accessKeyId)
+                        .filter(entry -> !accountClosed(entry.accountId()))
                         .map(entry -> new OwnedSecretKey(entry.value().getSecretAccessKey(), entry.accountId())));
     }
 
@@ -7115,9 +7116,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return aware.findAllAccountEntries(accessKeyId);
     }
 
+    /** The secret of an active long-term key of the account in scope, none once that account is closed. */
     private Optional<String> activeAccessKeySecret(String accessKeyId) {
         return accessKeys.get(accessKeyId)
                 .filter(accessKey -> "Active".equals(accessKey.getStatus()))
+                .filter(accessKey -> !accountClosed(accessKeys instanceof AccountAwareStorageBackend<AccessKey> aware
+                        ? aware.accountId() : null))
                 .map(AccessKey::getSecretAccessKey);
     }
 
