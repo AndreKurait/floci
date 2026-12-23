@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnRequests;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -17,6 +18,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * A stack's {@code AWS::Cognito::IdentityPool} gives its guests the role of the stack's
@@ -31,6 +33,8 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
     private static final String GUESTS_TRUST = "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":"
             + "\"cognito-identity.amazonaws.com\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\"}}";
     private static final String SET_ROLES = allow("cognito-identity:SetIdentityPoolRoles");
+    private static final String SET_TAGS_ACTION = "cognito-identity:SetPrincipalTagAttributeMap";
+    private static final String SET_TAGS = allow(SET_TAGS_ACTION);
 
     @Test
     void theGuestsOfAStacksPoolGetItsRole() {
@@ -127,6 +131,75 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
     void aCallerWhoMayNotMakeAPoolMakesNone() {
         assertCreateRefused(caller(STACKS_ONLY, SET_ROLES), resource("AWS::Cognito::IdentityPool",
                 "\"AllowUnauthenticatedIdentities\":true"), "cognito-identity:CreateIdentityPool", "*");
+    }
+
+    /** Floci gives no credentials for a pool with claims to map, so its guests get theirs once the tags are gone. */
+    @Test
+    void theClaimsOfAPoolsUsersFollowTheTemplate() {
+        String role = guestRole();
+        Map<String, String> caller = caller(STACKS_ONLY, POOL_ONLY, SET_ROLES, pass(role), SET_TAGS);
+        String before = "\"PrincipalTags\":{\"team\":\"aud\",\"user\":\"sub\"}";
+        String after = "\"UseDefaults\":true,\"PrincipalTags\":{\"team\":\"sub\"}";
+
+        deploy("CreateStack", caller, withTags(template(role), "a.example.com", before), "CREATE_COMPLETE");
+        String pool = CfnRequests.output(CfnRequests.describe(stack, root.get("Authorization")), "PoolId");
+        claims(pool, "a.example.com").body("UseDefaults", equalTo(false))
+                .body("PrincipalTags", equalTo(Map.of("team", "aud", "user", "sub")));
+
+        deploy("UpdateStack", caller, withTags(template(role), "a.example.com", after,
+                CfnStackWaits.failingResourceAfter("Claims")), "UPDATE_ROLLBACK_COMPLETE");
+        claims(pool, "a.example.com").body("UseDefaults", equalTo(false))
+                .body("PrincipalTags", equalTo(Map.of("team", "aud", "user", "sub")));
+
+        deploy("UpdateStack", caller, withTags(template(role), "a.example.com", after), "UPDATE_COMPLETE");
+        claims(pool, "a.example.com").body("UseDefaults", equalTo(true))
+                .body("PrincipalTags", equalTo(Map.of("team", "sub")));
+
+        deploy("UpdateStack", caller, withTags(template(role), "b.example.com", before), "UPDATE_COMPLETE");
+        claims(pool, "a.example.com").body("PrincipalTags", anEmptyMap());
+        claims(pool, "b.example.com").body("PrincipalTags.team", equalTo("aud"));
+        String guest = "{\"IdentityId\":\"" + guest("GetId", "{\"IdentityPoolId\":\"" + pool + "\"}").statusCode(200)
+                .extract().path("IdentityId") + "\"}";
+        guest("GetCredentialsForIdentity", guest).statusCode(400);
+
+        deploy("UpdateStack", caller, template(role), "UPDATE_COMPLETE");
+        claims(pool, "b.example.com").body("PrincipalTags", anEmptyMap());
+        guest("GetCredentialsForIdentity", guest).statusCode(200)
+                .body("Credentials.AccessKeyId", startsWith("ASIA"));
+    }
+
+    @Test
+    void aCallerWhoMayNotMapClaimsMapsNoneAndAMapThatIsThereIsKept() {
+        String pool = identities("CreateIdentityPool", "{\"IdentityPoolName\":\"own\","
+                + "\"AllowUnauthenticatedIdentities\":true}").statusCode(200).extract().path("IdentityPoolId");
+        String template = resource("AWS::Cognito::IdentityPoolPrincipalTag", "\"IdentityPoolId\":\"" + pool
+                + "\",\"IdentityProviderName\":\"a.example.com\",\"UseDefaults\":true");
+
+        assertCreateRefused(caller(STACKS_ONLY, SET_ROLES), template, SET_TAGS_ACTION, "*");
+        claims(pool, "a.example.com").body("UseDefaults", equalTo(false));
+        deleteStack(root);
+
+        identities("SetPrincipalTagAttributeMap", "{\"IdentityPoolId\":\"" + pool
+                + "\",\"IdentityProviderName\":\"a.example.com\",\"PrincipalTags\":{\"team\":\"aud\"}}")
+                .statusCode(200);
+        createAs(root, template, null);
+        assertEquals("ROLLBACK_COMPLETE", terminal());
+        claims(pool, "a.example.com").body("UseDefaults", equalTo(false)).body("PrincipalTags.team", equalTo("aud"));
+    }
+
+    private ValidatableResponse claims(String pool, String provider) {
+        return identities("GetPrincipalTagAttributeMap", "{\"IdentityPoolId\":\"" + pool
+                + "\",\"IdentityProviderName\":\"" + provider + "\"}").statusCode(200);
+    }
+
+    private static String withTags(String template, String provider, String properties) {
+        return withTags(template, provider, properties, "");
+    }
+
+    private static String withTags(String template, String provider, String properties, String more) {
+        return template.replace("{\"Resources\":{", "{\"Resources\":{\"Claims\":{\"Type\":"
+                + "\"AWS::Cognito::IdentityPoolPrincipalTag\",\"Properties\":{\"IdentityPoolId\":{\"Ref\":\"Pool\"},"
+                + "\"IdentityProviderName\":\"" + provider + "\"," + properties + "}}" + more + ",");
     }
 
     private static String pass(String role) {

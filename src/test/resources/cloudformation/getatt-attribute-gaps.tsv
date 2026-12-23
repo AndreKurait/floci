@@ -22,7 +22,7 @@ AWS::EC2::TransitGatewayPeeringAttachment	AccepterAllowMultipathResilience	Floci
 AWS::EC2::TransitGatewayPeeringAttachment	MultipathResilienceStatus	Floci has no multipath resilience
 AWS::EC2::TransitGatewayPeeringAttachment	RequesterAllowMultipathResilience	Floci has no multipath resilience
 AWS::EC2::TransitGatewayPeeringAttachment	RequesterMultipathResilienceMode	Floci has no multipath resilience
-AWS::EC2::TransitGatewayPeeringAttachment	Status	EC2 answers it only for an attachment that failed
+AWS::EC2::TransitGatewayPeeringAttachment	Status	Floci keeps no status message of an attachment
 AWS::EC2::VPCEndpoint	NetworkInterfaceIds	endpoint ENIs are not created
 AWS::EC2::VPCGatewayAttachment	AttachmentType	the exact literal AWS returns (internet vs vpn gateway) is not given by the schema
 AWS::IAM::UserToGroupAddition	Id	not published: Ref is a generated name, AWS returns an opaque generated identifier that Floci does not model

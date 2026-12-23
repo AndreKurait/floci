@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.Ec2InstanceConnectEndpoint;
 import software.amazon.awssdk.services.ec2.model.PlacementGroup;
 import software.amazon.awssdk.services.ec2.model.Tag;
+import software.amazon.awssdk.services.ec2.model.TransitGatewayPeeringAttachment;
 
 import java.util.List;
 import java.util.Map;
@@ -29,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Customer gateways, EC2 Instance Connect Endpoints and placement groups through the AWS SDK. */
+/** Customer gateways, EC2 Instance Connect Endpoints, gateway peerings and placement groups through the AWS SDK. */
 @QuarkusTest
 class CloudFormationEc2TaggedResourceIntegrationTest {
 
@@ -109,6 +110,35 @@ class CloudFormationEc2TaggedResourceIntegrationTest {
         assertThrows(Ec2Exception.class, () -> endpoint(replacement));
     }
 
+    /** Whether the peer accepts it is no part of the stack: AcceptTransitGatewayPeeringAttachment is another call. */
+    @Test
+    void aGatewayPeeringWaitsForItsPeerAndIsRemovedWithTheStack() {
+        Stack stack = CfnStackWaits.createStack(cfn, stackName, gatewayPeering("us-west-2", OLD, ""),
+                "CREATE_COMPLETE");
+        String id = CfnStackWaits.output(stack, "Id");
+        TransitGatewayPeeringAttachment made = peering(id);
+        assertEquals("pendingAcceptance", made.stateAsString());
+        assertEquals("pendingAcceptance", CfnStackWaits.output(stack, "State"));
+        assertEquals(CfnStackWaits.output(stack, "Gateway"), made.requesterTgwInfo().transitGatewayId());
+        assertEquals("tgw-0123456789abcdef0", made.accepterTgwInfo().transitGatewayId());
+        assertEquals("us-west-2", made.accepterTgwInfo().region());
+        assertEquals(Map.of("stage", "old", "dropped", "x"), tags(made.tags()));
+
+        CfnStackWaits.updateStack(cfn, stackName, gatewayPeering("us-west-2", NEW,
+                CfnStackWaits.failingResourceAfter("It")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(made, peering(id));
+        CfnStackWaits.updateStack(cfn, stackName, gatewayPeering("us-west-2", NEW, ""), "UPDATE_COMPLETE");
+        assertEquals(Map.of("stage", "new"), tags(peering(id).tags()));
+
+        String replacement = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, stackName,
+                gatewayPeering("eu-west-1", NEW, ""), "UPDATE_COMPLETE"), "Id");
+        assertEquals("deleted", peering(id).stateAsString());
+        assertEquals("eu-west-1", peering(replacement).accepterTgwInfo().region());
+
+        CfnStackWaits.deleteStack(cfn, stackName);
+        assertEquals("deleted", peering(replacement).stateAsString());
+    }
+
     @Test
     void aPlacementGroupIsReplacedByEveryChangeUnlessItIsNamed() {
         Stack stack = CfnStackWaits.createStack(cfn, stackName, placementGroup(OLD), "CREATE_COMPLETE");
@@ -166,6 +196,17 @@ class CloudFormationEc2TaggedResourceIntegrationTest {
                   "SubnetB": {"Value": {"Ref": "SubnetB"}}}}""".formatted(subnet, tags, more);
     }
 
+    private static String gatewayPeering(String peerRegion, String tags, String more) {
+        return """
+                {"Resources": {
+                  "Gateway": {"Type": "AWS::EC2::TransitGateway"},
+                  "It": {"Type": "AWS::EC2::TransitGatewayPeeringAttachment", "Properties": {
+                    "TransitGatewayId": {"Ref": "Gateway"}, "PeerTransitGatewayId": "tgw-0123456789abcdef0",
+                    "PeerAccountId": "111122223333", "PeerRegion": "%s", %s}}%s},
+                 "Outputs": {"Id": {"Value": {"Ref": "It"}}, "Gateway": {"Value": {"Ref": "Gateway"}},
+                   "State": {"Value": {"Fn::GetAtt": ["It", "State"]}}}}""".formatted(peerRegion, tags, more);
+    }
+
     private static String placementGroup(String properties) {
         return """
                 {"Resources": {"It": {"Type": "AWS::EC2::PlacementGroup", "Properties": {%s}}},
@@ -180,6 +221,11 @@ class CloudFormationEc2TaggedResourceIntegrationTest {
     private Ec2InstanceConnectEndpoint endpoint(String id) {
         return ec2.describeInstanceConnectEndpoints(request -> request.instanceConnectEndpointIds(id))
                 .instanceConnectEndpoints().getFirst();
+    }
+
+    private TransitGatewayPeeringAttachment peering(String id) {
+        return ec2.describeTransitGatewayPeeringAttachments(request -> request.transitGatewayAttachmentIds(id))
+                .transitGatewayPeeringAttachments().getFirst();
     }
 
     private List<PlacementGroup> placementGroups(String name) {

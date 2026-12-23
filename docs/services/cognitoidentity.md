@@ -149,6 +149,8 @@ Credential requests with active role mappings, principal-tag attribute mappings,
 mappings are distinct from explicitly supplied developer `PrincipalTags`, which are supported
 with the session-tag authorization described above. Classic exchange does not accept managed
 session-policy ARNs. These limits also apply when IAM enforcement is disabled.
+`SetPrincipalTagAttributeMap` with neither `PrincipalTags` nor `UseDefaults` set removes the
+provider's mapping, so it no longer has credentials refused.
 
 ## Configuration
 
