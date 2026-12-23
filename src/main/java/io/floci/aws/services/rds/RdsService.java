@@ -7958,14 +7958,23 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * name and encryption come from that cluster and may not be given, as the API reference
      * states.
      */
+    public GlobalCluster createGlobalCluster(String id, String sourceDbClusterIdentifier, String engine,
+                                             String engineVersion, String databaseName, Boolean storageEncrypted,
+                                             Boolean deletionProtection, Map<String, String> tags, String region) {
+        return createGlobalCluster(id, sourceDbClusterIdentifier, engine, engineVersion, databaseName,
+                storageEncrypted, deletionProtection, null, tags, region);
+    }
+
+    /** As above, with the EngineLifecycleSupport to keep; null is AWS's default, the extended support. */
     public synchronized GlobalCluster createGlobalCluster(String id, String sourceDbClusterIdentifier,
                                                           String engine, String engineVersion,
                                                           String databaseName, Boolean storageEncrypted,
-                                                          Boolean deletionProtection,
+                                                          Boolean deletionProtection, String engineLifecycleSupport,
                                                           Map<String, String> tags, String region) {
         if (id == null || id.isBlank()) {
             throw new AwsException("InvalidParameterValue", "GlobalClusterIdentifier is required.", 400);
         }
+        DbInstanceSettings.requireValidEngineLifecycleSupport(engineLifecycleSupport);
         String accountId = currentAccountId();
         if (findGlobalCluster(accountId, id) != null) {
             throw new AwsException("GlobalClusterAlreadyExistsFault",
@@ -7978,6 +7987,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         global.setGlobalClusterArn(globalClusterArn(regionResolver.getPartition(), accountId, global.getGlobalClusterIdentifier()));
         global.setStatus("available");
         global.setDeletionProtection(Boolean.TRUE.equals(deletionProtection));
+        if (engineLifecycleSupport != null) {
+            global.setEngineLifecycleSupport(engineLifecycleSupport);
+        }
         global.setTags(tags);
         global.setCreatedAt(Instant.now());
 

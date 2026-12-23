@@ -15507,6 +15507,29 @@ class RdsServiceTest {
     }
 
     @Test
+    void aGlobalClusterKeepsAndReportsItsEngineLifecycleSupport() {
+        RdsQueryHandler handler = new RdsQueryHandler(rdsService, mock(RdsExportTaskService.class),
+                mock(RdsIntegrationService.class), config, regionResolver, mock(DocDbQueryHandler.class),
+                mock(NeptuneQueryHandler.class));
+        MultivaluedMap<String, String> create = new MultivaluedHashMap<>();
+        create.add("GlobalClusterIdentifier", "gdb");
+        create.add("Engine", "aurora-postgresql");
+        create.add("EngineLifecycleSupport", "sometimes");
+        refusedWith(handler.handle("CreateGlobalCluster", create, "us-east-1"), "InvalidParameterValue",
+                "Invalid engine lifecycle support: sometimes. Valid values are open-source-rds-extended-support, "
+                        + "open-source-rds-extended-support-disabled.");
+        assertTrue(rdsService.listGlobalClusters().isEmpty());
+
+        create.putSingle("EngineLifecycleSupport", "open-source-rds-extended-support-disabled");
+        assertTrue(handler.handle("CreateGlobalCluster", create, "us-east-1").getEntity().toString().contains(
+                "<EngineLifecycleSupport>open-source-rds-extended-support-disabled</EngineLifecycleSupport>"));
+        create.putSingle("GlobalClusterIdentifier", "plain");
+        create.remove("EngineLifecycleSupport");
+        assertTrue(handler.handle("CreateGlobalCluster", create, "us-east-1").getEntity().toString().contains(
+                "<EngineLifecycleSupport>open-source-rds-extended-support</EngineLifecycleSupport>"));
+    }
+
+    @Test
     void modifyGlobalClusterRenamesAndUpgradesItsMembers() {
         rdsService.createGlobalCluster("gdb", null, "aurora-postgresql", "15.4", null, null, null, Map.of(), null);
         createGlobalMember("gdb", "gdb-primary", null, "admin", "password");

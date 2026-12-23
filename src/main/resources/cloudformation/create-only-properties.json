@@ -1065,6 +1065,12 @@
     "SubscriptionName",
     "SnsTopicArn"
   ],
+  "AWS::RDS::GlobalCluster": [
+    "GlobalClusterIdentifier",
+    "SourceDBClusterIdentifier",
+    "StorageEncrypted",
+    "Engine"
+  ],
   "AWS::RDS::OptionGroup": [
     "EngineName",
     "MajorEngineVersion",

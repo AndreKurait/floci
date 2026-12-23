@@ -56,14 +56,7 @@ public record DbClusterEngineSettings(String storageType,
             throw new AwsException("InvalidParameterValue",
                     "Invalid network type: " + networkType + ". Valid values are DUAL, IPV4.", 400);
         }
-        if (engineLifecycleSupport != null
-                && !DbInstanceSettings.ENGINE_LIFECYCLE_SUPPORT_ENABLED.equals(engineLifecycleSupport)
-                && !DbInstanceSettings.ENGINE_LIFECYCLE_SUPPORT_DISABLED.equals(engineLifecycleSupport)) {
-            throw new AwsException("InvalidParameterValue",
-                    "Invalid engine lifecycle support: " + engineLifecycleSupport + ". Valid values are "
-                            + DbInstanceSettings.ENGINE_LIFECYCLE_SUPPORT_ENABLED + ", "
-                            + DbInstanceSettings.ENGINE_LIFECYCLE_SUPPORT_DISABLED + ".", 400);
-        }
+        DbInstanceSettings.requireValidEngineLifecycleSupport(engineLifecycleSupport);
         if (backtrackWindow != null) {
             if (backtrackWindow < 0 || backtrackWindow > MAX_BACKTRACK_WINDOW) {
                 throw new AwsException("InvalidParameterValue",

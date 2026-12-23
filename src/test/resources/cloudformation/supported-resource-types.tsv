@@ -211,6 +211,7 @@ AWS::RDS::DBProxy	RdsCfnProvisioner
 AWS::RDS::DBProxyTargetGroup	RdsCfnProvisioner
 AWS::RDS::DBSubnetGroup	RdsCfnProvisioner
 AWS::RDS::EventSubscription	RdsEventSubscriptionCfnProvisioner
+AWS::RDS::GlobalCluster	RdsGlobalClusterCfnProvisioner
 AWS::RDS::OptionGroup	RdsOptionGroupCfnProvisioner
 AWS::Redshift::Cluster	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterParameterGroup	RedshiftClusterCfnProvisioner

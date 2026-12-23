@@ -3039,6 +3039,7 @@ public class RdsQueryHandler {
                     params.getFirst("DatabaseName"),
                     parseOptionalBoolean(params, "StorageEncrypted"),
                     parseOptionalBoolean(params, "DeletionProtection"),
+                    params.getFirst("EngineLifecycleSupport"),
                     parseTags(params), region);
             return Response.ok(AwsQueryResponse.envelope("CreateGlobalCluster", AwsNamespaces.RDS,
                     globalClusterXml(global, "GlobalCluster"))).build();
@@ -3160,7 +3161,8 @@ public class RdsQueryHandler {
                 .elem("GlobalClusterArn", g.getGlobalClusterArn())
                 .elem("Status", g.getStatus())
                 .elem("Engine", g.getEngine())
-                .elem("EngineVersion", g.getEngineVersion());
+                .elem("EngineVersion", g.getEngineVersion())
+                .elem("EngineLifecycleSupport", g.getEngineLifecycleSupport());
         if (g.getDatabaseName() != null && !g.getDatabaseName().isBlank()) {
             xml.elem("DatabaseName", g.getDatabaseName());
         }

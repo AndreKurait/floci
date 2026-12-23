@@ -244,6 +244,7 @@ notes:
   AWS::RDS::DBClusterParameterGroup: '`Parameters` applied on create and update; an update resets the ones it drops'
   AWS::RDS::DBProxyTargetGroup: '`Tags` applied on create and update'
   AWS::RDS::EventSubscription: 'another name or topic replaces the subscription; everything else updates in place, keeping source ids and tags added outside the stack'
+  AWS::RDS::GlobalCluster: '`DeletionProtection`, `EngineVersion` and `Tags` update in place; `GlobalEndpoint` has no value'
   AWS::RDS::OptionGroup: '`OptionConfigurations` and `Tags` update in place, keeping options and tags added outside the stack; any other change replaces the group'
   AWS::ElastiCache::CacheCluster: 'starts a real container; modifying an existing cluster in place is not supported'
   AWS::ElastiCache::ReplicationGroup: 'starts a real container; modifying an existing group in place is not supported'

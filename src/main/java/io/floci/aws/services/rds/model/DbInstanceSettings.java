@@ -150,6 +150,11 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                             + performanceInsightsRetentionPeriod
                             + ". Valid values are 7, 731, or a multiple of 31 up to 713.", 400);
         }
+        requireValidEngineLifecycleSupport(engineLifecycleSupport);
+    }
+
+    /** Refuses a value instances, clusters and global clusters do not take; null is one not given. */
+    public static void requireValidEngineLifecycleSupport(String engineLifecycleSupport) {
         if (engineLifecycleSupport != null
                 && !ENGINE_LIFECYCLE_SUPPORT_ENABLED.equals(engineLifecycleSupport)
                 && !ENGINE_LIFECYCLE_SUPPORT_DISABLED.equals(engineLifecycleSupport)) {

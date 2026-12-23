@@ -25,6 +25,7 @@ public class GlobalCluster {
     private String databaseName;
     private boolean storageEncrypted;
     private boolean deletionProtection;
+    private String engineLifecycleSupport = DbInstanceSettings.ENGINE_LIFECYCLE_SUPPORT_ENABLED;
     private List<GlobalClusterMember> members = new ArrayList<>();
     private volatile Map<String, String> tags = new LinkedHashMap<>();
     private Instant createdAt;
@@ -57,6 +58,9 @@ public class GlobalCluster {
 
     public boolean isDeletionProtection() { return deletionProtection; }
     public void setDeletionProtection(boolean deletionProtection) { this.deletionProtection = deletionProtection; }
+
+    public String getEngineLifecycleSupport() { return engineLifecycleSupport; }
+    public void setEngineLifecycleSupport(String engineLifecycleSupport) { this.engineLifecycleSupport = engineLifecycleSupport; }
 
     public List<GlobalClusterMember> getMembers() { return members; }
     public void setMembers(List<GlobalClusterMember> members) {

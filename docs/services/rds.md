@@ -1548,7 +1548,18 @@ The response is the completed state; AWS answers with a pending `FailoverState` 
 operation runs asynchronously there. `RemoveFromGlobalCluster` detaches a member into a standalone
 cluster; the primary can only be removed once every secondary is gone, and deleting the primary
 cluster while secondaries remain is refused the same way. `DeleteGlobalCluster` needs an empty
-global cluster with deletion protection off.
+global cluster with deletion protection off. `EngineLifecycleSupport` is stored and reported,
+`open-source-rds-extended-support` when a create names none.
+
+A CloudFormation stack makes one with `AWS::RDS::GlobalCluster`; `Ref` is its identifier, in lower
+case. `DeletionProtection`, `EngineVersion` and `Tags` update in place: a version is sent only when the
+template changes it, its members follow and a major upgrade is allowed, a dropped `DeletionProtection`
+keeps its value, and tags added outside the stack stay. A changed `EngineLifecycleSupport` fails the
+update and any other change replaces the global cluster, both as on AWS. A rollback puts deletion
+protection and tags back and leaves an engine upgrade in place, as CloudFormation does. Deleting it
+detaches the last cluster it holds, which stays as a cluster of its own; a global cluster with more
+members or with deletion protection makes the delete fail. `GlobalEndpoint.Address` has no value,
+since the global writer endpoint is not emulated.
 
 `FailoverDBCluster` moves the writer role inside a DB cluster to the named reader instance, or to
 the first reader when none is named; a cluster with no reader has nothing to fail over to and is
