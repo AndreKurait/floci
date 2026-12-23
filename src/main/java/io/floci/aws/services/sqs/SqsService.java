@@ -2977,7 +2977,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      */
     public Optional<QueueKey> queueKeyOfArn(String queueArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(queueArn);
-        String queueUrl = "sqs://queue/" + arn.accountId() + "/" + arn.resource();
+        String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, "sqs://queue");
         return getQueueByUrl(regionKey(arn.region(), queueUrl), queueUrl)
                 .flatMap(queue -> queueKey(queue, arn.region()));
     }
@@ -3087,7 +3087,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      */
     public Optional<String> findQueuePolicy(String queueArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(queueArn);
-        String queueUrl = "sqs://queue/" + arn.accountId() + "/" + arn.resource();
+        String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, "sqs://queue");
         return getQueueByUrl(regionKey(arn.region(), queueUrl), queueUrl)
                 .map(queue -> queue.getAttributes().get("Policy"))
                 .filter(policy -> !policy.isBlank());

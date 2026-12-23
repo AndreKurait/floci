@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
@@ -18,6 +19,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -481,6 +483,14 @@ class AwsArnUtilsTest {
         assertEquals("http://localhost:4566/000000000000/my-queue",
                 AwsArnUtils.arnToQueueUrl("arn:aws:sqs:us-east-1:000000000000:my-queue",
                         "http://localhost:4566"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:sqs:us-east-1:111111111111:222222222222/my-queue",
+            "arn:aws:sqs:us-east-1:111111111111/222222222222:my-queue"})
+    void aQueueArnWithASlashLeadsToNoQueueOfAnotherAccount(String arn) {
+        assertNotEquals(SqsService.extractQueuePath("http://localhost:4566/222222222222/my-queue"),
+                SqsService.extractQueuePath(AwsArnUtils.arnToQueueUrl(arn, "http://localhost:4566")));
     }
 
     @Test

@@ -270,17 +270,30 @@ class SnsCrossAccountSubscribeIntegrationTest {
         try (SnsClient subscriberSns = AwsTestClients.create(SnsClient.builder(), SUBSCRIBER, Region.US_EAST_1)) {
             String suffix = UUID.randomUUID().toString().substring(0, 8);
             String ownTopicArn = subscriberSns.createTopic(r -> r.name("xacct-crafted-" + suffix)).topicArn();
-            String craftedArn = "arn:aws:sqs:us-east-1:" + SUBSCRIBER + ":" + OTHER_TENANT + "/victim";
             String schemeless = SUBSCRIBER + "/x/" + OTHER_TENANT + "/victim";
 
-            for (String endpoint : List.of(craftedArn, schemeless)) {
-                String subscriptionArn = subscriberSns.subscribe(
-                        r -> r.topicArn(ownTopicArn).protocol("sqs").endpoint(endpoint)
-                                .returnSubscriptionArn(true)).subscriptionArn();
+            String subscriptionArn = subscriberSns.subscribe(
+                    r -> r.topicArn(ownTopicArn).protocol("sqs").endpoint(schemeless)
+                            .returnSubscriptionArn(true)).subscriptionArn();
 
-                assertEquals("true", subscriberSns.getSubscriptionAttributes(
-                        r -> r.subscriptionArn(subscriptionArn)).attributes().get("PendingConfirmation"));
-            }
+            assertEquals("true", subscriberSns.getSubscriptionAttributes(
+                    r -> r.subscriptionArn(subscriptionArn)).attributes().get("PendingConfirmation"));
+        }
+    }
+
+    @Test
+    void aQueueArnWithAnotherAccountInItsNameSendsThatAccountsQueueNothing() {
+        try (SnsClient subscriberSns = AwsTestClients.create(SnsClient.builder(), SUBSCRIBER, Region.US_EAST_1);
+             SqsClient tenantSqs = AwsTestClients.create(SqsClient.builder(), OTHER_TENANT, Region.US_EAST_1)) {
+            String name = "xacct-slash-" + UUID.randomUUID().toString().substring(0, 8);
+            String ownTopicArn = subscriberSns.createTopic(r -> r.name(name)).topicArn();
+            String tenantQueueUrl = createQueue(tenantSqs, name);
+            String craftedArn = "arn:aws:sqs:us-east-1:" + SUBSCRIBER + ":" + OTHER_TENANT + "/" + name;
+
+            subscriberSns.subscribe(r -> r.topicArn(ownTopicArn).protocol("sqs").endpoint(craftedArn));
+            subscriberSns.publish(r -> r.topicArn(ownTopicArn).message("from-the-subscriber"));
+
+            assertEquals(List.of(), tenantSqs.receiveMessage(r -> r.queueUrl(tenantQueueUrl)).messages());
         }
     }
 

@@ -362,9 +362,12 @@ public final class AwsArnUtils {
     /**
      * Converts an SQS ARN to a queue URL using the given base URL.
      * Example: arn:aws:sqs:us-east-1:000000000000:my-queue → http://localhost:4566/000000000000/my-queue
+     *
+     * <p>SQS finds a queue by the last two segments of its URL, so a slash in the ARN's account or name, which no
+     * queue has, is escaped: the URL names no queue rather than one of another account.
      */
     public static String arnToQueueUrl(String arn, String baseUrl) {
         Arn parsed = parse(arn);
-        return baseUrl + "/" + parsed.accountId() + "/" + parsed.resource();
+        return baseUrl + "/" + parsed.accountId().replace("/", "%2F") + "/" + parsed.resource().replace("/", "%2F");
     }
 }

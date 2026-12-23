@@ -171,6 +171,20 @@ class PipesRoleEnforcementIntegrationTest {
         verifySent(Call.QUEUE, "read", 1);
     }
 
+    @Test
+    void aQueueOfAnotherAccountIsNotReadThroughAnArnOfThePipesAccount() {
+        stub(Call.QUEUE);
+        String name = EnforcementFixtures.uniqueName("pipe-role-slash-");
+        RequestScopes.runAs(OTHER_ACCOUNT, REGION, () -> sqs.sendMessage(
+                sqs.createQueue(name, Map.of(), REGION).getQueueUrl(), "theirs", null, REGION));
+        Pipe pipe = pipe(arn("sqs", OTHER_ACCOUNT + "/" + name), Call.QUEUE.resource);
+        pipe.setRoleArn(role(PIPES, policyOf(statement("Allow", "*", "*"))));
+
+        assertThrows(AwsException.class, () -> poller.pollSource(pipe));
+
+        verifySent(Call.QUEUE, "theirs", 0);
+    }
+
     /** The role may read the stream of the account the source names, not the pipe's own stream of the same name. */
     @Test
     void aStreamOfAnotherAccountIsReadThereAndNotInThePipesAccount() {
