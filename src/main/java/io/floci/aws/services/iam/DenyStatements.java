@@ -6,6 +6,8 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -18,14 +20,24 @@ public final class DenyStatements {
     private DenyStatements() {
     }
 
-    /** The statement, or list of statements, with these entries of each {@code Deny} as strings of one flat list. */
+    /**
+     * The statement, or list of statements, with these entries of each {@code Deny} as strings of one flat list. A
+     * {@code Deny} in a list inside the list follows at the end, so that every other statement keeps its position.
+     */
     public static JsonNode readable(JsonNode statements) {
         if (statements.isArray()) {
             ArrayNode read = JsonNodeFactory.instance.arrayNode();
-            statements.forEach(statement -> read.add(readable(statement)));
-            return read;
+            List<JsonNode> inner = new ArrayList<>();
+            for (JsonNode statement : statements) {
+                JsonNode value = readable(statement);
+                read.add(value);
+                if (value.isArray()) {
+                    value.valueStream().filter(DenyStatements::isDeny).forEach(inner::add);
+                }
+            }
+            return read.addAll(inner);
         }
-        if (!statements.isObject() || !"Deny".equalsIgnoreCase(JsonNodes.asText(statements.path("Effect")))) {
+        if (!isDeny(statements)) {
             return statements;
         }
         ObjectNode read = JsonNodeFactory.instance.objectNode();
@@ -40,6 +52,10 @@ public final class DenyStatements {
             });
         });
         return read;
+    }
+
+    private static boolean isDeny(JsonNode statement) {
+        return statement.isObject() && "Deny".equalsIgnoreCase(JsonNodes.asText(statement.path("Effect")));
     }
 
     private static JsonNode condition(JsonNode operators) {

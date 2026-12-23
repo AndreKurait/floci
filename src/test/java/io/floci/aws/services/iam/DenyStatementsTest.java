@@ -65,6 +65,18 @@ class DenyStatementsTest {
                 """.formatted(principal)));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"[%s]", "[[%s]]"})
+    void aStatementInAnInnerListDeniesButGrantsNothing(String list) {
+        String everyone = "{\"Effect\":\"%s\",\"Principal\":\"*\",\"Action\":\"sqs:*\",\"Resource\":\"*\"}";
+        String allow = everyone.formatted("Allow");
+        String deny = everyone.formatted("Deny");
+
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                decide("{\"Statement\":[" + list.formatted(deny) + "," + allow + "]}"));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, decide("{\"Statement\":[" + list.formatted(allow) + "]}"));
+    }
+
     @Test
     void anExceptionIsNotWidenedByThem() throws Exception {
         JsonNode exceptions = MAPPER.readTree("""
