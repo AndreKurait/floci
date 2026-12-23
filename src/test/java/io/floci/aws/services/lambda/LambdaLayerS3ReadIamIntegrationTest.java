@@ -174,6 +174,18 @@ class LambdaLayerS3ReadIamIntegrationTest {
                 "CREATE_COMPLETE");
     }
 
+    @Test
+    void aStacksIdentityNeedsTheKeyOfAnEncryptedObject() throws Exception {
+        String bucket = bucketWithEncryptedPackage();
+        AwsCredentials reader = user(policy(ALLOW_PUBLISH, ALLOW_READ));
+        AwsCredentials keyUser = user(policy(ALLOW_PUBLISH, ALLOW_READ, ALLOW_KMS));
+
+        assertStackRefused(reader, null, bucket, "kms:Decrypt");
+        assertStack(keyUser, null, bucket, "CREATE_COMPLETE");
+        assertStackRefused(keyUser, stackRole(policy(ALLOW_PUBLISH, ALLOW_READ)), bucket, "kms:Decrypt");
+        assertStack(reader, stackRole(policy(ALLOW_PUBLISH, ALLOW_READ, ALLOW_KMS)), bucket, "CREATE_COMPLETE");
+    }
+
     private void assertRefused(AwsCredentials caller, String bucket, String version, String message) {
         String name = "s3-layer-" + suffix();
         try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), caller, REGION, endpoint)) {

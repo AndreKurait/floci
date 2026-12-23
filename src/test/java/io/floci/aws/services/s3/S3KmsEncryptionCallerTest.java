@@ -4,9 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.s3.model.S3KmsEnvelope;
@@ -16,6 +18,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
+import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -117,6 +120,47 @@ class S3KmsEncryptionCallerTest {
         assertEquals("111111111111", request.getAccountId());
         assertEquals(accessKey, request.getAccessKeyId());
         assertEquals("form-token", request.getSessionToken());
+    }
+
+    /** A read made as a session is decided by its policies, not by those of whoever signed the request being served. */
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void aReadAsASessionAsksKmsAsThatSession(boolean denied) {
+        RequestContext request = new RequestContext();
+        request.setAccountId("111111111111");
+        request.setAccessKeyId("111111111111");
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        when(authorization.enforces()).thenReturn(true);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        Caller.Session reader = new Caller.Session(CallerContext.accountRoot(),
+                IamService.CallerArns.accountRoot("arn:aws:iam::222222222222:root", "222222222222"));
+        S3KmsEnvelope envelope = new S3KmsEnvelope(1, ROLE_KEY, new byte[] {1},
+                Map.of("aws:s3:arn", "arn:aws:s3:::bucket/key"), new byte[S3KmsCipher.PREFIX_SIZE]);
+        ArgumentCaptor<IamAuthorizedActions.Forwarded> use = ArgumentCaptor.captor();
+        ArgumentCaptor<JsonNode> asked = ArgumentCaptor.captor();
+        when(roleAccess.forwardedSessionRefusal(eq(reader.policies()), eq(reader.session()), use.capture(),
+                eq(ROLE_KEY), eq("us-east-1"), asked.capture()))
+                .thenReturn(denied ? Optional.of("denied") : Optional.empty());
+        when(kms.decryptAndResolveKey(any(), any(), eq("us-east-1"), eq(ROLE_KEY)))
+                .thenReturn(new KmsService.DecryptResult(new byte[32], ROLE_KEY, "SYMMETRIC_DEFAULT"));
+        S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
+                new RegionResolver("us-east-1", "111111111111"), mock(IamService.class), null, roleAccess);
+
+        if (denied) {
+            assertEquals("AccessDenied", assertThrows(AwsException.class, () -> encryption.decrypt(
+                    InputStream.nullInputStream(), envelope, 0, reader)).getErrorCode());
+            verify(kms, never()).decryptAndResolveKey(any(), any(), any(), any());
+        } else {
+            encryption.decrypt(InputStream.nullInputStream(), envelope, 0, reader);
+        }
+
+        assertEquals("kms:Decrypt", use.getValue().action());
+        assertEquals("arn:aws:s3:::bucket/key",
+                asked.getValue().path("EncryptionContext").path("aws:s3:arn").asString());
+        verify(authorization, never()).authorizeDelegatedResource(any(), any(), any());
+        assertThrows(AwsException.class, () -> encryption.decrypt(InputStream.nullInputStream(), envelope, 0,
+                new Caller.Session(null, null)));
     }
 
     /**
