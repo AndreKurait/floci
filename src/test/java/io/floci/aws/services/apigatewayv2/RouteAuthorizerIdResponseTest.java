@@ -3,6 +3,8 @@ package io.floci.aws.services.apigatewayv2;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 
@@ -206,6 +208,34 @@ class RouteAuthorizerIdResponseTest {
                 .when().get("/v2/apis/" + apiId + "/routes/" + routeId)
                 .then().statusCode(200)
                 .body("authorizationScopes", equalTo(List.of("orders/read")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"NONE", "AWS_IAM", "CUSTOM", "COGNITO_USER_POOLS"})
+    void createRouteRefusesScopesThatItsAuthorizationDoesNotCheck(String authorizationType) {
+        String apiId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"authz-route-scope-type","protocolType":"HTTP"}
+                        """)
+                .when().post("/v2/apis")
+                .then().statusCode(201)
+                .extract().path("apiId");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"GET /scoped","authorizationType":"%s","authorizationScopes":["orders/read"]}
+                        """.formatted(authorizationType))
+                .when().post("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(400)
+                .body("message", equalTo("Invalid Route authorization type specified. Authorization Scopes are only "
+                        + "valid for COGNITO_USER_POOLS and JWT authorization types"));
+
+        given()
+                .when().get("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(200)
+                .body("items.size()", equalTo(0));
     }
 
     @Test

@@ -9,6 +9,7 @@ import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.swagger.parser.OpenAPIParser;
+import io.swagger.v3.core.util.Json;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
 import io.swagger.v3.oas.models.PathItem;
@@ -17,6 +18,7 @@ import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.oas.models.servers.Server;
 import io.swagger.v3.oas.models.servers.ServerVariable;
 import io.swagger.v3.parser.core.models.SwaggerParseResult;
+import io.swagger.v3.parser.util.DeserializationUtils;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -265,6 +267,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             throw new AwsException("BadRequestException", "Failed to parse OpenAPI spec: " + errors, 400);
         }
         OpenAPI openAPI = result.getOpenAPI();
+        requireReadableSecurity(specBody);
 
         List<String> warnings = new ArrayList<>();
         if (result.getMessages() != null) {
@@ -279,6 +282,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         // rejected reimport leave the previous definition intact.
         List<AuthorizerSpec> authorizerSpecs = authorizerSpecs(openAPI);
         collectUnresolvedSecurity(openAPI, authorizerSpecs, warnings);
+        validateScopes(openAPI, authorizerSpecs);
         validateIntegrations(openAPI);
 
         if (failOnWarnings && !warnings.isEmpty()) {
@@ -286,6 +290,74 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
                     "Warnings found during import: " + String.join(", ", warnings), 400);
         }
         return new ImportPlan(openAPI, pathPrefix, authorizerSpecs, warnings, importInfo);
+    }
+
+    /**
+     * Refuses a document whose {@code security} is not a list of requirements, each a map of scheme names to lists of
+     * scopes. The parser leaves out what it cannot read there without a message, and an operation left without its
+     * requirement would be imported as a public route.
+     */
+    private static void requireReadableSecurity(String specBody) {
+        // The parser's own reader, so that this sees the document the parser saw.
+        Object document = Json.mapper().convertValue(DeserializationUtils.deserializeIntoTree(specBody, null),
+                Object.class);
+        if (!(document instanceof Map<?, ?> root)) {
+            return;
+        }
+        requireReadableSecurity("the document", root);
+        if (root.get("paths") instanceof Map<?, ?> paths) {
+            paths.forEach((path, pathItem) -> {
+                if (pathItem instanceof Map<?, ?> operations) {
+                    operations.forEach((method, operation) -> {
+                        String name = String.valueOf(method);
+                        if (operation instanceof Map<?, ?> members
+                                && (!name.startsWith("x-") || EXT_ANY_METHOD.equals(name))) {
+                            requireReadableSecurity(name + " " + path, members);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private static void requireReadableSecurity(String owner, Map<?, ?> members) {
+        Object security = members.get("security");
+        if (security == null) {
+            return;
+        }
+        boolean readable = security instanceof List<?> requirements && requirements.stream()
+                .allMatch(requirement -> requirement instanceof Map<?, ?> schemes && schemes.values().stream()
+                        .allMatch(scopes -> scopes instanceof List<?> names
+                                && names.stream().allMatch(String.class::isInstance)));
+        if (!readable) {
+            throw importError("The security of " + owner + " must be an array of objects that map the name of a "
+                    + "security scheme to an array of strings");
+        }
+    }
+
+    /**
+     * Refuses scopes the route would not check, as CreateRoute refuses them, while planning, so that a rejected
+     * reimport leaves the API as it was.
+     */
+    private static void validateScopes(OpenAPI openAPI, List<AuthorizerSpec> specs) {
+        Map<String, SchemeBinding> schemes = new LinkedHashMap<>();
+        specs.forEach(spec -> schemes.put(spec.schemeName(), new SchemeBinding(spec.authorizationType(), null)));
+        forEachImportedOperation(openAPI, (method, path, operation) -> {
+            RouteSecurity security = resolveSecurity(securityOf(operation, openAPI), schemes);
+            if (security == null) {
+                return;
+            }
+            try {
+                ApiGatewayV2Service.requireScopesAllowed(security.binding().authorizationType(), security.scopes());
+            } catch (AwsException e) {
+                throw importError("Unable to create route for resource at path '" + routeKey(method, path) + "': "
+                        + e.getMessage());
+            }
+        });
+    }
+
+    private static AwsException importError(String reason) {
+        return new AwsException("BadRequestException", "Errors found during import:\n\t" + reason, 400);
     }
 
     /**
@@ -341,14 +413,8 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             // warning would only make failOnWarnings reject a document Floci honours.
         };
 
-        List<SecurityRequirement> globalSecurity = openAPI.getSecurity();
-        forEachImportedOperation(openAPI, (method, path, operation) -> {
-            List<SecurityRequirement> security =
-                    operation != null && operation.getSecurity() != null
-                            ? operation.getSecurity()
-                            : globalSecurity;
-            check.accept(method + " " + path, security);
-        });
+        forEachImportedOperation(openAPI, (method, path, operation) ->
+                check.accept(method + " " + path, securityOf(operation, openAPI)));
         warnings.addAll(reported);
     }
 
@@ -473,16 +539,14 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     private void applySpec(String region, String apiId, ImportPlan plan) {
         OpenAPI openAPI = plan.openAPI();
         Map<String, SchemeBinding> schemes = createAuthorizers(region, apiId, plan);
-        List<SecurityRequirement> globalSecurity = openAPI.getSecurity();
 
         forEachImportedOperation(openAPI, (method, path, operation) ->
                 createRouteForOperation(region, apiId, method, plan.pathPrefix() + path,
-                        operation, schemes, globalSecurity));
+                        operation, resolveSecurity(securityOf(operation, openAPI), schemes)));
     }
 
     private void createRouteForOperation(String region, String apiId, String method, String path,
-                                         Operation operation, Map<String, SchemeBinding> schemes,
-                                         List<SecurityRequirement> globalSecurity) {
+                                         Operation operation, RouteSecurity security) {
         Map<String, Object> routeRequest = new HashMap<>();
         routeRequest.put("routeKey", routeKey(method, path));
 
@@ -494,15 +558,15 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             routeRequest.put("target", "integrations/" + integration.getIntegrationId());
         }
 
-        List<SecurityRequirement> security =
-                operation != null && operation.getSecurity() != null ? operation.getSecurity() : globalSecurity;
-        SchemeBinding binding = resolveSecurity(security, schemes);
-        if (binding == null) {
+        if (security == null) {
             routeRequest.put("authorizationType", "NONE");
         } else {
-            routeRequest.put("authorizationType", binding.authorizationType());
-            if (binding.authorizerId() != null) {
-                routeRequest.put("authorizerId", binding.authorizerId());
+            routeRequest.put("authorizationType", security.binding().authorizationType());
+            if (security.binding().authorizerId() != null) {
+                routeRequest.put("authorizerId", security.binding().authorizerId());
+            }
+            if (!security.scopes().isEmpty()) {
+                routeRequest.put("authorizationScopes", security.scopes());
             }
         }
 
@@ -562,6 +626,9 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
 
     /** What a security scheme name resolves to once its authorizer (if any) has been created. */
     private record SchemeBinding(String authorizationType, String authorizerId) {}
+
+    /** What the requirement of an operation asks of its route: the scheme it names and the scopes it lists for it. */
+    private record RouteSecurity(SchemeBinding binding, List<String> scopes) {}
 
     /**
      * A security scheme resolved to the CreateAuthorizer call it implies. {@code request} is null
@@ -738,7 +805,12 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         return List.of();
     }
 
-    private static SchemeBinding resolveSecurity(List<SecurityRequirement> security,
+    /** The requirements of an operation, or those of the document for one that states none. */
+    private static List<SecurityRequirement> securityOf(Operation operation, OpenAPI openAPI) {
+        return operation != null && operation.getSecurity() != null ? operation.getSecurity() : openAPI.getSecurity();
+    }
+
+    private static RouteSecurity resolveSecurity(List<SecurityRequirement> security,
                                                  Map<String, SchemeBinding> schemes) {
         if (security == null || security.isEmpty()) {
             return null;
@@ -747,7 +819,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             for (String schemeName : requirement.keySet()) {
                 SchemeBinding binding = schemes.get(schemeName);
                 if (binding != null) {
-                    return binding;
+                    return new RouteSecurity(binding, requirement.get(schemeName));
                 }
             }
         }

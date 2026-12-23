@@ -208,6 +208,9 @@ class SamHttpApiAuthTest {
         "{\"Authorizers\":{@}} | {\"Authorizer\":\"NONE\"} | 'NONE' is only a valid value when",
         "{\"Authorizers\":{@}} | {\"AuthorizationScopes\":[\"a\"]} | 'Auth' section requires either",
         "{\"Authorizers\":{@}} | {\"Authorizer\":\"Jwt\",\"AuthorizationScopes\":\"a\"} | must be a list of strings",
+        "{\"Authorizers\":{\"A\":{\"FunctionArn\":\"arn\",\"AuthorizerPayloadFormatVersion\":\"2.0\"}}} | "
+                + "{\"Authorizer\":\"A\",\"AuthorizationScopes\":[\"a\"]} | "
+                + "AuthorizationScopes is only supported for OAuth2",
         "{\"Authorizers\":{@}} | {\"Authorizer\":{\"Fn::If\":[\"On\",\"Jwt\",\"Jwt\"]}} | must be a string",
         "{} | {\"Authorizer\":\"Jwt\"} | Authorizer [Jwt] because it wasn't defined",
     })

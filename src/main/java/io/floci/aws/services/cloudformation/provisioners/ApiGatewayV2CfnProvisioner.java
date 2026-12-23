@@ -842,12 +842,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 if (binding.authorizerId() != null) {
                     routeRequest.put("authorizerId", binding.authorizerId());
                 }
-                if ("JWT".equals(binding.authorizationType())) {
-                    List<String> scopes = openApiStringList(scheme.getValue(),
-                            "security scopes for scheme " + scheme.getKey());
-                    if (!scopes.isEmpty()) {
-                        routeRequest.put("authorizationScopes", scopes);
-                    }
+                // CreateRoute refuses them for any other type than JWT.
+                List<String> scopes = openApiStringList(scheme.getValue(),
+                        "security scopes for scheme " + scheme.getKey());
+                if (!scopes.isEmpty()) {
+                    routeRequest.put("authorizationScopes", scopes);
                 }
                 return;
             }
