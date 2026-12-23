@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.sns.SnsClient;
@@ -18,9 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A stack update that moves a topic, a queue and a bucket from one policy resource to a new one writes the new
- * policy first and deletes the old resource after. The delete must leave what the new resource wrote, a Deny
- * included, and a policy resource that is simply removed must still take its own policy off.
+ * A stack update that moves a topic, a queue, a bucket and a role's inline policy from one policy resource to a new
+ * one writes the new policy first and deletes the old resource after. The delete must leave what the new resource
+ * wrote, a Deny included, and a policy resource that is simply removed must still take its own policy off.
  */
 @QuarkusTest
 class CloudFormationPolicyResourceMoveIntegrationTest {
@@ -29,7 +31,11 @@ class CloudFormationPolicyResourceMoveIntegrationTest {
             {"Resources": {
               "Topic": {"Type": "AWS::SNS::Topic", "Properties": {"TopicName": "%1$s-t"}},
               "Queue": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "%1$s-q"}},
-              "Bucket": {"Type": "AWS::S3::Bucket", "Properties": {"BucketName": "%1$s-b"}}%2$s
+              "Bucket": {"Type": "AWS::S3::Bucket", "Properties": {"BucketName": "%1$s-b"}},
+              "Role": {"Type": "AWS::IAM::Role", "Properties": {"RoleName": "%1$s-r",
+                "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                  "Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"},
+                  "Action": "sts:AssumeRole"}]}}}%2$s
             },
             "Outputs": {
               "TopicArn": {"Value": {"Ref": "Topic"}},
@@ -52,7 +58,12 @@ class CloudFormationPolicyResourceMoveIntegrationTest {
                 "Bucket": {"Ref": "Bucket"},
                 "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
                   "Sid": "%2$s", "Effect": "%3$s", "Principal": {"AWS": "arn:aws:iam::000000000000:root"},
-                  "Action": "s3:GetObject", "Resource": "arn:aws:s3:::%4$s-b/*"}]}}}""";
+                  "Action": "s3:GetObject", "Resource": "arn:aws:s3:::%4$s-b/*"}]}}},
+              "%1$sRolePolicy": {"Type": "AWS::IAM::Policy", "Properties": {
+                "PolicyName": "shared",
+                "Roles": [{"Ref": "Role"}],
+                "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                  "Sid": "%2$s", "Effect": "%3$s", "Action": "s3:GetObject", "Resource": "*"}]}}}""";
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-policy-move");
@@ -66,12 +77,14 @@ class CloudFormationPolicyResourceMoveIntegrationTest {
         assertTrue(topicPolicy(topicArn).contains("AllowOld"), topicPolicy(topicArn));
         assertTrue(queuePolicy(queueUrl).contains("AllowOld"), queuePolicy(queueUrl));
         assertTrue(bucketPolicy(bucket).contains("AllowOld"), bucketPolicy(bucket));
+        assertTrue(rolePolicy().contains("AllowOld"), rolePolicy());
 
         stack.update(template("New", "DenyNew", "Deny"), "UPDATE_COMPLETE");
 
         // Catches: deleting the old policy resource after the new one wrote its policy took that policy off
-        // again, so the Deny the update added was gone from the topic, the queue and the bucket.
-        for (String policy : new String[] {topicPolicy(topicArn), queuePolicy(queueUrl), bucketPolicy(bucket)}) {
+        // again, so the Deny the update added was gone from the topic, the queue, the bucket and the role.
+        for (String policy : new String[] {topicPolicy(topicArn), queuePolicy(queueUrl), bucketPolicy(bucket),
+                rolePolicy()}) {
             assertTrue(policy.contains("DenyNew"), policy);
             assertFalse(policy.contains("AllowOld"), policy);
         }
@@ -92,6 +105,7 @@ class CloudFormationPolicyResourceMoveIntegrationTest {
         assertEquals("", queuePolicy(queueUrl));
         S3Exception noPolicy = assertThrows(S3Exception.class, () -> bucketPolicy(bucket));
         assertEquals(404, noPolicy.statusCode());
+        assertThrows(NoSuchEntityException.class, () -> rolePolicy());
     }
 
     private String template(String policyName, String sid, String effect) {
@@ -121,5 +135,12 @@ class CloudFormationPolicyResourceMoveIntegrationTest {
 
     private String bucketPolicy(String bucket) {
         return stack.client(S3Client.builder()).getBucketPolicy(request -> request.bucket(bucket)).policy();
+    }
+
+    /** The document of the stack's role's inline policy, URL-encoded as IAM answers it. */
+    private String rolePolicy() {
+        return stack.client(IamClient.builder())
+                .getRolePolicy(request -> request.roleName(stack.name() + "-r").policyName("shared"))
+                .policyDocument();
     }
 }

@@ -9,6 +9,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.IamInlinePolicyMock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
@@ -25,6 +26,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -36,6 +38,13 @@ import static org.mockito.Mockito.when;
 class IamPolicyCfnProvisionerTest {
 
     private static final String TYPE = "AWS::IAM::Policy";
+    private static final String EVERY_KIND = """
+            {"PolicyName": "app-policy",
+             "PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+             "Roles": ["web-role"], "Users": ["ci-user"], "Groups": ["devs"]}
+            """;
+    private static final String OTHER_DOCUMENT =
+            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
 
     private final IamService iam = mock(IamService.class);
     private final IamPolicyCfnProvisioner provisioner =
@@ -139,6 +148,134 @@ class IamPolicyCfnProvisionerTest {
     }
 
     @Test
+    void deleteLeavesAPolicyAnotherResourceWroteUnderTheSameName() throws Exception {
+        StackResource r = resource();
+        provisioner.provision(r, props(EVERY_KIND), ctx(null));
+        when(iam.getRolePolicy("web-role", "app-policy")).thenReturn(OTHER_DOCUMENT);
+        when(iam.getUserPolicy("ci-user", "app-policy")).thenReturn(OTHER_DOCUMENT);
+        when(iam.getGroupPolicy("devs", "app-policy")).thenReturn(OTHER_DOCUMENT);
+
+        provisioner.delete(r, "us-east-1");
+
+        // Catches: a stack update that moved a principal's policy to a new resource of the same PolicyName writing
+        // the new document, then the old resource's delete taking it off again, a Deny in it too.
+        verify(iam, never()).deleteRolePolicy(any(), any());
+        verify(iam, never()).deleteUserPolicy(any(), any());
+        verify(iam, never()).deleteGroupPolicy(any(), any());
+    }
+
+    @Test
+    void deleteTakesOffWhatTheResourceWroteFromEveryKindOfPrincipal() throws Exception {
+        StackResource r = resource();
+        provisioner.provision(r, props(EVERY_KIND), ctx(null));
+        holdWhatWasWritten();
+
+        provisioner.delete(r, "us-east-1");
+
+        // Catches: the guard that spares another resource's policy also sparing this resource's own.
+        verify(iam).deleteRolePolicy("web-role", "app-policy");
+        verify(iam).deleteUserPolicy("ci-user", "app-policy");
+        verify(iam).deleteGroupPolicy("devs", "app-policy");
+    }
+
+    @Test
+    void deleteOfAResourceKeptBeforeThePolicyWasRecordedTakesWhateverItHoldsOff() {
+        StackResource r = resource();
+        r.setPhysicalId("app-policy");
+        r.getAttributes().put("InlineRoleTargets", "web-role");
+        when(iam.getRolePolicy("web-role", "app-policy")).thenReturn(OTHER_DOCUMENT);
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(iam).deleteRolePolicy("web-role", "app-policy");
+    }
+
+    @Test
+    void deleteOfAPolicyAlreadyOffItsPrincipalIsDone() throws Exception {
+        StackResource r = resource();
+        provisioner.provision(r, props(EVERY_KIND), ctx(null));
+        when(iam.getRolePolicy("web-role", "app-policy"))
+                .thenThrow(new AwsException("NoSuchEntity", "gone", 404));
+        doThrow(new AwsException("NoSuchEntity", "gone", 404)).when(iam).deleteRolePolicy("web-role", "app-policy");
+
+        assertDoesNotThrow(() -> provisioner.delete(r, "us-east-1"));
+    }
+
+    @Test
+    void aRenameLeavesAPolicyAnotherResourceWroteUnderTheOldName() throws Exception {
+        StackResource r = resource();
+        provisioner.provision(r, props(EVERY_KIND), ctx(null));
+        when(iam.getRolePolicy("web-role", "app-policy")).thenReturn(OTHER_DOCUMENT);
+
+        provisioner.provision(r, props(EVERY_KIND.replace("app-policy", "renamed-policy")), ctx("app-policy"));
+
+        verify(iam).putRolePolicy(eq("web-role"), eq("renamed-policy"), any());
+        verify(iam, never()).deleteRolePolicy("web-role", "app-policy");
+    }
+
+    @Test
+    void anUpdateTakesThePolicyOffAPrincipalOnlyWhileItHoldsWhatTheResourceWrote() throws Exception {
+        StackResource r = resource();
+        provisioner.provision(r, props("""
+                {"PolicyName": "app-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                 "Roles": ["web-role", "held-role", "taken-role"]}
+                """), ctx(null));
+        ArgumentCaptor<String> written = ArgumentCaptor.forClass(String.class);
+        verify(iam).putRolePolicy(eq("held-role"), eq("app-policy"), written.capture());
+        when(iam.getRolePolicy("held-role", "app-policy")).thenReturn(written.getValue());
+        when(iam.getRolePolicy("taken-role", "app-policy")).thenReturn(OTHER_DOCUMENT);
+
+        provisioner.provision(r, props("""
+                {"PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                 "Roles": ["web-role"]}
+                """), ctx("app-policy"));
+
+        verify(iam).deleteRolePolicy("held-role", "app-policy");
+        verify(iam, never()).deleteRolePolicy("taken-role", "app-policy");
+    }
+
+    @Test
+    void aRolledBackUpdateGivesTheResourceItsEarlierRecordBack() throws Exception {
+        StackResource r = resource();
+        provisioner.provision(r, props(EVERY_KIND), ctx(null));
+        ArgumentCaptor<String> first = ArgumentCaptor.forClass(String.class);
+        verify(iam).putRolePolicy(eq("web-role"), eq("app-policy"), first.capture());
+        when(iam.getRolePolicy("web-role", "app-policy")).thenReturn(first.getValue());
+        provisioner.provision(r, props(EVERY_KIND.replace("\"Statement\": []",
+                "\"Statement\": [{\"Effect\": \"Deny\", \"Action\": \"s3:*\", \"Resource\": \"*\"}]")),
+                ctx("app-policy"));
+        assertTrue(provisioner.rollbackUpdate(r));
+        reset(iam);
+        when(iam.getRolePolicy("web-role", "app-policy")).thenReturn(first.getValue());
+
+        provisioner.delete(r, "us-east-1");
+
+        // Catches: a rolled back update leaving the record of the document it wrote, so the resource, which holds
+        // the earlier document again, would no longer take its policy off the role.
+        verify(iam).deleteRolePolicy("web-role", "app-policy");
+    }
+
+    @Test
+    void aCreateThatFailedPartwayRecordsWhatItWrote() throws Exception {
+        StackResource r = resource();
+        doThrow(new AwsException("LimitExceeded", "full", 409))
+                .when(iam).putRolePolicy(eq("second-role"), any(), any());
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"PolicyName": "app-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                 "Roles": ["first-role", "second-role"]}
+                """), ctx(null)));
+        ArgumentCaptor<String> written = ArgumentCaptor.forClass(String.class);
+        verify(iam).putRolePolicy(eq("first-role"), eq("app-policy"), written.capture());
+        when(iam.getRolePolicy("first-role", "app-policy")).thenReturn(written.getValue());
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(iam).deleteRolePolicy("first-role", "app-policy");
+    }
+
+    @Test
     void aRollbackPutsBackWhatTheUpdateWroteAndTakesOffWhatItAdded() throws Exception {
         StackResource r = updatedResource("app-policy", "web-role\nold-role");
         when(iam.getRolePolicy("web-role", "app-policy")).thenReturn("web-before");
@@ -224,6 +361,18 @@ class IamPolicyCfnProvisionerTest {
         provisioner.completeUpdate(r);
 
         assertFalse(r.getAttributes().containsKey(CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    private void holdWhatWasWritten() {
+        ArgumentCaptor<String> role = ArgumentCaptor.forClass(String.class);
+        verify(iam).putRolePolicy(eq("web-role"), eq("app-policy"), role.capture());
+        when(iam.getRolePolicy("web-role", "app-policy")).thenReturn(role.getValue());
+        ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
+        verify(iam).putUserPolicy(eq("ci-user"), eq("app-policy"), user.capture());
+        when(iam.getUserPolicy("ci-user", "app-policy")).thenReturn(user.getValue());
+        ArgumentCaptor<String> group = ArgumentCaptor.forClass(String.class);
+        verify(iam).putGroupPolicy(eq("devs"), eq("app-policy"), group.capture());
+        when(iam.getGroupPolicy("devs", "app-policy")).thenReturn(group.getValue());
     }
 
     private static StackResource updatedResource(String policyName, String roleTargets) {

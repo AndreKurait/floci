@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -40,6 +41,11 @@ import java.util.function.Function;
  * the name the update wrote or removed, or loses the policy the update added, and the resource gets back
  * the policy name and targets it had.
  *
+ * <p>The resource keeps a record of the document it put (see {@link CfnWrittenPolicy}), and takes a policy off a
+ * principal only while the principal still holds that document under the name. A stack update that moves a principal
+ * to a new resource of the same {@code PolicyName} writes the new one first, and the delete of the old resource must
+ * not take it off again.
+ *
  * <p>A physical id that is a managed policy ARN is a pre-inline upgrade: those stacks persisted the
  * policy as a customer-managed policy, so the legacy representation is migrated (detached and
  * deleted) here and removed on delete.
@@ -52,8 +58,10 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::IAM::Policy";
     private static final String SNAPSHOT = CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** The {@link CfnWrittenPolicy#record} of the document the resource put on its principals. */
+    private static final String WRITTEN_ATTR = "__FlociInlinePolicyWritten";
     private static final List<String> TRACKED_ATTRIBUTES = List.of("InlineRoleTargets", "InlineUserTargets",
-            "InlineGroupTargets", CfnRollback.ROLLBACK_OWNED_ATTR);
+            "InlineGroupTargets", CfnRollback.ROLLBACK_OWNED_ATTR, WRITTEN_ATTR);
     private static final String INLINE_CLEANUP_POLICY_NAME_ATTR = "__FlociInlineCleanupPolicyName";
     private static final String INLINE_CLEANUP_ROLE_TARGETS_ATTR = "__FlociInlineCleanupRoleTargets";
     private static final String INLINE_CLEANUP_USER_TARGETS_ATTR = "__FlociInlineCleanupUserTargets";
@@ -78,6 +86,7 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         String previousRoleTargets = r.getAttributes().get("InlineRoleTargets");
         String previousUserTargets = r.getAttributes().get("InlineUserTargets");
         String previousGroupTargets = r.getAttributes().get("InlineGroupTargets");
+        String previousWritten = r.getAttributes().get(WRITTEN_ATTR);
         Map<String, String> previousAttributes = new LinkedHashMap<>();
         for (String attribute : TRACKED_ATTRIBUTES) {
             String value = r.getAttributes().get(attribute);
@@ -125,11 +134,11 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
             cleanupPendingInlinePolicies(r);
             if (!legacyManagedPolicy && previousPolicyName != null && !previousPolicyName.equals(name)) {
                 removeRenamedInlinePolicies(previousRoleTargets, desiredRoles,
-                        policyAccess("Role", previousPolicyName), removedPolicies);
+                        policyAccess("Role", previousPolicyName), previousWritten, removedPolicies);
                 removeRenamedInlinePolicies(previousUserTargets, desiredUsers,
-                        policyAccess("User", previousPolicyName), removedPolicies);
+                        policyAccess("User", previousPolicyName), previousWritten, removedPolicies);
                 removeRenamedInlinePolicies(previousGroupTargets, desiredGroups,
-                        policyAccess("Group", previousPolicyName), removedPolicies);
+                        policyAccess("Group", previousPolicyName), previousWritten, removedPolicies);
             }
             putInlinePolicy(desiredRoles, roleTargets, doc,
                     policyAccess("Role", name), previousPolicyName != null, writtenPolicies);
@@ -141,17 +150,18 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
             if (legacyManagedPolicy) {
                 migrateLegacyManagedPolicy(r);
             } else {
-                deleteRemovedInlinePolicies(previousRoleTargets, roleTargets,
-                        previousPolicyName, policyAccess("Role", previousPolicyName), removedPolicies);
-                deleteRemovedInlinePolicies(previousUserTargets, userTargets,
-                        previousPolicyName, policyAccess("User", previousPolicyName), removedPolicies);
-                deleteRemovedInlinePolicies(previousGroupTargets, groupTargets,
-                        previousPolicyName, policyAccess("Group", previousPolicyName), removedPolicies);
+                deleteRemovedInlinePolicies(previousRoleTargets, roleTargets, previousPolicyName,
+                        policyAccess("Role", previousPolicyName), previousWritten, removedPolicies);
+                deleteRemovedInlinePolicies(previousUserTargets, userTargets, previousPolicyName,
+                        policyAccess("User", previousPolicyName), previousWritten, removedPolicies);
+                deleteRemovedInlinePolicies(previousGroupTargets, groupTargets, previousPolicyName,
+                        policyAccess("Group", previousPolicyName), previousWritten, removedPolicies);
             }
         } catch (RuntimeException failure) {
             if (previousPolicyName == null) {
                 r.setPhysicalId(policyName);
                 recordInlinePolicyTargets(r, roleTargets, userTargets, groupTargets);
+                r.getAttributes().put(WRITTEN_ATTR, CfnWrittenPolicy.record(doc));
             } else {
                 rollbackInlinePolicyUpdate(r, failure, policyName, writtenPolicies, removedPolicies);
             }
@@ -161,6 +171,7 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(policyName);
         r.getAttributes().remove("Arn");
         recordInlinePolicyTargets(r, roleTargets, userTargets, groupTargets);
+        r.getAttributes().put(WRITTEN_ATTR, CfnWrittenPolicy.record(doc));
         if (previousPolicyName != null && !legacyManagedPolicy) {
             saveSnapshot(r, previousPolicyName, previousAttributes, writtenPolicies, removedPolicies);
         }
@@ -283,12 +294,24 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         String policyName = resource.getPhysicalId();
-        detachInline(resource.getAttributes().get("InlineRoleTargets"),
-                name -> iam.deleteRolePolicy(name, policyName));
-        detachInline(resource.getAttributes().get("InlineUserTargets"),
-                name -> iam.deleteUserPolicy(name, policyName));
-        detachInline(resource.getAttributes().get("InlineGroupTargets"),
-                name -> iam.deleteGroupPolicy(name, policyName));
+        // A principal now holding another document under the name had it put there after this resource wrote its own,
+        // by the resource a stack update moved the principal to: that policy is not this resource's to take off.
+        String written = resource.getAttributes().get(WRITTEN_ATTR);
+        detachInline(resource.getAttributes().get("InlineRoleTargets"), name -> {
+            if (iam.roleHoldsWritten(name, policyName, written)) {
+                iam.deleteRolePolicy(name, policyName);
+            }
+        });
+        detachInline(resource.getAttributes().get("InlineUserTargets"), name -> {
+            if (iam.userHoldsWritten(name, policyName, written)) {
+                iam.deleteUserPolicy(name, policyName);
+            }
+        });
+        detachInline(resource.getAttributes().get("InlineGroupTargets"), name -> {
+            if (iam.groupHoldsWritten(name, policyName, written)) {
+                iam.deleteGroupPolicy(name, policyName);
+            }
+        });
     }
 
     private static boolean hasPrincipals(JsonNode props, String propName) {
@@ -296,9 +319,14 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         return node != null && node.isArray() && !node.isEmpty();
     }
 
+    /**
+     * {@code holdsWritten} asks, of a principal and a {@link CfnWrittenPolicy#record}, whether the principal's
+     * policy under the name is the one recorded.
+     */
     private record InlinePolicyAccess(String kind, String name, BiConsumer<String, String> write,
                                       BiFunction<String, String, InlinePolicyChange> update,
-                                      Function<String, InlinePolicyChange> remove) {}
+                                      Function<String, InlinePolicyChange> remove,
+                                      BiPredicate<String, String> holdsWritten) {}
 
     private record InlinePolicyUndo(InlinePolicyAccess access, String principal, InlinePolicyChange change) {
         void restore() {
@@ -311,15 +339,18 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
             case "Role" -> new InlinePolicyAccess(kind, name,
                     (principal, document) -> iam.putRolePolicy(principal, name, document),
                     (principal, document) -> iam.putRolePolicyWithRollback(principal, name, document),
-                    principal -> iam.deleteRolePolicyWithRollback(principal, name));
+                    principal -> iam.deleteRolePolicyWithRollback(principal, name),
+                    (principal, recorded) -> iam.roleHoldsWritten(principal, name, recorded));
             case "User" -> new InlinePolicyAccess(kind, name,
                     (principal, document) -> iam.putUserPolicy(principal, name, document),
                     (principal, document) -> iam.putUserPolicyWithRollback(principal, name, document),
-                    principal -> iam.deleteUserPolicyWithRollback(principal, name));
+                    principal -> iam.deleteUserPolicyWithRollback(principal, name),
+                    (principal, recorded) -> iam.userHoldsWritten(principal, name, recorded));
             case "Group" -> new InlinePolicyAccess(kind, name,
                     (principal, document) -> iam.putGroupPolicy(principal, name, document),
                     (principal, document) -> iam.putGroupPolicyWithRollback(principal, name, document),
-                    principal -> iam.deleteGroupPolicyWithRollback(principal, name));
+                    principal -> iam.deleteGroupPolicyWithRollback(principal, name),
+                    (principal, recorded) -> iam.groupHoldsWritten(principal, name, recorded));
             default -> throw new IllegalArgumentException(kind);
         };
     }
@@ -352,10 +383,11 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void removeRenamedInlinePolicies(String previousTargets, List<String> desiredTargets,
-                                             InlinePolicyAccess access, List<InlinePolicyUndo> removedPolicies) {
+                                             InlinePolicyAccess access, String previousWritten,
+                                             List<InlinePolicyUndo> removedPolicies) {
         Set<String> retainedTargets = new HashSet<>(desiredTargets);
         detachInline(previousTargets, name -> {
-            if (retainedTargets.contains(name)) {
+            if (retainedTargets.contains(name) && access.holdsWritten().test(name, previousWritten)) {
                 InlinePolicyChange change = access.remove().apply(name);
                 removedPolicies.add(new InlinePolicyUndo(access, name, change));
             }
@@ -442,14 +474,14 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void deleteRemovedInlinePolicies(String previousTargets, List<String> currentTargets,
-                                             String previousPolicyName,
-                                             InlinePolicyAccess access, List<InlinePolicyUndo> removedPolicies) {
+                                             String previousPolicyName, InlinePolicyAccess access,
+                                             String previousWritten, List<InlinePolicyUndo> removedPolicies) {
         if (previousPolicyName == null) {
             return;
         }
         Set<String> retainedTargets = new HashSet<>(currentTargets);
         detachInline(previousTargets, name -> {
-            if (!retainedTargets.contains(name)) {
+            if (!retainedTargets.contains(name) && access.holdsWritten().test(name, previousWritten)) {
                 InlinePolicyChange change = access.remove().apply(name);
                 removedPolicies.add(new InlinePolicyUndo(access, name, change));
             }

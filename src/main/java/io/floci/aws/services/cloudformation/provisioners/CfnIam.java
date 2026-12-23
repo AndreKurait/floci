@@ -235,6 +235,17 @@ public class CfnIam {
         return holds(() -> iam.getRole(roleName), role -> document.equals(role.getInlinePolicies().get(policyName)));
     }
 
+    /**
+     * Whether the role's policy {@code policyName} is the one {@code recorded} names, so that taking it off takes off
+     * what the resource wrote and not what another resource has put under the name since. Asked whatever enforcement
+     * is on, since it reads for the resource's own sake. A resource with no record, and a policy or role that is gone,
+     * hold: the delete is then made as it always was, and answers {@code NoSuchEntity} if it must.
+     */
+    boolean roleHoldsWritten(String roleName, String policyName, String recorded) {
+        return recorded == null || held(() -> iam.getRolePolicy(roleName, policyName))
+                .map(document -> CfnWrittenPolicy.holds(recorded, document)).orElse(true);
+    }
+
     void deleteRole(String roleName) {
         access.requireIam("iam:DeleteRole", form("RoleName", roleName));
         iam.deleteRole(roleName);
@@ -396,6 +407,12 @@ public class CfnIam {
         return holds(() -> iam.getUser(userName), user -> document.equals(user.getInlinePolicies().get(policyName)));
     }
 
+    /** As {@link #roleHoldsWritten} for a user. */
+    boolean userHoldsWritten(String userName, String policyName, String recorded) {
+        return recorded == null || held(() -> iam.getUserPolicy(userName, policyName))
+                .map(document -> CfnWrittenPolicy.holds(recorded, document)).orElse(true);
+    }
+
     /** The password is no part of what the permission is decided on, so the check is not given it. */
     LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired) {
         access.requireIam("iam:CreateLoginProfile", form("UserName", userName));
@@ -510,6 +527,12 @@ public class CfnIam {
     private boolean holdsGroupPolicy(String groupName, String policyName, String document) {
         return holds(() -> iam.getGroup(groupName),
                 group -> document.equals(group.getInlinePolicies().get(policyName)));
+    }
+
+    /** As {@link #roleHoldsWritten} for a group. */
+    boolean groupHoldsWritten(String groupName, String policyName, String recorded) {
+        return recorded == null || held(() -> iam.getGroupPolicy(groupName, policyName))
+                .map(document -> CfnWrittenPolicy.holds(recorded, document)).orElse(true);
     }
 
     // Managed policies
