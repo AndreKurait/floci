@@ -230,6 +230,7 @@ class CfnRoleRequestsTest {
             "AWS::Scheduler::Schedule | {\"Target\":{\"RoleArn\":{\"Fn::Split\":[\"|\",\"@a\"]}}}",
             "AWS::Scheduler::Schedule | {\"Target\":{\"roleArn\":\"@a\"}}",
             "AWS::Scheduler::Schedule | {\"Target\":{\"RoleARN\":\"@a\"}}",
+            "AWS::SES::ReceiptRule | {\"Rule\":{\"Actions\":[{\"S3Action\":{\"IAMRoleARN\":\"@a\"}}]}}",
             "AWS::EC2::LaunchTemplate | {\"LaunchTemplateData\":{\"iamInstanceProfile\":{\"Arn\":\"@a\"}}}",
             "AWS::EC2::LaunchTemplate | {\"LaunchTemplateData\":{\"IamInstanceProfile\":{\"arn\":\"@a\"}}}",
             "AWS::AutoScaling::AutoScalingGroup | {\"LaunchTemplate\":{\"LaunchTemplateId\":[\"lt-1\"],\"Version\":\"1\"}}",
@@ -242,6 +243,14 @@ class CfnRoleRequestsTest {
         AwsException refused = assertThrows(AwsException.class, () -> passed(row[0], row[1], UnaryOperator.identity()));
 
         assertEquals("AccessDenied", refused.getErrorCode());
+    }
+
+    @Test
+    void theKeysOfAMapACustomerNamesAreNoSpellingOfARole() {
+        assertEquals("a>events", passed("AWS::Events::Rule", """
+                {"Targets":[{"Id":"1","Arn":"x","RoleArn":"@a","InputTransformer":{"InputTemplate":"<roleArn>",
+                "InputPathsMap":{"roleArn":"$.detail.role","targets":"$.detail.targets"}}}]}""",
+                UnaryOperator.identity()));
     }
 
     @Test

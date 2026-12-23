@@ -173,7 +173,11 @@ final class CfnRoleRequests {
             }
         }
         List<RoleRequest> requests = roles.requests().apply(resolved);
-        requests.forEach(request -> refuseOtherSpellings(PassedRoleNames.of(request.operation()), request.body()));
+        for (RoleRequest request : requests) {
+            PassedRoleNames.misspelled(request.operation(), request.body()).ifPresent(name -> {
+                throw unclear("The type has no property " + name);
+            });
+        }
         return requests;
     }
 
@@ -184,16 +188,6 @@ final class CfnRoleRequests {
         ArrayNode roles = JsonNodeFactory.instance.arrayNode();
         engine.resolveStringList(engine.omitNoValue(declared)).forEach(roles::add);
         return roles;
-    }
-
-    /** Refuses a member at any depth whose name differs in case alone from one the roles are read by. */
-    private static void refuseOtherSpellings(Set<String> names, JsonNode value) {
-        for (String name : value.propertyNames()) {
-            if (!names.contains(name) && names.stream().anyMatch(name::equalsIgnoreCase)) {
-                throw unclear("The type has no property " + name);
-            }
-        }
-        value.forEach(member -> refuseOtherSpellings(names, member));
     }
 
     private static void refuseOtherSpellings(List<String> properties, JsonNode props) {
