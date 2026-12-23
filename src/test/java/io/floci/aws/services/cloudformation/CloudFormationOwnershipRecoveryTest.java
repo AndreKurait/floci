@@ -64,7 +64,7 @@ class CloudFormationOwnershipRecoveryTest {
             assertEquals("original-api", persisted.getResources().get("Child").getAttributes().get("ApiId"));
             verifyNoInteractions(api);
             return null;
-        }).when(storage).putForAccount(eq(ACCOUNT), anyString(), any());
+        }).doNothing().when(storage).putForAccount(eq(ACCOUNT), anyString(), any());
         try {
             service.deleteStackResources(stack, REGION, ACCOUNT);
             assertEquals("DELETE_COMPLETE", stack.getStatus());
