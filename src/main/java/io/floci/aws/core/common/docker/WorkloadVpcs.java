@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * The VPC of the workload behind an address on a Docker network of no VPC. A container in a VPC may be on such a
@@ -104,19 +105,35 @@ final class WorkloadVpcs {
      * Docker lists a container a moment after it has started it. Never on an event loop.
      */
     Optional<Workload> read(InetAddress peer) {
+        List<Running> holders = holders(peer);
+        if (holders.isEmpty()) {
+            return Optional.empty();
+        }
+        // A network made since Docker's networks were read is placed by another read.
+        boolean placed = holders.stream().allMatch(this::placed)
+                || networkRead.getAsBoolean() && holders.stream().allMatch(this::placed);
+        return Optional.of(workload(peer, holders, placed));
+    }
+
+    /**
+     * The ids of the running containers that hold {@code peer}, which is connected now; those that joined another's
+     * network are not told. Empty, and waits, as {@link #read} is and does.
+     */
+    Set<String> containersAt(InetAddress peer) {
+        return holders(peer).stream().map(holder -> holder.containers().getFirst().id()).collect(Collectors.toSet());
+    }
+
+    private List<Running> holders(InetAddress peer) {
         for (int attempt = 0; attempt < 2; attempt++) {
             if (!reads.fresh()) {
-                return Optional.empty();
+                return List.of();
             }
             List<Running> holders = running.getOrDefault(peer, List.of());
             if (!holders.isEmpty()) {
-                // A network made since Docker's networks were read is placed by another read.
-                boolean placed = holders.stream().allMatch(this::placed)
-                        || networkRead.getAsBoolean() && holders.stream().allMatch(this::placed);
-                return Optional.of(workload(peer, holders, placed));
+                return holders;
             }
         }
-        return Optional.empty();
+        return List.of();
     }
 
     /** Whether each network {@code container} is on is known to be a VPC's or to be no VPC's. */

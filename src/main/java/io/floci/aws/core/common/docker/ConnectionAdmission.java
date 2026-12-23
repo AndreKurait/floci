@@ -135,10 +135,17 @@ public interface ConnectionAdmission {
     static Handler<HttpServerRequest> requests(Vertx vertx, ConnectionAdmission admission,
                                                Function<HttpServerRequest, SocketAddress> peer,
                                                Handler<HttpServerRequest> next) {
+        return requests(vertx, admission, HttpServerRequest::localAddress, peer, next);
+    }
+
+    private static Handler<HttpServerRequest> requests(Vertx vertx, ConnectionAdmission admission,
+                                                       Function<HttpServerRequest, SocketAddress> local,
+                                                       Function<HttpServerRequest, SocketAddress> peer,
+                                                       Handler<HttpServerRequest> next) {
         if (admission == ALL) {
             return next;
         }
-        return request -> gate(vertx, admission, request.localAddress(), peer.apply(request), request,
+        return request -> gate(vertx, admission, local.apply(request), peer.apply(request), request,
                 (admitted, go) -> {
                     if (!go) {
                         request.connection().close();
@@ -146,6 +153,16 @@ public interface ConnectionAdmission {
                         next.handle(admitted);
                     }
                 }, () -> hold(request), () -> release(request));
+    }
+
+    /**
+     * {@link #requests} for a listener that may read a PROXY preface: judged by the addresses of the connection itself,
+     * whatever a preface says they are.
+     */
+    static Handler<HttpServerRequest> prefacedRequests(Vertx vertx, ConnectionAdmission admission,
+                                                       Handler<HttpServerRequest> next) {
+        return requests(vertx, admission, request -> request.connection().localAddress(true),
+                request -> request.connection().remoteAddress(true), next);
     }
 
     /**
@@ -190,10 +207,22 @@ public interface ConnectionAdmission {
 
     /** {@link #requests} for raw TCP connections. */
     static Handler<NetSocket> sockets(Vertx vertx, ConnectionAdmission admission, Handler<NetSocket> next) {
+        return sockets(vertx, admission, NetSocket::localAddress, NetSocket::remoteAddress, next);
+    }
+
+    /** {@link #prefacedRequests} for raw TCP connections. */
+    static Handler<NetSocket> prefacedSockets(Vertx vertx, ConnectionAdmission admission, Handler<NetSocket> next) {
+        return sockets(vertx, admission, socket -> socket.localAddress(true), socket -> socket.remoteAddress(true),
+                next);
+    }
+
+    private static Handler<NetSocket> sockets(Vertx vertx, ConnectionAdmission admission,
+                                              Function<NetSocket, SocketAddress> local,
+                                              Function<NetSocket, SocketAddress> peer, Handler<NetSocket> next) {
         if (admission == ALL) {
             return next;
         }
-        return socket -> gate(vertx, admission, socket.localAddress(), socket.remoteAddress(), socket,
+        return socket -> gate(vertx, admission, local.apply(socket), peer.apply(socket), socket,
                 (admitted, go) -> {
                     if (!go) {
                         socket.close();
