@@ -2,7 +2,10 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.applicationautoscaling.ScalingConfigurationParser;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnCapacityScaling.Capacity;
+import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnCapacityScaling.Setting;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -64,6 +67,62 @@ final class DynamoDbCfnGlobalTable {
                 : new DynamoDbCfnGlobalTable(engine, current).asTable(props, replica);
     }
 
+    /** The capacities of the table and its indexes that scale; an on-demand table has none. */
+    static List<Setting> scaling(JsonNode props, JsonNode replica, CloudFormationTemplateEngine engine) {
+        return props == null || !props.isObject() || ON_DEMAND.equals(engine.resolve(props.get("BillingMode")))
+                ? List.of() : new DynamoDbCfnGlobalTable(engine, null).scaling(props, replica);
+    }
+
+    private List<Setting> scaling(JsonNode props, JsonNode replica) {
+        List<Setting> settings = new ArrayList<>();
+        addScaling(settings, null, props, replica);
+        Map<String, JsonNode> replicaIndexes = replicaIndexes(replica);
+        for (JsonNode index : items(props, INDEXES)) {
+            String name = engine.resolve(index.get("IndexName"));
+            addScaling(settings, name, index, replicaIndexes.get(name));
+        }
+        return settings;
+    }
+
+    private void addScaling(List<Setting> settings, String index, JsonNode owner, JsonNode replicaOwner) {
+        JsonNode read = replicaFirst(owner, replicaOwner, "ReadProvisionedThroughputSettings");
+        if (number(read, "ReadCapacityUnits") == null) {
+            addScaling(settings, new Capacity(index, true), object(read, "ReadCapacityAutoScalingSettings"));
+        }
+        addScaling(settings, new Capacity(index, false), object(
+                object(owner, "WriteProvisionedThroughputSettings"), "WriteCapacityAutoScalingSettings"));
+    }
+
+    private void addScaling(List<Setting> settings, Capacity capacity, JsonNode declared) {
+        if (declared == null) {
+            return;
+        }
+        JsonNode tracking = engine.resolveNode(declared.get("TargetTrackingScalingPolicyConfiguration"));
+        if (tracking == null || !tracking.isObject()) {
+            throw missing("TargetTrackingScalingPolicyConfiguration");
+        }
+        settings.add(new Setting(capacity, limit(declared, "MinCapacity"), limit(declared, "MaxCapacity"),
+                ScalingConfigurationParser.parseTargetTracking(tracking, MAPPER)));
+    }
+
+    private int limit(JsonNode declared, String member) {
+        Long limit = number(declared, member);
+        if (limit == null) {
+            throw missing(member);
+        }
+        return Math.toIntExact(limit);
+    }
+
+    private static AwsException missing(String member) {
+        return new AwsException("InvalidRequest", "Required property [" + member + "] not found", 400);
+    }
+
+    private Map<String, JsonNode> replicaIndexes(JsonNode replica) {
+        Map<String, JsonNode> indexes = new HashMap<>();
+        items(replica, INDEXES).forEach(index -> indexes.put(engine.resolve(index.get("IndexName")), index));
+        return indexes;
+    }
+
     private JsonNode asTable(JsonNode props, JsonNode replica) {
         ObjectNode table = (ObjectNode) props.deepCopy();
         for (String setting : REPLICA_SETTINGS) {
@@ -72,8 +131,7 @@ final class DynamoDbCfnGlobalTable {
             }
         }
         setMaximums(table, props, replica);
-        Map<String, JsonNode> replicaIndexes = new HashMap<>();
-        items(replica, INDEXES).forEach(index -> replicaIndexes.put(engine.resolve(index.get("IndexName")), index));
+        Map<String, JsonNode> replicaIndexes = replicaIndexes(replica);
         List<ObjectNode> indexes = items(props, INDEXES).stream()
                 .filter(JsonNode::isObject).map(index -> (ObjectNode) index.deepCopy()).toList();
         for (ObjectNode index : indexes) {
@@ -156,8 +214,7 @@ final class DynamoDbCfnGlobalTable {
         Long min = number(settings, "MinCapacity");
         Long max = number(settings, "MaxCapacity");
         if (min == null || max == null) {
-            throw new AwsException("InvalidRequest", "Required property [" + (min == null ? "MinCapacity"
-                    : "MaxCapacity") + "] not found", 400);
+            throw missing(min == null ? "MinCapacity" : "MaxCapacity");
         }
         if (now > 0) {
             return Math.max(min, Math.min(max, now));

@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
+import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -38,6 +40,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -64,12 +67,13 @@ class DynamoDbCfnProvisionerTest {
     private final DynamoDbService dynamoDb = mock(DynamoDbService.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final NativeDynamoDbBackend backend = new NativeDynamoDbBackend(null, null, null, dynamoDb, null, null, mapper);
+    private final ApplicationAutoScalingService scaling = mock(ApplicationAutoScalingService.class);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
             new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")), call -> {
                 assertEquals("DeleteTable", call.action());
                 backend.deleteTable(call.scope(), call.body().path("TableName").asText());
                 return new Reply(200, null, Map.of());
-            });
+            }, scaling);
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -118,6 +122,31 @@ class DynamoDbCfnProvisionerTest {
     void ownsExactlyTheThreeDynamoDbTypes() {
         assertEquals(Set.of("AWS::DynamoDB::Table", "AWS::DynamoDB::GlobalTable", "Custom::DynamoDBReplica"),
                 provisioner.resourceTypes());
+    }
+
+    @Test
+    void deletingAGlobalTableEndsTheScalingOfItsCapacitiesAlone() {
+        when(scaling.describeScalableTargets("dynamodb", List.of(), null, "us-east-1")).thenReturn(List.of(
+                target("table/" + TABLE_NAME, "dynamodb:table:ReadCapacityUnits"),
+                target("table/" + TABLE_NAME + "/index/byDate", "dynamodb:index:WriteCapacityUnits"),
+                target("table/" + TABLE_NAME + "-other", "dynamodb:table:ReadCapacityUnits")));
+
+        provisioner.delete("AWS::DynamoDB::Table", TABLE_NAME, "us-east-1");
+        verify(scaling, never()).deregisterScalableTarget(any(), any(), any(), any());
+
+        provisioner.delete("AWS::DynamoDB::GlobalTable", TABLE_NAME, "us-east-1");
+        verify(scaling).deregisterScalableTarget("dynamodb", "table/" + TABLE_NAME,
+                "dynamodb:table:ReadCapacityUnits", "us-east-1");
+        verify(scaling).deregisterScalableTarget("dynamodb", "table/" + TABLE_NAME + "/index/byDate",
+                "dynamodb:index:WriteCapacityUnits", "us-east-1");
+        verify(scaling, times(2)).deregisterScalableTarget(any(), any(), any(), any());
+    }
+
+    private static ScalableTarget target(String resourceId, String dimension) {
+        ScalableTarget target = new ScalableTarget();
+        target.setResourceId(resourceId);
+        target.setScalableDimension(dimension);
+        return target;
     }
 
     /** The registry schema declares only Arn and StreamArn read-only on a plain table; TableId belongs to the global table. */

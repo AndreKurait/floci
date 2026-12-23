@@ -672,7 +672,10 @@ read setting comes before the one of the whole table. `ReadProvisionedThroughput
 `WriteProvisionedThroughputSettings` become its provisioned capacity. For a capacity
 [that scales](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-dynamodb-globaltable-capacityautoscalingsettings.html),
 the table starts with `SeedCapacity`, or with `MinCapacity` when there is none, and an update keeps the capacity it has
-within `MinCapacity` and `MaxCapacity`. No scaling policy is created, so the capacity does not follow the load.
+within `MinCapacity` and `MaxCapacity`. The capacity then has a scalable target and a target tracking policy in
+[Application Auto Scaling](applicationautoscaling.md), in the stack's Region alone, which follow the template and go when
+it gives the capacity a fixed value, when the table turns to on-demand and when the stack is deleted. A failed update puts
+them back.
 
 ## SES Email Identities
 

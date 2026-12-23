@@ -4,6 +4,7 @@ import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
@@ -91,6 +92,43 @@ class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
 
         stack.update(template(SCALED.formatted(4, 10, 8), FAILURE), "UPDATE_ROLLBACK_COMPLETE");
         assertCapacity(8, 2);
+    }
+
+    @Test
+    void aCapacityThatScalesHasATargetAndAPolicyUntilTheTemplateDropsIt() {
+        stack.create(template(SCALED.formatted(2, 10, 7), ""));
+        String write = "dynamodb:table:WriteCapacityUnits 2-10 at 70.0";
+        assertEquals(List.of(write), scaling());
+
+        stack.update(template(SCALED.formatted(4, 12, 7), FAILURE), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(write), scaling());
+
+        stack.update(template(ON_DEMAND.formatted(INDEX), FAILURE), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(write), scaling());
+
+        String index = ",'GlobalSecondaryIndexes':[{" + INDEX + ",'WriteProvisionedThroughputSettings':{"
+                + "'WriteCapacityAutoScalingSettings':{'MinCapacity':3,'MaxCapacity':9,"
+                + "'TargetTrackingScalingPolicyConfiguration':{'TargetValue':50,'ScaleInCooldown':60}}}}]";
+        stack.update(template(SCALED.formatted(4, 12, 7) + index, ""), "UPDATE_COMPLETE");
+        assertEquals(List.of("dynamodb:table:WriteCapacityUnits 4-12 at 70.0",
+                "dynamodb:index:WriteCapacityUnits 3-9 at 50.0"), scaling());
+
+        stack.update(template(ON_DEMAND.formatted(INDEX), ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(), scaling());
+    }
+
+    /** Each scalable target of the table and its index, with its limits and the target value of its policy. */
+    private List<String> scaling() {
+        ApplicationAutoScalingClient scaling = stack.client(ApplicationAutoScalingClient.builder());
+        String table = "table/" + stack.name();
+        return scaling.describeScalableTargets(request -> request.serviceNamespace("dynamodb")
+                        .resourceIds(table, table + "/index/byDate")).scalableTargets().stream()
+                .map(target -> target.scalableDimensionAsString() + " " + target.minCapacity() + "-"
+                        + target.maxCapacity() + " at " + scaling.describeScalingPolicies(request -> request
+                                .serviceNamespace("dynamodb").resourceId(target.resourceId())
+                                .scalableDimension(target.scalableDimension())).scalingPolicies().getFirst()
+                        .targetTrackingScalingPolicyConfiguration().targetValue())
+                .toList();
     }
 
     private void assertNoSettings() {

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
@@ -105,7 +106,8 @@ class DynamoDbThroughputCfnProvisionerTest {
     private final NativeDynamoDbBackend backend =
             new NativeDynamoDbBackend(null, null, tableService, dynamoDb, null, null, mapper);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
-            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")), backend);
+            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")), backend,
+            mock(ApplicationAutoScalingService.class));
 
     private ProvisionContext ctx() {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000", "my-stack");

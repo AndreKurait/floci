@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
@@ -106,14 +107,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private final DynamoDbOperations operations;
     private final DynamoDbCfnTableShape tableShape;
     private final DynamoDbCfnTableSettings tableSettings;
+    private final DynamoDbCfnCapacityScaling capacityScaling;
 
     @Inject
-    public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, DynamoDbOperations operations) {
+    public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, DynamoDbOperations operations,
+                                  ApplicationAutoScalingService scaling) {
         this.dynamoDb = dynamoDb;
         this.operations = operations;
         this.tableShape = new DynamoDbCfnTableShape(dynamoDb,
                 (scope, request) -> callDynamoDb(scope, "UpdateTable", request));
         this.tableSettings = new DynamoDbCfnTableSettings(tableShape::update, this::callDynamoDb);
+        this.capacityScaling = new DynamoDbCfnCapacityScaling(scaling);
     }
 
     @Override
@@ -124,7 +128,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
-            case "AWS::DynamoDB::Table" -> provisionTable(r, props, ctx);
+            case "AWS::DynamoDB::Table" -> provisionTable(r, props, ctx, null);
             case "AWS::DynamoDB::GlobalTable" -> provisionGlobalTable(r, props, ctx);
             case "Custom::DynamoDBReplica" -> provisionReplica(r, props, ctx);
             default -> throw new IllegalStateException(
@@ -147,12 +151,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         switch (resourceType) {
-            case "AWS::DynamoDB::Table", "AWS::DynamoDB::GlobalTable" -> CfnDeletes.safeDelete(
-                    "DynamoDB table", physicalId,
-                    // Deletes get no ProvisionContext; the engine and Cloud Control run them as the stack account.
-                    () -> callDynamoDb(dynamoDb.scope(region), "DeleteTable",
-                            MAPPER.createObjectNode().put("TableName", physicalId)),
-                    "ResourceNotFoundException");
+            case "AWS::DynamoDB::Table" -> deleteTable(physicalId, region);
+            case "AWS::DynamoDB::GlobalTable" -> {
+                deleteTable(physicalId, region);
+                capacityScaling.removeAll(physicalId, region);
+            }
             // Nothing to derive from the id alone once the attributes are gone; the replica stays.
             case "Custom::DynamoDBReplica" -> LOG.warnv(
                     "No delete implemented for resource type {0}: {1} is not removed here.",
@@ -162,15 +165,29 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    private void deleteTable(String tableName, String region) {
+        // Deletes get no ProvisionContext; the engine and Cloud Control run them as the stack account.
+        CfnDeletes.safeDelete("DynamoDB table", tableName,
+                () -> callDynamoDb(dynamoDb.scope(region), "DeleteTable",
+                        MAPPER.createObjectNode().put("TableName", tableName)),
+                "ResourceNotFoundException");
+    }
+
     /** Provisions the replica in the stack's Region as the table it is, with the settings the template gives it. */
     private void provisionGlobalTable(StackResource r, JsonNode props, ProvisionContext ctx) {
         TableDefinition current = ctx.isUpdate() && ctx.priorPhysicalId() != null
                 ? describeOrNull(new Scope(ctx.accountId(), ctx.region()), ctx.priorPhysicalId()) : null;
+        JsonNode replica = localReplica(props, ctx.region(), ctx.engine());
         JsonNode prior = ctx.priorProperties();
-        provisionTable(r, DynamoDbCfnGlobalTable.asTable(props, localReplica(props, ctx.region(), ctx.engine()),
-                        ctx.engine(), current),
-                ctx.withPriorProperties(DynamoDbCfnGlobalTable.asTable(prior,
-                        localReplica(prior, ctx.region(), ctx.priorEngine()), ctx.priorEngine(), null)));
+        JsonNode priorReplica = localReplica(prior, ctx.region(), ctx.priorEngine());
+        // Application Auto Scaling reaches the native backend's tables alone.
+        DynamoDbCfnCapacityScaling.Declared scaled = !dynamoDb.tables().keepsTableSettings() ? null
+                : new DynamoDbCfnCapacityScaling.Declared(
+                        DynamoDbCfnGlobalTable.scaling(props, replica, ctx.engine()),
+                        DynamoDbCfnGlobalTable.scaling(prior, priorReplica, ctx.priorEngine()));
+        provisionTable(r, DynamoDbCfnGlobalTable.asTable(props, replica, ctx.engine(), current),
+                ctx.withPriorProperties(DynamoDbCfnGlobalTable.asTable(prior, priorReplica, ctx.priorEngine(), null)),
+                scaled);
     }
 
     private TableDefinition describeOrNull(Scope scope, String tableName) {
@@ -184,7 +201,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void provisionTable(StackResource r, JsonNode props, ProvisionContext ctx) {
+    /** @param scaled the capacities a global table's template scales, or null where none can be */
+    private void provisionTable(StackResource r, JsonNode props, ProvisionContext ctx,
+                                DynamoDbCfnCapacityScaling.Declared scaled) {
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
         if (ctx.isUpdate()) {
@@ -424,7 +443,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null)
                         : null;
                 snapshotBeforeUpdate(r, scope, tableName, table, currentTags, currentTtl, currentPitr, kinesisManaged,
-                        policyApplies, priorPolicy, streamPolicyManaged ? streamPolicySnapshot(r, scope, table) : null);
+                        policyApplies, priorPolicy, streamPolicyManaged ? streamPolicySnapshot(r, scope, table) : null,
+                        scaled == null ? null : capacityScaling.snapshot(tableName, scaled, region));
+                if (scaled != null) {
+                    capacityScaling.removeDropped(tableName, scaled, region);
+                }
             }
 
             reconcileTags(scope, table.getTableArn(), currentTags,
@@ -510,6 +533,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
             if (protectionManaged) {
                 reconcileDeletionProtection(scope, tableName, table, desiredProtection);
+            }
+            if (scaled != null) {
+                capacityScaling.apply(tableName, scaled, region);
             }
             // Only a live stream has an ARN worth handing to Fn::GetAtt. Publishing one unconditionally
             // resolved to nothing on a streamless table; publishing the retained ARN of a stream that
@@ -1182,7 +1208,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                                              Map<String, String> tags, TimeToLive ttl, PointInTimeRecovery pitr,
                                              boolean kinesisManaged,
                                              boolean policyApplies, String resourcePolicy,
-                                             ObjectNode streamPolicy) {
+                                             ObjectNode streamPolicy, ArrayNode scaling) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("accountId", scope.accountId());
         snapshot.put("region", scope.region());
@@ -1210,6 +1236,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
                 indexCapacities.set(gsi.getIndexName(), capacityNode(gsi.getProvisionedThroughput()));
             }
+        }
+        if (scaling != null) {
+            snapshot.set("capacityScaling", scaling);
         }
         snapshot.put("deletionProtectionEnabled", table.isDeletionProtectionEnabled());
         if (GLOBAL_TABLE.equals(r.getResourceType())) {
@@ -1378,6 +1407,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot.has("replicaRegions")) {
             reconcileReplicaRegions(scope, tableName, snapshot.get("replicaRegions").valueStream()
                     .map(JsonNodes::asText).toList());
+        }
+        if (snapshot.has("capacityScaling")) {
+            capacityScaling.restore(tableName, snapshot.get("capacityScaling"), scope.region());
         }
         publishStreamArn(resource, table);
         resource.getAttributes().remove(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
