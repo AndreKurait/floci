@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -170,35 +171,33 @@ class LambdaEnvironmentKeyAuthorizerTest {
         assertEquals(400, refused.getHttpStatus());
     }
 
-    // Catches: a disabled key accepted on a function whose every run then fails to decrypt.
+    // Catches: a disabled key accepted on a function whose every run then fails to decrypt, or refused with words
+    // of Floci's own instead of what KMS gives for the key's state.
     @Test
     void aDisabledKeyCannotBeSetOnAFunctionWhoeverAsksAndWhateverThePoliciesAllow() {
+        AwsException kmsError = new AwsException("DisabledException", "the key is disabled", 400);
         when(kms.dataKeyRefusal(eq(KEY), eq("000000000000"), eq("us-east-1"))).thenReturn(Optional.of(
-                new KeyRefusal("Disabled", new AwsException("DisabledException", "the key is disabled", 400))));
+                new KeyRefusal("Disabled", kmsError)));
 
         AwsException created = assertThrows(AwsException.class,
                 () -> access.requireConfigurable("CreateFunction", KEY, FUNCTION));
         AwsException updated = assertThrows(AwsException.class,
                 () -> access.requireEncryptable("UpdateFunctionConfiguration", KEY, FUNCTION));
 
-        for (AwsException refused : List.of(created, updated)) {
-            assertEquals("InvalidParameterValueException", refused.getErrorCode());
-            assertEquals(400, refused.getHttpStatus());
-            assertTrue(refused.getMessage().contains("KMS Exception: DisabledException"), refused.getMessage());
-            assertTrue(refused.getMessage().contains("KMS Message: the key is disabled"), refused.getMessage());
-        }
+        assertSame(kmsError, created);
+        assertSame(kmsError, updated);
     }
 
     @Test
     void aKeyPendingDeletionCannotBeSetOnAFunction() {
-        when(kms.dataKeyRefusal(any(), any(), any())).thenReturn(Optional.of(new KeyRefusal("PendingDeletion",
-                new AwsException("KMSInvalidStateException", "pending deletion", 400))));
+        AwsException kmsError = new AwsException("KMSInvalidStateException", "pending deletion", 400);
+        when(kms.dataKeyRefusal(any(), any(), any())).thenReturn(Optional.of(
+                new KeyRefusal("PendingDeletion", kmsError)));
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> access.requireConfigurable("UpdateFunctionConfiguration", KEY, FUNCTION));
 
-        assertEquals("InvalidParameterValueException", refused.getErrorCode());
-        assertTrue(refused.getMessage().contains("KMS Exception: KMSInvalidStateException"), refused.getMessage());
+        assertSame(kmsError, refused);
     }
 
     @Test
