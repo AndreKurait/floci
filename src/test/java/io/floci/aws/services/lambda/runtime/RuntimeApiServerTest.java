@@ -10,6 +10,7 @@ import io.floci.aws.testing.TestTime;
 import io.floci.aws.testutil.RefusingListenerAddresses;
 import io.vertx.core.Context;
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
@@ -68,9 +69,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -190,6 +195,28 @@ class RuntimeApiServerTest {
 
         assertThrows(ExecutionException.class, () -> start.get(5, TimeUnit.SECONDS));
         awaitRefused("127.0.0.1", selectedPort);
+    }
+
+    /** One that is closed while it still binds would go on listening. */
+    @Test
+    void aBindThatThrowsClosesTheOthersOnceTheirOwnBindsHaveEnded() {
+        Promise<HttpServer> bind = Promise.promise();
+        HttpServer binding = mock(HttpServer.class);
+        when(binding.requestHandler(any())).thenReturn(binding);
+        when(binding.listen(anyInt(), anyString())).thenReturn(bind.future());
+        when(binding.close()).thenReturn(Future.succeededFuture());
+        HttpServer throwing = mock(HttpServer.class);
+        when(throwing.requestHandler(any())).thenThrow(new IllegalStateException("cannot listen"));
+        when(throwing.close()).thenReturn(Future.succeededFuture());
+        Vertx servers = mock(Vertx.class);
+        when(servers.createHttpServer(any(HttpServerOptions.class))).thenReturn(binding, throwing);
+
+        CompletableFuture<Void> start = new RuntimeApiServer(servers, 9001, List.of("127.0.0.1", "127.0.0.2")).start();
+
+        assertTrue(start.isCompletedExceptionally());
+        verify(binding, never()).close();
+        bind.complete(binding);
+        verify(binding).close();
     }
 
     @Test
