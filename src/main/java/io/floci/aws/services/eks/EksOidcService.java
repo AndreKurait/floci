@@ -6,6 +6,7 @@ import io.floci.aws.core.common.CompactJws;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterOidcKey;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * Owns the RSA signing material behind each EKS cluster's IRSA OIDC issuer, mints service-account
@@ -132,6 +134,14 @@ public class EksOidcService implements OidcIssuerKeyLookup {
 
     public void deleteKey(String clusterKey) {
         keyStore.delete(clusterKey);
+    }
+
+    /**
+     * Gives the signing keys saved before stores kept accounts apart to the account of their cluster, the one of
+     * {@code clusters} saved under the same key. To be called before those clusters move to that account themselves.
+     */
+    void moveKeysToTheirClustersOwners(StorageBackend<String, Cluster> clusters, Function<Cluster, String> owner) {
+        AccountAwareStorageBackend.moveLegacyFollowers(clusters, owner, keyStore, (clusterKey, cluster) -> clusterKey);
     }
 
     /**

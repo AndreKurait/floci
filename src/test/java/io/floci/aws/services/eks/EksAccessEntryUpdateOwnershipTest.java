@@ -39,8 +39,10 @@ class EksAccessEntryUpdateOwnershipTest {
         InMemoryStorage<String, EksAccessEntryService.StoredEntry> rawEntries = new InMemoryStorage<>();
         Fixture fixture = fixture(rawEntries, "aws", "us-east-1");
         AccessEntry original = create(fixture, "STANDARD");
-        String key = rawEntries.keys().iterator().next();
-        EksAccessEntryService.StoredEntry stored = rawEntries.get(key).orElseThrow();
+        String savedKey = rawEntries.keys().iterator().next();
+        EksAccessEntryService.StoredEntry stored = rawEntries.get(savedKey).orElseThrow();
+        // Where each start finds or puts it: in the account of the cluster ARN its key begins with.
+        String key = ACCOUNT + "/" + savedKey;
         InMemoryStorage<String, Cluster> rawClusters = new InMemoryStorage<>();
         String clusterKey = EksService.clusterKey("us-east-1", fixture.cluster().getName());
         rawClusters.put(clusterKey, fixture.cluster());
@@ -73,11 +75,11 @@ class EksAccessEntryUpdateOwnershipTest {
             AccessEntry updated = owner.updateAccessEntryInRequestRegion(fixture.cluster().getName(), PRINCIPAL,
                     new UpdateAccessEntryRequest("legacy-owner", null, null));
             assertEquals("legacy-owner", updated.username());
-            assertEquals(Set.of(ACCOUNT + "/" + key), rawEntries.keys());
+            assertEquals(Set.of(key), rawEntries.keys());
             assertFalse(rawClusters.keys().contains(clusterKey));
             assertTrue(rawClusters.keys().contains(ACCOUNT + "/" + clusterKey));
             assertIdentity(original, updated);
-            assertEquals("stable-principal", rawEntries.get(ACCOUNT + "/" + key).orElseThrow().principalId());
+            assertEquals("stable-principal", rawEntries.get(key).orElseThrow().principalId());
         } finally {
             owner.shutdown();
         }

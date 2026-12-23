@@ -368,6 +368,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     @PostConstruct
     public void init() {
+        registerLegacyOwners();
         migrateLegacyKeys();
         backfillOidcIdentities();
         backfillClusterSecurityGroups();
@@ -852,6 +853,24 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         String suffix = KEY_SEPARATOR + name;
         return storage.scan(key -> key.endsWith(suffix)).isEmpty() ? null : region;
+    }
+
+    /**
+     * Gives what was saved before stores kept accounts apart to the account its ARN names, a deleted Fargate
+     * profile's kept ARN to the one of the cluster ARN its key starts with, and a signing key to its cluster's.
+     */
+    private void registerLegacyOwners() {
+        Function<Cluster, String> ownerOfCluster = cluster -> accountOf(cluster.getArn());
+        oidcService.moveKeysToTheirClustersOwners(storage, ownerOfCluster);
+        AccountAwareStorageBackend.registerLegacyOwner(storage, ownerOfCluster);
+        AccountAwareStorageBackend.registerLegacyOwner(nodeGroupStorage, group -> accountOf(group.getNodegroupArn()));
+        AccountAwareStorageBackend.registerLegacyOwner(fargateProfileStorage,
+                profile -> accountOf(profile.getFargateProfileArn()));
+        AccountAwareStorageBackend.registerLegacyOwnerByKey(deletedFargateArns, EksService::accountOf);
+    }
+
+    private static String accountOf(String arn) {
+        return AwsArnUtils.accountOrDefault(arn, null);
     }
 
     /**

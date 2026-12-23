@@ -69,6 +69,9 @@ public class EksPodIdentityAssociationService {
     EksPodIdentityAssociationService(StorageBackend<String, StoredAssociation> associations, IamService iam,
                                      RegionResolver regionResolver, EmulatorConfig config) {
         this.associations = associations;
+        // A key starts with the cluster's ARN, which names the owner of one saved before stores kept accounts apart.
+        AccountAwareStorageBackend.registerLegacyOwnerByKey(associations,
+                key -> AwsArnUtils.accountOrDefault(key, null));
         this.iam = iam;
         this.regionResolver = regionResolver;
         this.config = config;
