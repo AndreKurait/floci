@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -70,7 +71,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class CodeArtifactService implements Resettable {
+public class CodeArtifactService implements Resettable, AccountPurgeable {
 
     /** name -> packageFormat, the fixed real set of AWS-hosted public upstream connections. */
     private static final Map<String, String> EXTERNAL_CONNECTIONS = Map.ofEntries(
@@ -6124,6 +6125,56 @@ public class CodeArtifactService implements Resettable {
         } else {
             deleteAssetRoot();
         }
+    }
+
+    /**
+     * Drops what a closed account holds outside the stores: its authorization tokens, the asset files and the
+     * in-memory package bookkeeping keyed under its account, and the sidecar storage of every repository it owns.
+     * Each repository's sidecar is released on its own, so one that fails leaves the others released, and the
+     * failures are thrown together for a retry. The repository records stay for the storage purge.
+     */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        authorizationTokens.values().removeIf(token -> accountId.equals(token.owner()));
+        String prefix = ownerScopedKey(accountId, "");
+        removeOwnedBy(prefix, memoryAssetStore);
+        removeOwnedBy(prefix, containerBackedAssetBytes);
+        removeOwnedBy(prefix, containerBackedPackageDeletionFence);
+        removeOwnedBy(prefix, containerBackedVersionDeletionFence);
+        removeOwnedBy(prefix, packageVersionReadmes);
+        removeOwnedBy(prefix, containerBackedPackageVersionStatusOverrides);
+        removeOwnedBy(prefix, containerBackedOverriddenVersionsByPackage);
+        removeOwnedBy(prefix, containerBackedOverriddenPackagesByRepository);
+        removeOwnedBy(prefix, retainedVersionOriginConnections);
+        migratedOriginConfigAccounts.remove(accountId);
+        List<RuntimeException> failures = new ArrayList<>();
+        if (!inMemory) {
+            try {
+                FileTrees.delete(assetRoot.resolve(accountId));
+            } catch (IOException e) {
+                failures.add(new UncheckedIOException("Could not delete the CodeArtifact asset files of the account", e));
+            }
+        }
+        for (CodeArtifactRepository repository : repositories.scanForAccount(accountId, key -> true)) {
+            repository.getSidecarContainerIds().forEach((format, containerId) ->
+                    sidecarRegistry.forFormat(format).ifPresent(manager -> {
+                        try {
+                            manager.release(containerId);
+                        } catch (RuntimeException e) {
+                            failures.add(e);
+                        }
+                    }));
+        }
+        if (!failures.isEmpty()) {
+            IllegalStateException failure = new IllegalStateException(
+                    "Could not purge the CodeArtifact state of the closed account");
+            failures.forEach(failure::addSuppressed);
+            throw failure;
+        }
+    }
+
+    private static void removeOwnedBy(String prefix, Map<String, ?> held) {
+        held.keySet().removeIf(key -> key.startsWith(prefix));
     }
 
     // ----------------------------------------------------------------- helpers

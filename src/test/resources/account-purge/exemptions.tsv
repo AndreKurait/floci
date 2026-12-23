@@ -38,12 +38,11 @@ services.cloudwatch.logs.CloudWatchLogsService	to do: log event indexes, query r
 services.cloudwatch.metrics.CloudWatchMetricsService	to do: the metric key index and contributor history counts
 services.cloudwatch.metrics.OTelEnrichmentService	storage only
 services.cloudwatch.metrics.ResourceMetricsConfigurationService	storage only
-services.codeartifact.BagetterSidecarManager	to do: NuGet repository containers
-services.codeartifact.CodeArtifactService	to do: asset files, authorization tokens and package version state
-services.codeartifact.KellnrSidecarManager	to do: Cargo repository containers
-services.codeartifact.PypiserverSidecarManager	to do: PyPI repository containers
-services.codeartifact.ReposiliteSidecarManager	to do: the artifacts of its repositories in the shared Reposilite container
-services.codeartifact.VerdaccioSidecarManager	to do: npm repository containers
+services.codeartifact.BagetterSidecarManager	no account state: a container serves one repository id, which CodeArtifactService.purgeAccount releases for each repository of the account
+services.codeartifact.KellnrSidecarManager	no account state: a container and its admin password serve one repository id, which CodeArtifactService.purgeAccount releases for each repository of the account
+services.codeartifact.PypiserverSidecarManager	no account state: a container serves one repository id, which CodeArtifactService.purgeAccount releases for each repository of the account
+services.codeartifact.ReposiliteSidecarManager	no account state: the shared container holds no account of its own, and CodeArtifactService.purgeAccount releases each repository's artifacts and settings entry in it
+services.codeartifact.VerdaccioSidecarManager	no account state: a container serves one repository id, which CodeArtifactService.purgeAccount releases for each repository of the account
 services.codebuild.CodeBuildRunner	to do: build containers
 services.controlcatalog.ControlCatalogService	no account state: the control catalog, the same for every account
 services.detective.DetectiveService	storage only
