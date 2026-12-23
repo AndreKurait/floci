@@ -262,6 +262,22 @@ class CloudFormationInterruptedOperationTest {
         assertEquals(List.of("First-id"), deleted);
     }
 
+    @Test
+    void anInterruptedCreateThatDeletesOnFailureIsDeleted() throws Exception {
+        Stack before = storedStack("CREATE_IN_PROGRESS");
+        before.setDeleteOnCreateFailure(true);
+        Path file = store(before);
+        holdDeletes = true;
+
+        Stack stack = stack(start(file), STACK);
+        release.countDown();
+
+        await().atMost(10, TimeUnit.SECONDS).until(() -> stacksIn(file) == 0);
+        assertEquals("DELETE_COMPLETE", stack.getStatus());
+        assertEquals(List.of("First-id"), deleted);
+        assertEquals(List.of("Floci stopped before the create of the stack finished."), reasons(stack));
+    }
+
     /** The stacks' file as it is while the operation is held, in which the next start finds them. */
     private Path kill() throws Exception {
         assertTrue(held.await(10, TimeUnit.SECONDS), "the operation did not get to the held resource");
