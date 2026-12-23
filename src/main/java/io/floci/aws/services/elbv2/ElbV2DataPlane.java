@@ -3528,8 +3528,7 @@ public class ElbV2DataPlane implements Resettable {
                 case "query-string" -> {
                     String queryString = req.query();
                     Map<String, String> queryParams = parseQueryString(queryString);
-                    yield !condition.getQueryStringValues().isEmpty()
-                            && condition.getQueryStringValues().stream().allMatch(pair -> {
+                    yield condition.getQueryStringValues().stream().anyMatch(pair -> {
                         String key = pair.getKey();
                         String valuePattern = pair.getValue();
                         if (key == null) {

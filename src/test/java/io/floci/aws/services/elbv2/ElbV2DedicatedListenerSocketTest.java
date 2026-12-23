@@ -561,6 +561,31 @@ class ElbV2DedicatedListenerSocketTest {
         assertTrue(httpGet(plane.dedicatedPort(selected.getListenerArn(), port -> false), "open").endsWith("everyone"));
     }
 
+    /** "The condition is satisfied if one of them is found in the query string" (QueryStringConditionConfig). */
+    @Test
+    void aQueryStringConditionMatchesOneOfItsPairs() throws Exception {
+        when(plane.elbV2Service.dedicatedListenerHost()).thenReturn("127.0.0.1");
+        Listener selected = listener("query", "HTTP");
+        RuleCondition condition = new RuleCondition();
+        condition.setField("query-string");
+        condition.setQueryStringValues(List.of(pair("version", "v1"), pair(null, "*example*")));
+        publishRuntime(plane, selected, REGION, null, List.of(
+                ruleOn(selected, "found", condition), fixedResponse(selected, "other")));
+        int port = plane.dedicatedPort(selected.getListenerArn(), taken -> false);
+
+        assertTrue(httpGet(port, "query", "/?version=v1").endsWith("found"));
+        assertTrue(httpGet(port, "query", "/?version=v2&q=an-example").endsWith("found"));
+        assertTrue(httpGet(port, "query", "/?version=v2").endsWith("other"));
+        assertTrue(httpGet(port, "query", "/").endsWith("other"));
+    }
+
+    private static RuleCondition.QueryStringPair pair(String key, String value) {
+        RuleCondition.QueryStringPair pair = new RuleCondition.QueryStringPair();
+        pair.setKey(key);
+        pair.setValue(value);
+        return pair;
+    }
+
     // Catches: a stored condition that restricts nothing because Floci can't read it, as an older Floci accepted it.
     @ParameterizedTest
     @NullSource
@@ -744,11 +769,15 @@ class ElbV2DedicatedListenerSocketTest {
     }
 
     private static String httpGet(int port, String host) throws IOException {
+        return httpGet(port, host, "/");
+    }
+
+    private static String httpGet(int port, String host, String target) throws IOException {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
             socket.setSoTimeout(5000);
             OutputStream out = socket.getOutputStream();
-            out.write(("GET / HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n")
+            out.write(("GET " + target + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n")
                     .getBytes(StandardCharsets.US_ASCII));
             out.flush();
             InputStream in = socket.getInputStream();
