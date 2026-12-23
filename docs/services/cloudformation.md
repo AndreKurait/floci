@@ -370,6 +370,7 @@ A role the template gives to a resource of another service needs
 | `AWS::RDS::OptionGroup` | the `IAM_ROLE_ARN` of its options' settings | `rds` |
 | `AWS::Redshift::Cluster`, `AWS::RedshiftServerless::Namespace` | `IamRoles`; also `DefaultIamRoleArn` | `redshift`; `redshift-serverless` |
 | `AWS::S3::Bucket` | `Role` of its `ReplicationConfiguration` | `s3` |
+| `AWS::S3::Bucket` | `Role` of the `AnnotationTableConfiguration` in its `MetadataConfiguration` | `metadata.s3` |
 | `AWS::Scheduler::Schedule` | `RoleArn` of its `Target` | `scheduler` |
 | `AWS::SES::ConfigurationSetEventDestination`, `AWS::SES::ReceiptRule` | `IAMRoleARN` of its Firehose destination; the role of its S3 and Connect actions | `ses` |
 | `AWS::SNS::Subscription`, `AWS::SNS::Topic` | `SubscriptionRoleArn`; those of its `DeliveryStatusLogging` | `sns` |
@@ -392,9 +393,9 @@ A role the template gives to a resource of another service needs
   `AdminCreateUser` names a role.
 
 Not checked yet: the actions of every other type, so `cloudformation:CreateStack` alone is still enough to create a
-queue through a stack; `iam:PassRole` for the `Ec2InstanceProfileArn` of Batch managed instances, the roles in the
-task `Overrides` of a pipe and the `Role` of an S3 annotation table; the key of a delivery stream's
-`DeliveryStreamEncryptionConfigurationInput`, which
+queue through a stack; `iam:PassRole` for the `Ec2InstanceProfileArn` of Batch managed instances, which no AWS page
+or Service Reference entry says the caller must pass, and the roles in the task `Overrides` of a pipe; the key of a
+delivery stream's `DeliveryStreamEncryptionConfigurationInput`, which
 Floci's `StartDeliveryStreamEncryption` does not check either; and the reads of IAM itself, such as whether a role
 the template names exists. The reads, passwords and code under
 [Stack Output References](#stack-output-references-fngetstackoutput) are checked whatever the type. With
@@ -1521,8 +1522,9 @@ previous configurations.
 ## S3 replication role
 
 With [IAM enforcement](iam.md) on, an `AWS::S3::Bucket` with a `ReplicationConfiguration` needs
-[`iam:PassRole`](#permissions-for-a-stacks-resources) on its `Role`. A bucket whose role is refused is not created,
-and an update leaves it as it was.
+[`iam:PassRole`](#permissions-for-a-stacks-resources) on its `Role`, and one whose `MetadataConfiguration` has an
+`AnnotationTableConfiguration` needs it on that table's `Role`, passed to `metadata.s3.amazonaws.com`. A bucket whose
+role is refused is not created, and an update leaves it as it was.
 
 ## S3 ownership controls
 

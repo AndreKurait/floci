@@ -1286,6 +1286,33 @@ class PassedRolesTest {
                 xml("<ReplicationConfiguration><Role>" + ROLES + "replication"), LOOKUPS));
     }
 
+    @Test
+    void aBucketMetadataAnnotationTableRoleIsPassedToTheMetadataService() {
+        String metadata = "metadata.s3.amazonaws.com";
+        // Updating the annotation table names its role in the body's own Role, as the page for the operation says the
+        // caller must pass it.
+        assertEquals(List.of(passed("annotations", metadata)), PassedRoles.of(
+                "s3:UpdateBucketMetadataAnnotationTableConfiguration",
+                xml("<AnnotationTableConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        + "<ConfigurationState>ENABLED</ConfigurationState><Role>" + ROLES + "annotations</Role>"
+                        + "</AnnotationTableConfiguration>"), LOOKUPS));
+        // Creating the bucket's metadata configuration names it below the configuration's annotation table.
+        assertEquals(List.of(passed("annotations", metadata)), PassedRoles.of("s3:CreateBucketMetadataConfiguration",
+                xml("<MetadataConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><JournalTableConfiguration>"
+                        + "<RecordExpiration><Expiration>DISABLED</Expiration></RecordExpiration>"
+                        + "</JournalTableConfiguration><AnnotationTableConfiguration><ConfigurationState>ENABLED"
+                        + "</ConfigurationState><Role>" + ROLES + "annotations</Role></AnnotationTableConfiguration>"
+                        + "</MetadataConfiguration>"), LOOKUPS));
+        // A configuration with no annotation table, or a Role in a place the request does not read one, names no role.
+        assertEquals(List.of(), PassedRoles.of("s3:CreateBucketMetadataConfiguration",
+                xml("<MetadataConfiguration><Role>" + ROLES + "annotations</Role><JournalTableConfiguration>"
+                        + "<Role>" + ROLES + "journal</Role></JournalTableConfiguration></MetadataConfiguration>"),
+                LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("s3:UpdateBucketMetadataAnnotationTableConfiguration",
+                xml("<AnnotationTableConfiguration><EncryptionConfiguration><Role>" + ROLES
+                        + "annotations</Role></EncryptionConfiguration></AnnotationTableConfiguration>"), LOOKUPS));
+    }
+
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = " \t")

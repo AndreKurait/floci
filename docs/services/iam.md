@@ -4156,6 +4156,13 @@ when the caller may not pass the role.
   `iamIdentityCenterOptions.iamRoleForIdentityCenterApplicationArn`, "The ARN of the IAM role associated
   with the IAM Identity Center application", which the OpenSearch UI policy reference has `iam:PassRole`
   "Pass the IAM role to the AWS IAM Identity Center application".
+- S3's two operations that set the role of a bucket's metadata annotation table pass it too, though the Service
+  Reference lists no `iam:PassRole` for either: the API reference says of `UpdateBucketMetadataAnnotationTableConfiguration`
+  "If you are specifying or changing the IAM role, you must also have iam:PassRole permission for the role" and of
+  `CreateBucketMetadataConfiguration` "iam:PassRole - required if you include an AnnotationTableConfiguration with an IAM
+  role". The table reads the update's `Role` and the create's `AnnotationTableConfiguration.Role`, below its
+  `MetadataConfiguration`, and passes each to `metadata.s3.amazonaws.com`, the service the trust policy on those pages
+  names. S3 answers both `501 NotImplemented` once the caller may pass the role.
 - Where the Service Reference passes an operation's roles to several services, the same sources say
   which goes where: a CodePipeline pipeline's `roleArn` and its rules' go to
   `codepipeline.amazonaws.com`, the service the trust policy of "a CodePipeline service role for your

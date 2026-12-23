@@ -129,7 +129,8 @@ final class CfnRoleRequests {
             entry("AWS::Redshift::Cluster", same("redshift:CreateCluster", "IamRoles")),
             entry("AWS::RedshiftServerless::Namespace",
                     lower("redshift-serverless:CreateNamespace", "DefaultIamRoleArn", "IamRoles")),
-            entry("AWS::S3::Bucket", sameIn("ReplicationConfiguration", "s3:PutBucketReplication")),
+            entry("AWS::S3::Bucket",
+                    new Roles(List.of("ReplicationConfiguration", "MetadataConfiguration"), CfnRoleRequests::bucket)),
             entry("AWS::SES::ConfigurationSetEventDestination",
                     same("ses:CreateConfigurationSetEventDestination", "EventDestination")),
             entry("AWS::SES::ReceiptRule", same("ses:CreateReceiptRule", "Rule")),
@@ -284,6 +285,16 @@ final class CfnRoleRequests {
             ObjectNode visibility = JsonNodeFactory.instance.objectNode();
             visibility.set("resourceAccessRole", props.get("ResourceAccessRole"));
             requests.add(new RoleRequest("codebuild:UpdateProjectVisibility", visibility));
+        }
+        return requests;
+    }
+
+    /** The role of the replication, and the role of the annotation table in the metadata configuration. */
+    private static List<RoleRequest> bucket(ObjectNode props) {
+        List<RoleRequest> requests = new ArrayList<>();
+        requests.add(new RoleRequest("s3:PutBucketReplication", props.path("ReplicationConfiguration")));
+        if (props.has("MetadataConfiguration")) {
+            requests.add(new RoleRequest("s3:CreateBucketMetadataConfiguration", props.get("MetadataConfiguration")));
         }
         return requests;
     }

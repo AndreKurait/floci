@@ -258,6 +258,72 @@ def test_a_member_yielding_to_one_not_declared_beside_it_is_refused(templates):
         f.build("svc", TEMPLATE_PAGES.__getitem__)
 
 
+NOTE_PAGE = API + "API_PutNote.html"
+NOTE_TYPE_PAGE = API + "API_Note.html"
+NOTE_SAYS = r"If you are changing the role, you must also have iam:PassRole permission for the role\."
+NOTE_PAGES = {
+    NOTE_PAGE: guide("PutNote - Svc", "<p>If you are changing the role, you must also have iam:PassRole permission for "
+                                      "the role.</p><p>The role must trust the service.</p>" + TRUST),
+    NOTE_TYPE_PAGE: api(entry("svc-Type-Note-Role", "Role", "The ARN of the role that manages the note.")),
+}
+
+
+def note_declarations() -> dict:
+    return {"svc": ({"type": "Note", "member": "Role", "reads": "trustedBy", "page": NOTE_TYPE_PAGE,
+                     "entry": "svc-Type-Note-Role", "says": r"The ARN of the role that manages the note\.",
+                     "guide": {"page": NOTE_PAGE, "says": NOTE_SAYS},
+                     "rolePage": NOTE_PAGE, "roleSays": r"The role must trust the service\."},)}
+
+
+def note_check(**changes) -> dict:
+    return {"operation": "PutNote", "page": NOTE_PAGE, "says": NOTE_SAYS, "reads": "trustedBy", **changes}
+
+
+@pytest.mark.parametrize("declared_check", [note_check(), (note_check(),)])
+def test_an_operation_whose_own_page_says_its_caller_passes_the_role_is_read_with_the_services_its_trust_policy_names(
+        monkeypatch, declared_check):
+    monkeypatch.setattr(f, "DECLARATIONS", note_declarations())
+    monkeypatch.setattr(f, "CHECKS", {"svc": declared_check})
+    built = f.build("svc", NOTE_PAGES.__getitem__)
+    assert built["checks"] == [{"page": NOTE_PAGE, "sentence": "If you are changing the role, you must also have "
+                                                              "iam:PassRole permission for the role.",
+                                "operations": ["PutNote"], "reads": "trustedBy", "trustedBy": ["svc.amazonaws.com"]}]
+    assert NOTE_PAGE in built["_source"]["pages"]
+    assert "(checks, trustedBy)" in built["_source"]["note"]
+
+
+def test_several_operations_each_say_so_on_a_page_of_their_own(monkeypatch):
+    other = API + "API_PutOther.html"
+    monkeypatch.setattr(f, "DECLARATIONS", note_declarations())
+    monkeypatch.setattr(f, "CHECKS", {"svc": (note_check(), note_check(operation="PutOther", page=other))})
+    built = f.build("svc", dict(NOTE_PAGES, **{other: NOTE_PAGES[NOTE_PAGE]}).__getitem__)
+    assert [check["operations"] for check in built["checks"]] == [["PutNote"], ["PutOther"]]
+    assert f.declared_checks("svc") == (note_check(), note_check(operation="PutOther", page=other))
+    assert f.declared_checks("none") == ()
+
+
+@pytest.mark.parametrize("pages, refusal", [
+    ({NOTE_PAGE: guide("PutNote - Svc", "<p>You may change the role.</p>" + TRUST)}, "not once"),
+    ({NOTE_PAGE: guide("PutNote - Svc", "<p>If you are changing the role, you must also have iam:PassRole permission "
+                                        "for the role.</p><p>The role must trust the service.</p>")},
+     "gives no trust policy naming a service"),
+])
+def test_an_operation_page_that_no_longer_says_it_or_names_no_trust_policy_is_refused(monkeypatch, pages, refusal):
+    monkeypatch.setattr(f, "DECLARATIONS", note_declarations())
+    monkeypatch.setattr(f, "CHECKS", {"svc": note_check()})
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", dict(NOTE_PAGES, **pages).__getitem__)
+
+
+def test_a_check_no_member_of_the_kind_it_reads_holds_is_refused(monkeypatch):
+    declared = dict(note_declarations()["svc"][0], reads="passesNone")
+    del declared["rolePage"], declared["roleSays"]
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (declared,)})
+    monkeypatch.setattr(f, "CHECKS", {"svc": note_check()})
+    with pytest.raises(ValueError, match="names operations checking what trustedBy members name"):
+        f.build("svc", NOTE_PAGES.__getitem__)
+
+
 SET_PAGE = API + "API_UpdateSet.html"
 SELF_PAGE = GUIDE + "self-managed.html"
 SET_PAGES = {
@@ -1034,6 +1100,16 @@ def test_the_vendored_sources_hold_exactly_the_declared_members():
         "LaunchTemplateId", "LaunchTemplateName", "Version"]
     assert {member["passedToService"][0] for member in vendored["members"]
             if member.get("namesLaunchTemplate")} == {"ec2.amazonaws.com"}
+    # S3's pages for a bucket's metadata annotation table say the caller must pass the role, and carry a trust policy for
+    # the metadata service, for the operations that update it and that create the bucket's configuration.
+    vendored = json.loads(f.output("s3").read_text(encoding="utf-8"))
+    assert [(check["operations"], check["trustedBy"]) for check in vendored["checks"]] == [
+        (["UpdateBucketMetadataAnnotationTableConfiguration"], ["metadata.s3.amazonaws.com"]),
+        (["CreateBucketMetadataConfiguration"], ["metadata.s3.amazonaws.com"])]
+    assert [(item.get("type") or item["operation"], item["member"], item["trustedBy"])
+            for item in vendored["members"]] == [
+        ("UpdateBucketMetadataAnnotationTableConfiguration", "Role", ["metadata.s3.amazonaws.com"]),
+        ("AnnotationTableConfiguration", "Role", ["metadata.s3.amazonaws.com"])]
     # RDS's preview environment, "rds-preview.us-east-2.amazonaws.com", is the service rds-preview's.
     vendored = json.loads(f.output("rds").read_text(encoding="utf-8"))
     assert [(item["endpoint"], item["service"]) for item in vendored["previews"]] == [

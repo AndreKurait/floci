@@ -113,6 +113,41 @@ class CloudFormationRolePassIamIntegrationTest {
         }
     }
 
+    @Test
+    void theCallerOfTheStackNeedsToPassTheRoleOfABucketsAnnotationTableToTheMetadataService() {
+        try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT,
+                Region.US_EAST_1)) {
+            // A role passed to S3 itself, or the role of another table, is not the annotation table's.
+            for (String grants : List.of(STACKS, STACKS + "," + pass(FIRST, "s3"),
+                    STACKS + "," + pass(SECOND, "metadata.s3"))) {
+                allow(grants);
+                caller.createStack(request -> request.stackName(name).templateBody(annotated(FIRST)));
+                CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+                assertTrue(reasons().contains("iam:PassRole on resource: " + FIRST), reasons());
+                assertTrue(s3.listBuckets().buckets().stream().noneMatch(bucket -> name.equals(bucket.name())));
+                CfnStackWaits.deleteStack(root, name);
+            }
+
+            allow(STACKS + "," + pass(FIRST, "metadata.s3"));
+            caller.createStack(request -> request.stackName(name).templateBody(annotated(FIRST)));
+            CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+            assertTrue(s3.listBuckets().buckets().stream().anyMatch(bucket -> name.equals(bucket.name())));
+
+            caller.updateStack(request -> request.stackName(name).templateBody(annotated(SECOND)));
+            CfnStackWaits.awaitStatus(root, name, "UPDATE_ROLLBACK_COMPLETE");
+            assertTrue(reasons().contains("iam:PassRole on resource: " + SECOND), reasons());
+        }
+    }
+
+    private String annotated(String role) {
+        return """
+                {"Resources": {"Bucket": {"Type": "AWS::S3::Bucket", "Properties": {"BucketName": "%s",
+                 "MetadataConfiguration": {
+                   "JournalTableConfiguration": {"RecordExpiration": {"Expiration": "DISABLED"}},
+                   "AnnotationTableConfiguration": {"ConfigurationState": "ENABLED", "Role": "%s"}}}}}}
+                """.formatted(name, role);
+    }
+
     private String replicationRole(S3Client s3) {
         return s3.getBucketReplication(request -> request.bucket(name)).replicationConfiguration().role();
     }

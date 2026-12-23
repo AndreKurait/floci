@@ -116,7 +116,7 @@ class CfnRoleRequestsTest {
             AWS::RDS::OptionGroup | {"OptionConfigurations":[{"OptionName":"SQLSERVER_BACKUP_RESTORE","OptionSettings":[{"Name":"IAM_ROLE_ARN","Value":"@a"}]},{"OptionName":"SQLSERVER_AUDIT","OptionSettings":[{"Name":"S3_BUCKET_ARN","Value":"@c"},{"Name":"IAM_ROLE_ARN","Value":"@b"}]}]} | a>rds b>rds
             AWS::Redshift::Cluster | {"IamRoles":["@a","@b"]} | a>redshift b>redshift
             AWS::RedshiftServerless::Namespace | {"DefaultIamRoleArn":"@a","IamRoles":["@a","@b"]} | a>redshift-serverless b>redshift-serverless
-            AWS::S3::Bucket | {"ReplicationConfiguration":{"Role":"@a"}} | a>s3
+            AWS::S3::Bucket | {"ReplicationConfiguration":{"Role":"@a"},"MetadataConfiguration":{"AnnotationTableConfiguration":{"ConfigurationState":"ENABLED","Role":"@b"}}} | a>s3 b>metadata.s3
             AWS::SES::ConfigurationSetEventDestination | {"EventDestination":{"KinesisFirehoseDestination":{"IAMRoleARN":"@a"}}} | a>ses
             AWS::SES::ReceiptRule | {"Rule":{"Actions":[{"S3Action":{"IamRoleArn":"@a"}},{"ConnectAction":{"IAMRoleARN":"@b"}}]}} | a>ses b>ses
             AWS::SNS::Subscription | {"SubscriptionRoleArn":"@a"} | a>sns
@@ -239,6 +239,10 @@ class CfnRoleRequestsTest {
             "AWS::CodeBuild::Project | {\"ResourceAccessRole\":[\"@a\"]}",
             "AWS::ECS::CapacityProvider | {\"ManagedInstancesProvider\":{\"InstanceLaunchTemplate\":{\"Ec2InstanceProfileArn\":[\"@a\"]}}}",
             "AWS::ECS::TaskDefinition | {\"taskRoleArn\":\"@a\"}",
+            "AWS::S3::Bucket | {\"metadataConfiguration\":{\"AnnotationTableConfiguration\":{\"Role\":\"@a\"}}}",
+            "AWS::S3::Bucket | {\"MetadataConfiguration\":{\"AnnotationTableConfiguration\":{\"role\":\"@a\"}}}",
+            "AWS::S3::Bucket | {\"MetadataConfiguration\":{\"AnnotationTableConfiguration\":{\"Role\":\"@a\",\"role\":\"@b\"}}}",
+            "AWS::S3::Bucket | {\"MetadataConfiguration\":{\"AnnotationTableConfiguration\":{\"Role\":[\"@a\"]}}}",
             "AWS::StepFunctions::StateMachine | {\"RoleArn\":{\"Fn::Split\":[\"|\",\"@a\"]}}",
             "AWS::StepFunctions::StateMachine | {\"RoleArn\":[\"@a\"]}",
             "AWS::Scheduler::Schedule | {\"Target\":{\"RoleArn\":{\"Fn::Split\":[\"|\",\"@a\"]}}}",
@@ -260,15 +264,19 @@ class CfnRoleRequestsTest {
     }
 
     /**
-     * The role of the builds of a project and the role in the instance profile of ECS managed instances are passed to
-     * the service as the other roles of their types are: the deployer who may pass the others and not this one is
-     * refused, and the one who may pass it too is not.
+     * The role of the builds of a project, the role in the instance profile of ECS managed instances and the roles of a
+     * bucket's replication and metadata annotation table are passed to the service as the other roles of their types
+     * are: the deployer who may pass the others and not this one is refused, and the one who may pass it too is not.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "AWS::CodeBuild::Project | {\"ServiceRole\":\"@a\",\"ResourceAccessRole\":\"@c\"} | a | c",
             "AWS::ECS::CapacityProvider | {\"ManagedInstancesProvider\":{\"InfrastructureRoleArn\":\"@a\","
-                    + "\"InstanceLaunchTemplate\":{\"Ec2InstanceProfileArn\":\"#profile\"}}} | a | launched"})
+                    + "\"InstanceLaunchTemplate\":{\"Ec2InstanceProfileArn\":\"#profile\"}}} | a | launched",
+            "AWS::S3::Bucket | {\"ReplicationConfiguration\":{\"Role\":\"@a\"},\"MetadataConfiguration\":"
+                    + "{\"AnnotationTableConfiguration\":{\"Role\":\"@c\"}}} | a | c",
+            "AWS::S3::Bucket | {\"ReplicationConfiguration\":{\"Role\":\"@a\"},\"MetadataConfiguration\":"
+                    + "{\"AnnotationTableConfiguration\":{\"Role\":\"@c\"}}} | c | a"})
     void aRoleOfAFieldIsPassedOnlyByWhoMayPassIt(String type, String properties, String others, String role) {
         List<RoleRequest> requests = requests(type, properties);
 
@@ -285,6 +293,18 @@ class CfnRoleRequestsTest {
 
         assertThrows(AwsException.class, () -> require(requests, "a,b"));
         require(requests, "a,b,c");
+    }
+
+    /** A bucket's metadata configuration names a role only in its annotation table, which AWS says the caller passes. */
+    @Test
+    void aBucketPassesTheRoleOfItsAnnotationTableToTheMetadataServiceAndNoOtherOfItsMetadata() {
+        assertEquals("a>metadata.s3", passed("AWS::S3::Bucket", """
+                {"MetadataConfiguration":{"JournalTableConfiguration":{"RecordExpiration":{"Expiration":"DISABLED"}},
+                "AnnotationTableConfiguration":{"ConfigurationState":"ENABLED","Role":"@a"}}}""",
+                UnaryOperator.identity()));
+        assertEquals("", passed("AWS::S3::Bucket", """
+                {"MetadataConfiguration":{"JournalTableConfiguration":{"RecordExpiration":{"Expiration":"DISABLED"}},
+                "AnnotationTableConfiguration":{"ConfigurationState":"DISABLED"}}}""", UnaryOperator.identity()));
     }
 
     @Test

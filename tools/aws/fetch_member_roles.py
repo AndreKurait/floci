@@ -47,6 +47,12 @@ reference cannot:
   names as checking it (`checks`: "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup , or
   StartInstanceRefresh APIs"). A refresh's desired template takes what it leaves out from its group's (`appliedTo`:
   "a new version of the current launch template").
+- A request that passes the role a member names, by its own page's sentence saying the caller must have iam:PassRole
+  for it, where the Service Reference lists the operation with no iam:PassRole (`checks`): S3's pages for a bucket's
+  metadata annotation table ("If you are specifying or changing the IAM role, you must also have iam:PassRole
+  permission for the role", "iam:PassRole - required if you include an AnnotationTableConfiguration with an IAM role"),
+  whose `Role` members are described as the role "used to manage the annotation table", for the service the trust
+  policy on the page names ("metadata.s3.amazonaws.com").
 - A member naming an instance, whose instance profile's roles are the ones passed (`namesInstance`), naming nothing
   while the request names a member a page says overrides what it takes (`unless`: "you can override the following
   attributes by specifying them as part of the same request: ... instance profile").
@@ -169,6 +175,7 @@ REDSHIFT = "https://docs.aws.amazon.com/redshift/latest/APIReference/"
 REDSHIFT_DATABASE_GUIDE = "https://docs.aws.amazon.com/redshift/latest/dg/"
 REDSHIFT_GUIDE = "https://docs.aws.amazon.com/redshift/latest/mgmt/"
 REDSHIFT_SERVERLESS = "https://docs.aws.amazon.com/redshift-serverless/latest/APIReference/"
+S3 = "https://docs.aws.amazon.com/AmazonS3/latest/API/"
 SAGEMAKER = "https://docs.aws.amazon.com/sagemaker/latest/APIReference/"
 SAGEMAKER_GUIDE = "https://docs.aws.amazon.com/sagemaker/latest/dg/"
 SERVICE_CATALOG = "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/"
@@ -650,6 +657,25 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                  r"user with groups\.",
          "guide": {"page": REDSHIFT_DATABASE_GUIDE + "r_roles-default.html",
                    "says": r"System-specific roles start with a sys: prefix\."}},
+    ),
+    "s3": (
+        {"operation": "UpdateBucketMetadataAnnotationTableConfiguration", "member": "Role", "reads": "trustedBy",
+         "page": S3 + "API_AnnotationTableConfigurationUpdates.html",
+         "entry": "AmazonS3-Type-AnnotationTableConfigurationUpdates-Role", "says": r"The new IAM role ARN to apply\.",
+         "guide": {"page": S3 + "API_UpdateBucketMetadataAnnotationTableConfiguration.html",
+                   "says": r"If you are specifying or changing the IAM role, you must also have iam:PassRole permission "
+                           r"for the role\."},
+         "rolePage": S3 + "API_UpdateBucketMetadataAnnotationTableConfiguration.html",
+         "roleSays": r"The IAM role must have a trust policy that allows the Amazon S3 metadata service to assume it"},
+        {"type": "AnnotationTableConfiguration", "member": "Role", "reads": "trustedBy",
+         "page": S3 + "API_AnnotationTableConfiguration.html",
+         "entry": "AmazonS3-Type-AnnotationTableConfiguration-Role",
+         "says": r"The ARN of the IAM role used to manage the annotation table\.",
+         "guide": {"page": S3 + "API_CreateBucketMetadataConfiguration.html",
+                   "says": r"iam:PassRole - required if you include an AnnotationTableConfiguration with an IAM role\."},
+         "rolePage": S3 + "API_CreateBucketMetadataConfiguration.html",
+         "roleSays": r"If you include an AnnotationTableConfiguration with an IAM role, the role must have a trust "
+                     r"policy that allows the Amazon S3 metadata service to assume it"},
     ),
     "sagemaker": (
         {"type": "RedshiftDatasetDefinition", "member": "ClusterRoleArn", "reads": "passesNone",
@@ -1160,8 +1186,11 @@ LAUNCH_TEMPLATES: dict[str, dict] = {
 }
 # A namespace whose guide names operations that check iam:PassRole for what a kind of member names (`reads`), which the
 # Service Reference does not list with it, or not for that service: the sentence names them in its `operations` group,
-# and a second sentence of the page says the check is iam:PassRole's.
-CHECKS: dict[str, dict] = {
+# and a second sentence of the page says the check is iam:PassRole's. An operation's own API page may say so for itself
+# (`operation`), in a sentence saying the caller must pass the role: the services the role goes to are then those the
+# trust policies on that page name (`trustedBy`), as S3's pages for a bucket's annotation table say "you must also have
+# iam:PassRole permission for the role" beside a trust policy for "metadata.s3.amazonaws.com".
+CHECKS: dict[str, dict | tuple[dict, ...]] = {
     "autoscaling": {"page": AUTOSCALING_GUIDE + "ec2-auto-scaling-launch-template-permissions.html",
                     "says": r"When a user calls the (?P<operations>[A-Z][A-Za-z]+(?:\s*,\s*(?:or\s+)?[A-Z][A-Za-z]+)+) "
                             r"APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch "
@@ -1170,6 +1199,16 @@ CHECKS: dict[str, dict] = {
                     "also": r"This validates permissions for actions to be completed when launching instances, such as "
                             r"the ec2:RunInstances and iam:PassRole actions\.",
                     "reads": "namesLaunchTemplate"},
+    "s3": (
+        {"operation": "UpdateBucketMetadataAnnotationTableConfiguration",
+         "page": S3 + "API_UpdateBucketMetadataAnnotationTableConfiguration.html",
+         "says": r"If you are specifying or changing the IAM role, you must also have iam:PassRole permission for the "
+                 r"role\.",
+         "reads": "trustedBy"},
+        {"operation": "CreateBucketMetadataConfiguration", "page": S3 + "API_CreateBucketMetadataConfiguration.html",
+         "says": r"iam:PassRole - required if you include an AnnotationTableConfiguration with an IAM role\.",
+         "reads": "trustedBy"},
+    ),
 }
 # A namespace whose role source gives the Automation runbooks AWS owns, by the runbook reference describing each
 # (`page`, `says`), one page to a runbook its table of contents (`contents`) lists: the parameter a runbook's page
@@ -1295,12 +1334,27 @@ def read_launch_template(declared: dict, fetch) -> dict:
 
 
 def read_checks(declared: dict, fetch) -> dict:
-    """The operations the guide's sentence names as checking iam:PassRole for what a kind of member names."""
-    shown = text(body(fetch(declared["page"])))
+    """The operations the guide's sentence names as checking iam:PassRole for what a kind of member names, or the one
+    operation whose own page says its caller must pass the role, with the services the trust policies on that page
+    name."""
+    page = fetch(declared["page"])
+    shown = text(body(page))
     said = sentence(declared["says"], shown, declared["page"])
+    if "operation" in declared:
+        services = trusted_by(page)
+        if not services:
+            raise ValueError(f"{declared['page']} gives no trust policy naming a service: its layout changed")
+        return {"page": declared["page"], "sentence": said.group(0), "operations": [declared["operation"]],
+                "reads": declared["reads"], "trustedBy": sorted(services)}
     return {"page": declared["page"], "sentence": said.group(0),
             "also": sentence(declared["also"], shown, declared["page"]).group(0),
             "operations": re.findall(r"[A-Z][A-Za-z]+", said.group("operations")), "reads": declared["reads"]}
+
+
+def declared_checks(namespace: str) -> tuple[dict, ...]:
+    """The namespace's declarations of operations checking iam:PassRole (`CHECKS`), one or several."""
+    declared = CHECKS.get(namespace, ())
+    return (declared,) if isinstance(declared, dict) else tuple(declared)
 
 
 class _Headed(HTMLParser):
@@ -1478,7 +1532,7 @@ def build(namespace: str, fetch) -> dict:
     members = [read_member(declared, fetch) for declared in DECLARATIONS[namespace]]
     previews = [read_preview(PREVIEWS[namespace], fetch)] if namespace in PREVIEWS else []
     template = read_launch_template(LAUNCH_TEMPLATES[namespace], fetch) if namespace in LAUNCH_TEMPLATES else None
-    checks = [read_checks(CHECKS[namespace], fetch)] if namespace in CHECKS else []
+    checks = [read_checks(declared, fetch) for declared in declared_checks(namespace)]
     owned = (read_owned_runbooks(OWNED_RUNBOOKS[namespace], fetch,
                                  _vendored(namespace).get("ownedRunbooks", {}).get("runbooks", ()))
              if namespace in OWNED_RUNBOOKS else None)
@@ -1594,7 +1648,8 @@ def build(namespace: str, fetch) -> dict:
         built["launchTemplate"] = template
     if checks:
         built["_source"]["note"] += (" The operations a guide's sentence names as checking iam:PassRole for what a kind "
-                                     "of member names (checks).")
+                                     "of member names, or an operation's own page says its caller must pass the role "
+                                     "of, with the services the trust policies on that page name (checks, trustedBy).")
         built["checks"] = checks
     if owned is not None:
         built["_source"]["note"] += (" The Automation runbooks AWS owns, each by the page of the runbook reference "
