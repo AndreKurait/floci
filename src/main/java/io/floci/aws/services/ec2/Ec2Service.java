@@ -19752,6 +19752,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return parameters;
     }
 
+    /**
+     * The filter names DescribeCapacityReservations documents, with tag:&lt;key&gt; admitted through tag-key. The
+     * matcher answers every one of them. A name outside this set is refused, because the matcher would otherwise
+     * have answered it for every reservation.
+     */
+    static final Set<String> DESCRIBE_CAPACITY_RESERVATIONS_FILTER_NAMES = Set.of(
+            "availability-zone", "end-date", "end-date-type", "instance-match-criteria", "instance-platform",
+            "instance-type", "outpost-arn", "owner-id", "placement-group-arn", "start-date", "state", "tag-key",
+            "tag-value", "tenancy");
+
     public List<CapacityReservation> describeCapacityReservations(String region, List<String> ids,
             Map<String, List<String>> filters) {
         return describeCapacityReservations(region, ids, filterList(filters));
@@ -19759,6 +19769,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     List<CapacityReservation> describeCapacityReservations(String region, List<String> ids,
             List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_CAPACITY_RESERVATIONS_FILTER_NAMES);
         synchronized (capacityReservationLock) {
             ensureDefaultResources(region);
             reconcileCapacityMembership(region);
@@ -20157,11 +20168,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return allocated;
     }
 
+    /**
+     * The filter names DescribeHosts documents, with tag:&lt;key&gt; admitted through tag-key. The matcher answers
+     * those a host stores and matches none for the rest. A name outside this set is refused, because the matcher
+     * would otherwise have answered it for every host.
+     */
+    static final Set<String> DESCRIBE_HOSTS_FILTER_NAMES = Set.of(
+            "auto-placement", "availability-zone", "client-token", "host-reservation-id", "instance-type", "state",
+            "tag-key", "tag-value");
+
     public List<Host> describeHosts(String region, List<String> ids, Map<String, List<String>> filters) {
         return describeHosts(region, ids, filterList(filters));
     }
 
     List<Host> describeHosts(String region, List<String> ids, List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_HOSTS_FILTER_NAMES);
         ensureDefaultResources(region);
         for (String id : ids) {
             getRequiredHost(region, id);
@@ -24669,8 +24690,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return switch (filterName) {
                 case "spot-instance-request-id" -> matchesValue(values, sir.getSpotInstanceRequestId());
                 case "state" -> matchesValue(values, sir.getState());
-                case "instance-id" -> matchesValue(values, sir.getInstanceId());
-                default -> true;
+                case "instance-id" -> sir.getInstanceId() != null && matchesValue(values, sir.getInstanceId());
+                case "type" -> matchesValue(values, sir.getType());
+                case "spot-price" -> sir.getSpotPrice() != null && matchesValue(values, sir.getSpotPrice());
+                case "status-code" -> sir.getStatusCode() != null && matchesValue(values, sir.getStatusCode());
+                case "status-message" -> sir.getStatusMessage() != null
+                        && matchesValue(values, sir.getStatusMessage());
+                case "product-description" -> matchesValue(values, sir.getProductDescription());
+                case "create-time" -> sir.getCreateTime() != null
+                        && matchesValue(values, ISO_FMT.format(sir.getCreateTime()));
+                case "launch.image-id" -> sir.getLaunchSpecification() != null
+                        && sir.getLaunchSpecification().getImageId() != null
+                        && matchesValue(values, sir.getLaunchSpecification().getImageId());
+                case "launch.instance-type" -> sir.getLaunchSpecification() != null
+                        && sir.getLaunchSpecification().getInstanceType() != null
+                        && matchesValue(values, sir.getLaunchSpecification().getInstanceType());
+                case "launch.key-name" -> sir.getLaunchSpecification() != null
+                        && sir.getLaunchSpecification().getKeyName() != null
+                        && matchesValue(values, sir.getLaunchSpecification().getKeyName());
+                case "launch.group-id" -> sir.getLaunchSpecification() != null
+                        && nullToEmpty(sir.getLaunchSpecification().getSecurityGroups()).stream()
+                        .anyMatch(group -> group.getGroupId() != null && matchesValue(values, group.getGroupId()));
+                case "launch.group-name" -> sir.getLaunchSpecification() != null
+                        && nullToEmpty(sir.getLaunchSpecification().getSecurityGroups()).stream()
+                        .anyMatch(group -> group.getGroupName() != null && matchesValue(values, group.getGroupName()));
+                case "network-interface.subnet-id" -> sir.getLaunchSpecification() != null
+                        && sir.getLaunchSpecification().getSubnetId() != null
+                        && matchesValue(values, sir.getLaunchSpecification().getSubnetId());
+                // The rest of the documented names describe what Floci does not keep for a request: a fault, an
+                // Availability Zone group, a launch group, the launch block devices, kernel, RAM disk and
+                // monitoring, the launched zone, the validity window and the network interface settings. They
+                // match none, as does a name DescribeSpotInstanceRequests does not document.
+                default -> false;
             };
         }
         if (resource instanceof CapacityReservation cr) {
@@ -24682,7 +24733,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "instance-platform" -> matchesValue(values, cr.getInstancePlatform());
                 case "instance-match-criteria" -> matchesValue(values, cr.getInstanceMatchCriteria());
                 case "end-date-type" -> matchesValue(values, cr.getEndDateType());
-                default -> true;
+                case "owner-id" -> cr.getOwnerId() != null && matchesValue(values, cr.getOwnerId());
+                case "outpost-arn" -> cr.getOutpostArn() != null && matchesValue(values, cr.getOutpostArn());
+                case "placement-group-arn" -> cr.getPlacementGroupArn() != null
+                        && matchesValue(values, cr.getPlacementGroupArn());
+                case "start-date" -> cr.getStartDate() != null
+                        && matchesValue(values, ISO_FMT.format(cr.getStartDate()));
+                case "end-date" -> cr.getEndDate() != null && matchesValue(values, ISO_FMT.format(cr.getEndDate()));
+                default -> false;
             };
         }
         if (resource instanceof Host host) {
@@ -24691,7 +24749,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "instance-type" -> matchesValue(values, host.getInstanceType());
                 case "state" -> matchesValue(values, host.getState());
                 case "auto-placement" -> matchesValue(values, host.getAutoPlacement());
-                default -> true;
+                // Floci keeps neither the client token of an allocation nor a host reservation, so those two
+                // match none, as does a name DescribeHosts does not document.
+                default -> false;
             };
         }
         if (resource instanceof KeyPair keyPair) {
@@ -28604,12 +28664,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return requests;
     }
 
+    /**
+     * The filter names DescribeSpotInstanceRequests documents, with tag:&lt;key&gt; admitted through tag-key. The
+     * matcher answers those a request stores and matches none for the rest. A name outside this set is refused,
+     * because the matcher would otherwise have answered it for every request.
+     */
+    static final Set<String> DESCRIBE_SPOT_INSTANCE_REQUESTS_FILTER_NAMES = Set.of(
+            "availability-zone-group", "create-time", "fault-code", "fault-message", "instance-id", "launch-group",
+            "launch.block-device-mapping.delete-on-termination", "launch.block-device-mapping.device-name",
+            "launch.block-device-mapping.snapshot-id", "launch.block-device-mapping.volume-size",
+            "launch.block-device-mapping.volume-type", "launch.group-id", "launch.group-name", "launch.image-id",
+            "launch.instance-type", "launch.kernel-id", "launch.key-name", "launch.monitoring-enabled",
+            "launch.ramdisk-id", "launched-availability-zone", "launched-availability-zone-id",
+            "network-interface.addresses.primary", "network-interface.delete-on-termination",
+            "network-interface.description", "network-interface.device-index", "network-interface.group-id",
+            "network-interface.network-interface-id", "network-interface.private-ip-address",
+            "network-interface.subnet-id", "product-description", "spot-instance-request-id", "spot-price", "state",
+            "status-code", "status-message", "tag-key", "tag-value", "type", "valid-from", "valid-until");
+
     public List<SpotInstanceRequest> describeSpotInstanceRequests(String region, List<String> spotRequestIds, Map<String, List<String>> filters) {
         return describeSpotInstanceRequests(region, spotRequestIds, filterList(filters));
     }
 
     List<SpotInstanceRequest> describeSpotInstanceRequests(String region, List<String> spotRequestIds,
                                                            List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_SPOT_INSTANCE_REQUESTS_FILTER_NAMES);
         ensureDefaultResources(region);
 
         spotRequestIds.forEach(id -> requireSpotInstanceRequest(region, id));

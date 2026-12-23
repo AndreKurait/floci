@@ -2114,7 +2114,7 @@ See the [routing design and qualification limits](../design/vpc-public-routing.m
 | Action | Description |
 |--------|-------------|
 | CreateCapacityReservation | Reserves EC2 instance capacity in a specific Availability Zone. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its required members are given and its numbers and dates parse; as on AWS, the instance type, count and Availability Zone aren't checked first. |
-| DescribeCapacityReservations | Lists or returns stored Capacity Reservations. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
+| DescribeCapacityReservations | Lists or returns stored Capacity Reservations. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from the reservation's own fields; a name AWS does not document is refused with `InvalidParameterValue` instead of matching every reservation. |
 | ModifyCapacityReservation | Updates `InstanceCount`, `EndDate`, `EndDateType` or `InstanceMatchCriteria` in place. `DryRun=true` is answered with `DryRunOperation` and changes nothing. |
 | CancelCapacityReservation | Marks a Capacity Reservation `cancelled` and its available count `0`, matching real AWS's retain-but-cancel behaviour rather than deleting the record. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `CapacityReservationId` is given; as on AWS, the reservation isn't looked up first. |
 | MoveCapacityReservationInstances | Transfers capacity between compatible reservations and returns both updated reservations. |
@@ -2245,7 +2245,7 @@ Capacity reservation zone IDs must be among those returned by `DescribeAvailabil
 | Action | Description |
 |--------|-------------|
 | AllocateHosts | Allocates `Quantity` (default `1`) Dedicated Hosts, `available` immediately, with `dedicated-host` tags from `TagSpecification`. |
-| DescribeHosts | Lists or returns stored hosts, including the instances placed on each. |
+| DescribeHosts | Lists or returns stored hosts, including the instances placed on each. `auto-placement`, `availability-zone`, `instance-type`, `state` and the tag filters are answered from the host; `client-token` and `host-reservation-id` match no host, because Floci keeps neither. A name AWS does not document is refused with `InvalidParameterValue` instead of matching every host. |
 | ModifyHosts | Updates `AutoPlacement`, `HostRecovery`, `HostMaintenance`, `InstanceType` or `InstanceFamily`. |
 | ReleaseHosts | Marks hosts `released`; they stay visible in `DescribeHosts`, as on AWS. |
 
@@ -2746,7 +2746,7 @@ currently rejects with `ValidationError`.
 | Action | Description |
 |--------|-------------|
 | RequestSpotInstances | Requests spot instances from a launch specification; returns the created spot instance requests. |
-| DescribeSpotInstanceRequests | Lists spot instance requests, optionally filtered by id. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeSpotInstanceRequests | Lists spot instance requests, optionally filtered by id. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. The filters answered are `spot-instance-request-id`, `state`, `instance-id`, `type`, `spot-price`, `status-code`, `status-message`, `product-description`, `create-time`, `launch.image-id`, `launch.instance-type`, `launch.key-name`, `launch.group-id`, `launch.group-name`, `network-interface.subnet-id` and the tag filters; the other documented names (a fault, an Availability Zone or launch group, the launch block devices, kernel, RAM disk and monitoring, the launched zone, the validity window and the remaining network interface settings) match no request, because Floci does not keep them. A name AWS does not document is refused with `InvalidParameterValue` instead of matching every request. |
 | CancelSpotInstanceRequests | Cancels the named spot instance requests, returning each id with its new state. |
 | DescribeSpotPriceHistory | Returns synthetic spot price history for known instance types across modeled availability zones. |
 
