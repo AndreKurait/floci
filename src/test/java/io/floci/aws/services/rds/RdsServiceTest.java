@@ -14966,6 +14966,17 @@ class RdsServiceTest {
     }
 
     @Test
+    void createReadReplicaTakesThePortItsRequestNames() {
+        createPostgresSource("primary");
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
+
+        DbInstance replica = rdsService.createDbInstanceReadReplica(new ReadReplicaRequest("ported", "primary", null,
+                null, null, null, null, null, null, null, null, null, null, null, null, Map.of(), null, null, 6000), null);
+
+        assertEquals(6000, replica.getRequestedPort());
+    }
+
+    @Test
     void standbyAvailabilityZoneComesFromTheInstancesSubnetGroup() {
         // A created instance always carries its subnet group's zones, and they need not be the
         // region's first ones, so the standby has to come from the group rather than the modelling.

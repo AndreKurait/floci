@@ -173,7 +173,7 @@ class RdsCfnProvisionerTest {
     private DbInstance stubInstanceOnFile(String id) {
         DbInstance onFile = dbInstance(id);
         when(rdsService.getDbInstance(id, "us-east-1")).thenReturn(onFile);
-        when(rdsService.modifyDbInstance(eq(id), any(), any(), any(), any(), any(), any(), any(), any(DbInstanceSettings.class), any(), any(), any())).thenReturn(onFile);
+        when(rdsService.modifyDbInstance(eq(id), any(), any(), any(), any(), any(), any(), any(), any(DbInstanceSettings.class), any(), any(), any(), any())).thenReturn(onFile);
         return onFile;
     }
 
@@ -1733,7 +1733,7 @@ class RdsCfnProvisionerTest {
         assertEquals("mydb", r.getPhysicalId());
         verify(rdsService, never()).createDbInstance(any(), any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), anyMap(), anyList(), nullable(String.class), nullable(String.class), anyBoolean(), any(DbInstanceSettings.class), any(), any(), any(),
                 isNull());
-        verify(rdsService).modifyDbInstance("mydb", "secret", false, null, null, null, "us-east-1", null, DbInstanceSettings.unchanged(), null, DbInstanceScalingChanges.unchanged(), null);
+        verify(rdsService).modifyDbInstance("mydb", "secret", false, null, null, null, "us-east-1", null, DbInstanceSettings.unchanged(), null, DbInstanceScalingChanges.unchanged(), null, null);
     }
 
     /** An update in a stack outside the default Region finds and changes its own resources, never us-east-1's. */
@@ -1741,7 +1741,7 @@ class RdsCfnProvisionerTest {
     void anUpdateInAnotherRegionModifiesTheInstanceAndClusterOfThatRegion() {
         DbInstance instance = dbInstance("mydb");
         when(rdsService.getDbInstance("mydb", "eu-west-1")).thenReturn(instance);
-        when(rdsService.modifyDbInstance(eq("mydb"), any(), any(), any(), any(), any(), eq("eu-west-1"), any(), any(DbInstanceSettings.class), any(), any(), any())).thenReturn(instance);
+        when(rdsService.modifyDbInstance(eq("mydb"), any(), any(), any(), any(), any(), eq("eu-west-1"), any(), any(DbInstanceSettings.class), any(), any(), any(), any())).thenReturn(instance);
         DbCluster cluster = mock(DbCluster.class);
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.getDbCluster("mycluster", "eu-west-1")).thenReturn(cluster);
@@ -1755,7 +1755,7 @@ class RdsCfnProvisionerTest {
                 {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql","MasterUserPassword":"changed"}
                 """, "eu-west-1", "mycluster", Map.of("DBClusterIdentifier", "mycluster"));
 
-        verify(rdsService).modifyDbInstance("mydb", "secret", false, null, null, null, "eu-west-1", null, DbInstanceSettings.unchanged(), null, DbInstanceScalingChanges.unchanged(), null);
+        verify(rdsService).modifyDbInstance("mydb", "secret", false, null, null, null, "eu-west-1", null, DbInstanceSettings.unchanged(), null, DbInstanceScalingChanges.unchanged(), null, null);
         verify(rdsService).modifyDbCluster(eq("mycluster"), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), eq("eu-west-1"), any());
         verify(rdsService, never()).getDbInstance(any());
         verify(rdsService, never()).getDbCluster(any());
@@ -1772,7 +1772,7 @@ class RdsCfnProvisionerTest {
                  "MasterUserPassword":"secret","CACertificateIdentifier":"rds-ca-rsa4096-g1"}
                 """, "mydb");
 
-        verify(rdsService).modifyDbInstance("mydb", "secret", false, null, null, null, "us-east-1", null, DbInstanceSettings.unchanged().withCaCertificateIdentifier("rds-ca-rsa4096-g1"), null, DbInstanceScalingChanges.unchanged(), null);
+        verify(rdsService).modifyDbInstance("mydb", "secret", false, null, null, null, "us-east-1", null, DbInstanceSettings.unchanged().withCaCertificateIdentifier("rds-ca-rsa4096-g1"), null, DbInstanceScalingChanges.unchanged(), null, null);
     }
 
     @Test
@@ -2679,7 +2679,7 @@ class RdsCfnProvisionerTest {
         assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
         InOrder order = inOrder(rdsService);
         order.verify(rdsService).requireVpcSecurityGroupsFit("us-east-1", r.getPhysicalId(), null, List.of("sg-second"));
-        order.verify(rdsService).modifyDbInstance(eq(r.getPhysicalId()), any(), any(), any(), any(), any(), any(), any(), any(DbInstanceSettings.class), any(), any(), any());
+        order.verify(rdsService).modifyDbInstance(eq(r.getPhysicalId()), any(), any(), any(), any(), any(), any(), any(), any(DbInstanceSettings.class), any(), any(), any(), any());
         order.verify(rdsService).setDbInstanceVpcSecurityGroups("us-east-1", r.getPhysicalId(), List.of("sg-second"));
 
         assertTrue(provisioner.rollbackUpdate(r), "the groups were all the update changed");
@@ -3309,7 +3309,7 @@ class RdsCfnProvisionerTest {
                 """);
 
         verify(rdsService).modifyDbInstance(eq(created.id()), any(), any(), any(), any(), any(), any(), any(),
-                any(DbInstanceSettings.class), eq(false), any(), isNull());
+                any(DbInstanceSettings.class), eq(false), any(), isNull(), isNull());
     }
 
     @Test

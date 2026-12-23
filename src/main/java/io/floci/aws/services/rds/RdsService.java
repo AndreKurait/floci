@@ -2829,7 +2829,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 dbSubnetGroupName, null, request.availabilityZone(),
                 Boolean.TRUE.equals(request.multiAz()), false, null, tags, vpcSecurityGroupIds,
                 optionGroupName, effectiveRegion, autoMinorVersionUpgrade, settings,
-                request.publiclyAccessible(), portFromSource(null, portOf(source)));
+                request.publiclyAccessible(), portFromSource(request.port(), portOf(source)));
 
         linkReadReplica(source, replica);
         if (!config.services().rds().mock()

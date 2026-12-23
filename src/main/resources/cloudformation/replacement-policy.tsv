@@ -205,7 +205,7 @@ AWS::Organizations::ResourcePolicy	unchecked:not read yet
 AWS::Pipes::Pipe	own:The pipe rename record tracks the prior pipe, region and cleanup attempts.
 AWS::RDS::DBCluster	provisioner
 AWS::RDS::DBClusterParameterGroup	inline:Provision deletes the previous cluster parameter group on rename.
-AWS::RDS::DBInstance	inline:Provision deletes the previous instance on rename. A storage encryption, KMS key or Availability Zone change has a separate replacement record.
+AWS::RDS::DBInstance	inline:Provision deletes the previous instance on rename. A change of the storage encryption, KMS key, Availability Zone or data source has a separate replacement record.
 AWS::RDS::DBParameterGroup	inline:Provision deletes the previous parameter group on rename.
 AWS::RDS::DBProxy	unchecked:not read yet
 AWS::RDS::DBProxyTargetGroup	unchecked:not read yet

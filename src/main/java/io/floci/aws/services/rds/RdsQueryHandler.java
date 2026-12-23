@@ -1405,7 +1405,8 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     optionalInt(params.getFirst("AllocatedStorage")),
                     params.getFirst("ReplicaMode"),
-                    parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"));
+                    parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"),
+                    parseIntegerParam(params, "Port"));
             DbInstance replica = service.createDbInstanceReadReplica(request, region);
             return Response.ok(AwsQueryResponse.envelope(
                     "CreateDBInstanceReadReplica", AwsNamespaces.RDS, dbInstanceXml(replica))).build();

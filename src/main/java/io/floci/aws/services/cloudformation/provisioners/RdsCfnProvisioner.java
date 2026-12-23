@@ -22,6 +22,8 @@ import io.floci.aws.services.rds.model.DbProxyTargetGroup;
 import io.floci.aws.services.rds.model.DbRoleAssociation;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.services.rds.model.LogExportChanges;
+import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
+import io.floci.aws.services.rds.model.ReadReplicaRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -31,6 +33,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -150,6 +154,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private static final CreateOnlyInputs DB_INSTANCE_DELETE_BACKUPS = new CreateOnlyInputs(
             "__FlociDbInstanceDeleteAutomatedBackups", "__FlociDbInstanceDeleteAutomatedBackupsPrior");
+
+    /** The properties that name what a DB instance gets its data from, next to {@code UseLatestRestorableTime}. */
+    private static final List<String> DB_INSTANCE_SOURCES = List.of("DBSnapshotIdentifier", "SourceDBInstanceIdentifier",
+            "SourceDbiResourceId", "SourceDBInstanceAutomatedBackupsArn", "RestoreTime");
 
     private static final String DB_TAGS_PRIOR_ATTR = "__FlociDbTagsPrior";
     /**
@@ -728,9 +736,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * A DB instance on file under the same id is updated in place, unless {@code StorageEncrypted} or
-     * {@code KmsKeyId}, createOnlyProperties of the {@code AWS::RDS::DBInstance} schema, or its
-     * {@code AvailabilityZone} changed (see {@link #DB_INSTANCE_STORAGE_ENCRYPTED} and
-     * {@link #availabilityZoneReplaces}): the replacement is created under a distinct physical
+     * {@code KmsKeyId}, createOnlyProperties of the {@code AWS::RDS::DBInstance} schema, its
+     * {@code AvailabilityZone} or what it gets its data from changed (see {@link #DB_INSTANCE_STORAGE_ENCRYPTED},
+     * {@link #availabilityZoneReplaces} and {@link #sourceReplaces}): the replacement is created under a distinct physical
      * id and the displaced instance is deleted once the update commits, or kept when a later resource
      * fails the update, as {@code provisionDbCluster} does for a cluster. A custom-named instance is
      * refused that update, as CloudFormation refuses it.
@@ -792,7 +800,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 || (recordedKmsKeyId != null && !recordedKmsKeyId.equals(kmsKeyIdRecord)));
         Boolean multiAz = parseOptionalStrictBoolProp(props, "MultiAZ", engine);
         String availabilityZone = blankToNull(resolveOptional(props, "AvailabilityZone", engine));
-        replacing |= instance != null && availabilityZoneReplaces(availabilityZone, multiAz, ctx);
+        replacing |= instance != null
+                && (availabilityZoneReplaces(availabilityZone, multiAz, ctx) || sourceReplaces(props, ctx));
         if (replacing) {
             if (customNamed) {
                 throw CfnExceptions.customNamedReplacement(id);
@@ -824,6 +833,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
             requireMayPassMonitoringRole("rds:ModifyDBInstance", changes, region);
+            // A template that drops the source of a read replica makes it an instance of its own.
+            if (ctx.previouslyDeclared("SourceDBInstanceIdentifier") && instance.hasReadReplicaSource()
+                    && blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine)) == null) {
+                rdsService.promoteReadReplica(id, parseOptionalIntProp(props, "BackupRetentionPeriod", engine),
+                        blankToNull(resolveOptional(props, "PreferredBackupWindow", engine)), region);
+            }
             instance = rdsService.modifyDbInstance(
                     id,
                     resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
@@ -834,10 +849,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             : ctx.previouslyDeclared("PubliclyAccessible") ? Boolean.FALSE : null,
                     changedScaling(props, ctx),
                     // A dropped DeletionProtection is sent as nothing: the stored setting stays, as AWS handles it.
-                    deletionProtection);
+                    deletionProtection, changedValue(props, "DBParameterGroupName", ctx));
+        } else if (namesSource(props, engine)) {
+            DbInstanceSettings settings = instanceSettings(props, engine, true)
+                    .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
+                    .withCaCertificateIdentifier(caCertificate);
+            requireMayPassMonitoringRole("rds:ModifyDBInstance", settings, region);
+            instance = copiedDbInstance(id, props, ctx, settings, vpcSecurityGroups, declaredTags);
         } else {
             Boolean autoMinorVersionUpgrade = parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine);
-            DbInstanceSettings settings = instanceSettings(props, engine)
+            DbInstanceSettings settings = instanceSettings(props, engine, false)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
             requireMayPassMonitoringRole("rds:CreateDBInstance", settings, region);
@@ -917,6 +938,103 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.record(r, ctx, attributesBefore, replacing);
     }
 
+    private boolean namesSource(JsonNode props, CloudFormationTemplateEngine engine) {
+        return Boolean.TRUE.equals(parseOptionalStrictBoolProp(props, "UseLatestRestorableTime", engine))
+                || DB_INSTANCE_SOURCES.stream()
+                .anyMatch(name -> blankToNull(resolveOptional(props, name, engine)) != null);
+    }
+
+    /**
+     * Whether an update of a kept instance names other data for it, which only a new instance gets, as AWS's handler
+     * answers it. A source the template drops keeps the instance.
+     */
+    private boolean sourceReplaces(JsonNode props, ProvisionContext ctx) {
+        return DB_INSTANCE_SOURCES.stream().anyMatch(name -> changedValue(props, name, ctx) != null)
+                || Boolean.TRUE.equals(changedBoolean(props, "UseLatestRestorableTime", ctx));
+    }
+
+    /**
+     * Creates a DB instance with the data of what the template names, looked at in the order of AWS's handler: a point
+     * in time, the source of a read replica, a snapshot. Its engine, credentials and encryption are the source's. What
+     * the template sets besides is then changed on the new instance, as that handler does with what the request has no
+     * member for, and a change RDS refuses takes the instance with it.
+     */
+    private DbInstance copiedDbInstance(String id, JsonNode props, ProvisionContext ctx, DbInstanceSettings settings,
+                                        List<String> vpcSecurityGroups, Map<String, String> tags) {
+        CloudFormationTemplateEngine engine = ctx.engine();
+        String region = ctx.region();
+        if (Boolean.TRUE.equals(parseOptionalStrictBoolProp(props, "ManageMasterUserPassword", engine))) {
+            throw new AwsException("ValidationError", "ManageMasterUserPassword cannot be set on DB instance " + id
+                    + ": Floci does not change it on an instance that gets its data from another.", 400);
+        }
+        String source = blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine));
+        String sourceResourceId = blankToNull(resolveOptional(props, "SourceDbiResourceId", engine));
+        String sourceBackups = blankToNull(resolveOptional(props, "SourceDBInstanceAutomatedBackupsArn", engine));
+        Instant restoreTime = restoreTime(blankToNull(resolveOptional(props, "RestoreTime", engine)));
+        Boolean latestTime = parseOptionalStrictBoolProp(props, "UseLatestRestorableTime", engine);
+        String instanceClass = blankToNull(resolveOptional(props, "DBInstanceClass", engine));
+        String availabilityZone = blankToNull(resolveOptional(props, "AvailabilityZone", engine));
+        Boolean multiAz = parseOptionalStrictBoolProp(props, "MultiAZ", engine);
+        String subnetGroup = blankToNull(resolveOptional(props, "DBSubnetGroupName", engine));
+        Integer port = parseOptionalIntProp(props, "Port", engine);
+        Boolean iamAuthentication = parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
+        List<String> groups = vpcSecurityGroups.isEmpty() ? null : vpcSecurityGroups;
+
+        boolean pointInTime = restoreTime != null || Boolean.TRUE.equals(latestTime) || sourceBackups != null
+                || sourceResourceId != null;
+        if (pointInTime) {
+            rdsService.restoreDbInstanceToPointInTime(new PointInTimeRestoreRequest(id, source, sourceResourceId,
+                    sourceBackups, restoreTime, latestTime, instanceClass, port, availabilityZone, multiAz, null,
+                    blankToNull(resolveOptional(props, "DBName", engine)), null, null, null, subnetGroup, groups, null,
+                    iamAuthentication, null, null, null, tags), region);
+        } else if (source != null) {
+            rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, source, instanceClass, availabilityZone,
+                    multiAz, null, null, null, null, subnetGroup, groups, null, iamAuthentication, null,
+                    resolveOptional(props, "ReplicaMode", engine), tags, null, null, port), region);
+        } else {
+            rdsService.restoreDbInstanceFromDbSnapshot(id, resolveOptional(props, "DBSnapshotIdentifier", engine),
+                    instanceClass, availabilityZone, Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags,
+                    region, port, iamAuthentication, null, null);
+        }
+        // A replica has the windows of its source. A restored instance has the default ones, so where the template gives
+        // one of the two, the other goes clear of it, as on a create.
+        boolean oneWindow = settings.preferredBackupWindow() == null != (settings.preferredMaintenanceWindow() == null);
+        if (oneWindow && (pointInTime || source == null)) {
+            String[] windows = BackupWindows.effectiveWindows(true, settings.preferredBackupWindow(),
+                    settings.preferredMaintenanceWindow(), null, null);
+            settings = settings.withWindows(windows[0], windows[1]);
+        }
+        try {
+            return rdsService.modifyDbInstance(id,
+                    resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine),
+                            region, true),
+                    null, null, null, blankToNull(resolveOptional(props, "OptionGroupName", engine)), region,
+                    parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine), settings,
+                    parseOptionalStrictBoolProp(props, "PubliclyAccessible", engine),
+                    new DbInstanceScalingChanges(null, parseOptionalIntProp(props, "AllocatedStorage", engine),
+                            blankToNull(resolveOptional(props, "EngineVersion", engine)),
+                            parseOptionalStrictBoolProp(props, "AllowMajorVersionUpgrade", engine)),
+                    parseOptionalStrictBoolProp(props, "DeletionProtection", engine),
+                    blankToNull(resolveOptional(props, "DBParameterGroupName", engine)));
+        } catch (RuntimeException refusal) {
+            try {
+                rdsService.deleteDbInstance(id, region);
+            } catch (RuntimeException failure) {
+                refusal.addSuppressed(failure);
+            }
+            throw refusal;
+        }
+    }
+
+    private static Instant restoreTime(String declared) {
+        try {
+            return declared == null ? null : Instant.parse(declared);
+        } catch (DateTimeParseException e) {
+            throw new AwsException("ValidationError", "RestoreTime must be a time such as 2009-09-07T23:45:00Z, not "
+                    + declared + ".", 400);
+        }
+    }
+
     /**
      * The VPC security groups a kept instance should have, or null to leave them as they are. A
      * declared list is the groups, but a cluster member's groups are its cluster's: a template that
@@ -987,7 +1105,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * become smaller again, so CloudFormation leaves it as it is on a rollback.
      */
     private record DbInstanceInPlaceState(String instanceClass, String engineVersion, String masterPassword,
-                                          boolean iamAuthentication, String subnetGroup,
+                                          boolean iamAuthentication, String subnetGroup, String replicaSource,
                                           String vpcId, Set<String> roles, List<String> vpcSecurityGroups,
                                           DbInstanceStoredSettings settings) {
 
@@ -999,7 +1117,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return new DbInstanceInPlaceState(instance.getDbInstanceClass(), instance.getEngineVersion(),
                     instance.getMasterPassword(),
                     instance.isIamDatabaseAuthenticationEnabled(), instance.getDbSubnetGroupName(),
-                    instance.getVpcId(), roles, List.copyOf(instance.getVpcSecurityGroupIds()),
+                    instance.getReadReplicaSourceDbInstanceIdentifier(), instance.getVpcId(), roles, List.copyOf(instance.getVpcSecurityGroupIds()),
                     DbInstanceStoredSettings.of(instance));
         }
 
@@ -1009,6 +1127,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     && Objects.equals(masterPassword, other.masterPassword)
                     && iamAuthentication == other.iamAuthentication
                     && Objects.equals(subnetGroup, other.subnetGroup)
+                    && Objects.equals(replicaSource, other.replicaSource)
                     && roles.equals(other.roles);
         }
 
@@ -2312,12 +2431,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 changedBoolean(props, "MultiAZ", ctx), changedInteger(props, "Port", ctx));
     }
 
-    /** The storage, backup and monitoring settings of a DB instance as its template gives them, for a create. */
-    private DbInstanceSettings instanceSettings(JsonNode props, CloudFormationTemplateEngine engine) {
+    /**
+     * The storage, backup and monitoring settings of a DB instance as its template gives them, for a create. Without
+     * the encryption for one that {@code copies} another, which is encrypted as its source is.
+     */
+    private DbInstanceSettings instanceSettings(JsonNode props, CloudFormationTemplateEngine engine, boolean copies) {
         List<String> logExports = resolveStringList(props, "EnableCloudwatchLogsExports", engine);
         return new DbInstanceSettings(
-                parseOptionalStrictBoolProp(props, "StorageEncrypted", engine),
-                resolveOptional(props, "KmsKeyId", engine),
+                copies ? null : parseOptionalStrictBoolProp(props, "StorageEncrypted", engine),
+                copies ? null : resolveOptional(props, "KmsKeyId", engine),
                 parseOptionalIntProp(props, "BackupRetentionPeriod", engine),
                 blankToNull(resolveOptional(props, "PreferredBackupWindow", engine)),
                 blankToNull(resolveOptional(props, "PreferredMaintenanceWindow", engine)),

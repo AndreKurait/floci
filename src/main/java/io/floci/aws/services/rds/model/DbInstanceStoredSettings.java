@@ -34,6 +34,7 @@ public record DbInstanceStoredSettings(int backupRetentionPeriod,
                                        String licenseModel,
                                        String caCertificateIdentifier,
                                        String optionGroupName,
+                                       String parameterGroupName,
                                        Integer requestedPort) {
 
     public static DbInstanceStoredSettings of(DbInstance instance) {
@@ -47,7 +48,8 @@ public record DbInstanceStoredSettings(int backupRetentionPeriod,
                 instance.getPerformanceInsightsKmsKeyId(), instance.getEngineLifecycleSupport(),
                 exports == null ? List.of() : List.copyOf(exports), instance.getStorageType(), instance.getIops(),
                 instance.getStorageThroughput(), instance.getMaxAllocatedStorage(), instance.getLicenseModel(),
-                instance.getCaCertificateIdentifier(), instance.getOptionGroupName(), instance.getRequestedPort());
+                instance.getCaCertificateIdentifier(), instance.getOptionGroupName(),
+                instance.getParameterGroupName(), instance.getRequestedPort());
     }
 
     public void restoreTo(DbInstance instance) {
@@ -75,6 +77,7 @@ public record DbInstanceStoredSettings(int backupRetentionPeriod,
         instance.setLicenseModel(licenseModel);
         instance.setCaCertificateIdentifier(caCertificateIdentifier);
         instance.setOptionGroupName(optionGroupName);
+        instance.setParameterGroupName(parameterGroupName);
         instance.setRequestedPort(requestedPort);
     }
 }

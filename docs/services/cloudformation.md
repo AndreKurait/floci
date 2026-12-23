@@ -1150,6 +1150,26 @@ back.
   refused for a cluster member, for an instance served in its VPC, and for a port of the auth proxy range.
 - `StorageType: standard` fails the resource, as [`CreateDBInstance` refuses it](rds.md).
 
+A changed `DBParameterGroupName` is applied to the instance too.
+
+### Restored DB instances and read replicas
+
+A new `AWS::RDS::DBInstance` gets its data from what its template names, looked at in this order:
+
+1. A point in time: `RestoreTime` or `UseLatestRestorableTime: true`, of the `SourceDBInstanceIdentifier`,
+   `SourceDbiResourceId` or `SourceDBInstanceAutomatedBackupsArn`.
+2. The source of a read replica: `SourceDBInstanceIdentifier` alone.
+3. A snapshot of the same account and Region: `DBSnapshotIdentifier`.
+
+The checks and limits are those of the [direct requests](rds.md#read-replicas). Engine, credentials, database and
+encryption come from the source, and the other settings the template declares are then changed on the new instance. When
+one is refused, the new instance is deleted and the resource fails. A source that does not exist fails the resource.
+
+- An update that names another source replaces the instance. One that drops the source keeps it, and promotes a read
+  replica. A failed update does not undo the promotion.
+- `ManageMasterUserPassword: true` is refused together with a source.
+- `ReplicaMode` is refused, as it is for the engines Floci runs.
+
 ## RDS Associated Roles
 
 `AWS::RDS::DBCluster` and `AWS::RDS::DBInstance` apply `AssociatedRoles` through the same checks as

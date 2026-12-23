@@ -1007,7 +1007,8 @@ non-empty `Marker` only when another page is available.
 
 `CreateDBInstanceReadReplica` creates a standalone instance with its own container and endpoint.
 As on AWS it inherits the source's engine, version, credentials and database name and, unless the
-request overrides them, the instance class, storage and minor version upgrade setting. A replica
+request overrides them, the instance class, storage and minor version upgrade setting. `Port` is taken
+as `CreateDBInstance` takes it. A replica
 in the source's region also inherits the source's parameter group, option group, subnet group and
 security groups; a replica in another region (source given by ARN, `--region` set to the
 destination) gets that region's defaults. IAM authentication and `CopyTagsToSnapshot` are off

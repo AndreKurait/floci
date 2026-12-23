@@ -10,6 +10,8 @@ import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
 import io.floci.aws.services.rds.model.LogExportChanges;
+import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
+import io.floci.aws.services.rds.model.ReadReplicaRequest;
 import io.floci.aws.services.ssm.SsmService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -33,6 +36,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -41,7 +45,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * The backup, storage, monitoring and placement settings of {@code AWS::RDS::DBInstance}: a create sends what the
- * template declares, an update what it changed, and a failed update puts back what the instance had.
+ * template declares, an update what it changed, and a failed update puts back what the instance had. An instance whose
+ * template names a source of its data is created from that and then given the settings.
  */
 class RdsInstanceSettingsCfnProvisionerTest {
 
@@ -59,7 +64,11 @@ class RdsInstanceSettingsCfnProvisionerTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RdsService rds = mock(RdsService.class, call -> switch (call.getMethod().getName()) {
-        case "createDbInstance" -> created(call.getArgument(0));
+        case "createDbInstance", "restoreDbInstanceFromDbSnapshot" -> created(call.getArgument(0));
+        case "createDbInstanceReadReplica" ->
+                created(call.<ReadReplicaRequest>getArgument(0).dbInstanceIdentifier());
+        case "restoreDbInstanceToPointInTime" ->
+                created(call.<PointInTimeRestoreRequest>getArgument(0).targetDbInstanceIdentifier());
         case "modifyDbInstance", "setInstancePromotionTier" -> onFile();
         default -> Mockito.RETURNS_DEFAULTS.answer(call);
     });
@@ -225,7 +234,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
         onFile.setMultiAz(false);
         DbInstanceStoredSettings prior = DbInstanceStoredSettings.of(onFile);
         when(rds.modifyDbInstance(any(), any(), any(), any(), any(), any(), any(), any(), any(DbInstanceSettings.class),
-                any(), any(), any())).thenAnswer(call -> {
+                any(), any(), any(), any())).thenAnswer(call -> {
                     onFile.setBackupRetentionPeriod(9);
                     onFile.setMultiAz(true);
                     onFile.setMonitoringRoleArn(ROLE);
@@ -238,6 +247,123 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(updated), "the settings were all the update changed");
 
         verify(rds).restoreDbInstanceSettings("us-east-1", created.getPhysicalId(), prior);
+    }
+
+    /** In the order AWS's handler looks at them: a point in time, the source of a replica, a snapshot. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"DBSnapshotIdentifier\":\"snap\"                                        | restoreDbInstanceFromDbSnapshot",
+            "\"SourceDBInstanceIdentifier\":\"primary\",\"DBSnapshotIdentifier\":\"s\"  | createDbInstanceReadReplica",
+            "\"SourceDBInstanceIdentifier\":\"p\",\"UseLatestRestorableTime\":true      | restoreDbInstanceToPointInTime",
+            "\"SourceDbiResourceId\":\"db-1\",\"RestoreTime\":\"2026-01-02T03:04:05Z\"  | restoreDbInstanceToPointInTime",
+            "\"SourceDBInstanceAutomatedBackupsArn\":\"arn\"                          | restoreDbInstanceToPointInTime",
+            "\"UseLatestRestorableTime\":false,\"DBSnapshotIdentifier\":\"\"          | createDbInstance"})
+    void aNewInstanceGetsItsDataFromWhatTheTemplateNames(String source, String method) {
+        create("{\"Engine\":\"postgres\"," + source + "}");
+
+        List<String> creating = List.of("createDbInstance", "restoreDbInstanceFromDbSnapshot",
+                "createDbInstanceReadReplica", "restoreDbInstanceToPointInTime");
+        assertEquals(List.of(method), creating.stream().filter(name -> !arguments(name).isEmpty()).toList());
+        assertEquals("createDbInstance".equals(method) ? 0 : 1, arguments("modifyDbInstance").size());
+    }
+
+    @Test
+    void anInstanceWithASourceIsGivenTheSettingsItsRequestHasNoMemberFor() {
+        StackResource created = create(SETTINGS.replace("\"Engine\":\"postgres\"", """
+                "DBSnapshotIdentifier":"snap","StorageEncrypted":true,"KmsKeyId":"key","EngineVersion":"16.4",
+                "MasterUserPassword":"password2","DeletionProtection":true,"PubliclyAccessible":false,
+                "DBParameterGroupName":"params","EnableIAMDatabaseAuthentication":true,
+                "VPCSecurityGroups":["sg-1"]"""));
+
+        assertEquals(Arrays.asList(created.getPhysicalId(), "snap", null, "us-east-1b", true, null, List.of("sg-1"),
+                Map.of(), "us-east-1", 6000, true, null, null), arguments("restoreDbInstanceFromDbSnapshot").getFirst());
+        assertEquals(Arrays.asList(created.getPhysicalId(), "password2", null, null, null, "options", "us-east-1", false,
+                new DbInstanceSettings(null, null, 7, "01:00-02:00", "sun:03:00-sun:04:00", true, 60, ROLE, true, 31,
+                        "open-source-rds-extended-support-disabled", List.of("postgresql", "upgrade"), null, 200, "gp3",
+                        null, "postgresql-license", 12000, 500, null, "standard"),
+                false, new DbInstanceScalingChanges(null, 50, "16.4", null), true, "params"),
+                arguments("modifyDbInstance").getFirst());
+        verify(operationCaller).requireMayPassRoles("rds:ModifyDBInstance", Map.of("MonitoringRoleArn", ROLE),
+                "us-east-1");
+    }
+
+    /** A restored instance has the default windows, a replica those of its source. */
+    @ParameterizedTest
+    @CsvSource({"DBSnapshotIdentifier, mon:02:00-mon:02:30", "SourceDBInstanceIdentifier,"})
+    void aBackupWindowAloneKeepsTheOtherWindowOfARestoredInstanceClearOfIt(String source, String maintenanceWindow) {
+        create("{\"" + source + "\":\"source\",\"PreferredBackupWindow\":\"01:00-02:00\"}");
+
+        DbInstanceSettings sent = (DbInstanceSettings) arguments("modifyDbInstance").getFirst().get(8);
+        assertEquals("01:00-02:00", sent.preferredBackupWindow());
+        assertEquals(maintenanceWindow, sent.preferredMaintenanceWindow());
+    }
+
+    @Test
+    void aSettingRdsRefusesTakesTheInstanceItIsForWithIt() {
+        when(rds.modifyDbInstance(any(), any(), any(), any(), any(), any(), any(), any(), any(DbInstanceSettings.class),
+                any(), any(), any(), any())).thenThrow(new AwsException("InvalidParameterValue", "no such type", 400));
+
+        StackResource refused = provision("{\"DBSnapshotIdentifier\":\"snap\",\"StorageType\":\"standard\"}", null,
+                null, Map.of());
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertEquals("no such type", refused.getStatusReason());
+        verify(rds).deleteDbInstance(onFile.getDbInstanceIdentifier(), "us-east-1");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"ManageMasterUserPassword\":true | ManageMasterUserPassword cannot be set",
+            "\"RestoreTime\":\"yesterday\"     | RestoreTime must be a time"})
+    void aSourceThatCannotBeUsedAsDeclaredCreatesNothing(String property, String reason) {
+        StackResource refused = provision("{\"DBSnapshotIdentifier\":\"snap\"," + property + "}", null, null, Map.of());
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertTrue(refused.getStatusReason().contains(reason), refused.getStatusReason());
+        assertEquals(List.of(), arguments("restoreDbInstanceFromDbSnapshot"));
+        assertEquals(List.of(), arguments("restoreDbInstanceToPointInTime"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"DBSnapshotIdentifier\":\"one\"  | \"DBSnapshotIdentifier\":\"two\"       | true",
+            "\"Engine\":\"postgres\"           | \"SourceDBInstanceIdentifier\":\"two\" | true",
+            "\"UseLatestRestorableTime\":false | \"UseLatestRestorableTime\":true,\"SourceDbiResourceId\":\"db-1\" | true",
+            "\"DBSnapshotIdentifier\":\"one\"  | \"Engine\":\"postgres\"                | false",
+            "\"DBSnapshotIdentifier\":\"one\"  | \"DBSnapshotIdentifier\":\"one\"       | false"})
+    void anotherSourceReplacesTheInstanceAndADroppedOneKeepsIt(String before, String after, boolean replaces) {
+        StackResource created = create("{" + before + "}");
+
+        StackResource updated = update(created, "{" + before + "}", "{" + after + "}");
+
+        assertEquals(replaces, !created.getPhysicalId().equals(updated.getPhysicalId()));
+    }
+
+    @Test
+    void aReplicaWhoseSourceTheTemplateDropsIsPromotedWhichARollbackCannotUndo() {
+        String before = "{\"SourceDBInstanceIdentifier\":\"primary\"}";
+        StackResource created = create(before);
+        onFile.setReadReplicaSourceDbInstanceIdentifier("primary");
+        doAnswer(call -> {
+            onFile.setReadReplicaSourceDbInstanceIdentifier(null);
+            return onFile;
+        }).when(rds).promoteReadReplica(any(), any(), any(), any());
+
+        StackResource updated = update(created, before, "{\"BackupRetentionPeriod\":2}");
+
+        assertEquals(created.getPhysicalId(), updated.getPhysicalId());
+        verify(rds).promoteReadReplica(created.getPhysicalId(), 2, null, "us-east-1");
+        assertFalse(provisioner.rollbackUpdate(updated), "the instance stays promoted");
+    }
+
+    @Test
+    void anUpdateChangesTheParameterGroup() {
+        String before = "{\"Engine\":\"postgres\",\"DBParameterGroupName\":\"one\"}";
+        StackResource created = create(before);
+
+        update(created, before, before.replace("one", "two"));
+
+        assertEquals("two", arguments("modifyDbInstance").getFirst().get(12));
     }
 
     @ParameterizedTest

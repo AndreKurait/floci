@@ -26,6 +26,7 @@ import static io.floci.aws.testing.RdsRequests.vpcSecurityGroupIds;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -33,7 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * through the AWS SDK: the groups follow the template in place, through a failed update, a group of
  * another VPC that RDS refuses, and a template that drops them, and a change of {@code StorageEncrypted}
  * either way replaces the instance. The backup, storage and monitoring settings follow the template too, and a failed
- * update puts them back. A cluster member's groups are its cluster's, so an update that
+ * update puts them back. A read replica, a restored snapshot and a point in time copy their source, and a replica whose
+ * source the template drops is promoted. A cluster member's groups are its cluster's, so an update that
  * changes them fails, even when the template does so only through a parameter or a replaced group.
  */
 @QuarkusTest
@@ -139,6 +141,63 @@ class CloudFormationRdsDbInstanceIntegrationTest {
                 request.dbiResourceId(created.dbiResourceId())).dbInstanceAutomatedBackups();
         assertEquals(List.of("retained"), kept.stream().map(DBInstanceAutomatedBackup::status).toList());
         rds().deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(created.dbiResourceId()));
+    }
+
+    @Test
+    void anInstanceCopiesWhatItsTemplateNamesAndAReplicaWithoutItsSourceIsPromoted() {
+        Stack created = stack.create(copyTemplate("""
+                "SourceDBInstanceIdentifier": {"Ref": "Primary"}, "PreferredMaintenanceWindow": "sun:07:00-sun:08:00\""""));
+        String primary = output(created, "PrimaryId");
+        String replica = output(created, "DbId");
+        assertEquals(primary, instance(replica).readReplicaSourceDBInstanceIdentifier());
+        assertEquals("sun:07:00-sun:08:00", instance(replica).preferredMaintenanceWindow());
+        assertCopied(replica);
+
+        Stack promoted = stack.update(copyTemplate("\"BackupRetentionPeriod\": 2"), "UPDATE_COMPLETE");
+        assertEquals(replica, output(promoted, "DbId"));
+        assertNull(instance(replica).readReplicaSourceDBInstanceIdentifier());
+        assertEquals(2, instance(replica).backupRetentionPeriod());
+
+        String snapshot = stack.name() + "-snapshot";
+        rds().createDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot).dbInstanceIdentifier(primary));
+        String fromSnapshot = "\"DBSnapshotIdentifier\": \"" + snapshot + "\", \"BackupRetentionPeriod\": 4";
+        // RDS refuses the storage type once the snapshot is restored, and the restored instance goes with it.
+        stack.update(copyTemplate(fromSnapshot + ", \"StorageType\": \"standard\""), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(replica), stackInstanceIds());
+
+        String restored = output(stack.update(copyTemplate(fromSnapshot), "UPDATE_COMPLETE"), "DbId");
+        assertEquals(List.of(restored), stackInstanceIds());
+        assertNotEquals(replica, restored);
+        assertEquals(4, instance(restored).backupRetentionPeriod());
+        assertCopied(restored);
+
+        String recovered = output(stack.update(copyTemplate("""
+                "SourceDBInstanceIdentifier": {"Ref": "Primary"}, "UseLatestRestorableTime": true"""),
+                "UPDATE_COMPLETE"), "DbId");
+        assertEquals(List.of(recovered), stackInstanceIds());
+        assertNotEquals(restored, recovered);
+        assertNull(instance(recovered).readReplicaSourceDBInstanceIdentifier());
+        assertCopied(recovered);
+        rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot));
+    }
+
+    private void assertCopied(String id) {
+        DBInstance instance = instance(id);
+        assertEquals(List.of("postgres", "dbadmin", "app", 30, "db.t3.small"),
+                List.of(instance.engine(), instance.masterUsername(), instance.dbName(), instance.allocatedStorage(),
+                        instance.dbInstanceClass()));
+    }
+
+    /** A primary instance and {@code Db}, which has {@code properties} alone. */
+    private static String copyTemplate(String properties) {
+        return """
+                {"Resources": {
+                  "Primary": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+                    "DBInstanceClass": "db.t3.small", "AllocatedStorage": 30, "MasterUsername": "dbadmin",
+                    "MasterUserPassword": "password123", "DBName": "app", "BackupRetentionPeriod": 3}},
+                  "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {%s}}
+                }, "Outputs": {"DbId": {"Value": {"Ref": "Db"}}, "PrimaryId": {"Value": {"Ref": "Primary"}}}}
+                """.formatted(properties);
     }
 
     private void assertSettings(String id, int retention, boolean multiAz, int storageLimit, List<String> logs,

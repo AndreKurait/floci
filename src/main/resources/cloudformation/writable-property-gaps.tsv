@@ -321,7 +321,6 @@ AWS::RDS::DBInstance	CharacterSetName	accepted and ignored
 AWS::RDS::DBInstance	CustomIAMInstanceProfile	accepted and ignored
 AWS::RDS::DBInstance	DBClusterSnapshotIdentifier	accepted and ignored
 AWS::RDS::DBInstance	DBSecurityGroups	accepted and ignored
-AWS::RDS::DBInstance	DBSnapshotIdentifier	accepted and ignored
 AWS::RDS::DBInstance	DBSystemId	accepted and ignored
 AWS::RDS::DBInstance	DedicatedLogVolume	accepted and ignored
 AWS::RDS::DBInstance	Domain	accepted and ignored
@@ -334,16 +333,10 @@ AWS::RDS::DBInstance	MasterUserAuthenticationType	accepted and ignored
 AWS::RDS::DBInstance	NcharCharacterSetName	accepted and ignored
 AWS::RDS::DBInstance	NetworkType	accepted and ignored
 AWS::RDS::DBInstance	ProcessorFeatures	accepted and ignored
-AWS::RDS::DBInstance	ReplicaMode	accepted and ignored
-AWS::RDS::DBInstance	RestoreTime	accepted and ignored
 AWS::RDS::DBInstance	SourceDBClusterIdentifier	accepted and ignored
-AWS::RDS::DBInstance	SourceDBInstanceAutomatedBackupsArn	accepted and ignored
-AWS::RDS::DBInstance	SourceDBInstanceIdentifier	accepted and ignored
-AWS::RDS::DBInstance	SourceDbiResourceId	accepted and ignored
 AWS::RDS::DBInstance	SourceRegion	accepted and ignored
 AWS::RDS::DBInstance	Timezone	accepted and ignored
 AWS::RDS::DBInstance	UseDefaultProcessorFeatures	accepted and ignored
-AWS::RDS::DBInstance	UseLatestRestorableTime	accepted and ignored
 AWS::Redshift::Cluster	AquaConfigurationStatus	accepted and ignored
 AWS::Redshift::Cluster	Classic	accepted and ignored
 AWS::Redshift::Cluster	ClusterSecurityGroups	accepted and ignored
