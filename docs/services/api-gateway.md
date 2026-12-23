@@ -1027,7 +1027,7 @@ A REST stage with `tracingEnabled` writes one segment to Floci's [X-Ray](xray.md
 
 ### CloudWatch metrics
 
-Floci publishes the `AWS/ApiGateway` metrics of the REST API stages that served a request to its CloudWatch once a minute, on the same schedule as the other generated metrics: each publication runs just after a minute boundary and is stamped with the minute that ended. Alarms, `GetMetricData`, `GetMetricStatistics` and `ListMetrics` see them with no `PutMetricData`.
+Floci publishes the `AWS/ApiGateway` metrics of the REST and HTTP API stages that served a request to its CloudWatch once a minute, on the same schedule as the other generated metrics: each publication runs just after a minute boundary and is stamped with the minute that ended. Alarms, `GetMetricData`, `GetMetricStatistics` and `ListMetrics` see them with no `PutMetricData`.
 
 | Metric | Unit | Counts |
 |--------|------|--------|
@@ -1039,7 +1039,22 @@ Floci publishes the `AWS/ApiGateway` metrics of the REST API stages that served 
 | `CacheHitCount` | `Count` | Requests of a method with caching on that the stage cache answered |
 | `CacheMissCount` | `Count` | Requests of a method with caching on that the integration answered |
 
-Each is published on `ApiName`; on `ApiName` and `Stage`; and, for a request whose method has `metricsEnabled` on (`/<resource>/<method>/metrics/enabled`, or `/*/*/metrics/enabled` for the stage), on `ApiName`, `Method`, `Resource` and `Stage`, where `Resource` is the matched resource's path, for example `/users/{id}`. `ApiName` is the API's name without characters outside ASCII, or its id when none remain. A stage with no request in the minute publishes nothing, so an alarm sees missing data for it. `FLOCI_SERVICES_APIGATEWAY_CLOUDWATCH_METRICS_ENABLED=false` switches the publisher off, and the published stage also appears under `AWS::ApiGateway::Stage` for CloudWatch OTel enrichment. HTTP and WebSocket APIs publish no metrics, and neither do `DataProcessed` or `ThrottledCount`.
+Each is published on `ApiName`; on `ApiName` and `Stage`; and, for a request whose method has `metricsEnabled` on (`/<resource>/<method>/metrics/enabled`, or `/*/*/metrics/enabled` for the stage), on `ApiName`, `Method`, `Resource` and `Stage`, where `Resource` is the matched resource's path, for example `/users/{id}`. `ApiName` is the API's name without characters outside ASCII, or its id when none remain. A stage with no request in the minute publishes nothing, so an alarm sees missing data for it. `FLOCI_SERVICES_APIGATEWAY_CLOUDWATCH_METRICS_ENABLED=false` switches the publisher off, and the published stage also appears under `AWS::ApiGateway::Stage` for CloudWatch OTel enrichment. WebSocket APIs publish no metrics, and neither does a REST stage publish `ThrottledCount`.
+
+#### HTTP APIs
+
+The stages of HTTP APIs publish to the same namespace, under the names API Gateway gives them:
+
+| Metric | Unit | Counts |
+|--------|------|--------|
+| `Count` | `Count` | Requests the stage served, whatever the answer, including one no route matches |
+| `4xx` | `Count` | Requests answered with a 4xx status, including a gateway refusal such as a failed authorizer or an unmatched route |
+| `5xx` | `Count` | Requests answered with a 5xx status |
+| `Latency` | `Milliseconds` | Time from the request's arrival to its answer |
+| `IntegrationLatency` | `Milliseconds` | Time the integration took (the Lambda invocation, the AWS service action or the HTTP backend call), for a request that reached one |
+| `DataProcessed` | `Bytes` | The bytes of the request body plus those of the response body |
+
+Each is published on `ApiId`; on `ApiId` and `Stage` (`$default` for the default stage); and, for a request whose route has `DetailedMetricsEnabled` on (the route's entry in the stage's `RouteSettings`, else its `DefaultRouteSettings`), on `ApiId`, `Method`, `Resource` and `Stage`, where `Method` and `Resource` are the verb and the path of the matched route key, for example `GET` and `/users/{id}`, and both are `$default` for the `$default` route. A request on a stage that is not stored, or on an API with `DisableExecuteApiEndpoint` set, is not counted. `DataProcessed` leaves out headers, and a response Floci streams counts as none, so the figure is an approximation. The published stage appears as `stage` for CloudWatch OTel enrichment, as the enrichment page names it, with the resource id `arn:aws:apigateway:{region}::/apis/{apiId}/stages/{stage}` on the `ApiId` and `Stage` series. The `$default` route's `Method` and `Resource` values and the byte counts have not been checked against API Gateway.
 
 ### VPC Links
 
@@ -1300,7 +1315,7 @@ domains are not emulated). Invoke URLs use the partition's DNS suffix
 | `FLOCI_SERVICES_APIGATEWAY_VTL_MAX_LOOPS` | `10000` | Maximum `#foreach` iterations a VTL mapping template may execute |
 | `FLOCI_SERVICES_APIGATEWAY_VTL_MAX_OUTPUT_CHARS` | `1048576` | Maximum characters a VTL mapping template may render |
 | `FLOCI_SERVICES_APIGATEWAY_VTL_TIMEOUT_MILLIS` | `5000` | Maximum wall-clock time a VTL mapping template may spend evaluating |
-| `FLOCI_SERVICES_APIGATEWAY_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/ApiGateway` metrics of the REST API stages that served a request to CloudWatch once a minute, see [CloudWatch metrics](#cloudwatch-metrics) |
+| `FLOCI_SERVICES_APIGATEWAY_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/ApiGateway` metrics of the REST and HTTP API stages that served a request to CloudWatch once a minute, see [CloudWatch metrics](#cloudwatch-metrics) |
 
 VTL (Velocity Template Language) mapping templates render inside a reflection-restricted sandbox
 (`SecureUberspector`, with `Class`, `ClassLoader`, `Runtime`, `ProcessBuilder`, `System`, `Thread`,

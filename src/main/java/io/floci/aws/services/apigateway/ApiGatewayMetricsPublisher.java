@@ -20,20 +20,24 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Supplies the AWS/ApiGateway metrics of every REST API stage that served a request in the minute to the minute
- * publisher, shaped as API Gateway sends them: a sample per request for each metric it has, under the dimensions
- * {@code ApiName}, {@code ApiName} and {@code Stage}, and, where the method has detailed metrics on,
- * {@code ApiName}, {@code Method}, {@code Resource} and {@code Stage}. Nothing is sent for a stage with no
- * request in the minute.
+ * Supplies the AWS/ApiGateway metrics of every REST and HTTP API stage that served a request in the minute to the
+ * minute publisher, shaped as API Gateway sends them: a sample per request for each metric it has. A REST stage's are
+ * under the dimensions {@code ApiName}, {@code ApiName} and {@code Stage}, and, where the method has detailed metrics
+ * on, {@code ApiName}, {@code Method}, {@code Resource} and {@code Stage}. An HTTP stage's are under {@code ApiId},
+ * {@code ApiId} and {@code Stage}, and, where the route has detailed metrics on, {@code ApiId}, {@code Method},
+ * {@code Resource} and {@code Stage}. Nothing is sent for a stage with no request in the minute.
  */
 @ApplicationScoped
 public class ApiGatewayMetricsPublisher {
 
     static final String NAMESPACE = "AWS/ApiGateway";
-    /** A stage, as the user guide's "Supported resources and metrics" page for OTel enrichment names it. */
+    /** A REST stage, as the user guide's "Supported resources and metrics" page for OTel enrichment names it. */
     static final String RESOURCE_TYPE = "AWS::ApiGateway::Stage";
+    /** An HTTP stage, which that page names with the bare word "stage". */
+    static final String HTTP_RESOURCE_TYPE = "stage";
     private static final String COUNT = "Count";
     private static final String MILLISECONDS = "Milliseconds";
+    private static final String BYTES = "Bytes";
 
     private final MinuteMetricsPublisher<ApiGatewayMetricsActivity.Drained> publisher;
 
@@ -73,7 +77,8 @@ public class ApiGatewayMetricsPublisher {
 
             @Override
             protected VendedResource resource(ApiGatewayMetricsActivity.Drained target) {
-                return new VendedResource(RESOURCE_TYPE, stageArn(target.stage()), Map.of());
+                return new VendedResource(target.stage().http() ? HTTP_RESOURCE_TYPE : RESOURCE_TYPE,
+                        stageArn(target.stage()), Map.of());
             }
         };
     }
@@ -91,18 +96,18 @@ public class ApiGatewayMetricsPublisher {
     }
 
     private static String stageArn(ApiGatewayMetricsActivity.Stage stage) {
+        ApiGatewayResourceType api = stage.http() ? ApiGatewayResourceType.API : ApiGatewayResourceType.REST_API;
         return AwsArnUtils.Arn.of("apigateway", stage.region(), "",
-                ApiGatewayResourceType.REST_API.prefix() + stage.apiId() + ApiGatewayResourceType.STAGE.prefix()
-                        + stage.stageName()).toString();
+                api.prefix() + stage.apiId() + ApiGatewayResourceType.STAGE.prefix() + stage.stageName()).toString();
     }
 
     private static List<MetricDatum> datums(ApiGatewayMetricsActivity.Drained drained, long timestamp) {
         ApiGatewayMetricsActivity.Stage stage = drained.stage();
-        String apiName = apiName(stage);
+        Dimension api = stage.http() ? new Dimension("ApiId", stage.apiId()) : new Dimension("ApiName", apiName(stage));
         List<MetricDatum> datums = new ArrayList<>();
         for (Map.Entry<ApiGatewayMetricsActivity.Series, Map<String, ApiGatewayMetricsActivity.Samples>> series
                 : drained.series().entrySet()) {
-            List<Dimension> dimensions = dimensions(series.getKey(), apiName, stage.stageName());
+            List<Dimension> dimensions = dimensions(series.getKey(), api, stage.stageName());
             for (Map.Entry<String, ApiGatewayMetricsActivity.Samples> metric : series.getValue().entrySet()) {
                 ApiGatewayMetricsActivity.Samples samples = metric.getValue();
                 MetricDatum datum = MetricDatum.of(metric.getKey(), unit(metric.getKey()), samples.sum(), dimensions,
@@ -117,12 +122,12 @@ public class ApiGatewayMetricsPublisher {
         return datums;
     }
 
-    private static List<Dimension> dimensions(ApiGatewayMetricsActivity.Series series, String apiName,
+    private static List<Dimension> dimensions(ApiGatewayMetricsActivity.Series series, Dimension api,
                                               String stageName) {
         return switch (series.scope()) {
-            case API -> List.of(new Dimension("ApiName", apiName));
-            case STAGE -> List.of(new Dimension("ApiName", apiName), new Dimension("Stage", stageName));
-            case METHOD -> List.of(new Dimension("ApiName", apiName), new Dimension("Method", series.httpMethod()),
+            case API -> List.of(api);
+            case STAGE -> List.of(api, new Dimension("Stage", stageName));
+            case METHOD -> List.of(api, new Dimension("Method", series.httpMethod()),
                     new Dimension("Resource", series.resource()), new Dimension("Stage", stageName));
         };
     }
@@ -143,6 +148,7 @@ public class ApiGatewayMetricsPublisher {
     private static String unit(String metric) {
         return switch (metric) {
             case ApiGatewayMetricsActivity.LATENCY, ApiGatewayMetricsActivity.INTEGRATION_LATENCY -> MILLISECONDS;
+            case ApiGatewayMetricsActivity.DATA_PROCESSED -> BYTES;
             default -> COUNT;
         };
     }

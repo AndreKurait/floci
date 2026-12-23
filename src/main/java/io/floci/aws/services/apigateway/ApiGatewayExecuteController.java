@@ -606,7 +606,8 @@ public class ApiGatewayExecuteController {
         } finally {
             int status = response == null ? failedStatus : response.getStatus();
             if (metrics != null) {
-                metrics.finish(status);
+                Response served = response;
+                metrics.finish(status, () -> dataProcessed(body, served));
             }
             Optional<XraySegmentRecorder.Trace> trace = xray == null ? Optional.empty() : xray.takeCurrent();
             if (trace.isPresent()) {
@@ -630,6 +631,52 @@ public class ApiGatewayExecuteController {
                 metrics.method(httpMethod, resourcePath);
             }
         }
+    }
+
+    /** Names the request the HTTP API stage its metrics count under, when the stage exists. */
+    private void observeHttpStage(String region, String apiId, String stageName) {
+        if (metrics != null && apiGatewayV2Service.stageExists(region, apiId, stageName)) {
+            metrics.httpStage(requestContext.getAccountId(), region, apiId, stageName);
+        }
+    }
+
+    /**
+     * Where the stage has detailed metrics on for the route, names the method and resource they count under: the
+     * route key's verb and path, or {@code $default} for both on the default route.
+     */
+    private void observeRoute(String region, String apiId, String stageName, Route route) {
+        if (metrics != null
+                && apiGatewayV2Service.detailedMetricsEnabled(region, apiId, stageName, route.getRouteKey())) {
+            String[] verbAndPath = route.getRouteKey().split("\\s+", 2);
+            metrics.method(verbAndPath[0], verbAndPath.length == 2 ? verbAndPath[1] : verbAndPath[0]);
+        }
+    }
+
+    private void integrationStarted() {
+        if (metrics != null) {
+            metrics.integrationStarted();
+        }
+    }
+
+    private void integrationFinished() {
+        if (metrics != null) {
+            metrics.integrationFinished();
+        }
+    }
+
+    /**
+     * The bytes of an HTTP API request body and of its response entity, as far as the entity shows them; headers
+     * and an entity streamed or serialized later are not counted.
+     */
+    private static long dataProcessed(byte[] requestBody, Response response) {
+        long bytes = requestBody == null ? 0 : requestBody.length;
+        Object entity = response == null ? null : response.getEntity();
+        if (entity instanceof byte[] content) {
+            bytes += content.length;
+        } else if (entity instanceof String text) {
+            bytes += text.getBytes(StandardCharsets.UTF_8).length;
+        }
+        return bytes;
     }
 
     /** The name of the REST API, or its id when it is gone. */
@@ -3637,6 +3684,9 @@ public class ApiGatewayExecuteController {
             LOG.debugv(e, "HTTP API lookup failed before execute-api dispatch: apiId={0}, region={1}",
                     apiId, region);
         }
+        if (api != null) {
+            observeHttpStage(region, apiId, stageName);
+        }
 
         String path = "/" + (proxy == null ? "" : proxy);
         Api.Cors cors = api == null ? null : api.getCorsConfiguration();
@@ -3655,6 +3705,7 @@ public class ApiGatewayExecuteController {
                     .entity(jsonMessage("Not Found"))
                     .type(MediaType.APPLICATION_JSON).build();
         }
+        observeRoute(region, apiId, stageName, route);
         return withHttpApiCors(cors, httpMethod, headers, dispatchMatchedRouteV2(route, httpMethod, apiId, stageName,
                 path, headers, uriInfo, body, region));
     }
@@ -3789,8 +3840,14 @@ public class ApiGatewayExecuteController {
                     return httpApiError(500, "Internal Server Error");
                 }
             }
-            InvokeResult result = lambdaService.invokeTarget(region, functionName,
-                    eventJson.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
+            InvokeResult result;
+            integrationStarted();
+            try {
+                result = lambdaService.invokeTarget(region, functionName,
+                        eventJson.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
+            } finally {
+                integrationFinished();
+            }
             return buildProxyResponse(result, true, !payloadV1);
         } catch (AwsException e) {
             // Measured: API Gateway answers an invocation Lambda refuses itself, with the CORS
@@ -3862,8 +3919,14 @@ public class ApiGatewayExecuteController {
             String sourceArn = buildMethodArn(hostRegion, apiId, stageName, httpMethod, path);
             IntegrationCaller caller = IntegrationCaller.of(integration.getCredentialsArn(), null, sourceArn,
                     AwsArnUtils.parse(sourceArn).accountId());
-            Response serviceResponse = serviceRouter.invoke(subtype.service(), subtype.action(), actionRequest,
-                    serviceRegion, caller);
+            Response serviceResponse;
+            integrationStarted();
+            try {
+                serviceResponse = serviceRouter.invoke(subtype.service(), subtype.action(), actionRequest,
+                        serviceRegion, caller);
+            } finally {
+                integrationFinished();
+            }
             Object entity = serviceResponse.getEntity();
             if (serviceResponse.getStatus() >= 300) {
                 String code = entity instanceof AwsErrorResponse error ? error.type() : "InternalFailure";
@@ -4020,8 +4083,15 @@ public class ApiGatewayExecuteController {
         LOG.debugv("execute-api v2: {0} {1}/{2}{3} → HTTP_PROXY {4}",
                 httpMethod, apiId, stageName, path, effective.getIntegrationUri());
 
+        io.floci.aws.services.apigatewayv2.proxy.ProxyResult proxied;
+        integrationStarted();
+        try {
+            proxied = httpProxyInvoker.invoke(effective, ctx);
+        } finally {
+            integrationFinished();
+        }
         io.floci.aws.services.apigatewayv2.proxy.ProxyResult result = responseParameterMapper.apply(
-                integration.getResponseParameters(), httpProxyInvoker.invoke(effective, ctx), ctx);
+                integration.getResponseParameters(), proxied, ctx);
 
         Response.ResponseBuilder rb = Response.status(result.statusCode());
         if (result.body() != null) rb.entity(result.body());

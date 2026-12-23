@@ -186,6 +186,92 @@ class ApiGatewayMetricsActivityTest {
         assertTrue(activity.drain().isEmpty());
     }
 
+    @Test
+    void anHttpStageCountsUnderTheNamesAnHttpApiUses() {
+        activity.begin();
+        activity.httpStage("111111111111", "eu-west-1", "abc123", "prod");
+        activity.integrationStarted();
+        nanos.addAndGet(30 * MILLI);
+        activity.integrationFinished();
+        nanos.addAndGet(10 * MILLI);
+        activity.finish(503, () -> 250);
+
+        Map<Series, Map<String, Samples>> series = onlyStage();
+
+        assertEquals(Set.of(API, STAGE), series.keySet());
+        for (Series key : List.of(API, STAGE)) {
+            Map<String, Samples> samples = series.get(key);
+            assertSamples(samples.get("Count"), 1, 1);
+            assertSamples(samples.get("4xx"), 1, 0);
+            assertSamples(samples.get("5xx"), 1, 1);
+            assertSamples(samples.get("Latency"), 1, 40);
+            assertSamples(samples.get("IntegrationLatency"), 1, 30);
+            assertSamples(samples.get("DataProcessed"), 1, 250);
+            assertFalse(samples.containsKey("4XXError"));
+            assertFalse(samples.containsKey("5XXError"));
+            assertFalse(samples.containsKey("CacheHitCount"));
+        }
+    }
+
+    @Test
+    void anHttpClientErrorCountsAs4xxAndNotAs5xx() {
+        activity.begin();
+        activity.httpStage("111111111111", "eu-west-1", "abc123", "prod");
+        activity.finish(404, () -> 0);
+
+        Map<String, Samples> samples = onlyStage().get(STAGE);
+
+        assertSamples(samples.get("4xx"), 1, 1);
+        assertSamples(samples.get("5xx"), 1, 0);
+        assertSamples(samples.get("DataProcessed"), 1, 0);
+        assertFalse(samples.containsKey("IntegrationLatency"));
+    }
+
+    @Test
+    void anHttpRouteWithDetailedMetricsHasItsOwnSeriesAsWell() {
+        activity.begin();
+        activity.httpStage("111111111111", "eu-west-1", "abc123", "prod");
+        activity.method("GET", "/orders");
+        activity.finish(200, () -> 64);
+
+        Map<Series, Map<String, Samples>> series = onlyStage();
+
+        assertEquals(3, series.size());
+        assertSamples(series.get(ORDERS).get("Count"), 1, 1);
+        assertSamples(series.get(ORDERS).get("DataProcessed"), 1, 64);
+    }
+
+    @Test
+    void theBytesOfARestStageAreNeverAsked() {
+        activity.begin();
+        activity.stage("111111111111", "eu-west-1", "abc123", "shop", "prod");
+        activity.finish(200, () -> {
+            throw new AssertionError("a REST stage publishes no DataProcessed");
+        });
+
+        assertFalse(onlyStage().get(STAGE).containsKey("DataProcessed"));
+    }
+
+    @Test
+    void theBytesOfARequestThatNeverReachedAStageAreNeverAsked() {
+        activity.begin();
+        activity.finish(404, () -> {
+            throw new AssertionError("a request that counts nowhere moves no counted bytes");
+        });
+
+        assertTrue(activity.drain().isEmpty());
+    }
+
+    @Test
+    void anHttpAndARestStageOfTheSameIdsKeepSeparateSamples() {
+        activity.begin();
+        activity.httpStage("111111111111", "eu-west-1", "abc123", "prod");
+        activity.finish(200, () -> 1);
+        request(200, 5);
+
+        assertEquals(2, activity.drain().size());
+    }
+
     private void request(int status, long latencyMillis) {
         activity.begin();
         activity.stage("111111111111", "eu-west-1", "abc123", "shop", "prod");

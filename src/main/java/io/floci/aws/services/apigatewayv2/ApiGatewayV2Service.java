@@ -1418,6 +1418,25 @@ public class ApiGatewayV2Service {
                 .orElseThrow(() -> new AwsException("NotFoundException", "Stage not found", 404));
     }
 
+    public boolean stageExists(String region, String apiId, String stageName) {
+        return stageStore.get(stageKey(region, apiId, stageName)).isPresent();
+    }
+
+    /**
+     * Whether the stage has detailed metrics on for the route: the route's own setting where it has one, else the
+     * stage's default.
+     */
+    public boolean detailedMetricsEnabled(String region, String apiId, String stageName, String routeKey) {
+        return stageStore.get(stageKey(region, apiId, stageName)).map(stage -> {
+            Stage.RouteSettings own = stage.getRouteSettings() == null ? null : stage.getRouteSettings().get(routeKey);
+            if (own != null && own.detailedMetricsEnabled() != null) {
+                return own.detailedMetricsEnabled();
+            }
+            Stage.RouteSettings defaults = stage.getDefaultRouteSettings();
+            return defaults != null && Boolean.TRUE.equals(defaults.detailedMetricsEnabled());
+        }).orElse(false);
+    }
+
     public Map<String, String> getStageVariables(String region, String apiId, String stageName) {
         return stageStore.get(stageKey(region, apiId, stageName))
                 .map(Stage::getStageVariables)

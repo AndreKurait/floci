@@ -10,10 +10,13 @@ import java.util.Map;
 import java.util.function.LongSupplier;
 
 /**
- * What the requests of REST API stages did since the last AWS/ApiGateway metrics tick, as the samples of each metric
- * per stage and dimension set. A request on the thread that serves it is observed from its start to its response by
- * {@link #begin}, {@link #stage}, {@link #method}, {@link #cache}, {@link #integrationStarted},
- * {@link #integrationFinished} and {@link #finish}.
+ * What the requests of REST and HTTP API stages did since the last AWS/ApiGateway metrics tick, as the samples of each
+ * metric per stage and dimension set. A request on the thread that serves it is observed from its start to its
+ * response by {@link #begin}, {@link #stage} or {@link #httpStage}, {@link #method}, {@link #cache},
+ * {@link #integrationStarted}, {@link #integrationFinished} and {@link #finish}. A REST stage's metrics are
+ * {@code 4XXError}, {@code 5XXError}, {@code Count}, {@code Latency}, {@code IntegrationLatency} and the cache
+ * counts; an HTTP stage's are {@code 4xx}, {@code 5xx}, {@code Count}, {@code Latency}, {@code IntegrationLatency}
+ * and {@code DataProcessed}.
  */
 @ApplicationScoped
 public class ApiGatewayMetricsActivity {
@@ -23,6 +26,9 @@ public class ApiGatewayMetricsActivity {
     static final String INTEGRATION_LATENCY = "IntegrationLatency";
     static final String CLIENT_ERRORS = "4XXError";
     static final String SERVER_ERRORS = "5XXError";
+    static final String HTTP_CLIENT_ERRORS = "4xx";
+    static final String HTTP_SERVER_ERRORS = "5xx";
+    static final String DATA_PROCESSED = "DataProcessed";
     static final String CACHE_HITS = "CacheHitCount";
     static final String CACHE_MISSES = "CacheMissCount";
 
@@ -41,8 +47,15 @@ public class ApiGatewayMetricsActivity {
         }
     }
 
-    /** A REST API's stage, which the metrics it vends are attached to. */
-    record Stage(String accountId, String region, String apiId, String apiName, String stageName) {
+    /**
+     * A REST or HTTP API's stage, which the metrics it vends are attached to; an HTTP API's has no name to carry, the
+     * dimension is its id.
+     */
+    record Stage(String accountId, String region, String apiId, String apiName, String stageName, boolean http) {
+
+        Stage(String accountId, String region, String apiId, String apiName, String stageName) {
+            this(accountId, region, apiId, apiName, stageName, false);
+        }
     }
 
     /** The dimensions of a series: the API alone, the API and stage, or also the method and resource. */
@@ -56,9 +69,17 @@ public class ApiGatewayMetricsActivity {
     record Drained(Stage stage, Map<Series, Map<String, Samples>> series) {
     }
 
-    /** One finished request: the stage, the method detail when detailed metrics are on, and what it measured. */
+    /**
+     * One finished request: the stage, the method detail when detailed metrics are on, and what it measured; the
+     * bytes it moved are counted for an HTTP stage only.
+     */
     record Request(Stage stage, String httpMethod, String resource, int status, double latencyMillis,
-                   double integrationMillis, Boolean cacheHit) {
+                   double integrationMillis, Boolean cacheHit, long dataBytes) {
+
+        Request(Stage stage, String httpMethod, String resource, int status, double latencyMillis,
+                double integrationMillis, Boolean cacheHit) {
+            this(stage, httpMethod, resource, status, latencyMillis, integrationMillis, cacheHit, 0);
+        }
     }
 
     private static final class Observation {
@@ -100,6 +121,14 @@ public class ApiGatewayMetricsActivity {
         }
     }
 
+    /** The HTTP API stage the request is for, once it is known; a request that never reaches a stage counts nowhere. */
+    void httpStage(String accountId, String region, String apiId, String stageName) {
+        Observation observation = current.get();
+        if (observation != null) {
+            observation.stage = new Stage(accountId, region, apiId, null, stageName, true);
+        }
+    }
+
     /** The method and resource the request matched, when the stage publishes detailed metrics for them. */
     void method(String httpMethod, String resource) {
         Observation observation = current.get();
@@ -134,6 +163,14 @@ public class ApiGatewayMetricsActivity {
 
     /** Ends the observation of the request the calling thread served, which answered with {@code status}. */
     void finish(int status) {
+        finish(status, () -> 0);
+    }
+
+    /**
+     * As {@link #finish(int)}, for a request and response that together moved the bytes {@code dataBytes} counts;
+     * it is asked only for a request of an HTTP stage, the one that publishes them.
+     */
+    void finish(int status, LongSupplier dataBytes) {
         Observation observation = current.get();
         current.remove();
         if (observation == null || observation.stage == null) {
@@ -141,7 +178,7 @@ public class ApiGatewayMetricsActivity {
         }
         record(new Request(observation.stage, observation.httpMethod, observation.resource, status,
                 (nanoClock.getAsLong() - observation.startedAt) / NANOS_PER_MILLI, observation.integrationMillis,
-                observation.cacheHit));
+                observation.cacheHit, observation.stage.http() ? dataBytes.getAsLong() : 0));
     }
 
     synchronized void record(Request request) {
@@ -155,12 +192,16 @@ public class ApiGatewayMetricsActivity {
 
     private static void add(Map<Series, Map<String, Samples>> series, Series key, Request request) {
         Map<String, Samples> samples = series.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
+        boolean http = request.stage().http();
         add(samples, COUNT, 1);
-        add(samples, CLIENT_ERRORS, request.status() / 100 == 4 ? 1 : 0);
-        add(samples, SERVER_ERRORS, request.status() / 100 == 5 ? 1 : 0);
+        add(samples, http ? HTTP_CLIENT_ERRORS : CLIENT_ERRORS, request.status() / 100 == 4 ? 1 : 0);
+        add(samples, http ? HTTP_SERVER_ERRORS : SERVER_ERRORS, request.status() / 100 == 5 ? 1 : 0);
         add(samples, LATENCY, request.latencyMillis());
         if (request.integrationMillis() >= 0) {
             add(samples, INTEGRATION_LATENCY, request.integrationMillis());
+        }
+        if (http) {
+            add(samples, DATA_PROCESSED, request.dataBytes());
         }
         if (request.cacheHit() != null) {
             add(samples, request.cacheHit() ? CACHE_HITS : CACHE_MISSES, 1);

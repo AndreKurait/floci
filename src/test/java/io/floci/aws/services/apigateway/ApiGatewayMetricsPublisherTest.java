@@ -27,7 +27,9 @@ import static org.mockito.Mockito.mock;
 /**
  * The AWS/ApiGateway metrics as the API Gateway developer guide lists them for a REST API stage: Count, Latency,
  * IntegrationLatency, 4XXError, 5XXError and the cache counts under {@code ApiName}, {@code ApiName, Stage} and, for a
- * method with detailed metrics, {@code ApiName, Method, Resource, Stage}, found by the query an alarm on them runs.
+ * method with detailed metrics, {@code ApiName, Method, Resource, Stage}, found by the query an alarm on them runs; and
+ * for an HTTP API stage 4xx, 5xx, Count, Latency, IntegrationLatency and DataProcessed under {@code ApiId},
+ * {@code ApiId, Stage} and, for a route with detailed metrics, {@code ApiId, Method, Resource, Stage}.
  */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ApiGatewayMetricsPublisherTest {
@@ -154,6 +156,109 @@ class ApiGatewayMetricsPublisherTest {
         publisher.publish(second);
 
         assertNull(datapoint("Count", apiStage("shop", "prod"), second));
+    }
+
+    @Test
+    void anHttpApiStagePublishesItsMetricsUnderTheApiIdAndTheStage() {
+        httpRequest("prod", 200, null, 100);
+        httpRequest("prod", 404, null, 20);
+        httpRequest("prod", 503, null, 5);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        for (List<Dimension> dimensions : List.of(apiId(), apiIdStage("prod"))) {
+            assertSamples(datapoint("Count", dimensions, tick), 3, 3, "Count");
+            assertSamples(datapoint("4xx", dimensions, tick), 3, 1, "Count");
+            assertSamples(datapoint("5xx", dimensions, tick), 3, 1, "Count");
+            assertSamples(datapoint("DataProcessed", dimensions, tick), 3, 125, "Bytes");
+            Datapoint latency = datapoint("Latency", dimensions, tick);
+            assertNotNull(latency);
+            assertEquals("Milliseconds", latency.unit());
+        }
+    }
+
+    @Test
+    void anHttpApiStagePublishesNoneOfTheRestNames() {
+        httpRequest("prod", 500, null, 1);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        assertNull(datapoint("4XXError", apiIdStage("prod"), tick));
+        assertNull(datapoint("5XXError", apiIdStage("prod"), tick));
+        assertNull(datapoint("Count", apiStage("shop", "prod"), tick));
+    }
+
+    @Test
+    void aRestStageDoesNotPublishDataProcessed() {
+        request("shop", "prod", 200, null, null);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        assertNull(datapoint("DataProcessed", apiStage("shop", "prod"), tick));
+    }
+
+    @Test
+    void anHttpRouteWithDetailedMetricsPublishesUnderItsMethodAndResource() {
+        httpRequest("prod", 200, "GET /orders/{id}", 10);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        List<Dimension> route = List.of(new Dimension("ApiId", "abc123"), new Dimension("Method", "GET"),
+                new Dimension("Resource", "/orders/{id}"), new Dimension("Stage", "prod"));
+        assertSamples(datapoint("Count", route, tick), 1, 1, "Count");
+        assertSamples(datapoint("Count", apiIdStage("prod"), tick), 1, 1, "Count");
+    }
+
+    @Test
+    void anHttpApiIntegrationPublishesItsLatency() {
+        activity.begin();
+        activity.httpStage(ACCOUNT, REGION, "abc123", "prod");
+        activity.integrationStarted();
+        activity.integrationFinished();
+        activity.finish(200);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        Datapoint integration = datapoint("IntegrationLatency", apiIdStage("prod"), tick);
+        assertNotNull(integration);
+        assertEquals("Milliseconds", integration.unit());
+    }
+
+    @Test
+    void anAlarmQueryOnTheHttpApiStageSeesTheMetric() {
+        httpRequest("prod", 500, null, 1);
+        Instant tick = tick();
+        publisher.publish(tick);
+        Instant minute = tick.minusSeconds(30).truncatedTo(ChronoUnit.MINUTES);
+
+        List<Datapoint> points = cloudWatch.getMetricStatistics(NAMESPACE, "5xx", apiIdStage("prod"),
+                minute.minusSeconds(60), minute.plusSeconds(120), 60, List.of("Sum"), null, REGION);
+
+        assertEquals(1, points.size());
+        assertEquals(1, points.getFirst().sum());
+    }
+
+    private void httpRequest(String stageName, int status, String routeKey, long bytes) {
+        activity.begin();
+        activity.httpStage(ACCOUNT, REGION, "abc123", stageName);
+        if (routeKey != null) {
+            String[] parts = routeKey.split("\\s+", 2);
+            activity.method(parts[0], parts[1]);
+        }
+        activity.finish(status, () -> bytes);
+    }
+
+    private static List<Dimension> apiId() {
+        return List.of(new Dimension("ApiId", "abc123"));
+    }
+
+    private static List<Dimension> apiIdStage(String stageName) {
+        return List.of(new Dimension("ApiId", "abc123"), new Dimension("Stage", stageName));
     }
 
     private void request(String apiName, String stageName, int status, String httpMethod, String resource) {
