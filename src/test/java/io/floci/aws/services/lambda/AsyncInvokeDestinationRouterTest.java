@@ -1,8 +1,10 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -46,6 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -91,7 +94,8 @@ class AsyncInvokeDestinationRouterTest {
 
         router = new AsyncInvokeDestinationRouter(instanceOf(lambdaService), instanceOf(eventBridgeService),
                 instanceOf(sqsService), instanceOf(snsService),
-                instanceOf(allowQueueKeys()), instanceOf(allowing(SnsKeyAuthorizer.class)), MAPPER, config);
+                instanceOf(allowQueueKeys()), instanceOf(allowing(SnsKeyAuthorizer.class)),
+                instanceOf(UnenforcedServiceRoles.unenforced()), MAPPER, config);
 
         fn = new LambdaFunction();
         fn.setFunctionName("bank-pawnshop");
@@ -385,7 +389,8 @@ class AsyncInvokeDestinationRouterTest {
         AsyncInvokeDestinationRouter realRouter = new AsyncInvokeDestinationRouter(
                 instanceOf(realService), instanceOf(eventBridgeService), instanceOf(sqsService),
                 instanceOf(snsService),
-                instanceOf(allowQueueKeys()), instanceOf(allowing(SnsKeyAuthorizer.class)), MAPPER, config);
+                instanceOf(allowQueueKeys()), instanceOf(allowing(SnsKeyAuthorizer.class)),
+                instanceOf(UnenforcedServiceRoles.unenforced()), MAPPER, config);
 
         realRouter.route(version, request(), success("{}"), 0, "prod");
         realRouter.route(version, request(), success("{}"), 0, "other");
@@ -565,10 +570,152 @@ class AsyncInvokeDestinationRouterTest {
         verify(snsService, never()).publish(anyString(), any(), any(), anyString(), anyString(), any(), anyString());
     }
 
+    @Test
+    void deadLetterQueue_isSentAsTheExecutionRoleThatMaySendMessageOnTheQueue() {
+        fn.setDeadLetterTargetArn(QUEUE_ARN);
+        fn.setRole(ROLE_ARN);
+        ServiceRoleCallAuthorizer roles = rolesWithout();
+
+        routerAs(roles).route(fn, request(), failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0);
+
+        verify(roles).runWithServiceRole(eq("lambda"), eq(ROLE_ARN), eq("sqs:SendMessage"), eq(QUEUE_ARN),
+                eq("000000000000"), eq("us-east-1"), any(Runnable.class));
+        verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/quotes-queue"), anyString(),
+                isNull(), eq(null), eq(null), any(), eq("us-east-1"));
+    }
+
+    @Test
+    void deadLetterQueue_aRoleWithoutSendMessage_dropsTheEventBeforeAskingTheKey() {
+        fn.setDeadLetterTargetArn(QUEUE_ARN);
+        fn.setRole(ROLE_ARN);
+
+        assertDoesNotThrow(() -> routerAs(rolesWithout("sqs:SendMessage")).route(fn, request(),
+                failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0));
+
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), any(), any(), any(), anyString());
+        verify(sqsKeyAuthorizer, never()).roleProducerRefusal(anyString(), anyString());
+    }
+
+    @Test
+    void deadLetterTopic_isPublishedAsTheExecutionRoleThatMayPublishToTheTopic() {
+        fn.setDeadLetterTargetArn(TOPIC_ARN);
+        fn.setRole(ROLE_ARN);
+        ServiceRoleCallAuthorizer roles = rolesWithout();
+
+        routerAs(roles).route(fn, request(), failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0);
+
+        verify(roles).runWithServiceRole(eq("lambda"), eq(ROLE_ARN), eq("sns:Publish"), eq(TOPIC_ARN),
+                eq("000000000000"), eq("us-east-1"), any(Runnable.class));
+        verify(snsService).publish(eq(TOPIC_ARN), eq(null), eq(null), anyString(), eq("Lambda"), any(),
+                eq("us-east-1"));
+    }
+
+    @Test
+    void deadLetterTopic_aRoleWithoutPublish_dropsTheEvent() {
+        fn.setDeadLetterTargetArn(TOPIC_ARN);
+        fn.setRole(ROLE_ARN);
+
+        assertDoesNotThrow(() -> routerAs(rolesWithout("sns:Publish")).route(fn, request(),
+                failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0));
+
+        verify(snsService, never()).publish(anyString(), any(), any(), anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void onSuccessSqsDestination_aRoleWithoutSendMessage_dropsTheRecord() {
+        configure(QUEUE_ARN, null);
+        fn.setRole(ROLE_ARN);
+
+        assertDoesNotThrow(() -> routerAs(rolesWithout("sqs:SendMessage")).route(fn, request(),
+                success("{\"rate\":3.5}"), 0));
+
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), isNull(), anyString());
+    }
+
+    @Test
+    void onFailureSnsDestination_aRoleWithoutPublish_dropsTheRecord() {
+        configure(null, TOPIC_ARN);
+        fn.setRole(ROLE_ARN);
+
+        assertDoesNotThrow(() -> routerAs(rolesWithout("sns:Publish")).route(fn, request(),
+                failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0));
+
+        verify(snsService, never()).publish(anyString(), eq(null), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void onSuccessEventBridgeDestination_isPutAsTheExecutionRoleThatMayPutEventsOnTheBus() {
+        configure(BUS_ARN, null);
+        fn.setRole(ROLE_ARN);
+        ServiceRoleCallAuthorizer roles = rolesWithout();
+
+        routerAs(roles).route(fn, request(), success("{}"), 0);
+
+        verify(roles).runWithServiceRole(eq("lambda"), eq(ROLE_ARN), eq("events:PutEvents"), eq(BUS_ARN),
+                eq("000000000000"), eq("us-east-1"), any(Runnable.class));
+        verify(eventBridgeService).putEvents(any(), eq("us-east-1"), eq(null));
+    }
+
+    @Test
+    void onSuccessEventBridgeDestination_aRoleWithoutPutEvents_dropsTheRecord() {
+        configure(BUS_ARN, null);
+        fn.setRole(ROLE_ARN);
+
+        assertDoesNotThrow(() -> routerAs(rolesWithout("events:PutEvents")).route(fn, request(), success("{}"), 0));
+
+        verify(eventBridgeService, never()).putEvents(any(), any(), any());
+    }
+
+    @Test
+    void onSuccessLambdaDestination_isInvokedAsTheExecutionRoleThatMayInvokeTheFunction() {
+        configure(COLLECTOR_ARN, null);
+        fn.setRole(ROLE_ARN);
+        ServiceRoleCallAuthorizer roles = rolesWithout();
+
+        routerAs(roles).route(fn, request(), success("{}"), 0);
+
+        verify(roles).runWithServiceRole(eq("lambda"), eq(ROLE_ARN), eq("lambda:InvokeFunction"), eq(COLLECTOR_ARN),
+                eq("000000000000"), eq("us-east-1"), any(Runnable.class));
+        verify(lambdaService).invokeArnFromDestination(eq(COLLECTOR_ARN), any(), eq(1));
+    }
+
+    @Test
+    void onFailureLambdaDestination_aRoleWithoutInvokeFunction_dropsTheRecord() {
+        configure(null, COLLECTOR_ARN);
+        fn.setRole(ROLE_ARN);
+
+        assertDoesNotThrow(() -> routerAs(rolesWithout("lambda:InvokeFunction")).route(fn, request(),
+                failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0));
+
+        verify(lambdaService, never()).invokeArnFromDestination(anyString(), any(), anyInt());
+    }
+
+    private AsyncInvokeDestinationRouter routerAs(ServiceRoleCallAuthorizer roles) {
+        return new AsyncInvokeDestinationRouter(instanceOf(lambdaService), instanceOf(eventBridgeService),
+                instanceOf(sqsService), instanceOf(snsService), instanceOf(sqsKeyAuthorizer),
+                instanceOf(snsKeyAuthorizer), instanceOf(roles), MAPPER, config);
+    }
+
+    /** Service roles that refuse the named actions with AccessDenied, as the real ones do, and run the rest. */
+    private static ServiceRoleCallAuthorizer rolesWithout(String... refused) {
+        ServiceRoleCallAuthorizer roles = mock(ServiceRoleCallAuthorizer.class);
+        List<String> refusedActions = List.of(refused);
+        doAnswer(invocation -> {
+            if (refusedActions.contains(invocation.<String>getArgument(2))) {
+                throw new AwsException("AccessDenied", "The role is not authorized to perform "
+                        + invocation.<String>getArgument(2), 403);
+            }
+            invocation.<Runnable>getArgument(6).run();
+            return null;
+        }).when(roles).runWithServiceRole(anyString(), any(), anyString(), anyString(), anyString(), anyString(),
+                any(Runnable.class));
+        return roles;
+    }
+
     private AsyncInvokeDestinationRouter keyedRouter() {
         return new AsyncInvokeDestinationRouter(instanceOf(lambdaService), instanceOf(eventBridgeService),
                 instanceOf(sqsService), instanceOf(snsService), instanceOf(sqsKeyAuthorizer),
-                instanceOf(snsKeyAuthorizer), MAPPER, config);
+                instanceOf(snsKeyAuthorizer), instanceOf(UnenforcedServiceRoles.unenforced()), MAPPER, config);
     }
 
     private void configure(String onSuccess, String onFailure) {
