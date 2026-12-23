@@ -1,5 +1,7 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -21,14 +23,20 @@ import java.util.Map;
  * <p>Only a request KMS allowed is remembered, so a refusal is looked at again by the next request. The requester is
  * the access key a request is signed with, or the role an integration calls as, a narrower notion than the AWS
  * principal: two access keys of one user do not share a data key here.
+ *
+ * <p>A held key is a decision that the key's policy allowed a requester, so a closed account's are dropped with it:
+ * a queue, a key or a role created later under the same account id would otherwise inherit them.
  */
 @ApplicationScoped
-public class SqsKeyUseCache implements Resettable {
+public class SqsKeyUseCache implements Resettable, AccountPurgeable {
 
     /** Which of a queue's two data keys: the one a producer's requests use or the one a consumer's do. */
     enum Use {
         PRODUCE, CONSUME
     }
+
+    /** What a requester that is a role is held under, followed by the role's ARN. */
+    static final String ROLE_REQUESTER = "role:";
 
     private record Held(String requester, String queueArn, String keyArn, Use use) {
     }
@@ -62,5 +70,21 @@ public class SqsKeyUseCache implements Resettable {
     @Override
     public synchronized void clear() {
         heldUntil.clear();
+    }
+
+    /**
+     * Drops the keys held for the account's queues, on the account's keys, and for its roles. A requester that is
+     * an access key is left: its account is not in the string, and IAM refuses the keys of a closed account.
+     */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        heldUntil.keySet().removeIf(held -> accountId.equals(AwsArnUtils.accountOrDefault(held.queueArn(), null))
+                || accountId.equals(AwsArnUtils.accountOrDefault(held.keyArn(), null))
+                || isRoleOf(accountId, held.requester()));
+    }
+
+    private static boolean isRoleOf(String accountId, String requester) {
+        return requester.startsWith(ROLE_REQUESTER)
+                && accountId.equals(AwsArnUtils.accountOrDefault(requester.substring(ROLE_REQUESTER.length()), null));
     }
 }
