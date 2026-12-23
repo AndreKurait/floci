@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -93,6 +94,36 @@ public class CustomResourceResponseStore implements CustomResourceLiveness {
     }
 
     /**
+     * Waits for the response while {@code invocation} runs the handler, for {@code limit} at most. The response is taken when
+     * it arrives, whatever becomes of the invocation after it.
+     *
+     * @return the response, or null when the invocation has ended without one so far
+     * @throws TimeoutException if neither happens within {@code limit}
+     */
+    public JsonNode awaitDuring(String token, CompletableFuture<?> invocation, Duration limit)
+            throws TimeoutException, InterruptedException {
+        Pending entry = pending.get(token);
+        if (entry == null) {
+            throw new IllegalStateException("No pending custom-resource token");
+        }
+        try {
+            CompletableFuture.anyOf(entry.future, invocation).get(limit.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (ExecutionException e) {
+            LOG.debugv("The invocation of a custom resource handler ended with {0}", e.getMessage());
+        } catch (TimeoutException e) {
+            if (!entry.future.isDone()) {
+                throw new TimeoutException("No custom-resource response for " + limit);
+            }
+        }
+        return entry.future.isDone() ? entry.future.join() : null;
+    }
+
+    /** Gives a token up: a response that still comes is ignored. */
+    public void discard(String token) {
+        pending.remove(token);
+    }
+
+    /**
      * Waits for the Lambda's response on the budget that suits the handler behind {@code serviceToken},
      * then discards the token.
      *
@@ -123,10 +154,10 @@ public class CustomResourceResponseStore implements CustomResourceLiveness {
         }
         long idleNanos = idleTimeout.toNanos();
         // The budget measures idleness of the WAIT, so it starts when the caller begins waiting rather
-        // than when the token was registered. Registration happens before the invoke, and a synchronous
-        // handler PUTs from inside the invoke the caller is blocked on: charging that execution time
-        // here would leave a slow handler — a cold container start, or two of them nested — with a
-        // budget already spent by the time await was entered. A handler that just returned is not idle.
+        // than when the token was registered. Registration happens before the invocation, whose end the
+        // caller waits for first: charging that time here would leave a slow handler — a cold container
+        // start, or two of them nested — with a budget already spent by the time await was entered. A
+        // handler that just returned is not idle.
         entry.lastActivity.set(nanoTime.getAsLong());
         try {
             while (true) {

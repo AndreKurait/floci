@@ -322,28 +322,7 @@ public class LambdaExecutorService implements Resettable {
         LambdaService lambdaService = resolveLambdaService();
 
         if (type == InvocationType.Event) {
-            FunctionEventInvokeConfig eventInvokeConfig = null;
-            if (lambdaService != null) {
-                try {
-                    eventInvokeConfig = lambdaService.findEventInvokeConfig(fn, invokedQualifier).orElse(null);
-                } catch (Exception e) {
-                    LOG.warnv("Could not read event invoke configuration for {0}: {1}",
-                            fn.getFunctionArn(), e.getMessage());
-                }
-            }
-
-            int maxRetries = eventInvokeConfig != null && eventInvokeConfig.getMaximumRetryAttempts() != null
-                    ? eventInvokeConfig.getMaximumRetryAttempts() : 2;
-            int maxEventAgeSeconds = eventInvokeConfig != null
-                    && eventInvokeConfig.getMaximumEventAgeInSeconds() != null
-                    ? eventInvokeConfig.getMaximumEventAgeInSeconds() : 21600;
-
-            AsyncEvent event = new AsyncEvent(fn, payload, requestId, chainDepth, invokedQualifier,
-                    maxRetries, clock.millis() + maxEventAgeSeconds * 1000L, generation.get(),
-                    deletions.getOrDefault(functionKey(fn), 0L));
-            // The deletion count is read above, before this store check, and DeleteFunction moves the count
-            // again after it removes the function from the store. So either this check sees the function
-            // gone, or the count moves after the event's snapshot and stale() drops the event.
+            AsyncEvent event = event(lambdaService, fn, payload, requestId, chainDepth, invokedQualifier);
             if (lambdaService != null && !lambdaService.isLive(fn)) {
                 return new InvokeResult(202, null, new byte[0], null, requestId);
             }
@@ -366,6 +345,47 @@ public class LambdaExecutorService implements Resettable {
         } finally {
             capacity.permit().close();
         }
+    }
+
+    /**
+     * Invokes {@code fn} as {@link InvocationType#Event} does, for a caller that waits for how the event ends. The future
+     * gets the result of the last attempt, once no retry follows. The attempts run on threads of their own, so a function
+     * that runs for minutes keeps no other event from the pool.
+     */
+    CompletableFuture<InvokeResult> invokeEvent(LambdaFunction fn, byte[] payload, String invokedQualifier) {
+        LambdaService lambdaService = resolveLambdaService();
+        AsyncEvent event = event(lambdaService, fn, payload, UUID.randomUUID().toString(), 0, invokedQualifier);
+        if (lambdaService != null && !lambdaService.isLive(fn)) {
+            event.ended().complete(deleted(event));
+        } else {
+            retryScheduler.schedule(() -> attempt(event, 1, null, THROTTLED_RETRY_FIRST_WAIT_MS), 0);
+        }
+        return event.ended();
+    }
+
+    /**
+     * An asynchronous event with the function's retry settings. Its deletion count is read here, before the caller asks the
+     * store whether the function is live, and DeleteFunction moves the count again after it removes the function from the
+     * store. So either that check sees the function gone, or the count moves after this and stale() drops the event.
+     */
+    private AsyncEvent event(LambdaService lambdaService, LambdaFunction fn, byte[] payload, String requestId,
+                             int chainDepth, String invokedQualifier) {
+        FunctionEventInvokeConfig eventInvokeConfig = null;
+        if (lambdaService != null) {
+            try {
+                eventInvokeConfig = lambdaService.findEventInvokeConfig(fn, invokedQualifier).orElse(null);
+            } catch (Exception e) {
+                LOG.warnv("Could not read event invoke configuration for {0}: {1}",
+                        fn.getFunctionArn(), e.getMessage());
+            }
+        }
+        int maxRetries = eventInvokeConfig != null && eventInvokeConfig.getMaximumRetryAttempts() != null
+                ? eventInvokeConfig.getMaximumRetryAttempts() : 2;
+        int maxEventAgeSeconds = eventInvokeConfig != null && eventInvokeConfig.getMaximumEventAgeInSeconds() != null
+                ? eventInvokeConfig.getMaximumEventAgeInSeconds() : 21600;
+        return new AsyncEvent(fn, payload, requestId, chainDepth, invokedQualifier, maxRetries,
+                clock.millis() + maxEventAgeSeconds * 1000L, generation.get(),
+                deletions.getOrDefault(functionKey(fn), 0L), new CompletableFuture<>());
     }
 
     private LambdaService resolveLambdaService() {
@@ -501,14 +521,23 @@ public class LambdaExecutorService implements Resettable {
     }
 
     private void route(AsyncEvent event, InvokeResult result, int attempts) {
-        if (destinationRouter == null || stale(event)) {
+        if (stale(event)) {
+            event.ended().complete(result != null ? result : deleted(event));
             return;
         }
         // This Floci-only placeholder covers expiry before any attempt; AWS documents no payload.
         InvokeResult outcome = result != null ? result : new InvokeResult(200, "Unhandled",
                 buildErrorPayload("Event age exceeded", "EventAgeExceeded"), null, event.requestId());
-        destinationRouter.route(event.fn(), event.payload(), outcome, attempts, event.chainDepth(),
-                event.invokedQualifier());
+        event.ended().complete(outcome);
+        if (destinationRouter != null) {
+            destinationRouter.route(event.fn(), event.payload(), outcome, attempts, event.chainDepth(),
+                    event.invokedQualifier());
+        }
+    }
+
+    private InvokeResult deleted(AsyncEvent event) {
+        return new InvokeResult(404, "Unhandled", buildErrorPayload("Function not found: "
+                + event.fn().getFunctionArn(), "ResourceNotFoundException"), null, event.requestId());
     }
 
     /**
@@ -730,9 +759,10 @@ public class LambdaExecutorService implements Resettable {
         generation.incrementAndGet();
     }
 
+    /** {@code ended} gets the result of the last attempt, once no retry follows. */
     private record AsyncEvent(LambdaFunction fn, byte[] payload, String requestId, int chainDepth,
                               String invokedQualifier, int maxRetries, long expiresAtMs, long generation,
-                              long deletions) {}
+                              long deletions, CompletableFuture<InvokeResult> ended) {}
 
     private byte[] buildErrorPayload(String message, String errorType) {
         try {

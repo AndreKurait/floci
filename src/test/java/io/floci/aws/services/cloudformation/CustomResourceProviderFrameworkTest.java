@@ -6,7 +6,6 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.TestTime;
@@ -99,7 +98,7 @@ class CustomResourceProviderFrameworkTest {
     }
 
     private void stubDeferredPut(String status, String physicalId, Map<String, String> data, Duration delay) {
-        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
                 .thenAnswer(inv -> {
                     String token = tokenOf(inv.getArgument(2));
                     ObjectNode response = mapper.createObjectNode();
@@ -116,13 +115,13 @@ class CustomResourceProviderFrameworkTest {
                     }
                     time.scheduler().schedule(() -> store.complete(token, response),
                             delay.toNanos(), TimeUnit.NANOSECONDS);
-                    return new InvokeResult(200, null, "null".getBytes(), null, "req-1");
+                    return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
                 });
     }
 
     private void stubNoPut() {
-        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
-                .thenReturn(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
+                .thenReturn(CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1")));
     }
 
     private StackResource provisionExample() {
@@ -154,14 +153,14 @@ class CustomResourceProviderFrameworkTest {
     void onEventOnlyProviderStillSucceedsViaSynchronousPut() {
         stubOnEventOnly();
         // Synchronous PUT during the invoke, exactly as an onEvent-only framework.onEvent does.
-        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
                 .thenAnswer(inv -> {
                     String token = tokenOf(inv.getArgument(2));
                     ObjectNode response = mapper.createObjectNode();
                     response.put("Status", "SUCCESS");
                     response.put("PhysicalResourceId", "moved");
                     store.complete(token, response);
-                    return new InvokeResult(200, null, "null".getBytes(), null, "req-1");
+                    return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
                 });
 
         StackResource r = provisionExample();
