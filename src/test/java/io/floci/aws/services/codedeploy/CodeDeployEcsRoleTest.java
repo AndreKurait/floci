@@ -38,6 +38,7 @@ import java.util.Optional;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -325,6 +326,22 @@ class CodeDeployEcsRoleTest {
         verify(ecs, never()).createTaskSet(any(CreateTaskSetRequest.class), anyString());
     }
 
+    /** Polled without a pause, since the status and the error were once set one after the other. */
+    @Test
+    void aFailedDeploymentHasItsErrorFromTheStart() {
+        grant(managedPolicy(DESCRIBE_SERVICES));
+        for (int i = 0; i < 100; i++) {
+            Deployment deployment = service.getDeployment(REGION, start("group", null));
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (!"Failed".equals(deployment.getStatus()) && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+
+            assertRefused(deployment, ROLE_ARN, "AmazonECS");
+            assertNotNull(deployment.getCompleteTime());
+        }
+    }
+
     @Test
     void withoutInvokeFunctionAHookIsNotInvoked() {
         grant(managedPolicy(INVOKE_FUNCTION));
@@ -549,17 +566,21 @@ class CodeDeployEcsRoleTest {
     }
 
     private Deployment deploy(String group, String hook) {
+        String id = start(group, hook);
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(25)).until(() ->
+                List.of("Succeeded", "Failed", "Stopped").contains(service.getDeployment(REGION, id).getStatus()));
+        return service.getDeployment(REGION, id);
+    }
+
+    private String start(String group, String hook) {
         String hooks = hook == null ? "" : ", \"Hooks\": [" + hook + "]";
         String appSpec = """
                 {"version": 0.0, "Resources": [{"TargetService": {"Type": "AWS::ECS::Service",
                   "Properties": {"TaskDefinition": "web:2",
                     "LoadBalancerInfo": {"ContainerName": "web", "ContainerPort": 80}}}}]%s}
                 """.formatted(hooks);
-        String id = service.createDeployment(REGION, "app", group, null,
+        return service.createDeployment(REGION, "app", group, null,
                 Map.of("revisionType", "AppSpecContent", "appSpecContent", Map.of("content", appSpec)), "role");
-        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(25)).until(() ->
-                List.of("Succeeded", "Failed", "Stopped").contains(service.getDeployment(REGION, id).getStatus()));
-        return service.getDeployment(REGION, id);
     }
 
     private void assertRefusedBeforeAnyTaskStarts(Deployment deployment, String roleArn, String awsService) {

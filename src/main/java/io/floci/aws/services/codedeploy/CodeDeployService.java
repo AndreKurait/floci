@@ -1647,8 +1647,7 @@ public class CodeDeployService {
             for (int i = 0; i < instanceIds.size(); i++) {
                 if (stopFlag.get()) {
                     instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Skipped"));
-                    deployment.setStatus("Stopped");
-                    deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+                    end(deployment, "Stopped", null, null);
                     return;
                 }
                 String instanceId = instanceIds.get(i);
@@ -1660,28 +1659,22 @@ public class CodeDeployService {
             }
 
             if (anyFailed) {
-                deployment.setStatus("Failed");
-                deployment.setErrorInformation(Map.of("code", "HEALTH_CONSTRAINTS",
-                        "message", "The overall deployment failed because too many individual instances failed "
+                end(deployment, "Failed", "HEALTH_CONSTRAINTS",
+                        "The overall deployment failed because too many individual instances failed "
                                 + "deployment, too few healthy instances are available for deployment, or some "
-                                + "instances in your deployment group are experiencing problems."));
+                                + "instances in your deployment group are experiencing problems.");
             } else {
-                deployment.setStatus("Succeeded");
+                end(deployment, "Succeeded", null, null);
             }
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Skipped"));
-            deployment.setStatus("Stopped");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+            end(deployment, "Stopped", null, null);
         } catch (Exception e) {
             LOG.warnv("Server deployment {0} failed: {1}", deploymentId, e.getMessage());
             instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Failed"));
-            deployment.setStatus("Failed");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
-            deployment.setErrorInformation(Map.of("code", "DeploymentFailed",
-                    "message", e.getMessage() != null ? e.getMessage() : "Unknown error"));
+            end(deployment, "Failed", "DeploymentFailed", e.getMessage() != null ? e.getMessage() : "Unknown error");
         } finally {
             stopFlags.remove(deploymentId);
         }
@@ -2365,8 +2358,7 @@ public class CodeDeployService {
             }
 
             updateEcsTargetStatus(ecsTargetMap, "Succeeded");
-            deployment.setStatus("Succeeded");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+            end(deployment, "Succeeded", null, null);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -2512,16 +2504,13 @@ public class CodeDeployService {
 
     private void finishEcsStopped(Deployment deployment, Map<String, Object> ecsTargetMap) {
         updateEcsTargetStatus(ecsTargetMap, "Skipped");
-        deployment.setStatus("Stopped");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+        end(deployment, "Stopped", null, null);
     }
 
     private void finishEcsFailed(Deployment deployment, Map<String, Object> ecsTargetMap,
                                   String errorCode, String message) {
         updateEcsTargetStatus(ecsTargetMap, "Failed");
-        deployment.setStatus("Failed");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
-        deployment.setErrorInformation(Map.of("code", errorCode, "message", message != null ? message : ""));
+        end(deployment, "Failed", errorCode, message != null ? message : "");
     }
 
     @SuppressWarnings("unchecked")
@@ -2593,8 +2582,7 @@ public class CodeDeployService {
             }
 
             updateTargetStatus(lambdaTargetMap, "Succeeded");
-            deployment.setStatus("Succeeded");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+            end(deployment, "Succeeded", null, null);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -2957,16 +2945,18 @@ public class CodeDeployService {
 
     private void finishStopped(Deployment deployment, Map<String, Object> lambdaTargetMap) {
         updateTargetStatus(lambdaTargetMap, "Skipped");
-        deployment.setStatus("Stopped");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+        end(deployment, "Stopped", null, null);
     }
 
     private void finishFailed(Deployment deployment, Map<String, Object> lambdaTargetMap,
                                String errorCode, String message) {
         updateTargetStatus(lambdaTargetMap, "Failed");
-        deployment.setStatus("Failed");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
-        deployment.setErrorInformation(Map.of("code", errorCode, "message", message != null ? message : ""));
+        end(deployment, "Failed", errorCode, message != null ? message : "");
+    }
+
+    /** A caller that sees the deployment's last status finds its error and its end time, too. */
+    private void end(Deployment deployment, String status, String errorCode, String message) {
+        new CodeDeployAgentDeployment.Outcome(status, errorCode, message).publish(deployment, clock);
     }
 
     private String generateDeploymentId() {
