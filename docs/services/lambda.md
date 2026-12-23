@@ -2221,7 +2221,21 @@ For both stream sources, the first retry waits twice `FLOCI_SERVICES_LAMBDA_POLL
 
 For SQS mappings, a function error returns every delivered message to the queue with the queue's `VisibilityTimeout`, so it is received again after that timeout and the queue's `RedrivePolicy` applies as usual. With `FunctionResponseTypes: ["ReportBatchItemFailures"]`, only the messages the function reports are returned and the rest are deleted; a malformed response returns the whole batch.
 
-With [IAM enforcement](iam.md) on, `CreateEventSourceMapping` maps a queue only when the function's execution role is allowed `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on it, whether the mapping is enabled or not. These are the queue actions of `AWSLambdaSQSQueueExecutionRole`, the managed policy the Lambda developer guide names for reading a queue, generated into `iam-authorized-actions.json` (`eventSourceMappingRoleActions`). Otherwise it fails with an `InvalidParameterValueException` naming the first of the three, in that order, that the role lacks: `The function execution role does not have permissions to call ReceiveMessage on SQS`. A mapping to a published version or an alias is checked against the role that version was published with, not the role `$LATEST` has now. Mappings to other sources are not checked this way.
+With [IAM enforcement](iam.md) on, Floci reads a queue as the function's execution role, which must be one Lambda can assume and must be allowed each of these actions on the source:
+
+| Source | Actions | Managed policy |
+|--------|---------|----------------|
+| SQS queue | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:GetQueueAttributes` | [`AWSLambdaSQSQueueExecutionRole`](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) |
+
+The actions are those the managed policy allows on the source, and the policy is the one the Lambda developer guide names for it. They are generated into `iam-authorized-actions.json` (`eventSourceMappingRoleActions`).
+
+- `CreateEventSourceMapping` refuses a role that lacks one of them with an `InvalidParameterValueException`, whether the mapping is enabled or not. For a queue it names the first action the role lacks, in the order above: `The function execution role does not have permissions to call ReceiveMessage on SQS`. A role Lambda cannot assume is refused first, with the text `CreateFunction` answers for it; that order has not been measured.
+- `UpdateEventSourceMapping` does not check the role. Whether AWS does has not been measured.
+- Each poll checks the role again. While it may not read the source, Floci reads nothing, invokes nothing, logs the reason and tries again at the next poll. The mapping stays enabled, and so it does when the check itself fails.
+- A mapping to a published version or an alias is checked against the role that version was published with, not the role `$LATEST` has now.
+- A source in another account is read in that account, with enforcement on or off. With it on, the policy of the queue has to allow the role too.
+
+Mappings to a Kinesis or DynamoDB stream are not checked this way. Mappings to Amazon MSK, self-managed Apache Kafka, Amazon MQ and Amazon DocumentDB are not checked, as Floci reads nothing from these sources, nor the secrets their `SourceAccessConfigurations` name.
 
 A DynamoDB Streams mapping created with `StartingPosition: LATEST` delivers only records written after it is created, so a stream that is empty at creation delivers everything written later. After a restart it still resumes from the trim horizon, because native stream records are volatile. Deleting or disabling a mapping stops any poll that has not yet invoked the function. An invocation already running completes, but its checkpoint is not saved: a deleted mapping is never recreated and its result is dropped, and a disabled mapping re-reads that batch when it is enabled again.
 

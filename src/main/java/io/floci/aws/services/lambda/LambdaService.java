@@ -33,9 +33,7 @@ import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.efs.EfsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.PolicyDocument;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.StoredPolicyForm;
 import io.floci.aws.services.lambda.EventSourceMappingKeyAuthorizer.Encryption;
 import io.floci.aws.services.lambda.EventSourceMappingKeyAuthorizer.FilterCriteriaError;
@@ -282,7 +280,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // Floci's ECR, which an image function's tag is resolved to a digest through; null in a test without it.
     private final EcrService ecrService;
     // null in unit tests, which check no execution role
-    private final RoleResourceAccessAuthorizer roleAccess;
+    private final EventSourceReadAccess readAccess;
     // null in unit tests, which check no execution role's trust policy
     private final LambdaExecutionRoleTrust executionRoleTrust;
     // null in unit tests, which check no key the variables of a function are kept under
@@ -361,7 +359,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                   Ec2Service ec2Service,
                   EcrService ecrService) {
         this.ecrService = ecrService;
-        this.roleAccess = null;
+        this.readAccess = null;
         this.executionRoleTrust = null;
         this.environmentKeys = null;
         this.packageAccess = null;
@@ -505,12 +503,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          ObjectMapper objectMapper,
                          LambdaCodeSigningConfigService codeSigningConfigService,
                          EcrService ecrService,
-                         RoleResourceAccessAuthorizer roleAccess) {
+                         EventSourceReadAccess readAccess) {
         this(functionStore, executorService, concurrencyLimiter, warmPool, codeStore, zipExtractor, config,
                 regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
                 kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
                 customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
-                roleAccess, null);
+                readAccess, null);
     }
 
     public LambdaService(LambdaFunctionStore functionStore,
@@ -537,13 +535,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          ObjectMapper objectMapper,
                          LambdaCodeSigningConfigService codeSigningConfigService,
                          EcrService ecrService,
-                         RoleResourceAccessAuthorizer roleAccess,
+                         EventSourceReadAccess readAccess,
                          LambdaExecutionRoleTrust executionRoleTrust) {
         this(functionStore, executorService, concurrencyLimiter, warmPool, codeStore, zipExtractor, config,
                 regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
                 kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
                 customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
-                roleAccess, executionRoleTrust, null, null, null);
+                readAccess, executionRoleTrust, null, null, null);
     }
 
     @Inject
@@ -571,12 +569,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          ObjectMapper objectMapper,
                          LambdaCodeSigningConfigService codeSigningConfigService,
                          EcrService ecrService,
-                         RoleResourceAccessAuthorizer roleAccess,
+                         EventSourceReadAccess readAccess,
                          LambdaExecutionRoleTrust executionRoleTrust,
                          LambdaEnvironmentKeyAuthorizer environmentKeys,
                          LambdaPackageAccess packageAccess,
                          EventSourceMappingKeyAuthorizer filterKeys) {
-        this.roleAccess = roleAccess;
+        this.readAccess = readAccess;
         this.executionRoleTrust = executionRoleTrust;
         this.environmentKeys = environmentKeys;
         this.packageAccess = packageAccess;
@@ -2514,7 +2512,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 ? AwsArnUtils.arnToQueueUrl(eventSourceArn, config != null ? config.effectiveBaseUrl() : null)
                 : null;
         if (queueUrl != null) {
-            requireQueueAccess(target.role(), eventSourceArn, resolvedRegion);
+            requireReadableSource(target, eventSourceArn);
         }
         String filterKey = requestedFilterKey(request, target.functionArn());
         if (filterKey != null) {
@@ -2567,29 +2565,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         LOG.infov("Created ESM {0}: {1} → {2}", esm.getUuid(), eventSourceArn, resolvedName);
         return esm;
-    }
-
-    /**
-     * With IAM enforcement on, refuses to map a queue to a function whose execution role may not read it, as Lambda
-     * refuses CreateEventSourceMapping, whether the mapping is enabled or not: the role is checked for each action the
-     * managed policy the Lambda developer guide names allows on a queue
-     * ({@link IamAuthorizedActions#eventSourceMappingRoleActions}). Measured in us-east-1 on 2026-12-20: Lambda asks
-     * for ReceiveMessage, then DeleteMessage, then GetQueueAttributes, the policy's order, and names the first one the
-     * role lacks.
-     */
-    private void requireQueueAccess(String roleArn, String queueArn, String region) {
-        if (!enforcesIam()) {
-            return;
-        }
-        String namespace = AwsArnUtils.parse(queueArn).service();
-        for (String action : IamAuthorizedActions.eventSourceMappingRoleActions(namespace)
-                .getOrDefault("queue", List.of())) {
-            if (roleAccess.resourceRefusal(roleArn, action, queueArn, region).isPresent()) {
-                throw new AwsException("InvalidParameterValueException",
-                        "The function execution role does not have permissions to call "
-                                + action.substring(namespace.length() + 1) + " on SQS", 400);
-            }
-        }
     }
 
     private EventSourceMapping.DestinationConfig parseDestinationConfig(Map<String, Object> request) {
@@ -4440,6 +4415,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private void requireAssumableRole(String role, String functionArn) {
         if (enforcesIam()) {
             executionRoleTrust.requireAssumable(role, functionArn);
+        }
+    }
+
+    /** Under IAM enforcement, refuses to map a source the function's execution role may not read. */
+    private void requireReadableSource(ResolvedFunctionTarget target, String sourceArn) {
+        if (enforcesIam()) {
+            readAccess.requireReadable(target.role(), target.functionArn(), sourceArn);
         }
     }
 

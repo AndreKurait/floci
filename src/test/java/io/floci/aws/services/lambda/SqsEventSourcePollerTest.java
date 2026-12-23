@@ -58,6 +58,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -72,6 +73,7 @@ class SqsEventSourcePollerTest {
     private LambdaFunctionStore functionStore;
     private LambdaAliasStore aliasStore;
     private final EventSourceMappingActivity activity = new EventSourceMappingActivity();
+    private final EventSourceReadAccess readAccess = mock(EventSourceReadAccess.class);
 
     @BeforeEach
     void setUp() {
@@ -99,6 +101,7 @@ class SqsEventSourcePollerTest {
                 new PipesFilterMatcher(OBJECT_MAPPER),
                 polls,
                 allowQueueKeys(),
+                readAccess,
                 activity);
         emulatorConfig = config;
     }
@@ -874,7 +877,7 @@ class SqsEventSourcePollerTest {
         poller = new SqsEventSourcePoller(mock(Vertx.class), sqsService,
                 executorService, new LambdaTargetResolver(functionStore, aliasStore), mock(EsmStore.class),
                 config, OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), polls,
-                allowQueueKeys());
+                allowQueueKeys(), readAccess);
         EventSourceMapping esm = esm();
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("throwfn");
@@ -891,6 +894,21 @@ class SqsEventSourcePollerTest {
                 eq(esm.getQueueUrl()), anyInt(), visibility.capture(), anyInt(), eq("us-east-1"));
         // up to 120s for a cold runtime to request the invocation, then 3s executing, plus the 30s margin
         assertEquals(3 + 120 + 30, visibility.getValue());
+    }
+
+    /** A mapping stored before the slash was escaped in its URL reads the queue of the account the URL names. */
+    @Test
+    void aPollAsksTheRoleForTheQueueTheStoredUrlReaches() {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esm();
+        esm.setEventSourceArn("arn:aws:sqs:us-east-1:000000000000:111122223333/esm-src");
+        esm.setQueueUrl("http://localhost:4566/000000000000/111122223333/esm-src");
+        when(readAccess.readRefusal(fn, "arn:aws:sqs:us-east-1:111122223333:esm-src"))
+                .thenReturn(Optional.of("not allowed"));
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verifyNoInteractions(sqsService, executorService);
     }
 
     @Test
@@ -993,7 +1011,7 @@ class SqsEventSourcePollerTest {
     private void pollerWith(SqsKeyAuthorizer keys) {
         poller =new SqsEventSourcePoller(mock(Vertx.class), sqsService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), mock(EsmStore.class), emulatorConfig,
-                OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), polls, keys, activity);
+                OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), polls, keys, readAccess, activity);
     }
 
     private static final String BODY_PATTERN = "{\"body\":{\"type\":[\"order\"]}}";
@@ -1326,7 +1344,7 @@ class SqsEventSourcePollerTest {
         SqsEventSourcePoller timed = new SqsEventSourcePoller(TimelineVertx.timersOn(time), sqsService,
                 executorService, new LambdaTargetResolver(functionStore, aliasStore), store, emulatorConfig, OBJECT_MAPPER,
                 new PipesFilterMatcher(OBJECT_MAPPER), PollExecutor.inline(),
-                allowQueueKeys());
+                allowQueueKeys(), readAccess);
         timed.setClockForTest(time::currentTimeMillis);
         return timed;
     }
@@ -1451,7 +1469,8 @@ class SqsEventSourcePollerTest {
         when(store.listAll()).thenReturn(List.of(closed, other));
         SqsEventSourcePoller timed = new SqsEventSourcePoller(TimelineVertx.timersOn(time), sqsService,
                 executorService, new LambdaTargetResolver(functionStore, aliasStore), store, emulatorConfig,
-                OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), PollExecutor.inline(), allowQueueKeys());
+                OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), PollExecutor.inline(), allowQueueKeys(),
+                readAccess);
         timed.startPolling(closed);
         timed.startPolling(other);
 
@@ -1475,7 +1494,7 @@ class SqsEventSourcePollerTest {
         SqsEventSourcePoller persisted = new SqsEventSourcePoller(vertx, sqsService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), store, emulatorConfig, OBJECT_MAPPER,
                 new PipesFilterMatcher(OBJECT_MAPPER), polls,
-                allowQueueKeys());
+                allowQueueKeys(), readAccess);
 
         persisted.startPersistedPollers();
 

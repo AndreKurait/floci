@@ -35,6 +35,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -61,6 +62,7 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
     private final Vertx vertx;
     private final SqsService sqsService;
     private final SqsKeyAuthorizer keyAuthorizer;
+    private final EventSourceReadAccess readAccess;
     private final LambdaExecutorService executorService;
     private final LambdaTargetResolver targetResolver;
     private final EsmStore esmStore;
@@ -91,9 +93,10 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
                                 ObjectMapper objectMapper,
                                 PipesFilterMatcher filterMatcher,
                                 SqsKeyAuthorizer keyAuthorizer,
+                                EventSourceReadAccess readAccess,
                                 EventSourceMappingActivity activity) {
         this(vertx, sqsService, executorService, targetResolver, esmStore, config, objectMapper,
-                filterMatcher, newPollExecutor(), keyAuthorizer, activity);
+                filterMatcher, newPollExecutor(), keyAuthorizer, readAccess, activity);
     }
 
     /**
@@ -107,9 +110,10 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
                          ObjectMapper objectMapper,
                          PipesFilterMatcher filterMatcher,
                          ExecutorService pollExecutor,
-                         SqsKeyAuthorizer keyAuthorizer) {
+                         SqsKeyAuthorizer keyAuthorizer,
+                         EventSourceReadAccess readAccess) {
         this(vertx, sqsService, executorService, targetResolver, esmStore, config, objectMapper, filterMatcher,
-                pollExecutor, keyAuthorizer, new EventSourceMappingActivity());
+                pollExecutor, keyAuthorizer, readAccess, new EventSourceMappingActivity());
     }
 
     /** Test seam: {@code activity} counts the events of each mapping for the event source mapping metrics. */
@@ -121,10 +125,12 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
                          PipesFilterMatcher filterMatcher,
                          ExecutorService pollExecutor,
                          SqsKeyAuthorizer keyAuthorizer,
+                         EventSourceReadAccess readAccess,
                          EventSourceMappingActivity activity) {
         this.vertx = vertx;
         this.sqsService = sqsService;
         this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
+        this.readAccess = Objects.requireNonNull(readAccess);
         this.executorService = executorService;
         this.targetResolver = targetResolver;
         this.esmStore = esmStore;
@@ -300,6 +306,11 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
                 esm.getUuid(), e.getMessage(), e.getClass().getSimpleName());
     }
 
+    private static void logUnreadable(EventSourceMapping esm, String reason) {
+        LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
+                esm.getFunctionName(), esm.getEventSourceArn(), reason);
+    }
+
     /** A batch ready to deliver, with the receipt each of its messages was received under. */
     private record ReceivedBatch(LambdaFunction function, List<Message> messages,
                                  Map<String, ReceivedMessage> receivedById) {
@@ -333,13 +344,19 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
         int alreadyBuffered = pending != null ? pending.messages.size() : 0;
         int wanted = Math.max(1, esm.getBatchSize() - alreadyBuffered);
 
+        // The role is asked for the queue the URL reaches, the one that is read.
+        Optional<String> refusal = readAccess.readRefusal(fn, SqsService.queueArn(esm.getQueueUrl(),
+                AwsArnUtils.parse(esm.getEventSourceArn()).partition(), esm.getRegion(), esm.getAccountId()));
+        if (refusal.isPresent()) {
+            logUnreadable(esm, refusal.get());
+            return null;
+        }
         // The execution role decrypts what the queue's key encrypted, as the Lambda developer guide asks of
         // a queue that uses a customer managed key: kms:Decrypt on the function's role.
         try {
             keyAuthorizer.requireConsumer(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion());
         } catch (AwsException e) {
-            LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
-                    esm.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
+            logUnreadable(esm, e.getMessage());
             return null;
         }
         List<Message> received = sqsService.receiveMessage(
@@ -350,8 +367,7 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
             keyAuthorizer.requireReceived(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion(),
                     received);
         } catch (AwsException e) {
-            LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
-                    esm.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
+            logUnreadable(esm, e.getMessage());
             return null;
         }
 

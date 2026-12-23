@@ -1,0 +1,275 @@
+package io.floci.aws.services.lambda;
+
+import io.floci.aws.services.lambda.model.EventSourceMapping;
+import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamTestPolicies;
+import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.quarkus.test.junit.mockito.InjectSpy;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
+import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
+import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import software.amazon.awssdk.utils.SdkAutoCloseable;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
+
+/**
+ * With IAM enforcement on, an event source mapping reads its queue only as an execution role that Lambda may
+ * assume and that may read it: when the mapping is created, and at each poll, as the role can lose the permission
+ * later. A queue of another account needs that account's permission too, in the queue's own policy.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class EventSourceMappingRoleReadIntegrationTest {
+
+    private static final String ACCOUNT = "585858585859";
+    private static final String OTHER_ACCOUNT = "585858585860";
+    private static final Region REGION = Region.US_EAST_1;
+    private static final String EC2_TRUST = IamTestPolicies.LAMBDA_TRUST_POLICY
+            .replace("lambda.amazonaws.com", "ec2.amazonaws.com");
+
+    /** Each source a mapping polls, with the actions its function's role needs to read it. */
+    enum Source {
+        QUEUE("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes");
+
+        private final List<String> actions;
+
+        Source(String... actions) {
+            this.actions = List.of(actions);
+        }
+    }
+
+    @TestHTTPResource("/")
+    URI endpoint;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Inject
+    SqsEventSourcePoller queues;
+
+    @Inject
+    EsmStore mappings;
+
+    @InjectSpy
+    LambdaExecutorService executor;
+
+    @InjectSpy
+    EventSourceReadAccess access;
+
+    private final String name = uniqueName("esm-read");
+    private String role;
+    private IamClient iam;
+    private LambdaClient lambda;
+
+    @BeforeEach
+    void createFunction() {
+        doReturn(new InvokeResult()).when(executor).invoke(any(), any(byte[].class), any(InvocationType.class));
+        role = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", name,
+                IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+        iam = client(IamClient.builder(), ACCOUNT);
+        lambda = client(LambdaClient.builder(), ACCOUNT);
+        lambda.createFunction(r -> r.functionName(name).runtime("nodejs22.x").handler("index.handler").role(role)
+                .code(code -> code.zipFile(SdkBytes.fromByteArray(
+                        LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'ok';")))));
+        cleanup.register(() -> lambda.deleteFunction(r -> r.functionName(name)));
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aSourceIsMappedOnlyToARoleLambdaMayAssume(Source source) {
+        String arn = sourceIn(ACCOUNT, source, "own");
+        allow(arn, source.actions.stream());
+        trust(EC2_TRUST);
+
+        InvalidParameterValueException refused = assertThrows(InvalidParameterValueException.class, () -> map(arn));
+
+        assertEquals("The role defined for the function cannot be assumed by Lambda.",
+                refused.awsErrorDetails().errorMessage());
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aPollReadsOnlyWhileTheRoleMayReadTheSource(Source source) throws Exception {
+        String arn = sourceIn(ACCOUNT, source, "own");
+        allow(arn, source.actions.stream());
+        EventSourceMapping mapping = map(arn);
+
+        for (String missing : source.actions) {
+            allow(arn, source.actions.stream().filter(action -> !action.equals(missing)));
+            poll(source, mapping);
+            assertEquals(List.of(), delivered(), missing);
+        }
+        allow(arn, source.actions.stream());
+        trust(EC2_TRUST);
+        poll(source, mapping);
+        assertEquals(List.of(), delivered(), "without Lambda's trust");
+
+        trust(IamTestPolicies.LAMBDA_TRUST_POLICY);
+        poll(source, mapping);
+        assertEquals(1, delivered().size());
+        assertTrue(delivered().getFirst().contains("\"own\""), delivered().getFirst());
+    }
+
+    /** A check that cannot be made for a moment skips that poll alone. */
+    @ParameterizedTest
+    @EnumSource
+    void aPollWhoseRoleCannotBeCheckedReadsNothingAndTheNextOneReads(Source source) throws Exception {
+        String arn = sourceIn(ACCOUNT, source, "own");
+        allow(arn, source.actions.stream());
+        EventSourceMapping mapping = map(arn);
+        doThrow(new IllegalStateException("the roles cannot be read")).doCallRealMethod()
+                .when(access).readRefusal(any(), any());
+
+        poll(source, mapping);
+        assertEquals(List.of(), delivered());
+        assertTrue(mappings.getForAccount(ACCOUNT, mapping.getUuid()).orElseThrow().isEnabled());
+
+        poll(source, mapping);
+        assertEquals(1, delivered().size());
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aSourceOfAnotherAccountIsReadThereAndOnlyWithItsPermission(Source source) throws Exception {
+        sourceIn(ACCOUNT, source, "own");
+        String arn = sourceIn(OTHER_ACCOUNT, source, "theirs");
+        allow(arn, source.actions.stream());
+        assertThrows(InvalidParameterValueException.class, () -> map(arn));
+        share(source, arn);
+        EventSourceMapping mapping = map(arn);
+
+        allow(arn, Stream.of("logs:PutLogEvents"));
+        poll(source, mapping);
+        assertEquals(List.of(), delivered());
+
+        allow(arn, source.actions.stream());
+        poll(source, mapping);
+        assertEquals(1, delivered().size());
+        assertTrue(delivered().getFirst().contains("\"theirs\""), delivered().getFirst());
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aDenyOfTheSourceHoldsHoweverItsArnIsSpelled(Source source) {
+        String arn = sourceIn(ACCOUNT, source, "own");
+        putPolicy(statement("Allow", "*", "*") + "," + statement("Deny", "*", arn));
+
+        for (String spelled : List.of(arn, arn.replace("arn:aws:", "arn:aws-cn:"),
+                arn.replace(":" + ACCOUNT + ":", "::"))) {
+            assertThrows(InvalidParameterValueException.class, () -> map(spelled), spelled);
+        }
+    }
+
+    /** A disabled mapping of {@code arn} to the function, which only {@link #poll} polls, as if it were enabled. */
+    private EventSourceMapping map(String arn) {
+        String uuid = lambda.createEventSourceMapping(r -> r.functionName(name).eventSourceArn(arn).enabled(false))
+                .uuid();
+        cleanup.register(() -> lambda.deleteEventSourceMapping(r -> r.uuid(uuid)));
+        EventSourceMapping mapping = mappings.getForAccount(ACCOUNT, uuid).orElseThrow();
+        mapping.setEnabled(true);
+        mappings.saveForAccount(ACCOUNT, mapping);
+        return mapping;
+    }
+
+    /** Polls the mapping once and waits until the poll is done. */
+    private void poll(Source source, EventSourceMapping mapping) throws Exception {
+        switch (source) {
+            case QUEUE -> queues.pollAndInvoke(mapping).get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    /** The events the function has been invoked with. */
+    private List<String> delivered() {
+        ArgumentCaptor<byte[]> events = ArgumentCaptor.forClass(byte[].class);
+        verify(executor, atLeast(0)).invoke(any(), events.capture(), any(InvocationType.class));
+        return events.getAllValues().stream().map(event -> new String(event, StandardCharsets.UTF_8)).toList();
+    }
+
+    /** Allows the role {@code actions} on {@code arn} alone. */
+    private void allow(String arn, Stream<String> actions) {
+        putPolicy(actions.map(action -> statement("Allow", action, arn)).collect(Collectors.joining(",")));
+    }
+
+    private void putPolicy(String statements) {
+        iam.putRolePolicy(r -> r.roleName(name).policyName("p").policyDocument(policyOf(statements)));
+    }
+
+    private void trust(String policy) {
+        iam.updateAssumeRolePolicy(r -> r.roleName(name).policyDocument(policy));
+    }
+
+    /** Lets the role read {@code arn}, a source of the other account, in the source's own policy. */
+    private void share(Source source, String arn) {
+        switch (source) {
+            case QUEUE -> {
+                SqsClient sqs = client(SqsClient.builder(), OTHER_ACCOUNT);
+                sqs.setQueueAttributes(r -> r.queueUrl(sqs.getQueueUrl(q -> q.queueName(name)).queueUrl())
+                        .attributes(Map.of(QueueAttributeName.POLICY, sharing(source.actions, arn))));
+            }
+        }
+    }
+
+    private String sharing(List<String> actions, String resource) {
+        String allowed = actions.stream().map(action -> "\"" + action + "\"").collect(Collectors.joining(","));
+        return policyOf("""
+                {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":[%s],"Resource":"%s"}"""
+                .formatted(role, allowed, resource));
+    }
+
+    /** A source in {@code account} that holds one record carrying {@code text}; its ARN. */
+    private String sourceIn(String account, Source source, String text) {
+        return switch (source) {
+            case QUEUE -> {
+                String url = EnforcementFixtures.createQueue(cleanup, endpoint.getPort(), auth(account, "sqs"), name);
+                client(SqsClient.builder(), account).sendMessage(r -> r.queueUrl(url).messageBody(text));
+                yield "arn:aws:sqs:" + REGION.id() + ":" + account + ":" + name;
+            }
+        };
+    }
+
+    private <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C extends SdkAutoCloseable> C client(
+            B builder, String account) {
+        C client = AwsTestClients.create(builder, account, REGION, endpoint);
+        cleanup.register(client::close);
+        return client;
+    }
+}
