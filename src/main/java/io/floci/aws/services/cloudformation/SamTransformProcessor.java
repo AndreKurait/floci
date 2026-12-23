@@ -21,6 +21,7 @@ import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -165,7 +166,8 @@ class SamTransformProcessor {
         String implicitRestApi = uniqueId(SamImplicitApi.REST, expandedResources);
         List<SamRestApiEvents.Route> restApiRoutes = SamRestApiEvents.collect(events, resources, implicitRestApi,
                 parameters);
-        SamRestApiEvents restApiEvents = new SamRestApiEvents(objectMapper, parameters, conditions);
+        SamFunctionTargets targets = new SamFunctionTargets(objectMapper);
+        SamRestApiEvents restApiEvents = new SamRestApiEvents(objectMapper, parameters, conditions, targets);
         Map<String, Set<JsonNode>> sharingFunctions = new LinkedHashMap<>();
         httpApiRoutes.stream().filter(route -> SamImplicitApi.HTTP.equals(route.apiLogicalId()))
                 .forEach(route -> sharingFunctions.computeIfAbsent(SamImplicitApi.HTTP, id -> new LinkedHashSet<>())
@@ -190,6 +192,9 @@ class SamTransformProcessor {
         SamRestApiUsagePlans usagePlans = new SamRestApiUsagePlans(objectMapper, expandedResources, parameters,
                 conditions, generatedReferences);
 
+        // Functions first, as the routes of an API lead to the aliases of its functions.
+        samLogicalIds.sort(Comparator.comparing(
+                id -> !"AWS::Serverless::Function".equals(JsonNodes.asText(resources.path(id).path("Type")))));
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
             String type = JsonNodes.asText(resDef.path("Type"));
@@ -208,6 +213,7 @@ class SamTransformProcessor {
                     deployments.add(logicalId, aliasId, resDef, functionProperties,
                             value -> resolveParameterRefs(value, expanded, parameterValues));
                     if (aliasId != null) {
+                        targets.addAlias(logicalId, aliasId);
                         generatedReferences.put(logicalId + ".Alias", aliasId);
                         generatedReferences.put(logicalId + ".Version", JsonNodes.asText(expandedResources.path(aliasId)
                                 .path("Properties").path("FunctionVersion").path("Fn::GetAtt").path(0)));
@@ -239,7 +245,7 @@ class SamTransformProcessor {
                 case "AWS::Serverless::HttpApi" -> {
                     JsonNode httpApiProperties = mergeGlobals(globals, "HttpApi", properties);
                     String stageId = expandServerlessHttpApi(logicalId, resDef, httpApiProperties, httpApiRoutes,
-                            expandedResources, parameters, apiStageDependencies, conditions);
+                            targets, expandedResources, parameters, apiStageDependencies, conditions);
                     generatedReferences.put(logicalId + ".Stage", stageId);
                     domains.expandHttpApi(logicalId, stageId, resDef, httpApiProperties.path("Domain"))
                             .ifPresent(domainId -> generatedReferences.put(logicalId + ".DomainName", domainId));
@@ -263,7 +269,7 @@ class SamTransformProcessor {
         for (SamRestApiEvents.Route route : restApiRoutes) {
             setCondition(conditions.both(route.condition(), SamConditions.of(expandedResources.path(route.apiId()))),
                     addInvokePermission(route.event().functionId() + "ApiPermission" + sanitize(route.apiId()),
-                            ref(route.event().functionId()), route.apiId(),
+                            targets.name(route.event().functionId()), route.apiId(),
                             invokedRoute(route.method(), route.path()), expandedResources));
         }
 
@@ -568,7 +574,8 @@ class SamTransformProcessor {
     }
 
     private String expandServerlessHttpApi(String logicalId, JsonNode source, JsonNode properties,
-                                           List<HttpApiRoute> allRoutes, ObjectNode resources,
+                                           List<HttpApiRoute> allRoutes, SamFunctionTargets targets,
+                                           ObjectNode resources,
                                            UnaryOperator<JsonNode> parameters,
                                            Map<String, List<String>> stageDependencies, SamConditions conditions) {
         resources.remove(logicalId);
@@ -643,7 +650,7 @@ class SamTransformProcessor {
             List<ObjectNode> operations = httpApiOperations(body, route, auth);
             for (ObjectNode operation : operations) {
                 boolean opens = asks && guard.isPublic();
-                mergeHttpApiRoute(operation, route, opens && !opened.contains(operation), conditions);
+                mergeHttpApiRoute(operation, route, targets, opens && !opened.contains(operation), conditions);
                 (opens ? opened : guarded).add(operation);
                 if (opened.contains(operation) && guarded.contains(operation)) {
                     throw invalidResource(route.functionLogicalId(), "Event with id [" + route.eventId()
@@ -655,7 +662,7 @@ class SamTransformProcessor {
                 }
             }
             if (operations.isEmpty()) {
-                ObjectNode routeProps = expandHttpApiRoute(logicalId, route, condition, resources);
+                ObjectNode routeProps = expandHttpApiRoute(logicalId, route, targets, condition, resources);
                 auth.apply(guard, routeProps);
                 if (auth.usesAuthorizer(guard)) {
                     routeProps.set("AuthorizerId",
@@ -664,7 +671,7 @@ class SamTransformProcessor {
             }
             setCondition(condition, addInvokePermission(
                     route.functionLogicalId() + "HttpApiPermission" + sanitize(logicalId),
-                    ref(route.functionLogicalId()), logicalId, invokedRoute(route), resources));
+                    targets.name(route.functionLogicalId()), logicalId, invokedRoute(route), resources));
         }
         auth.guardOthers(body, opened);
         for (String generated : resources.propertyNames()) {
@@ -824,8 +831,8 @@ class SamTransformProcessor {
      * function sets holds only where the function exists. Elsewhere the operation keeps what it had, unless the
      * event {@code opens} it: the operation is public in both cases, and its own integration was not meant to be.
      */
-    private void mergeHttpApiRoute(ObjectNode operation, HttpApiRoute route, boolean opens,
-                                   SamConditions conditions) {
+    private void mergeHttpApiRoute(ObjectNode operation, HttpApiRoute route, SamFunctionTargets targets,
+                                   boolean opens, SamConditions conditions) {
         JsonNode existing = operation.path("x-amazon-apigateway-integration");
         boolean chosen = CloudFormationTemplateEngine.callsIntrinsic(existing);
         if (chosen && route.condition() == null) {
@@ -840,7 +847,7 @@ class SamTransformProcessor {
             integration.put("type", "aws_proxy");
             integration.put("httpMethod", "POST");
             integration.put("payloadFormatVersion", "2.0");
-            integration.set("uri", lambdaInvokeUri(route.functionLogicalId()));
+            integration.set("uri", lambdaInvokeUri(objectMapper, "FnArn", targets.arn(route.functionLogicalId())));
         }
         copyRenamed(route.event(), "TimeoutInMillis", integration, "timeoutInMillis");
         if (isTruthy(route.event().path("PayloadFormatVersion"))) {
@@ -865,8 +872,8 @@ class SamTransformProcessor {
     }
 
     /** Adds the route of an event with its integration, and returns the route's properties. */
-    private ObjectNode expandHttpApiRoute(String apiLogicalId, HttpApiRoute route, String condition,
-                                          ObjectNode resources) {
+    private ObjectNode expandHttpApiRoute(String apiLogicalId, HttpApiRoute route, SamFunctionTargets targets,
+                                          String condition, ObjectNode resources) {
         String integrationLogicalId = uniqueId(
                 apiLogicalId + "Integration" + sanitize(route.functionLogicalId()), resources);
         ObjectNode integDef = objectMapper.createObjectNode();
@@ -874,7 +881,8 @@ class SamTransformProcessor {
         ObjectNode integProps = objectMapper.createObjectNode();
         integProps.set("ApiId", ref(apiLogicalId));
         integProps.put("IntegrationType", "AWS_PROXY");
-        integProps.set("IntegrationUri", lambdaInvokeUri(route.functionLogicalId()));
+        integProps.set("IntegrationUri",
+                lambdaInvokeUri(objectMapper, "FnArn", targets.arn(route.functionLogicalId())));
         JsonNode version = route.event().path("PayloadFormatVersion");
         integProps.set("PayloadFormatVersion", isTruthy(version) ? versionText(version) : StringNode.valueOf("2.0"));
         copyIfPresent(route.event(), "TimeoutInMillis", integProps);
@@ -967,10 +975,6 @@ class SamTransformProcessor {
     }
 
     /** Two-arg Fn::Sub producing the AWS_PROXY integration URI for a function (the form floci resolves). */
-    private ObjectNode lambdaInvokeUri(String functionLogicalId) {
-        return lambdaInvokeUri(objectMapper, "FnArn", getAtt(functionLogicalId, "Arn"));
-    }
-
     static ObjectNode lambdaInvokeUri(ObjectMapper mapper, String variable, JsonNode functionArn) {
         ObjectNode sub = mapper.createObjectNode();
         ArrayNode arr = mapper.createArrayNode();

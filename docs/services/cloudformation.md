@@ -1162,7 +1162,8 @@ An explicit resource `DeletionPolicy` is preserved unless `RetentionPolicy` over
 
 `AutoPublishAlias` creates a version and points the generated alias at that version's
 numeric `Version` attribute. CloudFormation resolves the version before creating the
-alias. As in SAM, the version's logical id is `<Function>Version` followed by ten hex digits of a
+alias. As in SAM, `Api` and `HttpApi` events of the function then call the alias, and the permission is granted on it.
+As in SAM too, the version's logical id is `<Function>Version` followed by ten hex digits of a
 SHA-1 over the function's code, with its template parameter references resolved (pseudo
 parameters such as `${AWS::Region}` stay as written), its `Environment` and `MemorySize` as
 written, and its `SnapStart` when it sets an `ApplyOn` other than `None`. By default, then, an
@@ -2110,8 +2111,8 @@ explicit `AWS::Serverless::Api` named `MyApi`. This returns the stage name and
 lets CloudFormation create the stage before the mapping. `!Ref MyApi.Deployment`
 returns the id of the deployment SAM generates for `MyApi`, so another
 `AWS::ApiGateway::Stage` can be created on it. A function with an `AutoPublishAlias` has the names `MyFunction.Alias`
-and `MyFunction.Version`. `Fn::GetAtt` and `Fn::Sub` take these names too, as in `!GetAtt MyFunction.Version.Version`
-or `${MyApi.Stage}`.
+and `MyFunction.Version`, and the alias `live` also has the name `MyFunctionAliaslive`. `Fn::GetAtt` and `Fn::Sub`
+take these names too, as in `!GetAtt MyFunction.Version.Version` or `${MyApi.Stage}`.
 [Referencing generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources.html)
 
 For an `AWS::Serverless::Api` with an alphanumeric literal `StageName`, use
