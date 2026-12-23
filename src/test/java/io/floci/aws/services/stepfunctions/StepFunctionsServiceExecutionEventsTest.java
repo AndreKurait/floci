@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -8,15 +9,18 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
+import io.floci.aws.services.stepfunctions.model.MapRun;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -46,14 +50,16 @@ class StepFunctionsServiceExecutionEventsTest {
     // The status at the moment of each publish: the service hands over the live Execution, which
     // later transitions keep mutating.
     private final List<String> publishedStatuses = new ArrayList<>();
+    private final AccountAwareStorageBackend<Execution> executions =
+            AccountAwareStorageBackend.inMemory("000000000000");
+    private final AccountAwareStorageBackend<MapRun> mapRuns = AccountAwareStorageBackend.inMemory("000000000000");
 
     private StepFunctionsService buildService() {
         AccountAwareStorageBackend<StateMachine> smStore = AccountAwareStorageBackend.inMemory("000000000000");
-        AccountAwareStorageBackend<Execution> execStore = AccountAwareStorageBackend.inMemory("000000000000");
         AccountAwareStorageBackend<Activity> actStore = AccountAwareStorageBackend.inMemory("000000000000");
 
         StorageFactory factory = mock(StorageFactory.class);
-        doReturn(smStore).doReturn(execStore).doReturn(actStore)
+        doReturn(smStore).doReturn(executions).doReturn(actStore).doReturn(mapRuns).doReturn(mapRuns)
                 .when(factory).create(anyString(), anyString(), any());
 
         RegionResolver region = mock(RegionResolver.class);
@@ -138,5 +144,41 @@ class StepFunctionsServiceExecutionEventsTest {
         service.stopExecution(exec.getExecutionArn(), null, null);
 
         assertEquals(List.of("RUNNING", "ABORTED"), publishedStatuses);
+    }
+
+    // Catches: a worker that ends after its account's records are deleted leaves one of them, or a nested execution.
+    @Test
+    void aWorkerThatEndsAfterItsAccountIsPurgedStoresNothing() {
+        StepFunctionsService service = buildService();
+        Execution exec = service.startExecution(STANDARD_SM_ARN, "run-1", "{}", REGION);
+        BiConsumer<Execution, List<HistoryEvent>> callback = completionCallback();
+        MapRun mapRun = new MapRun();
+        mapRun.setMapRunArn("arn:aws:states:us-east-1:000000000000:mapRun:standard-sm/Map:1");
+
+        service.purgeAccount("000000000000");
+        executions.delete(exec.getExecutionArn());
+        callback.accept(exec, List.of());
+        service.recordMapRun(mapRun);
+        AwsException nested = assertThrows(AwsException.class,
+                () -> service.startExecution(STANDARD_SM_ARN, "nested", "{}", REGION));
+
+        assertEquals("StateMachineDoesNotExist", nested.getErrorCode());
+        assertEquals(Set.of(), executions.keysIn("000000000000"));
+        assertEquals(Set.of(), mapRuns.keysIn("000000000000"));
+    }
+
+    // Catches: the purge of one account, or one before a reset, keeps an execution from being stored.
+    @Test
+    void anExecutionIsStoredAsAnotherAccountIsPurgedAndAfterAReset() {
+        StepFunctionsService service = buildService();
+        service.purgeAccount("222222222222");
+        Execution exec = service.startExecution(STANDARD_SM_ARN, "run-1", "{}", REGION);
+        assertEquals(Set.of(exec.getExecutionArn()), executions.keysIn("000000000000"));
+
+        service.purgeAccount("000000000000");
+        service.clear();
+        Execution again = service.startExecution(STANDARD_SM_ARN, "run-2", "{}", REGION);
+
+        assertEquals(Set.of(exec.getExecutionArn(), again.getExecutionArn()), executions.keysIn("000000000000"));
     }
 }

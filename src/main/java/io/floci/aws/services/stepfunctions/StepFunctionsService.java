@@ -149,8 +149,11 @@ public class StepFunctionsService
     // between heartbeats instead of the whole wait.
     private final Map<String, Long> taskHeartbeatNanos = new ConcurrentHashMap<>();
     // Serializes the StartExecution check-and-create so two concurrent calls with the same name cannot
-    // both create and launch an execution; also enables AWS idempotent-success for STANDARD workflows.
+    // both create and launch an execution; also enables AWS idempotent-success for STANDARD workflows. An execution
+    // or a Map run is stored under it too, so none is once its account's purge has marked the account under it.
     private final Object executionStartLock = new Object();
+    // The accounts purged since the last reset, whose workers may still be ending.
+    private final Set<String> purgedAccounts = new HashSet<>();
     private final RegionResolver regionResolver;
     private final AslExecutor aslExecutor;
     private final ObjectMapper objectMapper;
@@ -368,6 +371,9 @@ public class StepFunctionsService
         if (aslExecutor != null) {
             aslExecutor.clearNestedExecutionWaits();
         }
+        synchronized (executionStartLock) {
+            purgedAccounts.clear();
+        }
         historyCache.clear();
         executionActivity.reset();
         traces.reset();
@@ -415,10 +421,13 @@ public class StepFunctionsService
     /**
      * Aborts the account's running executions, as StopExecution does but without a status change event, ends the task
      * tokens they wait for and forgets the rest of what is in memory for the account. The execution records only
-     * change their status: they are deleted later.
+     * change their status: they are deleted later, and no worker that is still ending stores its own again.
      */
     @Override
     public void purgeAccount(String accountId) {
+        synchronized (executionStartLock) {
+            purgedAccounts.add(accountId);
+        }
         List<Execution> executions = new ArrayList<>(executionStore.scanForAccount(accountId, key -> true));
         synchronized (this) {
             activeSyncExecutions.forEach((key, active) -> {
@@ -1199,6 +1208,11 @@ public class StepFunctionsService
         Execution exec;
         ExecutionHistory history;
         synchronized (executionStartLock) {
+            if (purged(arn)) {
+                // As once its machines are deleted: a worker that is still ending starts no nested execution.
+                throw new AwsException("StateMachineDoesNotExist",
+                        "State machine does not exist: " + resolved.baseArn(), 400);
+            }
             repeated = express ? Optional.empty() : repeatedStart(sm, arn, executionInput);
             if (repeated.isPresent()) {
                 return repeated.get();
@@ -1222,7 +1236,7 @@ public class StepFunctionsService
             traces.begin(exec, sm, traceHeader);
             history = new ExecutionHistory(eventCount -> {
                 if (eventCount % HISTORY_PERSIST_CHECKPOINT == 0) {
-                    executionStore.put(arn, exec);
+                    storeExecution(arn, exec);
                 }
             }, logged(exec));
             exec.setHistory(history);
@@ -1242,7 +1256,7 @@ public class StepFunctionsService
         // aborted it; that ABORTED event is StopExecution's to emit, so it is not emitted twice.
         aslExecutor.executeAsync(sm, exec, history, mockedTestCase, dataKey, (updatedExec, updatedHistory) -> {
             executionClosed(updatedExec);
-            executionStore.put(updatedExec.getExecutionArn(), updatedExec);
+            storeExecution(updatedExec.getExecutionArn(), updatedExec);
             LOG.infov("Execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
             if (!express && !"ABORTED".equals(updatedExec.getStatus())) {
                 emitStatusChange(updatedExec);
@@ -1250,6 +1264,20 @@ public class StepFunctionsService
         });
 
         return exec;
+    }
+
+    // Stores the execution, unless its account has been purged.
+    private void storeExecution(String arn, Execution execution) {
+        synchronized (executionStartLock) {
+            if (!purged(arn)) {
+                executionStore.put(arn, execution);
+            }
+        }
+    }
+
+    // Whether the account of what arn names has been purged, read under executionStartLock.
+    private boolean purged(String arn) {
+        return purgedAccounts.contains(AwsArnUtils.accountOrDefault(arn, null));
     }
 
     /**
@@ -1796,7 +1824,7 @@ public class StepFunctionsService
         if (!markAborted(arn, exec, error, cause)) {
             return exec;
         }
-        executionStore.put(arn, exec);
+        storeExecution(arn, exec);
         List<PendingTask> stoppedTasks = new ArrayList<>();
         List<QueuedActivityTask> queuedTasks = new ArrayList<>();
         synchronized (this) {
@@ -2513,7 +2541,11 @@ public class StepFunctionsService
      * or from a later execution altogether, so the run has to outlive the Map that produced it.
      */
     public void recordMapRun(MapRun mapRun) {
-        mapRunStore.put(mapRun.getMapRunArn(), mapRun);
+        synchronized (executionStartLock) {
+            if (!purged(mapRun.getMapRunArn())) {
+                mapRunStore.put(mapRun.getMapRunArn(), mapRun);
+            }
+        }
     }
 
     public MapRun describeMapRun(String mapRunArn) {
