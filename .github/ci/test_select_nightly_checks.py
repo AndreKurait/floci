@@ -33,6 +33,7 @@ SOURCES = {
     'services/appconfig/AppConfigAgentDockerNightlyIntegrationTest': '',
     'services/emr/EmrDockerRunnerNightlyIntegrationTest': '',
     'services/eks/EksEcrMirrorNightlyIntegrationTest': '',
+    'services/eks/EksStackDockerNightlyIntegrationTest': '',
 }
 E2E = sorted('io/floci/aws/' + name for name in SOURCES if name.endswith('DockerNightlyIntegrationTest'))
 
@@ -141,6 +142,14 @@ class SelectNightlyChecksTest(unittest.TestCase):
                           'io/floci/aws/services/emrserverless/EmrServerlessHiveDockerNightlyIntegrationTest',
                           'io/floci/aws/services/redshift/RedshiftS3AutoCopyDockerNightlyIntegrationTest'],
                          self.e2e({MAIN + '/services/s3/S3Service.java': '+x'}))
+
+    def test_aCloudFormationChangeSelectsTheEksStackCheck(self):
+        self.assertEqual(['io/floci/aws/services/eks/EksStackDockerNightlyIntegrationTest'],
+                         self.e2e({MAIN + '/services/cloudformation/CloudFormationService.java': '+x'}))
+
+    def test_anEksChangeSelectsTheEksStackCheck(self):
+        self.assertEqual(['io/floci/aws/services/eks/EksStackDockerNightlyIntegrationTest'],
+                         self.e2e({MAIN + '/services/eks/EksService.java': '+x'}))
 
     def test_aLambdaLauncherChangeSelectsTheAppConfigAgentCheck(self):
         self.assertEqual(['io/floci/aws/services/appconfig/AppConfigAgentDockerNightlyIntegrationTest'],
@@ -407,6 +416,107 @@ class DockerE2eSplitRepositoryTest(unittest.TestCase):
         on_disk = sorted(str(path.relative_to(TESTS))[:-len('.java')]
                          for path in TESTS.rglob('*DockerNightlyIntegrationTest.java'))
         self.assertEqual(on_disk, selected)
+
+
+# Gates that read a property or variable nothing in CI sets, so the class is selected and skips wherever CI runs it.
+# Each is deliberate and says why it is left out; a new one fails the inventory below until it is listed here.
+OPT_IN_GATES = {
+    'eks.worker.integration.namespace':
+        'the private guest-worker harness supplies the cluster and these properties, and no hosted runner has it',
+    'floci.test.isolated-helper-docker':
+        'it replaces a shared base image tag, so it runs only against a disposable Docker daemon',
+}
+# What ci.yml's "Compute shard include list" step picks; pom.xml leaves the *NightlyIntegrationTest ones out of it.
+SHARD_NAME = re.compile(r'(Test.*|.*Test|.*Tests|.*TestCase)')
+TEST_METHOD = re.compile(r'^\s*@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b', re.MULTILINE)
+DECLARATION = re.compile(r'^((?:(?:public|protected|private|abstract|final|sealed|non-sealed|static)\s+)*)'
+                         r'(class|interface)\s+(\w+)', re.MULTILINE)
+GATE = re.compile(r'@Enabled(?:IfSystemProperty|IfEnvironmentVariable)\(\s*named\s*=\s*("[^"]+"|[\w.]+)')
+
+
+def sources_of_tests():
+    """Every file under src/test/java: {class path: source}."""
+    return {str(path.relative_to(TESTS))[:-len('.java')]: path.read_text(encoding='utf-8')
+            for path in sorted(TESTS.rglob('*.java'))}
+
+
+def gate_names(source):
+    """The properties and variables a class's @EnabledIf... annotations read, a constant read from its own source."""
+    names = []
+    for token in GATE.findall(source):
+        if token.startswith('"'):
+            names.append(token.strip('"'))
+            continue
+        constant = re.search(r'\b%s\s*=\s*"([^"]+)"' % re.escape(token.rsplit('.', 1)[-1]), source)
+        names.append(constant.group(1) if constant else token)
+    return names
+
+
+class TestInventoryRepositoryTest(unittest.TestCase):
+    """Every test class of the repository is picked by a shard or by a nightly group, and none waits on a gate that
+    nothing sets without saying so. The shards pick *Test, Test*, *Tests and *TestCase files, the nightly workflow every
+    *NightlyIntegrationTest file."""
+
+    def test_aTestMethodIsInAClassTheShardsOrTheNightlyChecksPick(self):
+        sources = sources_of_tests()
+        # {class path: abstract} for every class; withTests holds those that declare a test method.
+        abstract = {}
+        withTests = set()
+        for path, source in sources.items():
+            declaration = DECLARATION.search(source)
+            if declaration:
+                abstract[path] = 'abstract' in declaration.group(1).split() or declaration.group(2) == 'interface'
+                if TEST_METHOD.search(source):
+                    withTests.add(path)
+        simple = {path: path.rsplit('/', 1)[-1] for path in abstract}
+        runs = {simple[path] for path in abstract if not abstract[path] and SHARD_NAME.fullmatch(simple[path])}
+        left_out = sorted(path for path in withTests if not abstract[path] and not SHARD_NAME.fullmatch(simple[path]))
+        self.assertEqual([], left_out, 'a test class no shard or nightly group picks: name it *Test or '
+                                       '*NightlyIntegrationTest')
+        # A base class with test methods runs through its subclasses, so one of them has to run.
+        bases = {path for path in withTests if abstract[path]}
+        found = True
+        while found:
+            found = False
+            for path in sorted(bases):
+                pattern = re.compile(r'\b(?:extends|implements)\s+%s\b' % re.escape(simple[path]))
+                if any(pattern.search(source) and other.rsplit('/', 1)[-1] in runs
+                       for other, source in sources.items() if other != path):
+                    bases.discard(path)
+                    runs.add(simple[path])
+                    found = True
+        self.assertEqual([], sorted(bases), 'a base class with test methods that no class running in a shard or '
+                                            'nightly group extends')
+
+    def test_theNightlyFlagIsReadOnlyByClassesNamedAsNightlyChecks(self):
+        offenders = [path for path, source in sources_of_tests().items()
+                     if 'nightly.checks.enabled' in source and not path.endswith('NightlyIntegrationTest')]
+        self.assertEqual([], offenders, 'a class that skips without -Dnightly.checks.enabled=true but is not named '
+                                        '*NightlyIntegrationTest: no shard runs it and no nightly group picks it')
+
+    def test_everyNightlyCheckOfTheRepositoryRunsInExactlyOneGroupOfAScheduledRun(self):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('PR', 'SELECT_NIGHTLY_FILES', 'GITHUB_OUTPUT')}
+        result = subprocess.run(['bash', '.github/ci/select-nightly-checks.sh'], cwd=ROOT,
+                                env=env, capture_output=True, text=True, check=True)
+        selected = sorted(name for group in json.loads(result.stdout) for name in group['classes'].split())
+        on_disk = sorted(str(path.relative_to(TESTS))[:-len('.java')]
+                         for path in TESTS.rglob('*NightlyIntegrationTest.java'))
+        self.assertEqual(on_disk, selected)
+
+    def test_aGateNothingInCiSetsIsListedWithItsReason(self):
+        setters = ''.join(path.read_text(encoding='utf-8') for path in
+                          [ROOT / 'Makefile', ROOT / 'pom.xml', *sorted((ROOT / '.github/workflows').glob('*.yml')),
+                           *sorted((ROOT / '.github/ci').glob('*.sh'))])
+        read = set()
+        for source in sources_of_tests().values():
+            read.update(gate_names(source))
+        read.discard('nightly.checks.enabled')
+        unset = {name for name in read if name not in setters}
+        self.assertEqual(set(OPT_IN_GATES), unset,
+                         'a gate that no workflow, script, Makefile target or pom.xml sets leaves its class skipped '
+                         'in every run: set it where the class should run, or list it in OPT_IN_GATES with the '
+                         'reason it is left out (and drop a listed gate that is now set or no longer read)')
 
 
 if __name__ == '__main__':
