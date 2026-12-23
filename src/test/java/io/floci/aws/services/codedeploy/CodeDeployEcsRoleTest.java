@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -186,7 +187,7 @@ class CodeDeployEcsRoleTest {
         when(elb.getTargetGroupByName(REGION, "green")).thenReturn(targetGroup(GREEN));
         service = new CodeDeployService(lambda, ecs, elb, mock(SsmCommandService.class), mock(Ec2Service.class),
                 JacksonConfig.jsonMapper(), new RegionResolver(REGION, ACCOUNT), null, Duration.ofSeconds(1),
-                Clock.systemUTC(), null, authorizer);
+                Clock.systemUTC(), null, authorizer, allowServiceRoles());
         service.initializeStorage();
         service.createApplication(REGION, "app", "ECS", null);
         createGroup("group", "main", "web");

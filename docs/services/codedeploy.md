@@ -66,6 +66,16 @@ is cleared. Tags added outside the stack are kept. A failed stack update
 restores the previous configuration and tags. `Deployment` and `Ec2DeploymentOptions` are accepted
 and ignored: the stack does not run a first deployment.
 
+With IAM enforcement enabled, `CreateDeploymentGroup`, and `UpdateDeploymentGroup` when it names a
+role, refuse a service role CodeDeploy cannot assume with `InvalidRoleException` (400) and the message
+`AWS CodeDeploy does not have the permissions required to assume the role <arn>.` Nothing is created or
+changed. The role has to exist in the group's account and trust `codedeploy.amazonaws.com`, or
+[its Regional form](https://docs.aws.amazon.com/codedeploy/latest/userguide/getting-started-create-service-role.html),
+and its trust policy sees the deployment group's ARN as
+[`aws:SourceArn`](https://docs.aws.amazon.com/codedeploy/latest/userguide/security_confused_deputy.html). A stack that
+creates or updates a group with such a role fails with the same message, and a stack rollback puts the previous
+role back without checking it.
+
 ### Deployment Configs
 
 | Operation | Notes |

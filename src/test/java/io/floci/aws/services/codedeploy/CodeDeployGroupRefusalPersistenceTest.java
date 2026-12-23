@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.ArgumentMatchers.*;
@@ -80,7 +81,7 @@ class CodeDeployGroupRefusalPersistenceTest {
         CodeDeployService service = new CodeDeployService(mock(LambdaService.class), mock(EcsService.class),
                 mock(ElbV2Service.class), mock(SsmCommandService.class), mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, "000000000000"), storage, mock(CodeDeployAgentDeployment.class),
-                CodeDeployTestRoles.allowAll());
+                CodeDeployTestRoles.allowAll(), allowServiceRoles());
         service.initializeStorage();
         return service;
     }

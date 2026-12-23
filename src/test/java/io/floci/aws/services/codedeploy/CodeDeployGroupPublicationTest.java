@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -35,7 +36,7 @@ class CodeDeployGroupPublicationTest {
         service = new CodeDeployService(mock(LambdaService.class), mock(EcsService.class),
                 mock(ElbV2Service.class), mock(SsmCommandService.class), mock(Ec2Service.class),
                 JacksonConfig.jsonMapper(), new RegionResolver(REGION, "000000000000"), storage,
-                mock(CodeDeployAgentDeployment.class), hooks, CodeDeployTestRoles.allowAll());
+                mock(CodeDeployAgentDeployment.class), hooks, CodeDeployTestRoles.allowAll(), allowServiceRoles());
         service.initializeStorage();
         service.createApplication(REGION, "app", "Server", null);
         service.createDeploymentGroup(REGION, "app", "existing", null, "original-role", null,

@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -98,7 +99,8 @@ class CodeDeployServiceTest {
         CodeDeployService svc = new CodeDeployService(lambdaService, mock(EcsService.class),
                 mock(ElbV2Service.class), ssmCommandService, ec2Service, JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, ACCOUNT_ID), null, hookCallbackTimeout, clock,
-                mock(CodeDeployAgentDeployment.class), roleAuthorizer, null, new TimelineTimer(time));
+                mock(CodeDeployAgentDeployment.class),
+                roleAuthorizer, allowServiceRoles(), null, new TimelineTimer(time));
         svc.initializeStorage();
         return svc;
     }
@@ -440,7 +442,8 @@ class CodeDeployServiceTest {
     private CodeDeployService realTimeService() {
         CodeDeployService svc = new CodeDeployService(lambdaService, mock(EcsService.class),
                 mock(ElbV2Service.class), ssmCommandService, mock(Ec2Service.class), JacksonConfig.jsonMapper(),
-                new RegionResolver(REGION, ACCOUNT_ID), null, mock(CodeDeployAgentDeployment.class), roleAuthorizer);
+                new RegionResolver(REGION, ACCOUNT_ID), null, mock(CodeDeployAgentDeployment.class),
+                roleAuthorizer, allowServiceRoles());
         svc.initializeStorage();
         return svc;
     }
@@ -452,7 +455,7 @@ class CodeDeployServiceTest {
         when(resolver.getAccountId()).thenAnswer(ignored -> account.get());
         CodeDeployService scoped = new CodeDeployService(lambdaService, mock(EcsService.class),
                 mock(ElbV2Service.class), ssmCommandService, mock(Ec2Service.class), JacksonConfig.jsonMapper(),
-                resolver, null, mock(CodeDeployAgentDeployment.class), roleAuthorizer);
+                resolver, null, mock(CodeDeployAgentDeployment.class), roleAuthorizer, allowServiceRoles());
         scoped.createApplication(REGION, "account-app", "Server", null);
         scoped.createDeploymentGroup(REGION, "account-app", "group", null, ROLE_ARN, Map.of());
         String id = scoped.createDeployment(REGION, "account-app", "group", null,

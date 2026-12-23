@@ -760,6 +760,8 @@ class IamTagOnCreateEnforcementIntegrationTest {
         String group = "tag-group-" + suffix();
         String groupArn = "arn:aws:codedeploy:us-east-1:000000000000:deploymentgroup:"
                 + application + "/" + group;
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "tag-group-" + suffix(),
+                TRUST.replace("lambda", "codedeploy"), EnforcementFixtures.policyOf(allow("ec2:DescribeInstances")));
         cleanup.register(() -> admin("codedeploy").header("X-Amz-Target", "CodeDeploy_20141006.DeleteApplication")
                 .contentType("application/x-amz-json-1.1").body("{\"applicationName\":\"" + application + "\"}").post("/"));
         admin("codedeploy").header("X-Amz-Target", "CodeDeploy_20141006.CreateApplication")
@@ -775,9 +777,9 @@ class IamTagOnCreateEnforcementIntegrationTest {
                 .body("{\"ResourceArn\":\"" + groupArn + "\",\"TagKeys\":[\"team\"]}").post("/"));
         String create = """
                 {"applicationName":"%s","deploymentGroupName":"%s",
-                 "serviceRoleArn":"arn:aws:iam::000000000000:role/codedeploy",
+                 "serviceRoleArn":"%s",
                  "tags":[{"Key":"team","Value":"red"}]}
-                """.formatted(application, group);
+                """.formatted(application, group, role);
         user.policy(allow("codedeploy:CreateDeploymentGroup") + "," + allow("iam:PassRole"));
         refusedJson(user.json("codedeploy", "CodeDeploy_20141006.CreateDeploymentGroup", "1.1")
                 .body(create).post("/").then(), "codedeploy:TagResource");

@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -301,7 +302,7 @@ class CodeDeployServicePersistenceTest {
                 mock(LambdaService.class), mock(EcsService.class), mock(ElbV2Service.class),
                 mock(SsmCommandService.class), mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, "000000000000"), storage, agent,
-                CodeDeployTestRoles.allowAll());
+                CodeDeployTestRoles.allowAll(), allowServiceRoles());
         service.initializeStorage();
         return service;
     }

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,7 +34,7 @@ class CodeDeployTimerTest {
         CodeDeployService scoped = new CodeDeployService(mock(LambdaService.class), mock(EcsService.class),
                 mock(ElbV2Service.class), mock(SsmCommandService.class), mock(Ec2Service.class),
                 JacksonConfig.jsonMapper(), resolver, null, mock(CodeDeployAgentDeployment.class),
-                CodeDeployTestRoles.allowAll());
+                CodeDeployTestRoles.allowAll(), allowServiceRoles());
         scoped.createApplication(REGION, "account-app", "Server", null);
         scoped.createDeploymentGroup(REGION, "account-app", "group", null, ROLE_ARN, Map.of(), null);
         String id = scoped.createDeployment(REGION, "account-app", "group", null,

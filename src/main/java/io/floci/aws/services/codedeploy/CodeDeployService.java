@@ -31,6 +31,7 @@ import io.floci.aws.services.ecs.model.TaskSet;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
@@ -79,6 +80,7 @@ public class CodeDeployService {
     private static final Duration SSM_POLL_INTERVAL = Duration.ofMillis(500);
 
     private final ServiceRoleCallAuthorizer roleAuthorizer;
+    private final ServiceRoleAuthorizer serviceRoles;
     private final LambdaService lambdaService;
     private final EcsService ecsService;
     private final ElbV2Service elbV2Service;
@@ -98,27 +100,29 @@ public class CodeDeployService {
                              ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
                              Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
                              StorageFactory storageFactory,
-                      ServiceRoleCallAuthorizer roleAuthorizer) {
+                      ServiceRoleCallAuthorizer roleAuthorizer, ServiceRoleAuthorizer serviceRoles) {
         this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
-                regionResolver, storageFactory, DEFAULT_HOOK_CALLBACK_TIMEOUT, Clock.systemUTC(), roleAuthorizer);
+                regionResolver, storageFactory, DEFAULT_HOOK_CALLBACK_TIMEOUT, Clock.systemUTC(),
+                roleAuthorizer, serviceRoles);
     }
 
     CodeDeployService(LambdaService lambdaService, EcsService ecsService,
                       ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
                       Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
                       StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
-                      ServiceRoleCallAuthorizer roleAuthorizer) {
+                      ServiceRoleCallAuthorizer roleAuthorizer, ServiceRoleAuthorizer serviceRoles) {
         this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
-                regionResolver, storageFactory, hookCallbackTimeout, clock, null, roleAuthorizer);
+                regionResolver, storageFactory, hookCallbackTimeout, clock, null, roleAuthorizer, serviceRoles);
     }
 
     public CodeDeployService(LambdaService lambdaService, EcsService ecsService,
                              ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
                              Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
                              StorageFactory storageFactory, CodeDeployAgentDeployment agentDeployment,
-                      ServiceRoleCallAuthorizer roleAuthorizer) {
+                      ServiceRoleCallAuthorizer roleAuthorizer, ServiceRoleAuthorizer serviceRoles) {
         this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
-                regionResolver, storageFactory, DEFAULT_HOOK_CALLBACK_TIMEOUT, Clock.systemUTC(), agentDeployment, roleAuthorizer);
+                regionResolver, storageFactory, DEFAULT_HOOK_CALLBACK_TIMEOUT, Clock.systemUTC(), agentDeployment,
+                roleAuthorizer, serviceRoles);
     }
 
     CodeDeployService(LambdaService lambdaService, EcsService ecsService,
@@ -126,9 +130,10 @@ public class CodeDeployService {
                       Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
                       StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
                       CodeDeployAgentDeployment agentDeployment,
-                      ServiceRoleCallAuthorizer roleAuthorizer) {
+                      ServiceRoleCallAuthorizer roleAuthorizer, ServiceRoleAuthorizer serviceRoles) {
         this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
-                regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment, null, roleAuthorizer);
+                regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment, null,
+                roleAuthorizer, serviceRoles);
     }
 
     @Inject
@@ -137,10 +142,10 @@ public class CodeDeployService {
                              Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
                              StorageFactory storageFactory, CodeDeployAgentDeployment agentDeployment,
                              CodeDeployLaunchHooks launchHooks,
-                      ServiceRoleCallAuthorizer roleAuthorizer) {
+                      ServiceRoleCallAuthorizer roleAuthorizer, ServiceRoleAuthorizer serviceRoles) {
         this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
                 regionResolver, storageFactory, DEFAULT_HOOK_CALLBACK_TIMEOUT, Clock.systemUTC(),
-                agentDeployment, launchHooks, roleAuthorizer);
+                agentDeployment, launchHooks, roleAuthorizer, serviceRoles);
     }
 
     CodeDeployService(LambdaService lambdaService, EcsService ecsService,
@@ -148,10 +153,10 @@ public class CodeDeployService {
                       Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
                       StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
                       CodeDeployAgentDeployment agentDeployment, CodeDeployLaunchHooks launchHooks,
-                      ServiceRoleCallAuthorizer roleAuthorizer) {
+                      ServiceRoleCallAuthorizer roleAuthorizer, ServiceRoleAuthorizer serviceRoles) {
         this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
                 regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment,
-                launchHooks, CodeDeployTimer.SYSTEM, roleAuthorizer);
+                launchHooks, CodeDeployTimer.SYSTEM, roleAuthorizer, serviceRoles);
     }
 
     CodeDeployService(LambdaService lambdaService, EcsService ecsService,
@@ -160,8 +165,9 @@ public class CodeDeployService {
                       StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
                       CodeDeployAgentDeployment agentDeployment, CodeDeployLaunchHooks launchHooks,
                       CodeDeployTimer timer,
-                      ServiceRoleCallAuthorizer roleAuthorizer) {
+                      ServiceRoleCallAuthorizer roleAuthorizer, ServiceRoleAuthorizer serviceRoles) {
         this.roleAuthorizer = roleAuthorizer;
+        this.serviceRoles = serviceRoles;
         this.launchHooks = launchHooks;
         this.lambdaService = lambdaService;
         this.ecsService = ecsService;
@@ -182,19 +188,10 @@ public class CodeDeployService {
                       ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
                       Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
                       StorageFactory storageFactory, CodeDeployAgentDeployment agentDeployment,
-                      ServiceRoleCallAuthorizer roleAuthorizer, CodeDeployLaunchHooks launchHooks) {
-        this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
-                regionResolver, storageFactory, agentDeployment, launchHooks, roleAuthorizer);
-    }
-
-    CodeDeployService(LambdaService lambdaService, EcsService ecsService,
-                      ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
-                      Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
-                      StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
-                      CodeDeployAgentDeployment agentDeployment, ServiceRoleCallAuthorizer roleAuthorizer,
+                      ServiceRoleCallAuthorizer roleAuthorizer, ServiceRoleAuthorizer serviceRoles,
                       CodeDeployLaunchHooks launchHooks) {
         this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
-                regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment, launchHooks, roleAuthorizer);
+                regionResolver, storageFactory, agentDeployment, launchHooks, roleAuthorizer, serviceRoles);
     }
 
     CodeDeployService(LambdaService lambdaService, EcsService ecsService,
@@ -202,9 +199,22 @@ public class CodeDeployService {
                       Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
                       StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
                       CodeDeployAgentDeployment agentDeployment, ServiceRoleCallAuthorizer roleAuthorizer,
-                      CodeDeployLaunchHooks launchHooks, CodeDeployTimer timer) {
+                      ServiceRoleAuthorizer serviceRoles, CodeDeployLaunchHooks launchHooks) {
         this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
-                regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment, launchHooks, timer, roleAuthorizer);
+                regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment, launchHooks,
+                roleAuthorizer, serviceRoles);
+    }
+
+    CodeDeployService(LambdaService lambdaService, EcsService ecsService,
+                      ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
+                      Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
+                      StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
+                      CodeDeployAgentDeployment agentDeployment, ServiceRoleCallAuthorizer roleAuthorizer,
+                      ServiceRoleAuthorizer serviceRoles, CodeDeployLaunchHooks launchHooks,
+                      CodeDeployTimer timer) {
+        this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
+                regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment, launchHooks, timer,
+                roleAuthorizer, serviceRoles);
     }
 
     // ---- Durable (persisted) ----
@@ -647,6 +657,7 @@ public class CodeDeployService {
             if (groupStore.containsKey(groupName)) {
                 throw deploymentGroupAlreadyExists(groupName);
             }
+            requireAssumableRole(region, appName, groupName, serviceRoleArn);
             if (deploymentConfigName != null) {
                 getDeploymentConfig(region, deploymentConfigName);
             }
@@ -737,6 +748,9 @@ public class CodeDeployService {
                 if (!name.equals(currentGroupName) && groupStore.containsKey(name)) {
                     throw deploymentGroupAlreadyExists(name);
                 }
+                if (!replaceSettings) {
+                    requireAssumableRole(region, appName, name, serviceRoleArn);
+                }
                 DeploymentGroup group = replaceSettings ? new DeploymentGroup()
                         : mapper.convertValue(previous, DeploymentGroup.class);
                 group.setApplicationName(previous.getApplicationName());
@@ -825,7 +839,24 @@ public class CodeDeployService {
         }
     }
 
-    /** Replaces the whole configuration while preserving managed hooks and write compensation. */
+    /**
+     * With IAM enforcement on, refuses a service role CodeDeploy cannot assume for the group. A request
+     * that names no role is not checked.
+     */
+    public void requireAssumableRole(String region, String appName, String groupName, String serviceRoleArn) {
+        if (serviceRoleArn != null && serviceRoles.refusal(serviceRoleArn, regionResolver.getAccountId(),
+                ServicePrincipals.of("codedeploy"), deploymentGroupArn(region, appName, groupName),
+                List.of()).isPresent()) {
+            throw new AwsException("InvalidRoleException", "AWS CodeDeploy does not have the permissions "
+                    + "required to assume the role " + serviceRoleArn + ".", 400);
+        }
+    }
+
+    /**
+     * Replaces the whole configuration while preserving managed hooks and write compensation. The service
+     * role is not checked here, because a rollback puts the previous one back through this method as well:
+     * an update calls {@link #requireAssumableRole} first.
+     */
     public DeploymentGroup replaceDeploymentGroupSettings(String region, String appName, String groupName,
                                                           String deploymentConfigName, String serviceRoleArn,
                                                           Map<String, Object> fields) {

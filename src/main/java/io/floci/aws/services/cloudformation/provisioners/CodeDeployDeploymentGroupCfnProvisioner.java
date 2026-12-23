@@ -229,6 +229,7 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
     private void updateInPlace(StackResource resource, ProvisionContext ctx, String application, String name,
                                String configName, String serviceRole, Map<String, Object> fields,
                                Map<String, String> tags) {
+        codeDeployService.requireAssumableRole(ctx.region(), application, name, serviceRole);
         String arn = codeDeployService.deploymentGroupArn(ctx.region(), application, name);
         Map<String, String> current = new HashMap<>();
         codeDeployService.listTagsForResource(arn).forEach(t -> current.put(t.get("Key"), t.get("Value")));

@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -86,7 +87,7 @@ class CodeDeployHookTimeoutTest {
                 mock(LambdaService.class), mock(EcsService.class), mock(ElbV2Service.class),
                 ssm, mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(region, "000000000000"), null,
-                CodeDeployTestRoles.allowAll());
+                CodeDeployTestRoles.allowAll(), allowServiceRoles());
         service.createApplication(region, "app", "Server", null);
         service.createDeploymentGroup(region, "app", "group", null, "role", null, null);
         return service;

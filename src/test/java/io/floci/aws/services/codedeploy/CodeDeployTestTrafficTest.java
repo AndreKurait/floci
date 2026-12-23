@@ -32,6 +32,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -71,7 +72,7 @@ class CodeDeployTestTrafficTest {
         LambdaService lambda = mock(LambdaService.class);
         service = new CodeDeployService(lambda, ecs, elb, mock(SsmCommandService.class),
                 mock(Ec2Service.class), JSON, new RegionResolver(REGION, "000000000000"), null,
-                Duration.ofSeconds(1), Clock.systemUTC(), null, CodeDeployTestRoles.allowAll());
+                Duration.ofSeconds(1), Clock.systemUTC(), null, CodeDeployTestRoles.allowAll(), allowServiceRoles());
         service.initializeStorage();
         service.createApplication(REGION, "triage", "ECS", null);
         when(ecs.describeTaskSets("cluster", "service", null, REGION)).thenAnswer(invocation -> {

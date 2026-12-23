@@ -40,6 +40,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -145,7 +146,8 @@ class CodeDeployServiceRoleSourceTest {
         lambda = mock(LambdaService.class);
         service = new CodeDeployService(lambda, mock(EcsService.class), mock(ElbV2Service.class),
                 mock(SsmCommandService.class), mock(Ec2Service.class), JacksonConfig.jsonMapper(),
-                new RegionResolver(REGION, ACCOUNT), null, Duration.ofSeconds(1), Clock.systemUTC(), null, authorizer);
+                new RegionResolver(REGION, ACCOUNT), null, Duration.ofSeconds(1), Clock.systemUTC(), null,
+                authorizer, allowServiceRoles());
         service.initializeStorage();
         loadBalancers = mock(ElbClassicService.class);
         scaling = mock(AutoScalingService.class);

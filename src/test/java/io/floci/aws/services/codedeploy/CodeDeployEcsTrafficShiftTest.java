@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -72,7 +73,7 @@ class CodeDeployEcsTrafficShiftTest {
         service = new CodeDeployService(mock(LambdaService.class), ecsService, elbV2Service,
                 mock(SsmCommandService.class), mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, ACCOUNT_ID), null, Duration.ofHours(1), time.clock(),
-                mock(CodeDeployAgentDeployment.class), CodeDeployTestRoles.allowAll(), null,
+                mock(CodeDeployAgentDeployment.class), CodeDeployTestRoles.allowAll(), allowServiceRoles(), null,
                 new TimelineTimer(time));
         service.initializeStorage();
         service.createApplication(REGION, "ecs-app", "ECS", null);
