@@ -1167,6 +1167,11 @@ and other JVM runtimes on a busy CI host can need more than 10 seconds; raise th
 FLOCI_SERVICES_LAMBDA_INIT_TIMEOUT_SECONDS=120
 ```
 
+When a runtime process exits before it takes an invocation, Floci starts the function once more
+within the same invocation, as Lambda repeats a failed Init phase at the first invocation. A second
+exit is the invocation's `Runtime.ExitError`. The runtimes' own client exits when connecting to the
+Runtime API takes more than one second, which can happen on a busy Docker host.
+
 Image pulls and container creation happen before the Init phase and are not counted
 against it. The budget applies only until the runtime first requests an invocation: a warm
 or provisioned container whose runtime stops asking is given its `Timeout` plus 2 seconds.

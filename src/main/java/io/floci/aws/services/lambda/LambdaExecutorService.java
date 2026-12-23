@@ -555,10 +555,34 @@ public class LambdaExecutorService implements Resettable {
                 arn.partition(), arn.region(), arn.accountId());
     }
 
+    /**
+     * Runs one invocation. When the runtime exits before it takes the invocation, that gets one more environment. At a first
+     * start this is a failed Init phase, which Lambda repeats at the invocation: the runtimes' own client gives up when
+     * connecting to the Runtime API takes more than a second, which a busy Docker host can exceed. Later it is a runtime
+     * that died after the invocation before, which is not this caller's error.
+     */
     private InvokeResult executeSync(LambdaFunction fn, byte[] payload, String requestId,
                                      String clientContext, String invokedQualifier,
                                      ResponseStreamListener listener, String traceId, boolean logTail,
                                      ContainerHandle provisioned) {
+        Run run = runOnce(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail, provisioned);
+        if (run.notTaken() && provisioned == null) {
+            LOG.warnv("The runtime of function {0} exited before it took the invocation; starting it once more",
+                    fn.getFunctionName());
+            run = runOnce(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail, null);
+        }
+        return run.result();
+    }
+
+    /** One environment's answer; {@code notTaken} when its runtime exited before it took the invocation. */
+    private record Run(InvokeResult result, boolean notTaken) {
+        private Run(InvokeResult result) {
+            this(result, false);
+        }
+    }
+
+    private Run runOnce(LambdaFunction fn, byte[] payload, String requestId, String clientContext, String invokedQualifier,
+                        ResponseStreamListener listener, String traceId, boolean logTail, ContainerHandle provisioned) {
         ContainerHandle handle;
         try {
             handle = provisioned != null ? provisioned : warmPool.acquire(fn);
@@ -569,9 +593,9 @@ public class LambdaExecutorService implements Resettable {
                 throw overBudget;
             }
             LOG.warnv("Failed to acquire container for function {0}: {1}", fn.getFunctionName(), e.getMessage());
-            return new InvokeResult(200, "Unhandled",
+            return new Run(new InvokeResult(200, "Unhandled",
                     buildErrorPayload(initFailureMessage(e, dockerExecutor), initFailureType(e)),
-                    null, requestId);
+                    null, requestId));
         }
         long deadlineMs = timer.currentTimeMillis() + (long) fn.getTimeout() * 1000;
         PendingInvocation invocation = new PendingInvocation(
@@ -595,12 +619,13 @@ public class LambdaExecutorService implements Resettable {
 
             includeLogTail(result, handle, logs);
             warmPool.release(handle);
-            return result;
+            return new Run(result, runtimeApiServer.hasRuntimeExited() && !invocation.getDispatchedFuture().isDone());
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             warmPool.destroyHandle(handle);
-            return new InvokeResult(200, "Unhandled", buildErrorPayload("Invocation interrupted", "Interrupted"), null, requestId);
+            return new Run(new InvokeResult(200, "Unhandled",
+                    buildErrorPayload("Invocation interrupted", "Interrupted"), null, requestId));
         } catch (Exception e) {
             Throwable cause = e instanceof ExecutionException && e.getCause() != null ? e.getCause() : e;
             if (cause instanceof TimeoutException) {
@@ -616,12 +641,12 @@ public class LambdaExecutorService implements Resettable {
                 result.setTimedOut(true);
                 includeLogTail(result, handle, logs);
                 warmPool.destroyHandle(handle);
-                return result;
+                return new Run(result);
             }
             LOG.warnv("Invocation error for function {0}: {1}", fn.getFunctionName(), cause.getMessage());
             warmPool.destroyHandle(handle);
-            return new InvokeResult(200, "Unhandled",
-                    buildErrorPayload(cause.getMessage(), "InvocationError"), null, requestId);
+            return new Run(new InvokeResult(200, "Unhandled",
+                    buildErrorPayload(cause.getMessage(), "InvocationError"), null, requestId));
         }
     }
 
