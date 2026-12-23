@@ -70,7 +70,7 @@ the resolver does not synthesize an IPv6 address.
 |--------|-------------|
 | CreateLoadBalancer | Creates an ALB or NLB in active state with persisted attributes and tags. |
 | DescribeLoadBalancers | Lists or returns stored load balancers. |
-| DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. |
+| DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. It does not wait until the load balancer's network interfaces are gone. |
 | ModifyLoadBalancerAttributes | Updates persisted load balancer attributes. |
 | DescribeLoadBalancerAttributes | Returns attributes stored for a load balancer. |
 | DescribeCapacityReservation | Returns the stored capacity reservation fields for a load balancer. |
@@ -221,7 +221,10 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   Target ingress can reference the ALB security group; ALB egress and VPC routes still apply.
   A missing backend namespace fails the connection instead of using the emulator's network.
   `SetSecurityGroups` updates these ENIs, `SetSubnets` reconciles them, and deletion removes
-  their helpers before releasing their addresses. Saved ENI identities support restoration.
+  their helpers before releasing their addresses. `DeleteLoadBalancer` answers first: the load
+  balancer and its listeners are gone then, and its ENIs some seconds later. Until they are, they
+  keep their subnets and security groups in use, as on AWS. A release that fails is tried again,
+  also after a restart. Saved ENI identities support restoration.
   The ENIs of all subnets connect at once, up to eight at a time, and leave at once, as those of an
   interface endpoint do. None accepts a connection before the security-group rules and routes of
   all of them are in place, and when one fails to connect, none of the new ones stays. Floci logs

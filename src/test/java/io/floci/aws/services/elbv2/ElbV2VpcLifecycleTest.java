@@ -2,6 +2,7 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
@@ -12,14 +13,18 @@ import org.mockito.InOrder;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -27,6 +32,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -90,6 +96,72 @@ class ElbV2VpcLifecycleTest {
         doNothing().when(networks).release(eq(balancer), any());
         service.deleteLoadBalancer(REGION, balancer.getLoadBalancerArn());
         assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
+    }
+
+    @Test
+    void aRequestedDeletionIsAnsweredBeforeTheNetworkInterfacesAreGone() throws Exception {
+        LoadBalancer balancer = create();
+        balancer.getBackendNetworkInterfaceIds().add("eni-owned");
+        CountDownLatch blocked = new CountDownLatch(1);
+        CountDownLatch released = new CountDownLatch(1);
+        doAnswer(call -> {
+            assertTrue(blocked.await(20, TimeUnit.SECONDS));
+            released.countDown();
+            return null;
+        }).when(networks).release(eq(balancer), any());
+
+        service.startLoadBalancerDeletion(REGION, balancer.getLoadBalancerArn());
+
+        assertEquals("LoadBalancerNotFound", assertThrows(AwsException.class, () -> service.describeLoadBalancers(
+                REGION, List.of(balancer.getLoadBalancerArn()), null, null, null)).getErrorCode());
+        assertNotEquals(balancer.getLoadBalancerArn(), create().getLoadBalancerArn(), "Its name is free again");
+        // Repeated, as a client does that got no answer in time, it succeeds and releases nothing twice.
+        service.startLoadBalancerDeletion(REGION, balancer.getLoadBalancerArn());
+        blocked.countDown();
+        assertTrue(released.await(20, TimeUnit.SECONDS));
+        verify(networks, times(1)).release(any(), any());
+    }
+
+    @Test
+    void whatCouldNotBeReleasedIsReleasedInTheNextAttempt() {
+        LoadBalancer balancer = create();
+        balancer.getBackendNetworkInterfaceIds().add("eni-owned");
+        doThrow(new IllegalStateException("Docker unavailable")).doNothing().when(networks).release(eq(balancer), any());
+
+        service.startLoadBalancerDeletion(REGION, balancer.getLoadBalancerArn());
+
+        verify(networks, timeout(20_000).times(2)).release(eq(balancer), any());
+    }
+
+    @Test
+    void aFlociThatEndsBeforeTheInterfacesAreGoneReleasesThemAtItsNextStart() throws Exception {
+        StorageFactory storage = ElbV2ServiceTest.sharedStorageFactory();
+        service.storageFactory = storage;
+        service.initializeStorage();
+        LoadBalancer balancer = create();
+        balancer.getBackendNetworkInterfaceIds().add("eni-owned");
+        CountDownLatch ended = new CountDownLatch(1);
+        CountDownLatch asked = new CountDownLatch(1);
+        doAnswer(call -> {
+            asked.countDown();
+            ended.await();
+            return null;
+        }).when(networks).release(any(), any());
+        service.startLoadBalancerDeletion(REGION, balancer.getLoadBalancerArn());
+        assertTrue(asked.await(20, TimeUnit.SECONDS));
+
+        ElbV2VpcNetworkManager laterNetworks = mock(ElbV2VpcNetworkManager.class);
+        ElbV2Service later = new ElbV2Service(laterNetworks);
+        later.regionResolver = service.regionResolver;
+        later.ec2Service = ec2;
+        later.storageFactory = storage;
+        later.initializeStorage();
+        later.restorePersistedRuntime();
+
+        verify(laterNetworks, timeout(20_000)).release(argThat(left ->
+                balancer.getLoadBalancerArn().equals(left.getLoadBalancerArn())
+                        && List.of("eni-owned").equals(left.getBackendNetworkInterfaceIds())), any());
+        ended.countDown();
     }
 
     @Test
