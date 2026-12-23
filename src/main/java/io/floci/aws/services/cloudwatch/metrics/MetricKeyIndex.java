@@ -47,6 +47,11 @@ final class MetricKeyIndex {
         endingsBySeriesByAccount.clear();
     }
 
+    /** Removes every key of {@code account}, leaving the other accounts' keys and the built state as they are. */
+    void removeAccount(String account) {
+        endingsBySeriesByAccount.remove(account);
+    }
+
     void add(String account, String key) {
         int endingStart = key.lastIndexOf("::", key.lastIndexOf("::") - 1) + 2;
         endingsBySeriesByAccount.computeIfAbsent(account, ignored -> new ConcurrentHashMap<>())
