@@ -197,7 +197,8 @@ public class IamStoredResourceArns implements StoredResourceArns {
      * <p>A delegation request being created for another account, which its {@code OwnerAccountId} names and its ARN is
      * of, is still the creating account's: it starts out "not yet associated with a customer account", also when it was
      * created "with a target account ID but not yet claimed by the account owner" (IAM User Guide, "Building your
-     * integration"). AWS Partners create it "from your registered accounts", so no policy of the customer's is asked.
+     * integration"). A partner calls CreateDelegationRequest "from your registered accounts" ("IAM temporary delegation
+     * for AWS Partners"), so no policy of the customer's is asked.
      */
     @Override
     public boolean ownedByCaller(String action, String arn, String accountId) {
