@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -135,7 +136,8 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener, ContainerVpcSource {
+public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener, ContainerVpcSource,
+        AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EksService.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -923,6 +925,24 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 }
             }, "Could not clean up every EKS cluster");
         }
+    }
+
+    /**
+     * Deletes the account's clusters as DeleteCluster does, deletion protection or not: a cluster's node, instances and
+     * load balancers go in an order that a delete that failed takes up again, and its record goes last.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<Cluster> owned = allClusterEntries().stream()
+                .filter(entry -> accountId.equals(entry.accountId()) && entry.value() != null)
+                .map(AccountAwareStorageBackend.AccountEntry::value).toList();
+        AccountPurgeable.purgeEach(owned, cluster -> {
+            synchronized (clustersBeingDeleted) {
+                cluster.setDeletionProtection(false);
+                putClusterForAccount(accountId, cluster);
+            }
+            RequestScopes.runAs(accountId, clusterRegion(cluster), () -> deleteCluster(cluster.getName()));
+        });
     }
 
     /** Creates a cluster that names no KMS key: with one, IAM enforcement refuses a request without a caller. */
