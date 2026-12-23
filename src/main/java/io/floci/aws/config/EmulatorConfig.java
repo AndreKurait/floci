@@ -4939,6 +4939,18 @@ public interface EmulatorConfig extends FlociCoreConfig {
         OptionalInt maxProvisionedEnvironments();
 
         /**
+         * Whether the environments of provisioned concurrency start in the background. A configuration is READY then
+         * as soon as it is put, with the number it asks for, so no stack waits for its environments. They start once
+         * Floci has launched no other container of any service for two seconds, after two minutes at the latest, and
+         * a call that comes earlier starts an environment as any other does. One that cannot start or initialize is
+         * logged and not started again; the configuration stays READY.
+         *
+         * Env var: FLOCI_SERVICES_LAMBDA_PROVISIONED_CONCURRENCY_IN_BACKGROUND
+         */
+        @WithDefault("false")
+        boolean provisionedConcurrencyInBackground();
+
+        /**
          * Functions whose environments start as soon as they are deployed, ahead of their calls, so
          * that the first call meets no cold start. Each entry is {@code NAME[:QUALIFIER][=COUNT]}:
          * the function, with the version or alias if its calls name one, and how many environments

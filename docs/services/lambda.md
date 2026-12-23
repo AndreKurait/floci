@@ -1057,6 +1057,18 @@ capacity. Calls that find none of them free start an environment, as calls beyon
 number do. With `0` none starts: stacks don't wait for initialization, and an initialization error
 shows with the function's first call.
 
+`floci.services.lambda.provisioned-concurrency-in-background`
+(`FLOCI_SERVICES_LAMBDA_PROVISIONED_CONCURRENCY_IN_BACKGROUND`) lets no stack wait for the
+environments that do start. A configuration is `READY` as soon as it is put, and reports its number
+as with the limit. The environments start behind every other container launch, whichever service it
+is for: once Floci has launched nothing else for two seconds, after two minutes at the latest, a
+few at a time and in the order in which the configurations were put. As many start as the local
+warm-pool capacity has room for. A call that comes before
+one has started, starts an environment as any other call does. An environment that cannot start or
+initialize is logged and not started again, and the configuration stays `READY`. A restart of
+Floci starts the environments in the same way. Together with the limit, a function gets a warm
+environment or two, and no stack waits for it.
+
 Layer initialization uses the stored function's account and partition, including background
 workers without a request context. An unresolved configured layer or missing layer directory
 fails provisioned initialization; it is never silently omitted from a `READY` environment.
@@ -1190,6 +1202,7 @@ tags the update started from.
 | `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_PER_FUNCTION` | `max(4, cpus)` | Maximum idle (warm) containers kept per function |
 | `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_TOTAL` | `128` | Maximum idle (warm) containers kept across all functions, LRU-evicted beyond it. `0` = unbounded. See the note below |
 | `FLOCI_SERVICES_LAMBDA_MAX_PROVISIONED_ENVIRONMENTS` | *(unset)* | Most environments started per function for provisioned concurrency, whatever number is configured. `0` starts none. Unset starts all |
+| `FLOCI_SERVICES_LAMBDA_PROVISIONED_CONCURRENCY_IN_BACKGROUND` | `false` | Start the environments of provisioned concurrency behind all other container launches; the configurations are `READY` at once |
 | `FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS` | *(unset)* | Comma-separated functions whose environments start when they are deployed. See [Environments ahead of calls](#environments-ahead-of-calls) |
 | `FLOCI_SERVICES_LAMBDA_REGION_CONCURRENCY_LIMIT` | `1000` | Maximum concurrent executions per region |
 | `FLOCI_SERVICES_LAMBDA_UNRESERVED_CONCURRENCY_MIN` | `100` | Minimum unreserved capacity `PutFunctionConcurrency` must leave |

@@ -71,6 +71,8 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
     private final int maxTotal;
     /** How many environments start per function whatever number its configurations ask for; {@link #UNLIMITED} for all. */
     private final int maxEnvironments;
+    /** Where the environments start behind all other launches, and nobody waits for them; null where they start at once. */
+    private final BackgroundLaunches background;
     private final boolean ephemeral;
     private final long drainTimeoutNanos;
     private final DeadlineWaits waits;
@@ -110,6 +112,8 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
         final Set<ContainerHandle> handles = new HashSet<>();
         final ArrayDeque<ContainerHandle> idle = new ArrayDeque<>();
         int launching;
+        /** One failed in the background, where nobody learns of it but the log: no more start. */
+        boolean givenUp;
         String status = "IN_PROGRESS";
         String reason;
 
@@ -132,12 +136,14 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
     @Inject
     public ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
                                      LambdaAliasStore aliases, StorageFactory storageFactory,
-                                     EmulatorConfig config, Clock clock, LambdaConcurrencyLimiter concurrencyLimiter) {
+                                     EmulatorConfig config, Clock clock, LambdaConcurrencyLimiter concurrencyLimiter,
+                                     BackgroundLaunches backgroundLaunches) {
         this(launcher, functions, aliases, storageFactory.create("lambda",
                         "lambda-provisioned-concurrency.json", new TypeReference<>() {}),
                 clock, WarmPool.resolveMaxPerFunction(config), 0,
                 config.services().lambda().ephemeral(), WarmPool.resolveDrainTimeout(config), concurrencyLimiter,
-                singleScheduler(), DeadlineWaits.SYSTEM, resolveMaxEnvironments(config));
+                singleScheduler(), DeadlineWaits.SYSTEM, resolveMaxEnvironments(config),
+                config.services().lambda().provisionedConcurrencyInBackground() ? backgroundLaunches : null);
     }
 
     static int resolveMaxEnvironments(EmulatorConfig config) {
@@ -157,7 +163,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
     ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
                               LambdaAliasStore aliases, StorageFactory storageFactory,
                               EmulatorConfig config, Clock clock) {
-        this(launcher, functions, aliases, storageFactory, config, clock, new LambdaConcurrencyLimiter());
+        this(launcher, functions, aliases, storageFactory, config, clock, new LambdaConcurrencyLimiter(), null);
     }
 
     ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
@@ -201,14 +207,14 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                               LambdaConcurrencyLimiter concurrencyLimiter, ScheduledExecutorService scheduler,
                               DeadlineWaits waits) {
         this(launcher, functions, aliases, storage, clock, maxPerFunction, maxTotal, ephemeral,
-                drainSeconds, concurrencyLimiter, scheduler, waits, UNLIMITED);
+                drainSeconds, concurrencyLimiter, scheduler, waits, UNLIMITED, null);
     }
 
     ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
                               LambdaAliasStore aliases, StorageBackend<String, Configuration> storage,
                               Clock clock, int maxPerFunction, int maxTotal, boolean ephemeral, int drainSeconds,
                               LambdaConcurrencyLimiter concurrencyLimiter, ScheduledExecutorService scheduler,
-                              DeadlineWaits waits, int maxEnvironments) {
+                              DeadlineWaits waits, int maxEnvironments, BackgroundLaunches background) {
         this.launcher = launcher;
         this.functions = functions;
         this.aliases = aliases;
@@ -218,6 +224,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
         this.maxPerFunction = maxPerFunction;
         this.maxTotal = maxTotal;
         this.maxEnvironments = maxEnvironments;
+        this.background = background;
         this.ephemeral = ephemeral;
         this.drainTimeoutNanos = TimeUnit.SECONDS.toNanos(drainSeconds);
         this.scheduler = scheduler;
@@ -230,12 +237,20 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
             List<Configuration> stored = storage instanceof AccountAwareStorageBackend<Configuration> aware
                     ? aware.scanAllAccounts() : storage.scan(ignored -> true);
             for (Configuration configuration : stored) {
-                allocations.put(configuration.key(), new Allocation(configuration));
+                allocations.put(configuration.key(), allocate(configuration));
                 concurrencyLimiter.setProvisioned(configuration.functionArn(),
                         configuration.qualifier(), configuration.requested());
             }
         }
         scheduler.scheduleWithFixedDelay(this::requestReconciliation, 0, 10, TimeUnit.SECONDS);
+    }
+
+    private Allocation allocate(Configuration configuration) {
+        Allocation allocation = new Allocation(configuration);
+        if (background != null || maxEnvironments == 0) {
+            allocation.status = "READY";
+        }
+        return allocation;
     }
 
     /** Local transitions wake one serial reconciler; periodic repair covers missed external changes. */
@@ -269,7 +284,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
             if (stopped || draining) {
                 throw new AwsException("ResourceConflictException", "Lambda executor is stopping", 409);
             }
-            if (hasPendingTeardown(target)) {
+            if (background == null && hasPendingTeardown(target)) {
                 throw new ProvisionedAllocationRetiringException();
             }
             Allocation previous = allocations.get(target.key());
@@ -307,8 +322,9 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
             Integer previousCount = concurrencyLimiter.validateAndSetProvisioned(
                     target.functionArn(), target.qualifier(), count);
             try {
-                if (Math.min(otherFunction + count, maxEnvironments) > maxPerFunction
-                        || (maxTotal > 0 && otherTotal + count > maxTotal)) {
+                // In the background as many start as there is room for.
+                if (background == null && (Math.min(otherFunction + count, maxEnvironments) > maxPerFunction
+                        || (maxTotal > 0 && otherTotal + count > maxTotal))) {
                     throw invalid("Requested provisioned concurrency exceeds the configured local warm-pool capacity");
                 }
                 putInAccount(storage, target.account(), target.key(), target);
@@ -317,7 +333,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                         target.functionArn(), target.qualifier(), count, previousCount);
                 throw failure;
             }
-            Allocation next = new Allocation(target);
+            Allocation next = allocate(target);
             allocations.put(target.key(), next);
             if (previous != null) {
                 retired = retire(previous);
@@ -585,13 +601,13 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                 }
                 int missing = allocation.configuration.requested()
                         - allocation.handles.size() - allocation.launching;
-                missing = Math.min(missing, availableCapacity(allocation.configuration));
+                missing = allocation.givenUp ? 0 : Math.min(missing, availableCapacity(allocation.configuration));
                 if (maxEnvironments != UNLIMITED) {
                     // One that the limit leaves no environment has no initialization that would make it READY.
                     readyWhenComplete(allocation);
                 }
                 if (missing > 0) {
-                    if (maxEnvironments == UNLIMITED) {
+                    if (!staysReady()) {
                         allocation.status = "IN_PROGRESS";
                     }
                     for (int i = 0; i < missing; i++) {
@@ -599,7 +615,8 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                         launchingAllocations.add(allocation);
                         activeLaunches++;
                         try {
-                            workers.execute(() -> initialize(allocation, fn));
+                            workers.execute(background == null ? () -> initialize(allocation, fn)
+                                    : () -> initializeInBackground(allocation, fn));
                         } catch (RejectedExecutionException failure) {
                             finishedLaunching(allocation);
                             activeLaunches--;
@@ -646,7 +663,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                 value.functionArn(), value.qualifier(), fn.getVersion(), fn.getRevisionId(), value.requested(),
                 LAST_MODIFIED.format(Instant.ofEpochMilli(clock.millis())));
         putInAccount(storage, target.account(), target.key(), target);
-        Allocation next = new Allocation(target);
+        Allocation next = allocate(target);
         allocations.put(target.key(), next);
         retired.addAll(retire(previous));
         return next;
@@ -693,6 +710,11 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
             available = Math.min(available, maxTotal - owned.size() - launching);
         }
         return (int) Math.max(0, available);
+    }
+
+    /** Whether a configuration that is READY answers the number asked for, however many environments stand behind it. */
+    private boolean staysReady() {
+        return background != null || maxEnvironments != UNLIMITED;
     }
 
     /** How many environments the function has here, those included that are starting or not stopped yet. */
@@ -777,6 +799,29 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
         }
     }
 
+    /** Initializes the environment once no launch that somebody waits for holds it up, unless nobody wants it by then. */
+    private void initializeInBackground(Allocation allocation, LambdaFunction fn) {
+        try (BackgroundLaunches.Turn turn = background.await(() -> isOutdated(allocation))) {
+            if (turn != null) {
+                initialize(allocation, fn);
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        synchronized (lock) {
+            finishedLaunching(allocation);
+            activeLaunches--;
+            lock.notifyAll();
+        }
+    }
+
+    private boolean isOutdated(Allocation allocation) {
+        synchronized (lock) {
+            return draining || !current(allocation);
+        }
+    }
+
     private void initialize(Allocation allocation, LambdaFunction fn) {
         ContainerHandle handle = null;
         boolean retained = false;
@@ -839,7 +884,9 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                 if (handle == null) {
                     finishedLaunching(allocation);
                 }
-                if (current(allocation)) {
+                if (background != null) {
+                    allocation.givenUp = true;
+                } else if (current(allocation)) {
                     allocation.status = "FAILED";
                     allocation.reason = "Execution environment initialization failed: "
                             + failure.getClass().getSimpleName()
@@ -847,7 +894,12 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                     retired = retire(allocation);
                 }
             }
-            LOG.warnv(failure, "Provisioned Lambda initialization failed");
+            if (background != null) {
+                LOG.warnv("Calls of {0} start environments of their own, as a provisioned one could not start in the"
+                        + " background: {1}", allocation.configuration.key(), failure.toString());
+            } else {
+                LOG.warnv(failure, "Provisioned Lambda initialization failed");
+            }
             if (failure instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
@@ -884,8 +936,8 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
         int available = (int) allocation.idle.stream().filter(this::healthy).count();
         String state = allocation.status;
         int requested = allocation.configuration.requested();
-        if ("READY".equals(state) && maxEnvironments != UNLIMITED) {
-            // The number asked for, however many environments stand behind it, less those that serve a call.
+        if ("READY".equals(state) && staysReady()) {
+            // The number asked for, less the environments that serve a call.
             healthy = requested;
             available = requested - (int) leases.values().stream().filter(leased -> leased == allocation).count();
         } else if ("READY".equals(state) && healthy != requested) {
