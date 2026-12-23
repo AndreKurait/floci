@@ -103,7 +103,9 @@ class StepFunctionsActivityTaskTimingTest {
         assertEquals("RUNNING", sfn.describeExecution(execArn).path("status").asText());
 
         sfn.service().purgeAccount(StepFunctionsTimeline.ACCOUNT);
-        assertEquals("ABORTED", sfn.awaitEnded(execArn).path("status").asText());
+        // The worker leaves its wait, and stores nothing more for the test to await.
+        sfn.waits().awaitWaiting(0);
+        assertEquals("ABORTED", sfn.describeExecution(execArn).path("status").asText());
         assertEquals("InvalidToken", answerAgain(taskToken).getErrorCode());
         assertEquals(List.of(), activity.drain());
     }
