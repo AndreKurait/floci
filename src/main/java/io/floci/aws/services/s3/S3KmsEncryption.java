@@ -8,7 +8,6 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServicePrincipals;
-import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -34,9 +33,8 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class S3KmsEncryption {
 
-    /** The operations whose requests to KMS the generated table gives, for a write a role makes and a session's read. */
+    /** The operation whose requests to KMS the generated table gives, for a write a role makes. */
     private static final String PUT_OBJECT = "s3:PutObject";
-    private static final String GET_OBJECT = "s3:GetObject";
 
     private final KmsService kms;
     private final IamService iam;
@@ -49,7 +47,7 @@ public class S3KmsEncryption {
 
     /**
      * {@code selectReadGrants} are the grants S3 Select reads objects with, null for none. {@code roleAccess} decides
-     * the KMS requests of a write a role makes and of a read made as a session.
+     * the KMS requests of a write a role makes.
      */
     @Inject
     public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
@@ -116,10 +114,6 @@ public class S3KmsEncryption {
         if (!decryptGranted(envelope.keyArn())) {
             authorize(envelope.keyArn(), "kms:Decrypt", envelope.encryptionContext(), arn.region());
         }
-        return unwrap(envelope, arn);
-    }
-
-    private Material unwrap(S3KmsEnvelope envelope, AwsArnUtils.Arn arn) {
         byte[] key = withOwner(arn.accountId(),
                 () -> kms.decryptAndResolveKey(envelope.wrappedKey(), envelope.encryptionContext(), arn.region(),
                         envelope.keyArn()).plaintext());
@@ -138,19 +132,6 @@ public class S3KmsEncryption {
 
     InputStream decrypt(InputStream body, S3KmsEnvelope envelope, long size) {
         try (Material material = decrypt(envelope)) {
-            return S3KmsCipher.decrypt(body, material.plaintextKey(), envelope.noncePrefix(), size);
-        }
-    }
-
-    /**
-     * As above, for a read made as {@code reader}, an identity no request is signed by (the one a CloudFormation stack
-     * acts as), whose policies decide the {@code kms:Decrypt} S3 asks for.
-     */
-    InputStream decrypt(InputStream body, S3KmsEnvelope envelope, long size, Caller.Session reader) {
-        requireEnvelope(envelope);
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(envelope.keyArn());
-        authorizeSession(reader, envelope, arn.region());
-        try (Material material = unwrap(envelope, arn)) {
             return S3KmsCipher.decrypt(body, material.plaintextKey(), envelope.noncePrefix(), size);
         }
     }
@@ -236,22 +217,6 @@ public class S3KmsEncryption {
                             throw new AwsException("AccessDenied", refusal, 403);
                         });
             }
-        }
-    }
-
-    /** As {@link #authorizeRole}, for the requests of a GetObject made as {@code reader}. */
-    private void authorizeSession(Caller.Session reader, S3KmsEnvelope envelope, String region) {
-        if (!authorization.enforces()) {
-            return;
-        }
-        if (reader.policies() == null || reader.session() == null) {
-            throw new AwsException("AccessDenied", "The request names no caller.", 403);
-        }
-        for (IamAuthorizedActions.Forwarded use : IamAuthorizedActions.forwarded(GET_OBJECT)) {
-            roleAccess.forwardedSessionRefusal(reader.policies(), reader.session(), use, envelope.keyArn(), region,
-                    forwardedRequest(use.context(), envelope.encryptionContext())).ifPresent(refusal -> {
-                        throw new AwsException("AccessDenied", refusal, 403);
-                    });
         }
     }
 

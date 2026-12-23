@@ -61,9 +61,7 @@ public class LambdaPackageAccess {
                Reader<T> reader) {
         requireReadable(caller, bucket, key, versionId, region);
         try {
-            return reader.read(caller instanceof Caller.Session session
-                    ? s3Service.openObjectAs(session, bucket, key, versionId)
-                    : s3Service.openObject(bucket, key, versionId));
+            return reader.read(s3Service.openObject(bucket, key, versionId));
         } catch (Exception e) {
             // S3 asks AWS KMS for the object's key as the caller when it is opened.
             if (e instanceof AwsException error && isRefusal(error)) {

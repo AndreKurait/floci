@@ -124,17 +124,6 @@ class LambdaPackageAccessTest {
         verify(enforcement, never()).authorizeDelegatedResource(any(), any(), any());
     }
 
-    @Test
-    void anObjectASessionMayReadIsOpenedAsThatSession() {
-        Caller.Session caller = new Caller.Session(CallerContext.accountRoot(), SESSION);
-        when(roleAccess.sessionRefusal(any(), any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
-
-        read(caller, null);
-
-        verify(s3).openObjectAs(caller, "code", "a/b.zip", null);
-        verify(s3, never()).openObject(any(), any(), any());
-    }
-
     /** S3 asks AWS KMS for the object's key as the caller, and what it cannot open is no refusal of the caller. */
     @Test
     void theKeysRefusalIsLambdasOwnAndAMissingObjectIsAnInvalidParameter() {

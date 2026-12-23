@@ -1406,7 +1406,7 @@ execution role. It is not full CloudFormation service-role IAM enforcement.
 
 The reads a template names and [managed passwords](#managed-passwords-under-iam-enforcement) are the exceptions, and
 so is the S3 object an `AWS::Lambda::LayerVersion` is published from, which needs what
-[`PublishLayerVersion`](lambda.md) needs, `kms:Decrypt` on the key of an encrypted object included. With IAM enforcement enabled, a dynamic reference
+[`PublishLayerVersion`](lambda.md) needs. With IAM enforcement enabled, a dynamic reference
 (`{{resolve:secretsmanager:...}}`, `{{resolve:ssm:...}}` or `{{resolve:ssm-secure:...}}`) and the value
 of a parameter of an SSM type (`AWS::SSM::Parameter::Value<...>`) are read as the stack's execution role,
 or as the identity of the operation's caller when the stack has none, and a refusal fails the operation:
