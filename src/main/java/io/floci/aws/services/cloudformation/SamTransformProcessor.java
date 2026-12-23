@@ -617,8 +617,9 @@ class SamTransformProcessor {
             boolean asks = isTruthy(route.event().path("Auth"));
             List<ObjectNode> operations = httpApiOperations(body, route, auth);
             for (ObjectNode operation : operations) {
-                mergeHttpApiRoute(operation, route, conditions);
-                (asks && guard.isPublic() ? opened : guarded).add(operation);
+                boolean opens = asks && guard.isPublic();
+                mergeHttpApiRoute(operation, route, opens && !opened.contains(operation), conditions);
+                (opens ? opened : guarded).add(operation);
                 if (opened.contains(operation) && guarded.contains(operation)) {
                     throw invalidResource(route.functionLogicalId(), "Event with id [" + route.eventId()
                             + "] is invalid. Authorizer 'NONE' would open an operation of 'DefinitionBody' that "
@@ -794,14 +795,18 @@ class SamTransformProcessor {
     /**
      * SAM merges a Function HttpApi event into an existing OpenAPI operation instead of emitting a
      * second route with the same key. Preserve the operation's documentation while adding the
-     * Lambda integration only when the body does not already provide one.
+     * Lambda integration only when the body does not already provide one. What the event of a conditional
+     * function sets holds only where the function exists. Elsewhere the operation keeps what it had, unless the
+     * event {@code opens} it: the operation is public in both cases, and its own integration was not meant to be.
      */
-    private void mergeHttpApiRoute(ObjectNode operation, HttpApiRoute route, SamConditions conditions) {
+    private void mergeHttpApiRoute(ObjectNode operation, HttpApiRoute route, boolean opens,
+                                   SamConditions conditions) {
         JsonNode existing = operation.path("x-amazon-apigateway-integration");
         boolean chosen = CloudFormationTemplateEngine.callsIntrinsic(existing);
         if (chosen && route.condition() == null) {
             return;
         }
+        JsonNode otherwise = existing.isObject() && !opens ? existing.deepCopy() : objectMapper.missingNode();
         ObjectNode integration;
         if (existing.isObject() && !chosen) {
             integration = (ObjectNode) existing;
@@ -817,7 +822,7 @@ class SamTransformProcessor {
             integration.set("payloadFormatVersion", versionText(route.event().path("PayloadFormatVersion")));
         }
         operation.set("x-amazon-apigateway-integration", route.condition() == null ? integration
-                : conditions.onlyIf(route.condition(), integration, chosen ? existing : objectMapper.missingNode()));
+                : conditions.onlyIf(route.condition(), integration, otherwise));
     }
 
     /** A version such as {@code 2.0}, which YAML reads as a number unless it is quoted, as text. */

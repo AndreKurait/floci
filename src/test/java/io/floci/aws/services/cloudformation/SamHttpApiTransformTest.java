@@ -185,6 +185,45 @@ class SamHttpApiTransformTest {
     }
 
     @Test
+    void anOperationKeepsItsOwnIntegrationWithoutTheConditionalFunction() throws Exception {
+        String own = "{\"type\":\"http_proxy\",\"uri\":\"https://a.test\",\"timeoutInMillis\":1000}";
+        JsonNode resources = expandAll("""
+                "Api":{"Type":"AWS::Serverless::HttpApi","Properties":{"DefinitionBody":{"openapi":"3.0.1","paths":{
+                  "/a":{"get":{"x-amazon-apigateway-integration":%2$s}}}}}},
+                "Fn":{"Type":"AWS::Serverless::Function","Condition":"On","Properties":{%1$s"Events":{
+                  "A":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Api"},"Path":"/a","Method":"GET",
+                    "TimeoutInMillis":2000}}}}}""".formatted(CODE, own)).path("Resources");
+
+        JsonNode integration = resources.at(
+                "/Api/Properties/Body/paths/~1a/get/x-amazon-apigateway-integration/Fn::If");
+        assertEquals("On", integration.path(0).asString());
+        assertEquals(own.replace("1000", "2000"), integration.path(1).toString());
+        assertEquals(own, integration.path(2).toString());
+    }
+
+    @Test
+    void anOperationThatAConditionalFunctionOpensHasNoIntegrationWithoutIt() throws Exception {
+        String event = """
+                "Events":{"A":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Api"},"Path":"/a","Method":"GET",
+                  "Auth":{"Authorizer":"NONE"}}}}}}""";
+        JsonNode operation = expandAll("""
+                "Api":{"Type":"AWS::Serverless::HttpApi","Properties":{
+                  "Auth":{"EnableIamAuthorizer":true,"DefaultAuthorizer":"AWS_IAM"},
+                  "DefinitionBody":{"openapi":"3.0.1","paths":{"/a":{"get":{"security":[{"AWS_IAM":[]}],
+                    "x-amazon-apigateway-integration":{"type":"http_proxy","uri":"https://a.test"}}}}}}},
+                "Fn":{"Type":"AWS::Serverless::Function","Condition":"On","Properties":{%1$s%2$s,
+                "Other":{"Type":"AWS::Serverless::Function","Condition":"Live","Properties":{%1$s%2$s"""
+                .formatted(CODE, event)).at("/Resources/Api/Properties/Body/paths/~1a/get");
+
+        assertEquals("[]", operation.path("security").toString());
+        JsonNode other = operation.at("/x-amazon-apigateway-integration/Fn::If");
+        assertEquals("Live", other.path(0).asString());
+        assertEquals("On", other.at("/2/Fn::If/0").asString());
+        assertEquals("https://a.test", other.at("/2/Fn::If/1/uri").asString());
+        assertEquals("{\"Ref\":\"AWS::NoValue\"}", other.at("/2/Fn::If/2").toString());
+    }
+
+    @Test
     void eventsWithoutAnApiShareOne() throws Exception {
         JsonNode resources = expandAll("""
                 "One":{"Type":"AWS::Serverless::Function","Properties":{%1$s"PropagateTags":true,"Tags":{"team":"api"},
