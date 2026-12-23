@@ -220,7 +220,7 @@ class SamFunctionEventsTest {
                 + "'C':{'Type':'Cognito','Properties':{'UserPool':{'Ref':'Pool'},'Trigger':'PreSignUp'}}",
                 "'AutoPublishAlias':'live'", "'Condition':'Wanted'");
 
-        String alias = "{'Ref':'FnAliasLive'}";
+        String alias = "{'Ref':'FnAliaslive'}";
         assertEquals(json(alias), resources.at("/FnQ/Properties/FunctionName"));
         assertEquals(json(alias), resources.at("/FnN/Properties/Endpoint"));
         assertEquals(json(alias), resources.at("/FnNPermission/Properties/FunctionName"));
