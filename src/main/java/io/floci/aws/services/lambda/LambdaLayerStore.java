@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.core.storage.StorageBackend;
@@ -14,24 +15,32 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Wraps the storage backend for Lambda Layer Versions.
  * Keys follow the pattern: layer::{region}::{layerName}::{version}
+ *
+ * <p>A version that was deleted while functions had it stays in the storage. Only {@link #getForFunction} finds it.
  */
 @ApplicationScoped
 public class LambdaLayerStore {
 
     private final StorageBackend<String, LambdaLayerVersion> backend;
+    /** The highest number of a version that was deleted, by layer. */
+    private final StorageBackend<String, Long> deletedVersions;
 
     @Inject
     public LambdaLayerStore(StorageFactory storageFactory) {
         this.backend = storageFactory.create("lambda", "lambda-layers.json",
                 new TypeReference<Map<String, LambdaLayerVersion>>() {});
+        this.deletedVersions = storageFactory.create("lambda", "lambda-deleted-layer-versions.json",
+                new TypeReference<Map<String, Long>>() {});
     }
 
     LambdaLayerStore(StorageBackend<String, LambdaLayerVersion> backend) {
         this.backend = backend;
+        this.deletedVersions = new InMemoryStorage<>();
     }
 
     public void save(String region, LambdaLayerVersion layerVersion) {
@@ -39,11 +48,17 @@ public class LambdaLayerStore {
     }
 
     public Optional<LambdaLayerVersion> get(String region, String layerName, long version) {
-        return backend.get(key(region, layerName, version));
+        return backend.get(key(region, layerName, version)).filter(layer -> !layer.isDeleted());
     }
 
     /** Resolves an owned layer from an async worker without a request account context. */
     public Optional<LambdaLayerVersion> getForAccount(
+            String accountId, String region, String layerName, long version) {
+        return getForFunction(accountId, region, layerName, version).filter(layer -> !layer.isDeleted());
+    }
+
+    /** As {@link #getForAccount}, for a function that has the layer: also one that was deleted since. */
+    public Optional<LambdaLayerVersion> getForFunction(
             String accountId, String region, String layerName, long version) {
         if (backend instanceof AccountAwareStorageBackend<LambdaLayerVersion> aware) {
             return aware.getForAccountMigratingLegacy(accountId, key(region, layerName, version),
@@ -56,20 +71,24 @@ public class LambdaLayerStore {
      * Returns all versions of a given layer in a region, sorted by version ascending.
      */
     public List<LambdaLayerVersion> listVersions(String region, String layerName) {
-        String prefix = "layer::" + region + "::" + layerName + "::";
-        return backend.scan(k -> k.startsWith(prefix)).stream()
+        return scan(layerKey(region, layerName))
                 .sorted((a, b) -> Long.compare(a.getVersion(), b.getVersion()))
                 .toList();
     }
 
     /**
-     * Returns the latest version number for a layer, or 0 if no versions exist.
+     * The number the next version of a layer gets. "Lambda never reuses a version number for a layer name", whichever of
+     * its versions are deleted (Lambda Developer Guide, "Deleting a layer version").
      */
-    public long getLatestVersion(String region, String layerName) {
-        return listVersions(region, layerName).stream()
-                .mapToLong(LambdaLayerVersion::getVersion)
-                .max()
-                .orElse(0);
+    public long nextVersion(String region, String layerName) {
+        String layer = layerKey(region, layerName);
+        long stored = backend.scan(k -> k.startsWith(layer)).stream()
+                .mapToLong(LambdaLayerVersion::getVersion).max().orElse(0);
+        return Math.max(stored, deletedVersions.get(layer).orElse(0L)) + 1;
+    }
+
+    private Stream<LambdaLayerVersion> scan(String prefix) {
+        return backend.scan(k -> k.startsWith(prefix)).stream().filter(layer -> !layer.isDeleted());
     }
 
     /**
@@ -79,8 +98,7 @@ public class LambdaLayerStore {
      * version that matches, which may not be the newest version overall.
      */
     public List<LambdaLayerVersion> listAllVersions(String region) {
-        String prefix = "layer::" + region + "::";
-        return backend.scan(k -> k.startsWith(prefix)).stream()
+        return scan("layer::" + region + "::")
                 .sorted(Comparator.comparing(LambdaLayerVersion::getLayerName)
                         .thenComparingLong(LambdaLayerVersion::getVersion))
                 .toList();
@@ -90,10 +108,8 @@ public class LambdaLayerStore {
      * Returns all distinct layers in a region (latest version of each).
      */
     public List<LambdaLayerVersion> listLayers(String region) {
-        String prefix = "layer::" + region + "::";
-        List<LambdaLayerVersion> all = backend.scan(k -> k.startsWith(prefix));
         // Group by layer name and return the latest version of each
-        return all.stream()
+        return scan("layer::" + region + "::")
                 .collect(Collectors.groupingBy(LambdaLayerVersion::getLayerName))
                 .values().stream()
                 .map(versions -> versions.stream()
@@ -103,6 +119,8 @@ public class LambdaLayerStore {
     }
 
     public void delete(String region, String layerName, long version) {
+        String layer = layerKey(region, layerName);
+        deletedVersions.put(layer, Math.max(version, deletedVersions.get(layer).orElse(0L)));
         backend.delete(key(region, layerName, version));
     }
 
@@ -110,11 +128,14 @@ public class LambdaLayerStore {
      * Deletes all versions of a layer.
      */
     public void deleteAll(String region, String layerName) {
-        listVersions(region, layerName).forEach(lv ->
-                backend.delete(key(region, lv.getLayerName(), lv.getVersion())));
+        listVersions(region, layerName).forEach(lv -> delete(region, lv.getLayerName(), lv.getVersion()));
+    }
+
+    private static String layerKey(String region, String layerName) {
+        return "layer::" + region + "::" + layerName + "::";
     }
 
     private static String key(String region, String layerName, long version) {
-        return "layer::" + region + "::" + layerName + "::" + version;
+        return layerKey(region, layerName) + version;
     }
 }

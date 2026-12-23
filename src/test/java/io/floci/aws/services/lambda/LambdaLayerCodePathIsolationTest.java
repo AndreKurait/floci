@@ -6,12 +6,15 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Answers;
@@ -19,12 +22,17 @@ import org.mockito.Answers;
 import java.io.ByteArrayInputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -157,6 +165,71 @@ class LambdaLayerCodePathIsolationTest {
         assertEqualsContent(other.getCodeLocalPath(), "B");
     }
 
+    /** A layer that an earlier Floci published, whose highest version is deleted, and a function that has version 1. */
+    @Test
+    void whatAFunctionHasOfADeletedLayerAndTheNumbersOutliveARestart(@TempDir Path baseDir) throws Exception {
+        LambdaLayerStore store = new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111"));
+        LambdaFunctionStore functions = new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>());
+        LambdaLayerService before = serviceFor(baseDir, "111111111111", store, functions, null, null);
+        LambdaLayerVersion first = publish(before, "first");
+        LambdaLayerVersion second = publish(before, "second");
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("fn");
+        function.setFunctionArn("arn:aws:lambda:us-east-1:111111111111:function:fn");
+        function.setLayers(List.of(first.getLayerVersionArn()));
+        functions.save("us-east-1", function);
+        before.deleteLayerVersion("us-east-1", LAYER_NAME, first.getVersion());
+        before.deleteLayerVersion("us-east-1", LAYER_NAME, second.getVersion());
+
+        LambdaLayerService service = serviceFor(baseDir, "111111111111", store, functions, null, null);
+
+        assertEquals(3, publish(service, "third").getVersion());
+        assertFalse(Files.exists(Path.of(second.getCodeLocalPath())));
+        assertEqualsContent(service.resolveLayerByArnForAccount(first.getLayerVersionArn(), "111111111111", "us-east-1")
+                .getCodeLocalPath(), "first");
+        service.release(function.getLayers(), "111111111111", "us-east-1");
+        assertTrue(Files.exists(Path.of(first.getCodeLocalPath())), "the function has it");
+        functions.delete("us-east-1", "fn");
+        service.release(function.getLayers(), "111111111111", "us-east-1");
+        assertFalse(Files.exists(Path.of(first.getCodeLocalPath())));
+        assertNull(service.resolveLayerByArnForAccount(first.getLayerVersionArn(), "111111111111", "us-east-1"));
+    }
+
+    /** The deletion of the layer version still sees the function, which then lets go of it before it is marked deleted. */
+    @Test
+    void aLayerVersionGoesWithTheLastFunctionThatIsDeletedAtTheSameTime(@TempDir Path baseDir) throws Exception {
+        AtomicReference<LambdaLayerService> service = new AtomicReference<>();
+        AtomicReference<Thread> release = new AtomicReference<>();
+        LambdaFunction function = new LambdaFunction();
+        LambdaFunctionStore functions = new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()) {
+            @Override
+            public List<LambdaFunction> listAll() {
+                List<LambdaFunction> seen = super.listAll();
+                Thread releasing = new Thread(() -> service.get().release(function.getLayers(), "111111111111", "us-east-1"));
+                if (release.compareAndSet(null, releasing)) {
+                    delete("us-east-1", "fn");
+                    releasing.start();
+                    ThreadStates.awaitBlockedOrTerminated(releasing, Duration.ofSeconds(10),
+                            "the function lets go of its layer version");
+                }
+                return seen;
+            }
+        };
+        service.set(serviceFor(baseDir, "111111111111",
+                new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111")), functions, null, null));
+        LambdaLayerVersion layer = publish(service.get(), "layer");
+        function.setFunctionName("fn");
+        function.setFunctionArn("arn:aws:lambda:us-east-1:111111111111:function:fn");
+        function.setLayers(List.of(layer.getLayerVersionArn()));
+        functions.save("us-east-1", function);
+
+        service.get().deleteLayerVersion("us-east-1", LAYER_NAME, layer.getVersion());
+
+        release.get().join(TimeUnit.SECONDS.toMillis(10));
+        assertFalse(Files.exists(Path.of(layer.getCodeLocalPath())));
+        assertNull(service.get().resolveLayerByArnForAccount(layer.getLayerVersionArn(), "111111111111", "us-east-1"));
+    }
+
     private static LambdaLayerVersion publish(LambdaLayerService service, String content) throws Exception {
         return service.publishLayerVersion("us-east-1", LAYER_NAME, request(content), null);
     }
@@ -216,12 +289,19 @@ class LambdaLayerCodePathIsolationTest {
 
     private static LambdaLayerService serviceFor(Path baseDir, String account, LambdaLayerStore store,
                                                  S3Service s3Service, IamEnforcementFilter enforcement) {
+        return serviceFor(baseDir, account, store, new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()),
+                s3Service, enforcement);
+    }
+
+    private static LambdaLayerService serviceFor(Path baseDir, String account, LambdaLayerStore store,
+                                                 LambdaFunctionStore functions, S3Service s3Service,
+                                                 IamEnforcementFilter enforcement) {
         EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
         when(config.services().lambda().codePath()).thenReturn(baseDir.toString());
         when(config.services().lambda().zipMaxEntries()).thenReturn(100_000);
         when(config.services().lambda().executor()).thenReturn("docker");
         RegionResolver regions = new RegionResolver("us-east-1", account);
-        return new LambdaLayerService(store, new ZipExtractor(), config, regions, s3Service,
+        return new LambdaLayerService(store, functions, new ZipExtractor(), config, regions, s3Service,
                 new LambdaPackageAccess(enforcement, null, mock(IamConditionContextResolver.class), s3Service, regions));
     }
 
