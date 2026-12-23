@@ -1599,6 +1599,18 @@ Routes carrying `authorizationType: AWS_IAM`: including those an OpenAPI import 
 `awsSigv4` security scheme: require a signed caller; see
 [IAM Authorization](#iam-authorization).
 
+A route with a JWT authorizer and `authorizationScopes` takes only a token whose `scp` or `scope` claim
+has at least one of them, and answers any other valid token with `403`
+([AWS documentation](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html)).
+In an OpenAPI document the scopes are those the operation's `security` requirement lists for the JWT
+scheme: `ImportApi`, `ReimportApi`, a CloudFormation `Body` and a SAM `DefinitionBody` all give them to
+the route. No other authorization type checks scopes. `CreateRoute` refuses them there with
+`400 BadRequestException`, as AWS does, and so does an import of a document that lists scopes for a
+Lambda authorizer or an `awsSigv4` scheme. AWS documents no answer for that import; Floci refuses it
+rather than create a route that ignores the scopes. An import also refuses a `security` that is not an
+array of objects that map a scheme's name to an array of strings. A refused reimport leaves the API as
+it was.
+
 Lambda authorizer policies are evaluated the same way for REST APIs, HTTP APIs (payload
 formats 1.0 and 2.0) and WebSocket `$connect` routes, against the request's execute-api ARN.
 An invocation requires a matching `execute-api:Invoke` Allow; a matching Deny takes

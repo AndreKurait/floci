@@ -171,6 +171,10 @@ final class SamHttpApiAuth {
         if (!isScopeList(scopes)) {
             throw invalidEvent(functionId, eventId, "'AuthorizationScopes' must be a list of strings.");
         }
+        // API Gateway refuses the scopes of a route with a Lambda authorizer, which would not check them.
+        if (SamTransformProcessor.isTruthy(scopes) && !isIam(name) && isLambda(name)) {
+            throw invalidEvent(functionId, eventId, "AuthorizationScopes is only supported for OAuth2 Authorizer.");
+        }
         return new Guard(name, SamTransformProcessor.isTruthy(scopes) && !isIam(name) ? scopes : ownScopes(name));
     }
 

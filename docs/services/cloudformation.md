@@ -2189,7 +2189,8 @@ names, or else for the API's `DefaultAuthorizer`:
 
 - `Auth.Authorizers` takes OAuth 2.0 (JWT) and Lambda authorizers. With `EnableIamAuthorizer: true`, `AWS_IAM` asks for a
   signed request. `NONE` leaves the default authorizer out.
-- `AuthorizationScopes` of the event replace those of the authorizer.
+- `AuthorizationScopes` of the event replace those of the authorizer. With a Lambda authorizer, which does not check
+  scopes, they fail the template.
 - The default also applies to every operation of the `DefinitionBody` that has an integration and no `security` of its
   own. As in SAM, it does not apply to `OPTIONS`.
 - An event merged into an operation or path written as `Fn::If` guards each of its forms. Other functions, and an

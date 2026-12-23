@@ -661,12 +661,25 @@ public class ApiGatewayV2Service {
         route.setAuthorizationType((String) request.getOrDefault("authorizationType", "NONE"));
         route.setAuthorizerId((String) request.get("authorizerId"));
         route.setAuthorizationScopes(toStringList(request.get("authorizationScopes")));
+        requireScopesAllowed(route.getAuthorizationType(), route.getAuthorizationScopes());
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
         setRequestSettings(route, request);
 
         routeStore.put(routeKey(region, apiId, route.getRouteId()), route);
         return route;
+    }
+
+    /**
+     * Refuses scopes on a route whose authorization reads none from a token, with what CreateRoute answers on AWS.
+     * Such a route would look as if it checked them. COGNITO_USER_POOLS, which AWS names in its answer, is no
+     * authorization type of an HTTP or WebSocket API's route.
+     */
+    static void requireScopesAllowed(String authorizationType, List<String> scopes) {
+        if (scopes != null && !scopes.isEmpty() && !"JWT".equalsIgnoreCase(authorizationType)) {
+            throw new AwsException("BadRequestException", "Invalid Route authorization type specified. Authorization "
+                    + "Scopes are only valid for COGNITO_USER_POOLS and JWT authorization types", 400);
+        }
     }
 
     /** Sets the request settings {@code request} gives a value for; a route keeps the others. */
