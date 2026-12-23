@@ -283,6 +283,15 @@ class CloudFormationIamResourceEnforcementIntegrationTest extends CloudFormation
         assertCreateRefused(caller(STACKS_ONLY), template, "iam:Create", ":user/");
     }
 
+    @Test
+    void aDenyOnTheServiceLinkedRoleHolds() {
+        String role = ":role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling";
+
+        assertCreateRefused(caller(STACKS_ONLY, allow("iam:*"), statement("Deny", "iam:CreateServiceLinkedRole",
+                "arn:aws:iam::" + account + role)), resource("AWS::IAM::ServiceLinkedRole",
+                "\"AWSServiceName\":\"autoscaling.amazonaws.com\""), "iam:CreateServiceLinkedRole", role);
+    }
+
     /** What is attached to or made for a principal the stack does not own is refused as well. */
     @Test
     void aPolicyAndAKeyForAnExistingPrincipalAreRefused() {
