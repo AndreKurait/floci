@@ -161,7 +161,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final EksClusterManager clusterManager;
-    /** What checks a caller's KMS key, null for a service that was given none. */
+    /** What checks a caller's KMS key. A service that was given none, null, refuses every key. */
     private final EksEncryptionKeyAccess keyAccess;
     private final Ec2Service ec2Service;
     private final EksOidcService oidcService;
@@ -1555,12 +1555,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (encryption == null) {
             return;
         }
-        String keyArn = encryption.getFirst().getProvider().getKeyArn();
-        if (keyAccess == null) {
-            throw new AwsException("ClientException", "The caller's permissions on " + keyArn
-                    + " can't be checked", 400);
-        }
-        keyAccess.requireMayGive(caller, keyArn, regionResolver.getRegion());
+        Objects.requireNonNull(keyAccess, "nothing to check the caller's permissions on the KMS key with")
+                .requireMayGive(caller, encryption.getFirst().getProvider().getKeyArn(), regionResolver.getRegion());
     }
 
     private static final Map<String, Integer> AUTHENTICATION_MODE_RANK =
