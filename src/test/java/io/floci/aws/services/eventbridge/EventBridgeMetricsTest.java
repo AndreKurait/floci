@@ -202,8 +202,36 @@ class EventBridgeMetricsTest {
         dispatcher.tick();
 
         assertEquals(2, invoker.calls());
-        assertEquals(new Snapshot(1, 1, 1, 0, 2, 0),
+        assertEquals(new Snapshot(1, 1, 1, 0, 2, 0, 1, 0, 0, 0),
                 drain().get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")));
+    }
+
+    @Test
+    void aThrottledAttemptIsCountedAsThrottledAndItsRetryAsARetry() {
+        service.putRule("orders", null, ORDERS_PATTERN, null, RuleState.ENABLED, null, null, null, REGION);
+        service.putTargets("orders", null, List.of(target("t")), REGION);
+        invoker.failWith(new AwsException("ThrottlingException", "Rate exceeded.", 429));
+
+        publish(null, "orders");
+        clock.advance(Duration.ofSeconds(2));
+        dispatcher.tick();
+
+        assertEquals(2, invoker.calls());
+        Map<String, Drained> drained = drain();
+        assertEquals(new Snapshot(1, 1, 1, 0, 2, 0, 1, 1, 0, 0),
+                drained.get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")));
+        assertEquals(new Snapshot(1, 0, 1, 0, 2, 0, 1, 1, 0, 0), drained.get("region").series().get(Dimensions.NONE));
+    }
+
+    @Test
+    void anAttemptThatFailsForAnotherReasonIsNotThrottled() {
+        service.putRule("orders", null, ORDERS_PATTERN, null, RuleState.ENABLED, null, null, null, REGION);
+        service.putTargets("orders", null, List.of(target("t")), REGION);
+        invoker.failWith(new AwsException("ServiceUnavailable", "Service is unavailable.", 503));
+
+        publish(null, "orders");
+
+        assertEquals(0, drain().get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")).throttledRules());
     }
 
     @Test
@@ -222,7 +250,7 @@ class EventBridgeMetricsTest {
         dispatcher.tick();
 
         assertEquals(2, invoker.calls());
-        assertEquals(new Snapshot(1, 1, 1, 1, 2, 0),
+        assertEquals(new Snapshot(1, 1, 1, 1, 2, 0, 1, 0, 0, 0),
                 drain().get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")));
     }
 
@@ -243,9 +271,9 @@ class EventBridgeMetricsTest {
         verify(queues).sendMessage(eq(BASE_URL + "/000000000000/orders-dlq"), eq(EVENT), isNull(), isNull(), isNull(),
                 anyMap(), eq(REGION));
         Map<String, Drained> drained = drain();
-        assertEquals(new Snapshot(0, 0, 1, 1, 2, 1),
+        assertEquals(new Snapshot(0, 0, 1, 1, 2, 1, 1, 0, 1, 0),
                 drained.get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")));
-        assertEquals(new Snapshot(0, 0, 1, 1, 2, 1), drained.get("region").series().get(Dimensions.NONE));
+        assertEquals(new Snapshot(0, 0, 1, 1, 2, 1, 1, 0, 0, 0), drained.get("region").series().get(Dimensions.NONE));
     }
 
     @Test
@@ -261,7 +289,7 @@ class EventBridgeMetricsTest {
 
         withQueue.dispatch(DEFAULT_RULE, target, EVENT, REGION, () -> List.of(target));
 
-        assertEquals(new Snapshot(0, 0, 1, 1, 1, 0),
+        assertEquals(new Snapshot(0, 0, 1, 1, 1, 0, 0, 0, 0, 1),
                 drain().get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")));
     }
 

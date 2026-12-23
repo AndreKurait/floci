@@ -27,9 +27,10 @@ import static org.mockito.Mockito.mock;
 
 /**
  * The AWS/Events metrics as the EventBridge user guide lists them: TriggeredRules, MatchedEvents, Invocations,
- * FailedInvocations, InvocationAttempts and DeadLetterInvocations, under the {@code RuleName} dimension for a rule on the default event bus, {@code EventBusName}
- * with {@code RuleName} for a rule on a custom one, {@code EventBusName} for the bus and none for the account's
- * Region, found by the query an alarm on them runs.
+ * FailedInvocations, InvocationAttempts, DeadLetterInvocations, RetryInvocationAttempts, ThrottledRules,
+ * InvocationsSentToDlq and InvocationsFailedToBeSentToDlq, under the {@code RuleName} dimension for a rule on the
+ * default event bus, {@code EventBusName} with {@code RuleName} for a rule on a custom one, {@code EventBusName} for
+ * the bus and none for the account's Region, found by the query an alarm on them runs.
  */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EventBridgeMetricsPublisherTest {
@@ -119,6 +120,59 @@ class EventBridgeMetricsPublisherTest {
         List<Dimension> bus = List.of(new Dimension("EventBusName", "default"));
         assertNull(datapoint("InvocationAttempts", bus, tick));
         assertNull(datapoint("DeadLetterInvocations", bus, tick));
+    }
+
+    @Test
+    void aRulePublishesItsRetriesAndThrottledAttemptsUnderItsNameAndForTheRegion() {
+        activity.attempted(DEFAULT_RULE);
+        activity.retried(DEFAULT_RULE);
+        activity.retried(DEFAULT_RULE);
+        activity.throttled(DEFAULT_RULE);
+        activity.retried(CUSTOM_RULE);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        List<Dimension> name = List.of(new Dimension("RuleName", "orders"));
+        assertSum(datapoint("RetryInvocationAttempts", name, tick), 2);
+        assertSum(datapoint("ThrottledRules", name, tick), 1);
+        assertSum(datapoint("RetryInvocationAttempts", List.of(), tick), 3);
+        assertSum(datapoint("ThrottledRules", List.of(), tick), 1);
+        assertNull(datapoint("RetryInvocationAttempts", List.of(new Dimension("EventBusName", "default")), tick));
+    }
+
+    @Test
+    void aRulePublishesTheEventsSentToItsDeadLetterQueueAndTheOnesNotSentUnderItsNameOnly() {
+        activity.attempted(CUSTOM_RULE);
+        activity.sentToDlq(CUSTOM_RULE);
+        activity.sentToDlq(CUSTOM_RULE);
+        activity.failedToBeSentToDlq(CUSTOM_RULE);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        List<Dimension> busAndName = List.of(new Dimension("EventBusName", "sales"),
+                new Dimension("RuleName", "orders"));
+        assertSum(datapoint("InvocationsSentToDlq", busAndName, tick), 2);
+        assertSum(datapoint("InvocationsFailedToBeSentToDlq", busAndName, tick), 1);
+        assertNull(datapoint("InvocationsSentToDlq", List.of(), tick));
+        assertNull(datapoint("InvocationsFailedToBeSentToDlq", List.of(), tick));
+    }
+
+    @Test
+    void theRetryThrottleAndDeadLetterQueueMetricsAreLeftOutOfAMinuteWhereTheyAreZero() {
+        activity.invoked(DEFAULT_RULE);
+        activity.attempted(DEFAULT_RULE);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        List<Dimension> name = List.of(new Dimension("RuleName", "orders"));
+        assertSum(datapoint("InvocationAttempts", name, tick), 1);
+        assertNull(datapoint("RetryInvocationAttempts", name, tick));
+        assertNull(datapoint("ThrottledRules", name, tick));
+        assertNull(datapoint("InvocationsSentToDlq", name, tick));
+        assertNull(datapoint("InvocationsFailedToBeSentToDlq", name, tick));
     }
 
     @Test

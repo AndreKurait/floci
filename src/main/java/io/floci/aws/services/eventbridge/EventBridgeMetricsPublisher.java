@@ -25,7 +25,9 @@ import java.util.Map;
  * dimension for a rule on the default event bus and {@code EventBusName} with {@code RuleName} for a rule on a custom
  * one. The triggered rules and matched events of an event bus, and the triggered rules, invocations, failed
  * invocations, invocation attempts and dead-letter invocations of all the rules of the account's Region, are
- * published for their own dimension sets. A rule nothing happened to in the minute publishes nothing.
+ * published for their own dimension sets. RetryInvocationAttempts, ThrottledRules, InvocationsSentToDlq and
+ * InvocationsFailedToBeSentToDlq join them in a minute where they are not zero, the first two also for the Region and
+ * the last two for the rule only. A rule nothing happened to in the minute publishes nothing.
  */
 @ApplicationScoped
 public class EventBridgeMetricsPublisher {
@@ -113,9 +115,24 @@ public class EventBridgeMetricsPublisher {
                         timestamp));
                 datums.add(MetricDatum.of("DeadLetterInvocations", COUNT, snapshot.deadLetterInvocations(),
                         dimensions, timestamp));
+                addWhenNotZero(datums, "RetryInvocationAttempts", snapshot.retryInvocationAttempts(), dimensions,
+                        timestamp);
+                addWhenNotZero(datums, "ThrottledRules", snapshot.throttledRules(), dimensions, timestamp);
+                addWhenNotZero(datums, "InvocationsSentToDlq", snapshot.invocationsSentToDlq(), dimensions,
+                        timestamp);
+                addWhenNotZero(datums, "InvocationsFailedToBeSentToDlq", snapshot.invocationsFailedToBeSentToDlq(),
+                        dimensions, timestamp);
             }
         }
         return datums;
+    }
+
+    /** EventBridge sends these metrics to CloudWatch only when they are not zero. */
+    private static void addWhenNotZero(List<MetricDatum> datums, String name, long value, List<Dimension> dimensions,
+                                       long timestamp) {
+        if (value != 0) {
+            datums.add(MetricDatum.of(name, COUNT, value, dimensions, timestamp));
+        }
     }
 
     /** A rule on the default event bus is named by its {@code RuleName} alone; any other series names its bus. */

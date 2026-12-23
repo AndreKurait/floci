@@ -47,7 +47,8 @@ public class TargetDispatcher implements Resettable {
     private static final long MAXIMUM_BACKOFF_SECONDS = 300;
     private static final String EXHAUSTED_BY_ATTEMPTS = "MaximumRetryAttempts";
     private static final String EXHAUSTED_BY_AGE = "MaximumEventAgeInSeconds";
-    private static final Set<String> RETRYABLE_ERROR_CODES = Set.of("THROTTLING", "ERROR_FROM_TARGET", "INTERNAL_ERROR");
+    private static final String THROTTLING = "THROTTLING";
+    private static final Set<String> RETRYABLE_ERROR_CODES = Set.of(THROTTLING, "ERROR_FROM_TARGET", "INTERNAL_ERROR");
 
     private final EventBridgeInvoker invoker;
     private final EventBridgeTargetAccess targetAccess;
@@ -219,6 +220,9 @@ public class TargetDispatcher implements Resettable {
     private void attempt(Delivery delivery, Target currentTarget, Instant now) {
         Target target = new Target(currentTarget);
         metrics.attempted(delivery.ruleArn());
+        if (delivery.retryAttempts() > 0) {
+            metrics.retried(delivery.ruleArn());
+        }
         try {
             invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
         } catch (Exception e) {
@@ -231,6 +235,9 @@ public class TargetDispatcher implements Resettable {
             return;
         }
         String errorCode = classify(e);
+        if (THROTTLING.equals(errorCode)) {
+            metrics.throttled(delivery.ruleArn());
+        }
         String message = e.getMessage() != null && !e.getMessage().isBlank()
                 ? e.getMessage()
                 : e.getClass().getSimpleName();
@@ -256,7 +263,7 @@ public class TargetDispatcher implements Resettable {
         }
         String code = aws.getErrorCode() != null ? aws.getErrorCode() : "";
         if (aws.isThrottling()) {
-            return "THROTTLING";
+            return THROTTLING;
         }
         if (aws.getHttpStatus() >= 500) {
             return "ERROR_FROM_TARGET";
@@ -300,7 +307,9 @@ public class TargetDispatcher implements Resettable {
             sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), delivery.eventJson(), null, null, null,
                     attributes, delivery.region());
             metrics.deadLettered(ruleArn);
+            metrics.sentToDlq(ruleArn);
         } catch (RuntimeException e) {
+            metrics.failedToBeSentToDlq(delivery.ruleArn());
             LOG.warnv(e instanceof AwsException ? null : e, "EventBridge rule {0} target {1} dead-letter delivery to {2} failed: {3}",
                     delivery.ruleArn(), target.getId(), queueArn, e.getMessage());
         }

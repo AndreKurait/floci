@@ -128,6 +128,33 @@ class EventBridgeMetricsActivityTest {
     }
 
     @Test
+    void retriesAndThrottledAttemptsCountForTheRuleAndForTheRegionButNotForTheBus() {
+        activity.retried(CUSTOM_RULE);
+        activity.retried(CUSTOM_RULE);
+        activity.throttled(CUSTOM_RULE);
+
+        List<Drained> drained = activity.drain();
+        Snapshot expected = new Snapshot(0, 0, 0, 0, 0, 0, 2, 1, 0, 0);
+
+        assertEquals(expected, series(subjectOf(drained, CUSTOM_RULE)).get(new Dimensions("sales", "orders")));
+        assertEquals(expected, series(subjectOf(drained, null)).get(Dimensions.NONE));
+        assertNull(series(subjectOf(drained, null)).get(new Dimensions("sales", null)));
+    }
+
+    @Test
+    void eventsSentToADeadLetterQueueOrNotSentCountForTheRuleAlone() {
+        activity.sentToDlq(DEFAULT_RULE);
+        activity.sentToDlq(DEFAULT_RULE);
+        activity.failedToBeSentToDlq(DEFAULT_RULE);
+
+        List<Drained> drained = activity.drain();
+
+        assertEquals(new Snapshot(0, 0, 0, 0, 0, 0, 0, 0, 2, 1),
+                series(subjectOf(drained, DEFAULT_RULE)).get(new Dimensions("default", "orders")));
+        assertEquals(1, drained.size());
+    }
+
+    @Test
     void theRulesOfTwoAccountsAreKeptApart() {
         activity.invoked(DEFAULT_RULE);
         activity.invoked("arn:aws:events:eu-west-1:222222222222:rule/orders");
@@ -160,6 +187,10 @@ class EventBridgeMetricsActivityTest {
         activity.failed("not-an-arn");
         activity.attempted(null);
         activity.deadLettered("not-an-arn");
+        activity.retried(null);
+        activity.throttled("not-an-arn");
+        activity.sentToDlq(null);
+        activity.failedToBeSentToDlq("not-an-arn");
 
         assertTrue(activity.drain().isEmpty());
     }

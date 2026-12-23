@@ -531,18 +531,25 @@ stamped with the minute that ended.
 | `FailedInvocations` | `Count` | Invocations that failed for good, once the retries were used up or the error could not be retried |
 | `InvocationAttempts` | `Count` | Attempts to invoke a target, the first one for an event and each retry of it |
 | `DeadLetterInvocations` | `Count` | Events a target did not take that went to the target's dead-letter queue |
+| `RetryInvocationAttempts` | `Count` | Attempts that retried an earlier one that failed; published only when not 0 |
+| `ThrottledRules` | `Count` | Attempts that failed with a throttling error and wait for a retry; published only when not 0 |
+| `InvocationsSentToDlq` | `Count` | Events moved to a target's dead-letter queue; published only when not 0 |
+| `InvocationsFailedToBeSentToDlq` | `Count` | Events that could not be moved to a target's dead-letter queue; published only when not 0 |
 
 A rule on the default event bus is published on `RuleName` alone, and a rule on a custom or partner event bus on
-`EventBusName` and `RuleName`, all six metrics. Each event bus, the default one included, also publishes
+`EventBusName` and `RuleName`, all ten metrics. Each event bus, the default one included, also publishes
 `TriggeredRules` and `MatchedEvents` on `EventBusName`, where `MatchedEvents` counts each event once however many of
 the bus's rules it matched. For all the rules of the account's Region, `TriggeredRules`, `Invocations`,
-`FailedInvocations`, `InvocationAttempts` and `DeadLetterInvocations` are published on no dimension. A rule counts as
+`FailedInvocations`, `InvocationAttempts`, `DeadLetterInvocations`, `RetryInvocationAttempts` and `ThrottledRules` are
+published on no dimension. A rule counts as
 triggered for each event that matches it and each time its schedule fires, but a schedule firing is not a matched
 event. An invocation is counted once, when it starts: a retry is not another invocation but is another invocation
 attempt, so an event delivered at the third try is one `Invocations` and three `InvocationAttempts`. A delivery that
 fails for good counts once in `FailedInvocations` whether or not it has a dead-letter queue, and once in
 `DeadLetterInvocations` only when the event reached the target's dead-letter queue: a target without one, a queue that
-is not a standard SQS queue in the rule's Region and a queue that refuses the event count nothing there. A rule that
+is not a standard SQS queue in the rule's Region and a queue that refuses the event count nothing there. A queue that
+refuses the event, because it is gone or not open to the rule, counts once in `InvocationsFailedToBeSentToDlq`
+instead of `InvocationsSentToDlq`. A rule that
 nothing triggered or invoked in the minute publishes nothing, so an alarm sees missing data for it, and a rule's
 metrics carry its tags as its CloudWatch resource tags.
 `FLOCI_SERVICES_EVENTBRIDGE_CLOUDWATCH_METRICS_ENABLED=false` switches the publisher off. Publication also requires the
@@ -550,10 +557,16 @@ CloudWatch Metrics service to be enabled.
 
 Known differences from AWS:
 
-- A series that published in a minute publishes every metric that applies to it, with 0 for the ones nothing happened
-  to, where AWS publishes nothing for a metric whose count is 0.
-- `ThrottledRules`, `InvocationsSentToDlq`, `InvocationsFailedToBeSentToDlq`, `RetryInvocationAttempts`,
-  `IngestionToInvocationStartLatency` and the `EventSourceName` dimension of partner events are not published.
+- A series that published in a minute publishes the first six metrics that apply to it, with 0 for the ones nothing
+  happened to, where AWS publishes nothing for a metric whose count is 0.
+- `ThrottledRules` has no EventBridge throttle behind it: Floci has no limit on the rules a Region triggers per
+  second. It counts the delivery attempts that failed with a throttling error, which are the ones Floci retries later,
+  whether the target answered it or an API destination's `InvocationRateLimitPerSecond` raised it. AWS counts the times
+  EventBridge itself throttled a rule's execution for the account's invocation rate.
+- `RetryInvocationAttempts` and `ThrottledRules` are published for the rule and the Region, and not for the event bus
+  that AWS lists as a dimension of both. `InvocationsSentToDlq` and `InvocationsFailedToBeSentToDlq` are published
+  for the rule alone, as AWS lists them. `IngestionToInvocationStartLatency` and the `EventSourceName` dimension of
+  partner events are not published.
 - `DeadLetterInvocations` counts an event once when it reaches the target's dead-letter queue. AWS's wording for it is
   that a rule's target was not invoked for an event, and what else raises it has not been checked against AWS.
 - The metrics of EventBridge Pipes and EventBridge Scheduler, and of the separate EventBridge v2 service, are not

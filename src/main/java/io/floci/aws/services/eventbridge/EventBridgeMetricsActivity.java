@@ -12,9 +12,10 @@ import java.util.Map;
 
 /**
  * What the rules did since the last AWS/Events metrics tick: the rules that an event or a schedule triggered, the
- * events that matched a rule, the target invocations, their attempts including the retries, the ones that failed for
- * good and the events that went to a dead-letter queue. Each is kept for the rule, and the triggered rules and
- * matched events also for the event bus and for all the rules of the account's Region,
+ * events that matched a rule, the target invocations, their attempts and the retries among them, the attempts that
+ * were throttled, the invocations that failed for good and the events that went to a dead-letter queue or could not.
+ * Each is kept for the rule, and the triggered rules and matched events also for the event bus. All but the events
+ * that went to a dead-letter queue or could not are also kept for all the rules of the account's Region,
  * the dimension sets the EventBridge user guide lists. A rule on the default event bus is told by its name alone and
  * a rule on a custom event bus by its bus and name.
  */
@@ -32,10 +33,17 @@ public class EventBridgeMetricsActivity {
 
     /** What one series saw within one tick. */
     record Snapshot(long triggeredRules, long matchedEvents, long invocations, long failedInvocations,
-                    long invocationAttempts, long deadLetterInvocations) {
+                    long invocationAttempts, long deadLetterInvocations, long retryInvocationAttempts,
+                    long throttledRules, long invocationsSentToDlq, long invocationsFailedToBeSentToDlq) {
 
         Snapshot(long triggeredRules, long matchedEvents, long invocations, long failedInvocations) {
             this(triggeredRules, matchedEvents, invocations, failedInvocations, 0, 0);
+        }
+
+        Snapshot(long triggeredRules, long matchedEvents, long invocations, long failedInvocations,
+                 long invocationAttempts, long deadLetterInvocations) {
+            this(triggeredRules, matchedEvents, invocations, failedInvocations, invocationAttempts,
+                    deadLetterInvocations, 0, 0, 0, 0);
         }
     }
 
@@ -87,10 +95,15 @@ public class EventBridgeMetricsActivity {
         long failedInvocations;
         long invocationAttempts;
         long deadLetterInvocations;
+        long retryInvocationAttempts;
+        long throttledRules;
+        long invocationsSentToDlq;
+        long invocationsFailedToBeSentToDlq;
 
         Snapshot snapshot() {
             return new Snapshot(triggeredRules, matchedEvents, invocations, failedInvocations, invocationAttempts,
-                    deadLetterInvocations);
+                    deadLetterInvocations, retryInvocationAttempts, throttledRules, invocationsSentToDlq,
+                    invocationsFailedToBeSentToDlq);
         }
     }
 
@@ -185,6 +198,52 @@ public class EventBridgeMetricsActivity {
         synchronized (this) {
             counters(ref.ruleSubject(), ref.ruleDimensions(), null).deadLetterInvocations++;
             counters(ref.regionSubject(), Dimensions.NONE, null).deadLetterInvocations++;
+        }
+    }
+
+    /** An attempt to invoke a target of the rule was a retry of an earlier one that failed. */
+    void retried(String ruleArn) {
+        RuleRef ref = RuleRef.of(ruleArn);
+        if (ref == null) {
+            return;
+        }
+        synchronized (this) {
+            counters(ref.ruleSubject(), ref.ruleDimensions(), null).retryInvocationAttempts++;
+            counters(ref.regionSubject(), Dimensions.NONE, null).retryInvocationAttempts++;
+        }
+    }
+
+    /** An attempt to invoke a target of the rule was throttled, and is retried later unless it ran out of retries. */
+    void throttled(String ruleArn) {
+        RuleRef ref = RuleRef.of(ruleArn);
+        if (ref == null) {
+            return;
+        }
+        synchronized (this) {
+            counters(ref.ruleSubject(), ref.ruleDimensions(), null).throttledRules++;
+            counters(ref.regionSubject(), Dimensions.NONE, null).throttledRules++;
+        }
+    }
+
+    /** An event a target of the rule did not take was moved to the target's dead-letter queue. */
+    void sentToDlq(String ruleArn) {
+        RuleRef ref = RuleRef.of(ruleArn);
+        if (ref == null) {
+            return;
+        }
+        synchronized (this) {
+            counters(ref.ruleSubject(), ref.ruleDimensions(), null).invocationsSentToDlq++;
+        }
+    }
+
+    /** An event a target of the rule did not take could not be moved to the target's dead-letter queue. */
+    void failedToBeSentToDlq(String ruleArn) {
+        RuleRef ref = RuleRef.of(ruleArn);
+        if (ref == null) {
+            return;
+        }
+        synchronized (this) {
+            counters(ref.ruleSubject(), ref.ruleDimensions(), null).invocationsFailedToBeSentToDlq++;
         }
     }
 
