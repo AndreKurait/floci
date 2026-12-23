@@ -100,8 +100,7 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         }
 
         // provision() re-runs on every UpdateStack, so a same-named stream already on file must be
-        // reconciled instead of re-created (createStream throws ResourceInUseException). ShardCount
-        // changes aren't reconciled here: KinesisService has no UpdateShardCount support to call into.
+        // reconciled instead of re-created (createStream throws ResourceInUseException).
         KinesisStream prior = existingStream(priorPhysicalId, ctx.region());
         KinesisStream stream = ctx.reusesPriorEntity(name) ? prior : null;
         if (stream != null) {
@@ -138,6 +137,11 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             }
             if (!desiredMode.equals(stream.getStreamMode())) {
                 kinesisService.updateStreamMode(name, desiredMode, ctx.region());
+            }
+            // UpdateShardCount's own limits hold: at most twice and at least half the shards the stream has.
+            if (shards != null && DEFAULT_STREAM_MODE.equals(desiredMode)
+                    && shardCount != stream.getShards().stream().filter(shard -> !shard.isClosed()).count()) {
+                kinesisService.updateShardCount(name, shardCount, "UNIFORM_SCALING", ctx.region());
             }
             stream = kinesisService.describeStream(name, ctx.region());
         } else {
