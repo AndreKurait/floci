@@ -97,7 +97,6 @@ AWS::EventsV2::ResourcePolicy
 AWS::EventsV2::Subscriber
 AWS::GuardDuty::MalwareProtectionPlan
 AWS::IAM::AccessKey
-AWS::IAM::GroupPolicy
 AWS::IoT::Authorizer
 AWS::IoT::DomainConfiguration
 AWS::IoT::Policy

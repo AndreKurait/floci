@@ -50,6 +50,24 @@
     "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}},
     "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}
   },
+  "IamGroupPolicy": {
+    "type": "AWS::IAM::GroupPolicy",
+    "extra": {"Owner": {"Type": "AWS::IAM::Group"}},
+    "fixed": {"PolicyName": "p-{S}", "GroupName": {"Ref": "Owner"}},
+    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}},
+    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}
+  },
+  "IamGroup": {
+    "type": "AWS::IAM::Group",
+    "a": {"Path": "/old/", "ManagedPolicyArns": ["arn:aws:iam::aws:policy/ReadOnlyAccess", "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"], "Policies": [{"PolicyName": "changed", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}, {"PolicyName": "dropped", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}]},
+    "b": {"ManagedPolicyArns": ["arn:aws:iam::aws:policy/ReadOnlyAccess", "arn:aws:iam::aws:policy/SecurityAudit"], "Policies": [{"PolicyName": "changed", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}, {"PolicyName": "added", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}]}
+  },
+  "IamUserToGroupAddition": {
+    "type": "AWS::IAM::UserToGroupAddition",
+    "extra": {"One": {"Type": "AWS::IAM::Group"}, "Two": {"Type": "AWS::IAM::Group"}},
+    "a": {"GroupName": {"Ref": "One"}, "Users": ["@{UserA}"]},
+    "b": {"GroupName": {"Ref": "Two"}, "Users": ["@{UserA}", "@{UserB}"]}
+  },
   "Bucket": {
     "type": "AWS::S3::Bucket",
     "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "PublicAccessBlockConfiguration": {"BlockPublicAcls": true}},

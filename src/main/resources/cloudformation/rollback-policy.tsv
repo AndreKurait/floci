@@ -169,6 +169,7 @@ AWS::EventsV2::ResourcePolicy	own
 AWS::EventsV2::Subscriber	own
 AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
+AWS::IAM::Group	own
 AWS::IAM::GroupPolicy	own
 AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::ManagedPolicy	own
@@ -178,6 +179,7 @@ AWS::IAM::RolePolicy	own
 AWS::IAM::ServiceLinkedRole	own
 AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::UserPolicy	own
+AWS::IAM::UserToGroupAddition	own
 AWS::IoT::Authorizer	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property
 AWS::IoT::Policy	replay
