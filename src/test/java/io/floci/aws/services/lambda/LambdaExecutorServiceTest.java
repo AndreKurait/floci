@@ -13,6 +13,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.PendingInvocation;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
+import io.floci.aws.services.xray.XraySegmentRecorder;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.TestTime;
@@ -55,6 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -594,6 +596,79 @@ class LambdaExecutorServiceTest {
         assertNull(result.getFunctionError());
         verify(warmPool).release(handle);
         verify(warmPool, never()).destroyHandle(handle);
+    }
+
+    private static final String TRACE_ROOT = "1-5f3b8a0e-3c9d4d8e9b7a2c1d4e5f6a7b";
+
+    private XraySegmentRecorder.LambdaInvocation tracedInvocation(XraySegmentRecorder xray) {
+        XraySegmentRecorder.Trace trace = new XraySegmentRecorder.Trace("000000000000", "us-east-1", TRACE_ROOT, null,
+                "1111111111111111", 1.0);
+        XraySegmentRecorder.LambdaInvocation invocation =
+                new XraySegmentRecorder.LambdaInvocation(trace, "2222222222222222");
+        when(xray.beginLambda("000000000000", "us-east-1", null)).thenReturn(Optional.of(invocation));
+        return invocation;
+    }
+
+    /** Answers the invocation with {@code result} and returns what the runtime was told is the trace. */
+    private AtomicReference<String> answerAndKeepTraceHeader(InvokeResult result) {
+        AtomicReference<String> header = new AtomicReference<>();
+        RuntimeApiServer runtime = mock(RuntimeApiServer.class);
+        ContainerHandle handle = new ContainerHandle("traced", "test-fn", runtime, ContainerState.WARM);
+        when(warmPool.acquire(fn)).thenReturn(handle);
+        doAnswer(call -> {
+            PendingInvocation pending = call.getArgument(0);
+            header.set(pending.getTraceId());
+            pending.getResultFuture().complete(result);
+            return pending.getResultFuture();
+        }).when(runtime).enqueue(any());
+        return header;
+    }
+
+    @Test
+    void anActiveFunctionRecordsItsSegmentsAndItsRuntimeSeesTheTraceHeader() {
+        XraySegmentRecorder xray = mock(XraySegmentRecorder.class);
+        XraySegmentRecorder.LambdaInvocation invocation = tracedInvocation(xray);
+        LambdaExecutorService traced = registerExecutor(
+                new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, xray));
+        fn.setTracingMode("Active");
+        AtomicReference<String> header = answerAndKeepTraceHeader(
+                new InvokeResult(200, null, "{}".getBytes(), null, "traced"));
+
+        InvokeResult result = traced.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
+
+        assertEquals(200, result.getStatusCode());
+        assertEquals("Root=" + TRACE_ROOT + ";Parent=2222222222222222;Sampled=1", header.get());
+        verify(xray).recordLambda(eq(invocation), eq("test-fn"), eq(fn.getFunctionArn()), any(), eq(false));
+    }
+
+    @Test
+    void aFunctionErrorOfAnActiveFunctionIsRecordedAsAFault() {
+        XraySegmentRecorder xray = mock(XraySegmentRecorder.class);
+        XraySegmentRecorder.LambdaInvocation invocation = tracedInvocation(xray);
+        LambdaExecutorService traced = registerExecutor(
+                new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, xray));
+        fn.setTracingMode("Active");
+        answerAndKeepTraceHeader(new InvokeResult(200, "Unhandled", "{}".getBytes(), null, "traced"));
+
+        traced.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
+
+        verify(xray).recordLambda(eq(invocation), eq("test-fn"), eq(fn.getFunctionArn()), any(), eq(true));
+    }
+
+    @Test
+    void aFunctionThatIsNotActiveRecordsNoSegmentsAndKeepsTheTraceItWasSent() {
+        XraySegmentRecorder xray = mock(XraySegmentRecorder.class);
+        LambdaExecutorService traced = registerExecutor(
+                new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, xray));
+        fn.setTracingMode("PassThrough");
+        AtomicReference<String> header = answerAndKeepTraceHeader(
+                new InvokeResult(200, null, "{}".getBytes(), null, "traced"));
+
+        traced.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
+
+        assertNull(header.get());
+        verify(xray, never()).beginLambda(any(), any(), any());
+        verify(xray, never()).recordLambda(any(), any(), any(), any(), anyBoolean());
     }
 
     private void stubInvocationResult(ContainerHandle handle, InvokeResult result) {

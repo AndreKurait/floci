@@ -69,6 +69,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sqs.SqsQueryHandler;
+import io.floci.aws.services.xray.XraySegmentRecorder;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -152,6 +153,7 @@ public class ApiGatewayExecuteController {
             new com.fasterxml.jackson.databind.ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final String DEFAULT_STAGE = "$default";
+    private static final String XRAY_TRACE_HEADER = "X-Amzn-Trace-Id";
     private static final int EXECUTE_API_PREFIX_SEGMENTS = 2;
     private static final Set<String> V2_TEXT_CONTENT_TYPES = Set.of(
             MediaType.TEXT_PLAIN,
@@ -190,8 +192,42 @@ public class ApiGatewayExecuteController {
     private final HttpProxyInvoker httpProxyInvoker;
     private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
     private final ExecuteApiResourcePolicy resourcePolicy;
+    /** Records a traced stage's segment; null where a test builds the controller without X-Ray. */
+    private final XraySegmentRecorder xray;
     private final ResponseParameterMapper responseParameterMapper =
             new ResponseParameterMapper(new ContextValueResolver());
+
+    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService,
+                                       CognitoUserPoolAuthorizer cognitoAuthorizer,
+                                       ApiGatewayV2Service apiGatewayV2Service,
+                                       LambdaService lambdaService,
+                                       RegionResolver regionResolver,
+                                       ObjectMapper objectMapper,
+                                       VtlTemplateEngine vtlEngine,
+                                       AwsServiceRouter serviceRouter,
+                                       WebSocketConnectionManager webSocketConnectionManager,
+                                       ElbV2Service elbV2Service,
+                                       SqsQueryHandler sqsQueryHandler,
+                                       ApiGatewayExecuteRouteContext routeContext,
+                                       JwtSignatureVerifier jwtSignatureVerifier,
+                                       RequestContext requestContext,
+                                       ExecuteApiSigV4Authorizer sigV4Authorizer,
+                                       RestLambdaAuthorizer restLambdaAuthorizer,
+                                       AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
+                                       ServiceCallAuthorizer serviceCallAuthorizer,
+                                       ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
+                                       CallerCallAuthorizer callerCallAuthorizer,
+                                       CloudMapInstanceResolver cloudMapInstanceResolver,
+                                       HttpProxyInvoker httpProxyInvoker,
+                                       Clock clock,
+                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer,
+                                       ExecuteApiResourcePolicy resourcePolicy) {
+        this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver, objectMapper,
+                vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service, sqsQueryHandler, routeContext,
+                jwtSignatureVerifier, requestContext, sigV4Authorizer, restLambdaAuthorizer,
+                authorizerPolicyEvaluator, serviceCallAuthorizer, serviceRoleCallAuthorizer, callerCallAuthorizer,
+                cloudMapInstanceResolver, httpProxyInvoker, clock, integrationAuthorizer, resourcePolicy, null);
+    }
 
     @Inject
     public ApiGatewayExecuteController(ApiGatewayService apiGatewayService,
@@ -218,7 +254,9 @@ public class ApiGatewayExecuteController {
                                        HttpProxyInvoker httpProxyInvoker,
                                        Clock clock,
                                        ApiGatewayIntegrationAuthorizer integrationAuthorizer,
-                                       ExecuteApiResourcePolicy resourcePolicy) {
+                                       ExecuteApiResourcePolicy resourcePolicy,
+                                       XraySegmentRecorder xray) {
+        this.xray = xray;
         this.apiGatewayService = apiGatewayService;
         this.cognitoAuthorizer = cognitoAuthorizer;
         this.apiGatewayV2Service = apiGatewayV2Service;
@@ -542,6 +580,50 @@ public class ApiGatewayExecuteController {
 
     Response dispatch(String httpMethod, String apiId, String stageName,
                               String proxy, HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+        if (xray == null) {
+            return dispatchRequest(httpMethod, apiId, stageName, proxy, headers, uriInfo, body);
+        }
+        Response response = null;
+        try {
+            response = dispatchRequest(httpMethod, apiId, stageName, proxy, headers, uriInfo, body);
+            return response;
+        } finally {
+            Optional<XraySegmentRecorder.Trace> trace = xray.takeCurrent();
+            if (trace.isPresent()) {
+                recordStageSegment(trace.get(), httpMethod, apiId, stageName, headers, uriInfo,
+                        response == null ? Response.Status.INTERNAL_SERVER_ERROR.getStatusCode() : response.getStatus());
+            }
+        }
+    }
+
+    /** Names the request the trace of a REST stage with tracing on, once the stage is known. */
+    private void beginTrace(String region, Stage stage, HttpHeaders headers) {
+        if (xray != null && stage.isTracingEnabled()) {
+            xray.begin(requestContext.getAccountId(), region,
+                    headers == null ? null : headers.getHeaderString(XRAY_TRACE_HEADER)).ifPresent(xray::makeCurrent);
+        }
+    }
+
+    private void recordStageSegment(XraySegmentRecorder.Trace trace, String httpMethod, String apiId,
+                                    String stageName, HttpHeaders headers, UriInfo uriInfo, int status) {
+        String apiName = apiId;
+        try {
+            apiName = apiGatewayService.getRestApi(trace.region(), apiId).getName();
+        } catch (AwsException gone) {
+            LOG.debugv("The REST API {0} is gone, so its X-Ray segment is named by its id: {1}", apiId,
+                    gone.getMessage());
+        }
+        String stageArn = AwsArnUtils.Arn.of("apigateway", trace.region(), "",
+                ApiGatewayResourceType.REST_API.prefix() + apiId + ApiGatewayResourceType.STAGE.prefix() + stageName)
+                .toString();
+        xray.recordStage(trace, new XraySegmentRecorder.StageRequest(apiName, apiId, stageName, stageArn,
+                routeContext.requestId(headers), httpMethod, uriInfo.getRequestUri().toString(),
+                headers == null ? null : headers.getHeaderString(HttpHeaders.USER_AGENT), routeContext.sourceIp(),
+                status));
+    }
+
+    private Response dispatchRequest(String httpMethod, String apiId, String stageName,
+                                     String proxy, HttpHeaders headers, UriInfo uriInfo, byte[] body) {
         String region = regionResolver.resolveRegion(headers);
         ApiGatewayService.CustomDomainRoute mappedDomain = routeContext.mappedDomain();
         if (mappedDomain != null) {
@@ -616,6 +698,7 @@ public class ApiGatewayExecuteController {
                     .type(MediaType.APPLICATION_JSON).build();
         }
         Stage stage = resolved.stage();
+        beginTrace(region, stage, headers);
 
         String path = "/" + (proxy == null ? "" : proxy);
         GatewayResponseScope scope = new GatewayResponseScope(region, apiId, stageName, stage, httpMethod, path,

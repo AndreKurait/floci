@@ -156,6 +156,18 @@ These APIs configure and report settings. Floci does not detect or terminate rec
 invocations, emit recursion notifications or metrics, or propagate X-Ray lineage.
 SAM forwarding of `RecursiveLoop` is not implemented.
 
+### X-Ray tracing
+
+A function whose `TracingConfig.Mode` is `Active` writes two segments to Floci's
+[X-Ray](xray.md#segments-floci-records) for each synchronous invocation: `AWS::Lambda`, the service
+segment, and `AWS::Lambda::Function`, the function's own, a child of the first. Both are stored in the
+function's account and Region and are marked `fault` when the function returns a function error. They
+join the trace the `X-Amzn-Trace-Id` header of `Invoke` names, or the trace of the API Gateway stage that
+is invoking the function on the same call, and a request that says `Sampled=0` is not recorded. The
+runtime receives that trace in `_X_AMZN_TRACE_ID`, with the function segment as `Parent`. A `PassThrough`
+function records nothing and receives the caller's header unchanged. Subsegments (`Initialization`,
+`Invocation`, `Overhead`) and asynchronous `Event` invocations are not recorded.
+
 ### Runtime management configuration
 
 `GetRuntimeManagementConfig` and `PutRuntimeManagementConfig` use the native
