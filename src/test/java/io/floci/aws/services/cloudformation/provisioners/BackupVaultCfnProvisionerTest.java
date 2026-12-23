@@ -632,12 +632,73 @@ class BackupVaultCfnProvisionerTest {
         vaultHolding(Map.of(), OLD_POLICY, null);
         StackResource r = resource("my-vault");
         provisioner.provision(r, withSettings(props("my-vault", null, null)), ctx("my-vault"));
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("other", null, null), ctx("my-vault")));
+
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    private void vaultGone() {
         when(backup.describeBackupVault("my-vault", REGION)).thenThrow(NOT_FOUND);
         when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
                 .thenReturn(vault("my-vault", null, Map.of()));
+    }
 
+    @Test
+    void aVaultTheUpdateHadToCreateAgainIsDeletedAgainByTheRollback() {
+        vaultGone();
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, withSettings(props("my-vault", null, Map.of("env", "dev"))), ctx("my-vault"));
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        clearInvocations(backup);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(backup).deleteBackupVault("my-vault", REGION);
+        verify(backup, never()).putBackupVaultAccessPolicy(any(), any(), any());
+        verify(backup, never()).deleteBackupVaultAccessPolicy(any(), any());
+        verify(backup, never()).tagResource(any(), anyMap());
+        assertEquals("my-vault", r.getPhysicalId());
+        assertEquals("my-vault", r.getAttributes().get("BackupVaultName"));
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void aFailedDeleteOfTheVaultCreatedAgainKeepsTheSnapshotForARetry() {
+        vaultGone();
+        StackResource r = resource("my-vault");
         provisioner.provision(r, props("my-vault", null, null), ctx("my-vault"));
+        doThrow(new AwsException("InvalidRequestException", "has recovery points", 400))
+                .when(backup).deleteBackupVault("my-vault", REGION);
 
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void aVaultCreatedByTheStackLeavesNoSnapshotToUndo() {
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+                .thenReturn(vault("my-vault", null, Map.of()));
+        StackResource r = resource(null);
+
+        provisioner.provision(r, withSettings(props("my-vault", null, null)), ctx());
+
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void aSettingRefusedWhileTheUpdateCreatesTheVaultAgainRemovesItAndLeavesNoSnapshot() {
+        vaultGone();
+        doThrow(new AwsException("InvalidParameterValueException", "bad lock", 400))
+                .when(backup).putBackupVaultLockConfiguration(eq("my-vault"), eq(REGION), anyLong(), anyLong(), isNull());
+        StackResource r = resource("my-vault");
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(r, withSettings(props("my-vault", null, null)), ctx("my-vault")));
+
+        verify(backup).deleteBackupVault("my-vault", REGION);
         assertFalse(provisioner.retainsFailedUpdateState(r));
     }
 }

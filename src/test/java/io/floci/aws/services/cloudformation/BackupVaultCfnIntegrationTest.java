@@ -181,6 +181,24 @@ class BackupVaultCfnIntegrationTest {
     }
 
     @Test
+    void aFailedUpdateThatCreatedTheVaultAgainDeletesItAgain() {
+        cloudFormation(ROLLBACK_STACK, rollbackTemplate("Before", ""), "CreateStack", Map.of("Tag", "one"));
+        describeStack(ROLLBACK_STACK, "CREATE_COMPLETE");
+        given().header("Authorization", BACKUP_AUTH)
+        .when().delete("/backup-vaults/" + ROLLBACK_VAULT).then().statusCode(204);
+        describeVault(ROLLBACK_VAULT).statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+
+        cloudFormation(ROLLBACK_STACK, rollbackTemplate("After", CfnStackWaits.failingResourceAfter("Vault")),
+            "UpdateStack", Map.of("Tag", "two"));
+        describeStack(ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        describeVault(ROLLBACK_VAULT).statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+
+        cloudFormation(ROLLBACK_STACK, rollbackTemplate("Before", ""), "DeleteStack", Map.of());
+        CfnStackWaits.awaitStackDeleted(ROLLBACK_STACK);
+    }
+
+    @Test
     void createUpdateAndDeleteBackupVaults() {
         cloudFormation("CreateStack", Map.of("TagValue", "v1"));
         String created = describeStacks("CREATE_COMPLETE");

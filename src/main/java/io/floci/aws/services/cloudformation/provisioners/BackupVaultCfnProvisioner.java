@@ -48,8 +48,9 @@ import java.util.UUID;
  * service refuses it and every later update of the stack would fail.
  *
  * <p>An in-place update records the tags, and the policy and notification target it is about to write,
- * before it changes anything, so a failed stack update puts them back, the policy first. A lock is not
- * undone: a compliance lock cannot be removed once its grace period has passed.
+ * before it changes anything, so a failed stack update puts them back, the policy first. A vault the
+ * update had to create again, because it was deleted outside the stack, is deleted again by that
+ * rollback. A lock is not undone: a compliance lock cannot be removed once its grace period has passed.
  */
 @ApplicationScoped
 public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
@@ -111,6 +112,10 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             throw e;
         }
         record(r, created);
+        if (ctx.isUpdate()) {
+            // The vault the update started from is gone, so this one is the update's to undo.
+            CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT);
+        }
     }
 
     /**
@@ -349,12 +354,18 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts back what the update's snapshot holds: the policy first, since it decides who may act on the
      * vault, then the notification target and the tags. An update that recorded nothing changed nothing
-     * in place. The vault's lock is left as the update set it.
+     * in place. A vault the update created again is deleted instead. The vault's lock is left as the
+     * update set it.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
         if (snapshot == null) {
+            return true;
+        }
+        // A vault the update created because the prior one was gone is deleted again.
+        if (CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT, "BackupVaultName",
+                backupService::deleteBackupVault)) {
             return true;
         }
         String name = CfnRollback.snapshotText(snapshot, "vaultName");
