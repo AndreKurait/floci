@@ -774,14 +774,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         if (!handles.isEmpty()) {
             LOG.infov("Stopping {0} RDS container(s)", handles.size());
         }
-        for (RdsContainerHandle handle : handles) {
+        ContainerTeardowns.stopContainers(handles, handle -> {
             try {
                 stop(handle);
             } catch (RuntimeException | Error e) {
                 LOG.warnv(e, "Failed to stop RDS container {0}; continuing",
                         handle.getContainerId());
             }
-        }
+        }, "Could not stop every RDS container");
     }
 
     /**

@@ -1,6 +1,7 @@
 package io.floci.aws.services.memorydb.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -371,20 +372,6 @@ public class MemoryDbContainerManager implements ShutdownHook {
         if (!handles.isEmpty()) {
             LOG.infov("Stopping {0} MemoryDB container(s) on shutdown", handles.size());
         }
-        RuntimeException failure = null;
-        for (MemoryDbContainerHandle handle : handles) {
-            try {
-                stop(handle);
-            } catch (RuntimeException e) {
-                if (failure == null) {
-                    failure = e;
-                } else {
-                    failure.addSuppressed(e);
-                }
-            }
-        }
-        if (failure != null) {
-            throw failure;
-        }
+        ContainerTeardowns.stopContainers(handles, this::stop, "Could not stop every MemoryDB container");
     }
 }

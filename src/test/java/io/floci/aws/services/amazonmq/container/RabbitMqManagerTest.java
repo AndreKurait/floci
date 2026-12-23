@@ -14,6 +14,7 @@ import io.floci.aws.services.amazonmq.model.Broker;
 import io.floci.aws.services.amazonmq.model.BrokerInstance;
 import io.floci.aws.services.amazonmq.model.MqUser;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -256,6 +257,32 @@ class RabbitMqManagerTest {
         assertNull(broker.getContainerId());
         manager.stopAll();
         verify(lifecycleManager, Mockito.times(1)).stopAndRemove(anyString(), any());
+    }
+
+    @Test
+    void shutdownStopsTheBrokersSideBySide() {
+        ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+        selfReturningBuilder(containerBuilder);
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
+        Map<Integer, ContainerLifecycleManager.EndpointInfo> endpoints = Map.of(
+                5672, new ContainerLifecycleManager.EndpointInfo("localhost", 5680),
+                15672, new ContainerLifecycleManager.EndpointInfo("localhost", 15680));
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-1", endpoints),
+                new ContainerLifecycleManager.ContainerInfo("container-2", endpoints));
+        RabbitMqManager manager = new RabbitMqManager(containerBuilder, lifecycleManager,
+                Mockito.mock(ContainerLogStreamer.class), Mockito.mock(ContainerDetector.class),
+                Mockito.mock(PortAllocator.class), configWithDefaultPortRanges(), regionResolver());
+        manager.startContainer(broker("b-1"));
+        manager.startContainer(broker("b-2"));
+        SideBySideStops stops = new SideBySideStops(2);
+        Mockito.doAnswer(stops).when(lifecycleManager).stopAndRemove(anyString(), any());
+
+        manager.stopAll();
+
+        stops.assertBegunTogether();
+        verify(lifecycleManager).stopAndRemove(eq("container-1"), any());
+        verify(lifecycleManager).stopAndRemove(eq("container-2"), any());
     }
 
     /**

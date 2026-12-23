@@ -22,6 +22,7 @@ import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -31,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -217,6 +219,25 @@ class FlinkContainerManagerTest {
         manager.stopAll();
         verify(lifecycleManager).stopAndRemove("tm-survivor", null);
         verify(lifecycleManager).stopAndRemove(eq("jm-survivor"), any());
+    }
+
+    /** Each cluster's TaskManager goes before its JobManager, whose network namespace it shares. */
+    @Test
+    void shutdownStopsTheClustersSideBySide() {
+        survivingContainers("floci-aws-", "running");
+        when(flinkRest.isRestUp("http://jm:8081")).thenReturn(true);
+        when(flinkRest.jobState("http://jm:8081", "job-1")).thenReturn("RUNNING");
+        assertTrue(manager.adoptRunningCluster(codeApplication("first")));
+        assertTrue(manager.adoptRunningCluster(codeApplication("second")));
+        SideBySideStops taskManagers = new SideBySideStops(2);
+        Mockito.doAnswer(taskManagers).when(lifecycleManager).stopAndRemove("tm-survivor", null);
+
+        manager.stopAll();
+
+        taskManagers.assertBegunTogether();
+        InOrder order = Mockito.inOrder(lifecycleManager);
+        order.verify(lifecycleManager, times(2)).stopAndRemove("tm-survivor", null);
+        order.verify(lifecycleManager, times(2)).stopAndRemove(eq("jm-survivor"), any());
     }
 
     /** What survives of a cluster goes under both name forms, the current one and the legacy {@code floci-} one. */

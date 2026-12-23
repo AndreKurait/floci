@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -422,6 +423,26 @@ class NeptuneContainerManagerTest {
         assertThrows(IllegalStateException.class, () -> manager.start("cluster1", "tinkerpop/gremlin-server:3.7.3",
                 NeptuneDbType.GREMLIN, "000000000000", "us-east-1", null));
         startWithSetup(verify(lifecycle, never()));
+    }
+
+    @Test
+    void shutdownStopsTheContainersSideBySide() throws IOException {
+        try (ServerSocket first = backend(GREMLIN_REPLY); ServerSocket second = backend(GREMLIN_REPLY)) {
+            ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+            when(startWithSetup(lifecycle)).thenReturn(info(first, 8182), info(second, 8182));
+            NeptuneContainerManager manager = newManager(lifecycle);
+            for (String cluster : List.of("cluster1", "cluster2")) {
+                manager.start(cluster, "tinkerpop/gremlin-server:3.7.3", NeptuneDbType.GREMLIN, "000000000000",
+                        "us-east-1", null);
+            }
+            SideBySideStops stops = new SideBySideStops(2);
+            when(lifecycle.stopAndConfirmRemoved(any(), any(), anyInt(), anyBoolean())).thenAnswer(stops);
+
+            manager.stopAll();
+
+            stops.assertBegunTogether();
+            verify(lifecycle, times(2)).stopAndConfirmRemoved(eq("container-id"), any(), eq(30), eq(true));
+        }
     }
 
     @Test

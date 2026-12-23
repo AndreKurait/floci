@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
@@ -31,10 +32,12 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -98,6 +101,50 @@ class ElastiCacheContainerManagerTest {
 
         verify(lifecycleManager, never()).removeIfExists(anyString());
         verify(lifecycleManager, never()).createAndStartEphemeral(any());
+    }
+
+    @Test
+    void shutdownStopsTheContainersSideBySide() throws IOException {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            Thread acceptor = new Thread(() -> {
+                for (int probe = 0; probe < 2; probe++) {
+                    try (Socket socket = serverSocket.accept()) {
+                        socket.getInputStream().read(new byte[1024]);
+                        socket.getOutputStream().write("+PONG\r\n".getBytes(StandardCharsets.UTF_8));
+                        socket.getOutputStream().flush();
+                    } catch (IOException e) {
+                        LOG.debugv(e, "Acceptor socket closed during test teardown");
+                    }
+                }
+            });
+            acceptor.setDaemon(true);
+            acceptor.start();
+            ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+            Map<Integer, ContainerLifecycleManager.EndpointInfo> endpoints = Map.of(6379,
+                    new ContainerLifecycleManager.EndpointInfo("127.0.0.1", serverSocket.getLocalPort()));
+            when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                    new ContainerLifecycleManager.ContainerInfo("container-1", endpoints),
+                    new ContainerLifecycleManager.ContainerInfo("container-2", endpoints));
+            ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+            ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+            when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+            when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+            EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+            when(config.services().elasticache().dockerNetwork()).thenReturn(Optional.empty());
+            ElastiCacheContainerManager manager = new ElastiCacheContainerManager(containerBuilder, lifecycleManager,
+                    mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                    new RegionResolver("us-east-1", "000000000000"), mock(BackendNetworks.class));
+            manager.start("group-1", "valkey/valkey:7.2", "us-east-1");
+            manager.start("group-2", "valkey/valkey:7.2", "us-east-1");
+            SideBySideStops stops = new SideBySideStops(2);
+            when(lifecycleManager.stopAndConfirmRemoved(any(), any(), anyInt(), anyBoolean())).thenAnswer(stops);
+
+            manager.stopAll();
+
+            stops.assertBegunTogether();
+            verify(lifecycleManager).stopAndConfirmRemoved(eq("container-1"), any(), eq(5), eq(true));
+            verify(lifecycleManager).stopAndConfirmRemoved(eq("container-2"), any(), eq(5), eq(true));
+        }
     }
 
     @Test

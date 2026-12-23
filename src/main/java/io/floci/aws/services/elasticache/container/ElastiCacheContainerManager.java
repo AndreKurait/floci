@@ -5,6 +5,7 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.StatsCmd;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -625,8 +626,6 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         if (!handles.isEmpty()) {
             LOG.infov("Stopping {0} ElastiCache container(s) on shutdown", handles.size());
         }
-        for (ElastiCacheContainerHandle handle : handles) {
-            stop(handle);
-        }
+        ContainerTeardowns.stopContainers(handles, this::stop, "Could not stop every ElastiCache container");
     }
 }

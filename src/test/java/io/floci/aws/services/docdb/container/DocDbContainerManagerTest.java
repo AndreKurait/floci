@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
@@ -225,7 +226,10 @@ class DocDbContainerManagerTest {
             DocDbContainerHandle first = handles.getFirst();
             manager.stop(new DocDbContainerHandle(first.getContainerId(), "shared", first.getHost(), first.getPort()));
             verify(lifecycle, never()).stopAndConfirmRemoved(eq(handles.get(1).getContainerId()), any(), anyInt(), anyBoolean());
+            SideBySideStops stops = new SideBySideStops(3);
+            when(lifecycle.stopAndConfirmRemoved(any(), any(), anyInt(), anyBoolean())).thenAnswer(stops);
             manager.stopAll();
+            stops.assertBegunTogether();
             for (DocDbContainerHandle handle : handles) {
                 verify(lifecycle, times(1)).stopAndConfirmRemoved(handle.getContainerId(), handle.getLogStream(), 5, true);
             }

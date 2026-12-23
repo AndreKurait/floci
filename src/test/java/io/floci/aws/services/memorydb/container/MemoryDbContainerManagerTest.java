@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -48,6 +49,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -352,6 +354,7 @@ class MemoryDbContainerManagerTest {
         ContainerLogStreamer logs = mock(ContainerLogStreamer.class);
         when(logs.generateLogStreamName(anyString())).thenReturn("engine");
         MemoryDbContainerManager manager = newManager(containers(builder), lifecycle, logs);
+        SideBySideStops stops = new SideBySideStops(3);
         String defaultIdentity = "000000000000-us-east-1-cache";
         String collisionIdentity = "000000000000-us-east-1-111111111111-eu-west-1-same";
         String foreignIdentity = "111111111111-eu-west-1-same";
@@ -390,9 +393,11 @@ class MemoryDbContainerManagerTest {
                 responder.get(5, TimeUnit.SECONDS);
             } finally {
                 backend.close();
+                doAnswer(stops).when(lifecycle).stopAndRemoveStrict(any(), any(), anyInt(), anyBoolean());
                 manager.stopAll();
             }
         }
+        stops.assertBegunTogether();
         verify(lifecycle).stopAndRemoveStrict("default-cid", null, 5, true);
         verify(lifecycle).stopAndRemoveStrict("collision-cid", null, 5, true);
         verify(lifecycle).stopAndRemoveStrict("foreign-cid", null, 5, true);

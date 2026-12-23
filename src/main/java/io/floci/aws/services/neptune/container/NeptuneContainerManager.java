@@ -1,6 +1,7 @@
 package io.floci.aws.services.neptune.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -452,9 +453,7 @@ public class NeptuneContainerManager implements ShutdownHook {
         if (!handles.isEmpty()) {
             LOG.infov("Stopping {0} Neptune container(s) on shutdown", handles.size());
         }
-        for (NeptuneContainerHandle handle : handles) {
-            stop(handle);
-        }
+        ContainerTeardowns.stopContainers(handles, this::stop, "Could not stop every Neptune container");
     }
 
     /** Writes a GraphSON archive through the backend's Gremlin WebSocket protocol. */

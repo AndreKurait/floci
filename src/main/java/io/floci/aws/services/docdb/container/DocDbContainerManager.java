@@ -2,6 +2,7 @@ package io.floci.aws.services.docdb.container;
 
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -263,9 +264,7 @@ public class DocDbContainerManager implements ShutdownHook {
         if (!handles.isEmpty()) {
             LOG.infov("Stopping {0} DocumentDB container(s) on shutdown", handles.size());
         }
-        for (DocDbContainerHandle handle : handles) {
-            stop(handle);
-        }
+        ContainerTeardowns.stopContainers(handles, this::stop, "Could not stop every DocumentDB container");
     }
 
     /**

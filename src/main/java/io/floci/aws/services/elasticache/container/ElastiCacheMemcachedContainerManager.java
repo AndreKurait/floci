@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -255,8 +256,6 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
         if (!handles.isEmpty()) {
             LOG.infov("Stopping {0} Memcached container(s)", handles.size());
         }
-        for (ElastiCacheContainerHandle handle : handles) {
-            stop(handle);
-        }
+        ContainerTeardowns.stopContainers(handles, this::stop, "Could not stop every Memcached container");
     }
 }

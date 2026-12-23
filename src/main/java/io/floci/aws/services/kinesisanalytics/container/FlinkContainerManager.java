@@ -4,6 +4,7 @@ import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -36,7 +37,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.Closeable;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -762,19 +763,24 @@ public class FlinkContainerManager implements ShutdownHook {
         if (!containerIds.isEmpty()) {
             LOG.infov("Stopping {0} Flink cluster(s) on shutdown", containerIds.size());
         }
-        for (String applicationName : new ArrayList<>(taskManagerIds.keySet())) {
-            String tmId = taskManagerIds.remove(applicationName);
+        Set<String> runtimeKeys = new HashSet<>(taskManagerIds.keySet());
+        runtimeKeys.addAll(containerIds.keySet());
+        ContainerTeardowns.stopContainers(List.copyOf(runtimeKeys), this::stopTracked,
+                "Could not stop every Flink cluster");
+    }
+
+    /** The TaskManager first, as {@link #stopCluster} does: it shares the JobManager's network namespace. */
+    private void stopTracked(String runtimeKey) {
+        String tmId = taskManagerIds.remove(runtimeKey);
+        try {
             if (tmId != null) {
                 lifecycleManager.stopAndRemove(tmId, null);
             }
-        }
-        for (String applicationName : new ArrayList<>(containerIds.keySet())) {
-            String jmId = containerIds.remove(applicationName);
-            if (jmId == null) {
-                continue;
+        } finally {
+            String jmId = containerIds.remove(runtimeKey);
+            if (jmId != null) {
+                lifecycleManager.stopAndRemove(jmId, logStreams.remove(runtimeKey));
             }
-            Closeable logHandle = logStreams.remove(applicationName);
-            lifecycleManager.stopAndRemove(jmId, logHandle);
         }
     }
 

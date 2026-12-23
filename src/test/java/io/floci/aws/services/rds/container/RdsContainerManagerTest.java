@@ -29,6 +29,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -1058,9 +1059,12 @@ class RdsContainerManagerTest {
         manager.start("arn:aws:rds:us-east-1:222222222222:db:db1", "db1",
                 "db-RESOURCE-B", "floci-rds-volume-b", DatabaseEngine.MYSQL,
                 "mysql:8.0", "root", "password", "db");
+        SideBySideStops stops = new SideBySideStops(2);
+        doAnswer(stops).when(lifecycleManager).stopAndRemoveStrict(any(), any(), anyInt(), anyBoolean());
 
         manager.stopAll();
 
+        stops.assertBegunTogether();
         verify(lifecycleManager, times(2)).stopAndRemoveStrict(
                 any(), ArgumentMatchers.isNull(), anyInt(), eq(true));
     }
