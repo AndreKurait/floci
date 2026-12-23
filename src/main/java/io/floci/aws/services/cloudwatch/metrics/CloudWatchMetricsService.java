@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -79,7 +80,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class CloudWatchMetricsService implements Resettable {
+public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(CloudWatchMetricsService.class);
 
@@ -262,6 +263,19 @@ public class CloudWatchMetricsService implements Resettable {
     @Override
     public void afterReset() {
         buildMetricKeyIndex();
+    }
+
+    /**
+     * Forgets the account's metric keys and its alarms' contributor history counts, which the service keeps
+     * outside its storage. The datums, alarms and history items themselves are the storage purge's.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        metricKeys.removeAccount(metricKeyAccount(accountId));
+        synchronized (this) {
+            contributorHistoryCounts.keySet()
+                    .removeIf(arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null)));
+        }
     }
 
     /** The account whose index partition holds {@code accountId}'s keys; the request's when null. */

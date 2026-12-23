@@ -32,7 +32,6 @@ services.cloudfront.DockerCloudFrontFunctionRuntime	to do: running function cont
 services.cloudtrail.CloudTrailService	to do: event history and records waiting for delivery
 services.cloudwatch.insights.CloudWatchInsightRulesService	storage only
 services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService	storage only
-services.cloudwatch.metrics.CloudWatchMetricsService	to do: the metric key index and contributor history counts
 services.cloudwatch.metrics.OTelEnrichmentService	storage only
 services.cloudwatch.metrics.ResourceMetricsConfigurationService	storage only
 services.codeartifact.BagetterSidecarManager	no account state: a container serves one repository id, which CodeArtifactService.purgeAccount releases for each repository of the account
