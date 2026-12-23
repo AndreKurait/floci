@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePolicyService;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -63,7 +64,8 @@ class ResourcePolicyCfnProvisionerTest {
                 JacksonConfig.jsonMapper(), null);
         provisioner = new ResourcePolicyCfnProvisioner(new CfnResourcePolicies(secrets, mock(SqsService.class),
                 mock(SnsService.class), mock(CloudWatchLogsService.class), mock(KinesisService.class),
-                vectors, mock(EcrService.class), mock(BedrockAgentCoreResourcePolicyService.class),
+                vectors, mock(EcrService.class), mock(BedrockService.class),
+                mock(BedrockAgentCoreResourcePolicyService.class),
                 CfnResourceAccesses.unchecked()));
         arn = secrets.createSecret("app", "value", null, null, null, List.of(), REGION).getArn();
     }

@@ -516,6 +516,18 @@
     "a": {"Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "s3vectors:GetVectorBucket", "Resource": "*"}]}},
     "b": {"Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "s3vectors:ListIndexes", "Resource": "*"}]}}
   },
+  "Guardrail": {
+    "type": "AWS::Bedrock::Guardrail",
+    "a": {"Name": "a-{S}", "Description": "one", "BlockedInputMessaging": "in", "BlockedOutputsMessaging": "out", "WordPolicyConfig": {"WordsConfig": [{"Text": "secret", "InputEnabled": "false"}]}, "ContextualGroundingPolicyConfig": {"FiltersConfig": [{"Type": "GROUNDING", "Threshold": "0.5"}]}, "Tags": [{"Key": "stage", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Name": "b-{S}", "BlockedInputMessaging": "no", "BlockedOutputsMessaging": "no answer", "TopicPolicyConfig": {"TopicsConfig": [{"Name": "money", "Definition": "Advice on money", "Type": "DENY"}]}, "ContentPolicyConfig": {"FiltersConfig": [{"Type": "HATE", "InputStrength": "HIGH", "OutputStrength": "LOW"}]}, "SensitiveInformationPolicyConfig": {"PiiEntitiesConfig": [{"Type": "EMAIL", "Action": "BLOCK"}]}, "Tags": [{"Key": "stage", "Value": "new"}]}
+  },
+  "GuardrailResourcePolicy": {
+    "type": "AWS::Bedrock::ResourcePolicy",
+    "extra": {"Owner": {"Type": "AWS::Bedrock::Guardrail", "Properties": {"Name": "owner-{S}", "BlockedInputMessaging": "in", "BlockedOutputsMessaging": "out", "WordPolicyConfig": {"WordsConfig": [{"Text": "secret"}]}}}},
+    "fixed": {"ResourceArn": {"Fn::GetAtt": ["Owner", "GuardrailArn"]}},
+    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::000000000000:root"}, "Action": "bedrock:ApplyGuardrail", "Resource": {"Fn::GetAtt": ["Owner", "GuardrailArn"]}}]}},
+    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::000000000000:root"}, "Action": "bedrock:GetGuardrail", "Resource": {"Fn::GetAtt": ["Owner", "GuardrailArn"]}}]}}
+  },
   "AgentCoreResourcePolicy": {
     "type": "AWS::BedrockAgentCore::ResourcePolicy",
     "fixed": {"ResourceArn": "arn:aws:bedrock-agentcore:us-east-1:000000000000:gateway/g-{S}"},

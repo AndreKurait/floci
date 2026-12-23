@@ -12,6 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.core.SdkClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.bedrock.BedrockClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourcePolicy;
 import software.amazon.awssdk.services.ecr.EcrClient;
@@ -61,6 +62,8 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 "s3vectors:ListIndexes"),
         REGISTRY("AWS::ECR::RegistryPolicy", null, "PolicyText", "ecr:PutRegistryPolicy", "ecr:DeleteRegistryPolicy",
                 "ecr:ReplicateImage", "ecr:CreateRepository"),
+        GUARDRAIL("AWS::Bedrock::ResourcePolicy", "ResourceArn", "PolicyDocument", "bedrock:PutResourcePolicy",
+                "bedrock:DeleteResourcePolicy", "bedrock:ApplyGuardrail", "bedrock:GetGuardrail"),
         AGENT_CORE("AWS::BedrockAgentCore::ResourcePolicy", "ResourceArn", "Policy",
                 "bedrock-agentcore:PutResourcePolicy", "bedrock-agentcore:DeleteResourcePolicy",
                 "bedrock-agentcore:InvokeGateway", "bedrock-agentcore:GetGateway");
@@ -91,6 +94,7 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
     private KinesisClient streams;
     private S3VectorsClient vectors;
     private EcrClient registry;
+    private BedrockClient guardrails;
 
     @BeforeEach
     void clients() {
@@ -101,11 +105,13 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
         streams = AwsTestClients.create(KinesisClient.builder(), account, REGION, baseUri);
         vectors = AwsTestClients.create(S3VectorsClient.builder(), account, REGION, baseUri);
         registry = AwsTestClients.create(EcrClient.builder(), account, REGION, baseUri);
+        guardrails = AwsTestClients.create(BedrockClient.builder(), account, REGION, baseUri);
     }
 
     @AfterEach
     void closeClients() {
-        List.<SdkClient>of(secrets, queues, topics, logs, streams, vectors, registry).forEach(SdkClient::close);
+        List.<SdkClient>of(secrets, queues, topics, logs, streams, vectors, registry, guardrails)
+                .forEach(SdkClient::close);
     }
 
     /** The caller may put and take off this policy on these two resources, and nothing else in the service. */
@@ -176,7 +182,7 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
     @EnumSource(Kind.class)
     void aPolicyThatIsThereIsNotOverwrittenOrDeleted(Kind kind) {
         String one = target(kind, "one");
-        put(kind, one, document(kind.first));
+        put(kind, one, document(kind, one, kind.first));
 
         deploy("CreateStack", root, template(kind, one, kind.second), "ROLLBACK_COMPLETE");
 
@@ -218,6 +224,13 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 yield arn;
             }
             case REGISTRY -> account;
+            case GUARDRAIL -> {
+                String arn = guardrails.createGuardrail(request -> request.name(name).blockedInputMessaging("in")
+                        .blockedOutputsMessaging("out").wordPolicyConfig(words -> words
+                                .wordsConfig(word -> word.text("secret")))).guardrailArn();
+                cleanup.register(() -> guardrails.deleteGuardrail(request -> request.guardrailIdentifier(arn)));
+                yield arn;
+            }
             case AGENT_CORE -> "arn:aws:bedrock-agentcore:" + REGION.id() + ":" + account + ":gateway/" + name;
         };
     }
@@ -262,6 +275,7 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                     yield null;
                 }
             }
+            case GUARDRAIL -> guardrails.getResourcePolicy(request -> request.resourceArn(target)).resourcePolicy();
             case AGENT_CORE -> agentCore().get("/resourcepolicy/" + target).then().extract().path("policy");
         };
     }
@@ -278,6 +292,8 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
             case VECTOR_BUCKET -> vectors.putVectorBucketPolicy(request -> request.vectorBucketArn(target)
                     .policy(document));
             case REGISTRY -> registry.putRegistryPolicy(request -> request.policyText(document));
+            case GUARDRAIL -> guardrails.putResourcePolicy(request -> request.resourceArn(target)
+                    .resourcePolicy(document));
             case AGENT_CORE -> agentCore().body(Map.of("policy", document)).put("/resourcepolicy/" + target)
                     .then().statusCode(201);
         }
@@ -290,11 +306,11 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
     }
 
     private void assertHolds(Kind kind, String target, String action) {
-        assertEquals(document(action), policy(kind, target));
+        assertEquals(document(kind, target, action), policy(kind, target));
     }
 
-    private static String template(Kind kind, String target, String action) {
-        String document = document(action);
+    private String template(Kind kind, String target, String action) {
+        String document = document(kind, target, action);
         if (kind == Kind.AGENT_CORE) {
             document = "\"" + document.replace("\"", "\\\"") + "\"";
         }
@@ -302,8 +318,11 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 + "\"" + kind.document + "\":" + document);
     }
 
-    private static String document(String action) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"222222222222\"},\"Action\":\"" + action + "\",\"Resource\":\"*\"}]}";
+    /** Bedrock takes a policy of a guardrail only for the guardrail itself and its own account. */
+    private String document(Kind kind, String target, String action) {
+        boolean guardrail = kind == Kind.GUARDRAIL;
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
+                + (guardrail ? "arn:aws:iam::" + account + ":root" : "222222222222") + "\"},\"Action\":\"" + action
+                + "\",\"Resource\":\"" + (guardrail ? target : "*") + "\"}]}";
     }
 }

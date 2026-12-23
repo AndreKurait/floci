@@ -43,6 +43,7 @@ import io.floci.aws.services.cloudformation.provisioners.BackupVaultCfnProvision
 import io.floci.aws.services.cloudformation.provisioners.BatchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.BedrockGuardrailCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CdkMetadataCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnEksAccessEntries;
@@ -774,7 +775,7 @@ final class CfnProvisionerFixture {
             if (secretsManagerService != null && sqsService != null && snsService != null && logsService != null
                     && kinesisService != null) {
                 discovered.add(new ResourcePolicyCfnProvisioner(new CfnResourcePolicies(secretsManagerService,
-                        sqsService, snsService, logsService, kinesisService, s3VectorsService, ecrService,
+                        sqsService, snsService, logsService, kinesisService, s3VectorsService, ecrService, bedrockService,
                         mock(BedrockAgentCoreResourcePolicyService.class), CfnResourceAccesses.unchecked())));
             }
             if (wafV2Service != null) {
@@ -856,6 +857,7 @@ final class CfnProvisionerFixture {
             }
             if (bedrockService != null) {
                 discovered.add(new BedrockCfnProvisioner(bedrockService));
+                discovered.add(new BedrockGuardrailCfnProvisioner(bedrockService, CfnResourceAccesses.unchecked()));
             }
             if (bedrockAgentCoreControlService != null && bedrockAgentCoreMemoryService != null) {
                 discovered.add(new BedrockAgentCoreCfnProvisioner(bedrockAgentCoreControlService,

@@ -261,6 +261,17 @@ public class BedrockService implements ResourceProvider {
     }
 
     /**
+     * Puts back what an UpdateGuardrail changed. The tags and the resource policy have requests of their own and stay
+     * as they are.
+     */
+    public synchronized Guardrail restoreGuardrail(Guardrail earlier, String region) {
+        Guardrail guardrail = getGuardrail(earlier.getGuardrailId(), DRAFT_VERSION, region);
+        copySettings(earlier, guardrail);
+        guardrails.put(storageKey(region, guardrail.getGuardrailId(), DRAFT_VERSION), guardrail);
+        return guardrail;
+    }
+
+    /**
      * Deletes one numerical version, or the whole guardrail when no version is given.
      * {@code guardrailVersion} is a {@code GuardrailNumericalVersion} in the AWS model,
      * so DRAFT cannot be deleted on its own.
@@ -1109,23 +1120,28 @@ public class BedrockService implements ResourceProvider {
         Guardrail copy = new Guardrail();
         copy.setGuardrailId(source.getGuardrailId());
         copy.setGuardrailArn(source.getGuardrailArn());
-        copy.setName(source.getName());
-        copy.setDescription(source.getDescription());
-        copy.setBlockedInputMessaging(source.getBlockedInputMessaging());
-        copy.setBlockedOutputsMessaging(source.getBlockedOutputsMessaging());
-        copy.setKmsKeyArn(source.getKmsKeyArn());
         copy.setCreatedAt(source.getCreatedAt());
-        copy.setUpdatedAt(source.getUpdatedAt());
         copy.setTags(source.getTags() != null ? new HashMap<>(source.getTags()) : new HashMap<>());
         copy.setAccountId(source.getAccountId());
-        copy.setTopicPolicy(source.getTopicPolicy());
-        copy.setContentPolicy(source.getContentPolicy());
-        copy.setWordPolicy(source.getWordPolicy());
-        copy.setSensitiveInformationPolicy(source.getSensitiveInformationPolicy());
-        copy.setContextualGroundingPolicy(source.getContextualGroundingPolicy());
-        copy.setAutomatedReasoningPolicy(source.getAutomatedReasoningPolicy());
-        copy.setCrossRegionDetails(source.getCrossRegionDetails());
+        copySettings(source, copy);
         return copy;
+    }
+
+    /** What an UpdateGuardrail sets. */
+    private static void copySettings(Guardrail source, Guardrail target) {
+        target.setName(source.getName());
+        target.setDescription(source.getDescription());
+        target.setBlockedInputMessaging(source.getBlockedInputMessaging());
+        target.setBlockedOutputsMessaging(source.getBlockedOutputsMessaging());
+        target.setKmsKeyArn(source.getKmsKeyArn());
+        target.setUpdatedAt(source.getUpdatedAt());
+        target.setTopicPolicy(source.getTopicPolicy());
+        target.setContentPolicy(source.getContentPolicy());
+        target.setWordPolicy(source.getWordPolicy());
+        target.setSensitiveInformationPolicy(source.getSensitiveInformationPolicy());
+        target.setContextualGroundingPolicy(source.getContextualGroundingPolicy());
+        target.setAutomatedReasoningPolicy(source.getAutomatedReasoningPolicy());
+        target.setCrossRegionDetails(source.getCrossRegionDetails());
     }
 
     private int nextVersionNumber(String guardrailId, String region) {

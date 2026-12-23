@@ -19,10 +19,10 @@ import java.util.Set;
 /**
  * Provisions the types that put one resource policy on one resource: {@code AWS::SecretsManager::ResourcePolicy},
  * {@code AWS::SQS::QueueInlinePolicy}, {@code AWS::SNS::TopicInlinePolicy}, {@code AWS::Kinesis::ResourcePolicy},
- * {@code AWS::S3Vectors::VectorBucketPolicy} and {@code AWS::BedrockAgentCore::ResourcePolicy},
- * {@code AWS::ECR::RegistryPolicy}, of the account's own registry, and {@code AWS::Logs::ResourcePolicy}, which
- * CloudWatch Logs keeps under a name. The physical id is the resource, the registry's account or that name
- * ({@link CfnResourcePolicies}).
+ * {@code AWS::S3Vectors::VectorBucketPolicy}, {@code AWS::Bedrock::ResourcePolicy} and
+ * {@code AWS::BedrockAgentCore::ResourcePolicy}, {@code AWS::ECR::RegistryPolicy}, of the account's own registry, and
+ * {@code AWS::Logs::ResourcePolicy}, which CloudWatch Logs keeps under a name. The physical id is the resource, the
+ * registry's account or that name ({@link CfnResourcePolicies}).
  *
  * <p>The document updates in place. Another resource or name requires replacement: the policy is put there and the old
  * one is deleted once the update commits. A create fails where there is a policy already, which is not the stack's to
@@ -38,6 +38,7 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
     static final String STREAM = "AWS::Kinesis::ResourcePolicy";
     static final String VECTOR_BUCKET = "AWS::S3Vectors::VectorBucketPolicy";
     static final String REGISTRY = "AWS::ECR::RegistryPolicy";
+    static final String GUARDRAIL = "AWS::Bedrock::ResourcePolicy";
     static final String AGENT_CORE = "AWS::BedrockAgentCore::ResourcePolicy";
     private static final String BLOCK_PUBLIC_POLICY = "BlockPublicPolicy";
     private static final String SNAPSHOT_ATTR = "__FlociResourcePolicyUpdateSnapshot";
@@ -54,7 +55,7 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(SECRET, QUEUE, TOPIC, LOGS, STREAM, VECTOR_BUCKET, REGISTRY, AGENT_CORE);
+        return Set.of(SECRET, QUEUE, TOPIC, LOGS, STREAM, VECTOR_BUCKET, REGISTRY, GUARDRAIL, AGENT_CORE);
     }
 
     @Override
@@ -74,6 +75,7 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
                 putPolicy(r, props, ctx.accountId(), "PolicyText", null, ctx);
                 r.getAttributes().put("RegistryId", r.getPhysicalId());
             }
+            case GUARDRAIL -> provisionPolicy(r, props, "ResourceArn", "PolicyDocument", null, ctx);
             case AGENT_CORE -> provisionPolicy(r, props, "ResourceArn", "Policy", null, ctx);
             default -> throw new IllegalStateException(
                     "ResourcePolicyCfnProvisioner cannot handle " + r.getResourceType());

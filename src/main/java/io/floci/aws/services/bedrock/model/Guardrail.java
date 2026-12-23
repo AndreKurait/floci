@@ -1,12 +1,15 @@
 package io.floci.aws.services.bedrock.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.Map;
 
+/** A policy that isn't there is left out when written, or it would be read back as a JSON null and not as none. */
 @RegisterForReflection
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public class Guardrail {
 
     private String guardrailId;

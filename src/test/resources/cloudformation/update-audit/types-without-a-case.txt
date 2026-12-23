@@ -28,6 +28,7 @@ AWS::Batch::ComputeEnvironment
 AWS::Batch::JobDefinition
 AWS::Batch::JobQueue
 AWS::Bedrock::ApplicationInferenceProfile
+AWS::Bedrock::GuardrailVersion
 AWS::BedrockAgentCore::Memory
 AWS::BedrockAgentCore::Runtime
 AWS::BedrockAgentCore::RuntimeEndpoint

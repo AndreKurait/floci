@@ -250,7 +250,7 @@ IAM's `Put*Policy` requires one. AWS says only that `Ref` returns the resource n
 ## Resource policy types
 
 These types put one resource policy on a resource the stack need not own. AWS doesn't say what `Ref` returns for the
-ECR and Bedrock AgentCore types; Floci returns what identifies the resource in their schemas.
+ECR, Bedrock and Bedrock AgentCore types; Floci returns what identifies the resource in their schemas.
 
 | Type | Policy of | `Ref` |
 |---|---|---|
@@ -259,6 +259,7 @@ ECR and Bedrock AgentCore types; Floci returns what identifies the resource in t
 | [`AWS::SNS::TopicInlinePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sns-topicinlinepolicy.html) | `TopicArn` | the topic ARN |
 | [`AWS::Kinesis::ResourcePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-resourcepolicy.html) | the stream or consumer `ResourceArn` | that ARN |
 | [`AWS::S3Vectors::VectorBucketPolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3vectors-vectorbucketpolicy.html) | the vector bucket `VectorBucketName` or `VectorBucketArn` names | the bucket's ARN |
+| [`AWS::Bedrock::ResourcePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrock-resourcepolicy.html) | the guardrail or guardrail profile `ResourceArn` | that ARN |
 | [`AWS::BedrockAgentCore::ResourcePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-resourcepolicy.html) | `ResourceArn` | that ARN |
 | [`AWS::ECR::RegistryPolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ecr-registrypolicy.html) | the account's registry in the Region | the account id, as `RegistryId` |
 | [`AWS::Logs::ResourcePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-logs-resourcepolicy.html) | the account and Region, under `PolicyName` | the name |
@@ -276,6 +277,20 @@ adds one statement to the policy of a layer version. `LayerVersionArn` has to be
 own layer. Every property requires replacement: the new statement is added, and the old one is removed once the update
 commits. `Ref` returns the version's ARN and a generated statement id, joined by `#`. An `OrganizationId` that resolves
 to an empty value, such as a `Ref` to an empty parameter, fails, as the layer would be shared with everyone.
+
+## Bedrock guardrails
+
+[`AWS::Bedrock::Guardrail`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrock-guardrail.html) makes a
+guardrail with every policy of the page. An update sends the template's whole guardrail with one
+[`UpdateGuardrail`](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_UpdateGuardrail.html). AWS doesn't say
+what that does to a policy the request leaves out; in Floci it is gone, as after a direct request. A tag set outside the
+stack stays, and a failed update puts the earlier guardrail and tags back. AWS doesn't say what `Ref` returns either;
+Floci returns the ARN, which identifies the resource in its schema.
+`FailureRecommendations` and `StatusReasons` have no value, as a guardrail in Floci never fails.
+
+[`AWS::Bedrock::GuardrailVersion`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrock-guardrailversion.html)
+makes a version of the guardrail as it is then. A new `Description` or `GuardrailIdentifier` makes another version, and
+the old one is deleted once the update commits. `Ref` returns the guardrail's id and the version, joined by `|`.
 
 ## Secret rotation schedules
 
@@ -422,6 +437,9 @@ cluster, access entry, secret, queue, topic, stream or layer version and with th
 | `AWS::SNS::TopicInlinePolicy` | `sns:SetTopicAttributes` | the same | the same |
 | `AWS::Kinesis::ResourcePolicy` | `kinesis:PutResourcePolicy` | the same | `kinesis:DeleteResourcePolicy` |
 | `AWS::S3Vectors::VectorBucketPolicy` | `s3vectors:PutVectorBucketPolicy` | the same | `s3vectors:DeleteVectorBucketPolicy` |
+| `AWS::Bedrock::Guardrail` | `bedrock:CreateGuardrail`, `bedrock:TagResource` | `bedrock:UpdateGuardrail`, `bedrock:TagResource`, `bedrock:UntagResource` | `bedrock:DeleteGuardrail` |
+| `AWS::Bedrock::GuardrailVersion` | `bedrock:CreateGuardrailVersion` | that and the one for a delete | `bedrock:DeleteGuardrail` |
+| `AWS::Bedrock::ResourcePolicy` | `bedrock:PutResourcePolicy` | the same | `bedrock:DeleteResourcePolicy` |
 | `AWS::BedrockAgentCore::ResourcePolicy` | `bedrock-agentcore:PutResourcePolicy` | the same | `bedrock-agentcore:DeleteResourcePolicy` |
 | `AWS::ECR::RegistryPolicy` | `ecr:PutRegistryPolicy` | the same | `ecr:DeleteRegistryPolicy` |
 | `AWS::Logs::ResourcePolicy` | `logs:PutResourcePolicy` | the same | `logs:DeleteResourcePolicy` |
@@ -777,7 +795,7 @@ cross-resource references.
 | CloudWatch Observability Admin | `TelemetryEnrichment` (Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region) |
 | WAFv2 | `IPSet`, `LoggingConfiguration`, `WebACL`, `WebACLAssociation` |
 | Config | `ConfigRule` |
-| Amazon Bedrock | `ApplicationInferenceProfile` (Ref returns the profile id; InferenceProfileArn and InferenceProfileId are available through GetAtt) |
+| Amazon Bedrock | `ApplicationInferenceProfile` (Ref returns the profile id; InferenceProfileArn and InferenceProfileId are available through GetAtt), `Guardrail`, `GuardrailVersion`, `ResourcePolicy` |
 | Bedrock AgentCore | `Runtime` (Ref returns the AgentRuntimeId; LifecycleConfiguration, RequestHeaderConfiguration, FilesystemConfigurations, PlatformVersion and CapacityProviderConfiguration are stored and returned by GetAgentRuntime), `RuntimeEndpoint` (Ref returns the endpoint ARN), `Memory` (Ref returns the memory ARN; MemoryStrategies is accepted and not stored; IndexedKeys, NamespaceKeys and StreamDeliveryResources are stored and returned by GetMemory), `ResourcePolicy` |
 | CloudFormation | `CustomResource`, `WaitCondition` (waits for its `Handle`'s signals, `Count` and `Timeout`; `Data` is available through GetAtt; without a `Handle` it completes at once, as Floci has no `SignalResource`), `WaitConditionHandle` (Ref returns the URL Floci serves for signals, which a container Floci launches can reach), `Custom::DynamoDBReplica` (applied natively against DynamoDB, not via a provider Lambda), `StackSet`, `Stack` (nested stacks), `Custom::*` (Lambda-backed) |
 | CloudTrail | `Trail` |

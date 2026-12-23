@@ -49,6 +49,9 @@ AWS::Batch::ComputeEnvironment	own
 AWS::Batch::JobDefinition	own
 AWS::Batch::JobQueue	own
 AWS::Bedrock::ApplicationInferenceProfile	own
+AWS::Bedrock::Guardrail	own
+AWS::Bedrock::GuardrailVersion	none:no property is updated in place
+AWS::Bedrock::ResourcePolicy	own
 AWS::BedrockAgentCore::Memory	own
 AWS::BedrockAgentCore::ResourcePolicy	own
 AWS::BedrockAgentCore::Runtime	own
