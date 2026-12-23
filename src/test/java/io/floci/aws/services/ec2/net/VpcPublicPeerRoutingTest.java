@@ -137,6 +137,25 @@ class VpcPublicPeerRoutingTest {
         assertTrue(latest("second").contains("ct original proto-dst 443 snat to 172.18.0.3"));
     }
 
+    /** The pass holds the routing monitor, and each question is a command in a container, one after another. */
+    @Test
+    void aPassAsksForTheBridgesInterfaceOnceAndForNoInstancesOwn() {
+        prepareSharedUpstream();
+        when(config.tls().enabled()).thenReturn(true);
+        when(config.tls().httpsPort()).thenReturn(443);
+        List<String> helpers = List.of("first", "second", "third", "fourth");
+        for (String helper : helpers) {
+            admit(helper, 2 + helpers.indexOf(helper), true);
+        }
+        clearInvocations(docker);
+
+        manager.reconcile();
+
+        verify(docker, times(1)).execCreateCmd("aws-api");
+        helpers.forEach(helper -> verify(docker, never()).execCreateCmd(helper));
+        helpers.forEach(helper -> assertTrue(latest(helper).contains("dnat to 172.18.0.20:8443")));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"active", "blackhole"})
     void metadataOnlyTransitGatewayRoutesDoNotWithdrawPublicTranslation(String state) {
