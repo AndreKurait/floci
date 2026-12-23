@@ -142,12 +142,12 @@ class OpenSearchVersionsTest {
 
     @Test
     void elasticsearch71To77AreSupportedWithLaterSevenXAndOpenSearch1xTargets() {
-        assertEquals("docker.elastic.co/elasticsearch/elasticsearch-oss:7.1.1",
-                OpenSearchVersions.imageFor("Elasticsearch_7.1"));
-        assertEquals("docker.elastic.co/elasticsearch/elasticsearch-oss:7.4.2",
-                OpenSearchVersions.imageFor("Elasticsearch_7.4"));
-        assertEquals("docker.elastic.co/elasticsearch/elasticsearch-oss:7.7.1",
-                OpenSearchVersions.imageFor("Elasticsearch_7.7"));
+        assertThat(OpenSearchVersions.imageFor("Elasticsearch_7.1"),
+                matchesPattern("docker\\.elastic\\.co/elasticsearch/elasticsearch-oss:7\\.1\\.1@sha256:[0-9a-f]{64}"));
+        assertThat(OpenSearchVersions.imageFor("Elasticsearch_7.4"),
+                matchesPattern("docker\\.elastic\\.co/elasticsearch/elasticsearch-oss:7\\.4\\.2@sha256:[0-9a-f]{64}"));
+        assertThat(OpenSearchVersions.imageFor("Elasticsearch_7.7"),
+                matchesPattern("docker\\.elastic\\.co/elasticsearch/elasticsearch-oss:7\\.7\\.1@sha256:[0-9a-f]{64}"));
         assertEquals(List.of("Elasticsearch_7.4", "Elasticsearch_7.7", "Elasticsearch_7.8",
                 "Elasticsearch_7.9", "Elasticsearch_7.10", "OpenSearch_1.0", "OpenSearch_1.1",
                 "OpenSearch_1.2", "OpenSearch_1.3"),
@@ -272,7 +272,7 @@ class OpenSearchVersionsTest {
     @Test
     void resolveImageFallsBackToVersionMapWhenOverrideUnset() {
         assertThat(OpenSearchVersions.resolveImage(Optional.empty(), "OpenSearch_3.6"),
-                equalTo("opensearchproject/opensearch:3.6.0"));
+                matchesPattern("opensearchproject/opensearch:3\\.6\\.0@sha256:[0-9a-f]{64}"));
         assertThat(OpenSearchVersions.resolveImage(Optional.empty(), "Elasticsearch_7.10"),
                 startsWith("docker.elastic.co/elasticsearch/elasticsearch-oss:"));
     }
