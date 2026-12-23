@@ -71,6 +71,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "Kinesis Analytics runtime",
                 "Kinesis pollers",
                 "Lambda durable executions",
+                "Lambda kept layer versions",
                 "Logs export recovery",
                 "MSK broker relays",
                 "MSK runtime",

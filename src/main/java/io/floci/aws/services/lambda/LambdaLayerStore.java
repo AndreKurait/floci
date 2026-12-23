@@ -98,6 +98,17 @@ public class LambdaLayerStore {
         return Math.max(stored, deletedVersions.get(layer).orElse(0L)) + 1;
     }
 
+    /**
+     * The versions of every account that functions keep: those that are deleted, and those that are kept for accounts
+     * their policy no longer shares them with. What decides whether each stays is the functions that have it.
+     */
+    List<LambdaLayerVersion> listKeptForFunctions() {
+        return AccountAwareStorageBackend.valuesInEveryAccount(backend, key -> key.startsWith("layer::")).stream()
+                .filter(layer -> layer.isDeleted()
+                        || (layer.getKeptForAccounts() != null && !layer.getKeptForAccounts().isEmpty()))
+                .toList();
+    }
+
     private Stream<LambdaLayerVersion> scan(String prefix) {
         return backend.scan(k -> k.startsWith(prefix)).stream().filter(layer -> !layer.isDeleted());
     }
