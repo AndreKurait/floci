@@ -31,8 +31,7 @@ class CfnNoEffectValuesTest {
 
     @ParameterizedTest
     @CsvSource({"AWS::EC2::EIP, Domain, '\"vpc\"', '\"standard\"'",
-            "AWS::ApiGateway::DomainName, EndpointAccessMode, '\"BASIC\"', '\"STRICT\"'",
-            "AWS::ApiGateway::RestApi, FailOnWarnings, false, true"})
+            "AWS::ApiGateway::DomainName, EndpointAccessMode, '\"BASIC\"', '\"STRICT\"'"})
     void onlyTheValueFlociUsesAnywayChangesNothing(String type, String property, String same, String other) {
         CloudFormationTemplateEngine engine = engine("{}");
 

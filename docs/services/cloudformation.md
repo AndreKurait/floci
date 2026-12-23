@@ -544,8 +544,6 @@ anyway:
 |---|---|---|
 | `Domain` of `AWS::EC2::EIP` | `vpc` | [AWS::EC2::EIP](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-eip.html) |
 | `EndpointAccessMode` of `AWS::ApiGateway::DomainName` | `BASIC`, without the checks of `STRICT` | [Endpoint access mode](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies.html) |
-| `FailOnWarnings` of `AWS::ApiGateway::RestApi` | `false`, the default | [AWS::ApiGateway::RestApi](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigateway-restapi.html) |
-| `EnableECSManagedTags` of `AWS::ECS::Service` | `false` | [AWS::ECS::Service](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ecs-service.html) |
 | `StageKeys` of `AWS::ApiGateway::ApiKey` | stages that usage plans of the same template give the key, through `AWS::ApiGateway::UsagePlanKey` | [AWS::ApiGateway::ApiKey](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigateway-apikey.html), which calls `StageKeys` deprecated for usage plans |
 
 Set `floci.services.cloudformation.allow-ignored-properties` to `false`
