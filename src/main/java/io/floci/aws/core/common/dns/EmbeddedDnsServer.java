@@ -761,7 +761,7 @@ public class EmbeddedDnsServer {
      * The address this server answers for a name it spoofs, as a client in {@code origin} receives it
      * (the routed public AWS API address for a VPC client when that routing is on), or empty when the
      * server does not own the name or does not know its own address. An EC2 public DNS name answers
-     * with the address it carries.
+     * with the address it carries, and a declared public peer's name with the routed address for a client that has it.
      */
     public Optional<String> emulatorAddress(String name, DnsClientVpcSource.ClientVpc origin) {
         return emulatorAddress(name, origin, null);
@@ -772,13 +772,20 @@ public class EmbeddedDnsServer {
         if (publicInstance.isPresent()) {
             return publicInstance;
         }
+        boolean routed = routesPublicApi(origin, clientAddress) && isUsableOrigin(origin);
         if (!matchesSuffix(name)) {
-            return Optional.empty();
+            return routed && isDeclaredPeer(name)
+                    ? Optional.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS) : Optional.empty();
         }
-        if (routesPublicApi(origin, clientAddress) && isUsableOrigin(origin) && isAwsEndpointName(name)) {
+        if (routed && isAwsEndpointName(name)) {
             return Optional.of(routedApiAddress(name, origin, clientAddress));
         }
         return getServerIp();
+    }
+
+    /** Whether {@code name} is one of the public peers that are served outside Floci. */
+    private boolean isDeclaredPeer(String name) {
+        return publicAwsApi && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -1021,7 +1028,7 @@ public class EmbeddedDnsServer {
                                                 DnsClientVpcSource.ClientVpc origin, String clientAddress) {
         boolean authoritative = hasAuthoritativeSuffix(name);
         boolean routed = routesPublicApi(origin, clientAddress);
-        boolean externalPeer = publicAwsApi && !routed && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
+        boolean externalPeer = !routed && isDeclaredPeer(name);
         boolean emulatorAddress = matchesSuffix(name) && (type == 1 || type == 28) && !externalPeer && !authoritative;
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin,
                 emulatorAddress, clientAddress).filter(answer -> !lacksDeclaredPeer(name, answer));
@@ -1147,7 +1154,7 @@ public class EmbeddedDnsServer {
         boolean awsEndpointName = isAwsEndpointName(name);
         boolean routed = routesPublicApi(origin, clientAddress);
         boolean routedApi = routed && awsEndpointName;
-        boolean externalPeer = publicAwsApi && !routed && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
+        boolean externalPeer = !routed && isDeclaredPeer(name);
         boolean authoritative = hasAuthoritativeSuffix(name);
         boolean emulatorAddress = standardQuery && matchesSuffix(name) && (type == 1 || type == 28)
                 && !externalPeer && !authoritative;
@@ -1182,7 +1189,7 @@ public class EmbeddedDnsServer {
         QueryPlan upstream = publicApiDnsResponse != null && routed ? QueryPlan.ROUTED_UPSTREAM
                 : QueryPlan.UPSTREAM;
         return resource
-                .or(() -> routed && publicApiHosts.contains(name.toLowerCase(Locale.ROOT))
+                .or(() -> routed && isDeclaredPeer(name)
                         ? Optional.of(type == 1 ? DnsAnswer.records(
                                 List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
                                 DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData())
@@ -1196,7 +1203,7 @@ public class EmbeddedDnsServer {
      * Floci, where nobody enters its record in the zone, so the zone does not deny the name.
      */
     private boolean lacksDeclaredPeer(String name, DnsAnswer stored) {
-        return publicAwsApi && stored.responseCode() == 3 && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
+        return stored.responseCode() == 3 && isDeclaredPeer(name);
     }
 
     /**
