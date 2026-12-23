@@ -40,6 +40,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /**
@@ -523,6 +524,38 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         }
     }
 
+    /** Whether the environments that nobody waits for start behind all other launches ({@link #initializeInBackground}). */
+    boolean startsInBackground() {
+        return provisioned != null && provisioned.background() != null;
+    }
+
+    /**
+     * Has {@code start} run once no other launch is under way, or not at all when {@code outdated} says before that nobody
+     * wants it any more, or when the pool is drained.
+     */
+    void inBackground(Runnable start, BooleanSupplier outdated) {
+        LifecycleState admission;
+        synchronized (capLock) {
+            admission = lifecycleState;
+        }
+        provisioned.background().submit(start, () -> isOver(admission) || outdated.getAsBoolean(), () -> { });
+    }
+
+    private boolean isOver(LifecycleState admission) {
+        synchronized (capLock) {
+            return admission.draining || admission.stopped || admission != lifecycleState;
+        }
+    }
+
+    /**
+     * As {@link #initializeEnvironment}, for a start that lets all others go first: calls don't wait for it, as one they
+     * start themselves is there sooner.
+     */
+    boolean initializeInBackground(LambdaFunction fn, long timeoutMs) throws Exception {
+        releaseInitialized(acquireEnvironment(fn, false, null), timeoutMs);
+        return true;
+    }
+
     /** Returns an environment to the pool once its init has finished, or stops it when the init fails. */
     private void releaseInitialized(ContainerHandle handle, long timeoutMs) throws Exception {
         try {
@@ -869,7 +902,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     }
 
     private void requireCurrentAdmission(LifecycleState admission) {
-        if (admission.draining || admission.stopped || admission != lifecycleState) {
+        if (isOver(admission)) {
             throw new AwsException("ResourceConflictException", "Lambda executor is stopping", 409);
         }
     }

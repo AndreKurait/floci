@@ -444,6 +444,11 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
         this.waitingCalls = waitingCalls;
     }
 
+    /** Where launches that nobody waits for go behind all others; null where they start at once. */
+    BackgroundLaunches background() {
+        return background;
+    }
+
     /** Gives an environment to a call that waits, or makes it idle. Returns the call, for the caller to complete without the lock. */
     private CompletableFuture<ContainerHandle> handOn(ContainerHandle handle, Allocation allocation) {
         Configuration target = allocation.configuration;

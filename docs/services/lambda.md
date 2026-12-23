@@ -1126,7 +1126,9 @@ which the configurations were put. As many start as the local warm-pool capacity
 one has started, starts an environment as any other call does. An environment that cannot start or
 initialize is logged and not started again, and the configuration stays `READY`. A restart of
 Floci starts the environments in the same way. Together with the limit, a function gets a warm
-environment or two, and no stack waits for it.
+environment or two, and no stack waits for it. The environment that
+[publishing a version of a SnapStart function](#vpcconfig-snapstart-loggingconfig-and-durableconfig)
+starts goes the same way.
 
 Layer initialization uses the stored function's account and partition, including background
 workers without a request context. An unresolved configured layer or missing layer directory
@@ -1889,6 +1891,10 @@ restarts reads `Active`. Lambda answers an `Invoke` of a `Pending` version with
 `ResourceConflictException`; Floci makes the call wait for the environment being initialized and
 runs on it. [Environments ahead of calls](#environments-ahead-of-calls) shows how to start those of
 other functions.
+
+With `floci.services.lambda.provisioned-concurrency-in-background`, that environment starts behind
+every other container launch. The version is then `Active` at once, an init that fails is only
+logged, and a call that comes before starts an environment of its own.
 
 A function's execution environments write their logs, `START`, `END` and `REPORT`
 included, to the `LogGroup` its `LoggingConfig` names, creating the group when it does not

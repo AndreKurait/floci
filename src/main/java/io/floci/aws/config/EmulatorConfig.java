@@ -4979,6 +4979,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * does. One that cannot start or initialize is
          * logged and not started again; the configuration stays READY.
          *
+         * <p>The environment that a SnapStart function gets when a version of it is published starts in the same way,
+         * and the version is Active at once.
+         *
          * Env var: FLOCI_SERVICES_LAMBDA_PROVISIONED_CONCURRENCY_IN_BACKGROUND
          */
         @WithDefault("false")
