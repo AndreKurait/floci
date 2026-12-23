@@ -681,16 +681,22 @@ public class BackupService {
 
     public BackupPlan createBackupPlan(String planName, List<BackupRule> rules,
                                        String creatorRequestId, Map<String, String> tags, String region) {
+        BackupPlan definition = new BackupPlan();
+        definition.setBackupPlanName(planName);
+        definition.setRules(rules);
+        definition.setTags(tags);
+        return createBackupPlan(definition, region);
+    }
+
+    /** Creates a plan with the name, rules, settings and tags of {@code definition}. */
+    public BackupPlan createBackupPlan(BackupPlan definition, String region) {
         String planId = UUID.randomUUID().toString();
         BackupPlan plan = new BackupPlan();
         plan.setBackupPlanId(planId);
         plan.setBackupPlanArn(regionResolver.buildArn("backup", region, BackupResourceType.BACKUP_PLAN.prefix() + planId));
-        plan.setBackupPlanName(planName);
-        plan.setTags(tags);
+        plan.setTags(definition.getTags());
         plan.setCreationDate(clock.instant().getEpochSecond());
-        plan.setVersionId(shortId());
-        assignRuleIds(rules);
-        plan.setRules(rules);
+        define(plan, definition);
         planStore.put(planId, plan);
         return plan;
     }
@@ -703,17 +709,31 @@ public class BackupService {
     }
 
     public BackupPlan updateBackupPlan(String planId, String planName, List<BackupRule> rules) {
+        BackupPlan definition = new BackupPlan();
+        definition.setBackupPlanName(planName);
+        definition.setRules(rules);
+        return updateBackupPlan(planId, definition);
+    }
+
+    /** Gives a plan the rules and settings of {@code definition}, and its name when it has one. */
+    public BackupPlan updateBackupPlan(String planId, BackupPlan definition) {
         synchronized (lockFor(planLockKey(planId))) {
             BackupPlan plan = getBackupPlan(planId);
-            if (planName != null) {
-                plan.setBackupPlanName(planName);
-            }
-            assignRuleIds(rules);
-            plan.setRules(rules);
-            plan.setVersionId(shortId());
+            define(plan, definition);
             planStore.put(planId, plan);
             return plan;
         }
+    }
+
+    private void define(BackupPlan plan, BackupPlan definition) {
+        if (definition.getBackupPlanName() != null) {
+            plan.setBackupPlanName(definition.getBackupPlanName());
+        }
+        assignRuleIds(definition.getRules());
+        plan.setRules(definition.getRules());
+        plan.setAdvancedBackupSettings(definition.getAdvancedBackupSettings());
+        plan.setScanSettings(definition.getScanSettings());
+        plan.setVersionId(shortId());
     }
 
     public BackupPlan deleteBackupPlan(String planId) {
@@ -755,27 +775,45 @@ public class BackupService {
     public BackupSelection createBackupSelection(String planId, String selectionName,
                                                   String iamRoleArn, List<String> resources,
                                                   List<String> notResources, String creatorRequestId) {
+        BackupSelection definition = new BackupSelection();
+        definition.setSelectionName(selectionName);
+        definition.setIamRoleArn(iamRoleArn);
+        definition.setResources(resources);
+        definition.setNotResources(notResources);
+        definition.setCreatorRequestId(creatorRequestId);
+        return createBackupSelection(planId, definition);
+    }
+
+    /** Assigns to plan {@code planId} what {@code definition} selects. */
+    public BackupSelection createBackupSelection(String planId, BackupSelection definition) {
         synchronized (lockFor(planLockKey(planId))) {
             getBackupPlan(planId);
             String selectionId = UUID.randomUUID().toString();
             BackupSelection selection = new BackupSelection();
             selection.setSelectionId(selectionId);
-            selection.setSelectionName(selectionName);
+            selection.setSelectionName(definition.getSelectionName());
             selection.setBackupPlanId(planId);
-            selection.setIamRoleArn(iamRoleArn);
-            selection.setResources(resources);
-            selection.setNotResources(notResources);
+            selection.setIamRoleArn(definition.getIamRoleArn());
+            selection.setResources(definition.getResources());
+            selection.setNotResources(definition.getNotResources());
+            selection.setListOfTags(definition.getListOfTags());
+            selection.setConditions(definition.getConditions());
             selection.setCreationDate(clock.instant().getEpochSecond());
-            selection.setCreatorRequestId(creatorRequestId);
+            selection.setCreatorRequestId(definition.getCreatorRequestId());
             selectionStore.put(selectionId, selection);
             return selection;
         }
     }
 
-    public BackupSelection getBackupSelection(String planId, String selectionId) {
-        BackupSelection sel = selectionStore.get(selectionId)
+    /** The selection {@code selectionId}, whichever plan it belongs to. */
+    public BackupSelection getBackupSelection(String selectionId) {
+        return selectionStore.get(selectionId)
                 .filter(selection -> planInRequestRegion(selection.getBackupPlanId()))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Backup selection not found: " + selectionId, 400));
+    }
+
+    public BackupSelection getBackupSelection(String planId, String selectionId) {
+        BackupSelection sel = getBackupSelection(selectionId);
         if (!planId.equals(sel.getBackupPlanId())) {
             throw new AwsException("ResourceNotFoundException", "Backup selection not found in plan: " + planId, 400);
         }

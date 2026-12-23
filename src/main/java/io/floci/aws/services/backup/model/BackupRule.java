@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -51,6 +52,14 @@ public class BackupRule {
     @JsonProperty("EnableContinuousBackup")
     private Boolean enableContinuousBackup;
 
+    @JsonProperty("IndexActions")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private JsonNode indexActions;
+
+    @JsonProperty("ScanActions")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private JsonNode scanActions;
+
     public BackupRule() {}
 
     public String getRuleName() { return ruleName; }
@@ -88,4 +97,10 @@ public class BackupRule {
 
     public Boolean getEnableContinuousBackup() { return enableContinuousBackup; }
     public void setEnableContinuousBackup(Boolean enableContinuousBackup) { this.enableContinuousBackup = enableContinuousBackup; }
+
+    public JsonNode getIndexActions() { return indexActions; }
+    public void setIndexActions(JsonNode indexActions) { this.indexActions = indexActions; }
+
+    public JsonNode getScanActions() { return scanActions; }
+    public void setScanActions(JsonNode scanActions) { this.scanActions = scanActions; }
 }

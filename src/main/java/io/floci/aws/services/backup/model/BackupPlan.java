@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -42,6 +43,12 @@ public class BackupPlan {
     @JsonProperty("Tags")
     private volatile Map<String, String> tags = new HashMap<>();
 
+    @JsonProperty("AdvancedBackupSettings")
+    private JsonNode advancedBackupSettings;
+
+    @JsonProperty("ScanSettings")
+    private JsonNode scanSettings;
+
     public BackupPlan() {}
 
     public String getBackupPlanId() { return backupPlanId; }
@@ -70,4 +77,12 @@ public class BackupPlan {
 
     public List<BackupRule> getRules() { return rules; }
     public void setRules(List<BackupRule> rules) { this.rules = rules != null ? rules : new ArrayList<>(); }
+
+    public JsonNode getAdvancedBackupSettings() { return advancedBackupSettings; }
+    public void setAdvancedBackupSettings(JsonNode advancedBackupSettings) {
+        this.advancedBackupSettings = advancedBackupSettings;
+    }
+
+    public JsonNode getScanSettings() { return scanSettings; }
+    public void setScanSettings(JsonNode scanSettings) { this.scanSettings = scanSettings; }
 }

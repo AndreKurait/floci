@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -37,6 +38,12 @@ public class BackupSelection {
     @JsonProperty("CreatorRequestId")
     private String creatorRequestId;
 
+    @JsonProperty("ListOfTags")
+    private JsonNode listOfTags;
+
+    @JsonProperty("Conditions")
+    private JsonNode conditions;
+
     public BackupSelection() {}
 
     public String getSelectionId() { return selectionId; }
@@ -62,4 +69,10 @@ public class BackupSelection {
 
     public String getCreatorRequestId() { return creatorRequestId; }
     public void setCreatorRequestId(String creatorRequestId) { this.creatorRequestId = creatorRequestId; }
+
+    public JsonNode getListOfTags() { return listOfTags; }
+    public void setListOfTags(JsonNode listOfTags) { this.listOfTags = listOfTags; }
+
+    public JsonNode getConditions() { return conditions; }
+    public void setConditions(JsonNode conditions) { this.conditions = conditions; }
 }

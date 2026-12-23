@@ -1,6 +1,7 @@
 package io.floci.aws.services.backup.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -14,6 +15,10 @@ public class Lifecycle {
     @JsonProperty("DeleteAfterDays")
     private Long deleteAfterDays;
 
+    @JsonProperty("OptInToArchiveForSupportedResources")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean optInToArchiveForSupportedResources;
+
     public Lifecycle() {}
 
     public Long getMoveToColdStorageAfterDays() { return moveToColdStorageAfterDays; }
@@ -21,4 +26,9 @@ public class Lifecycle {
 
     public Long getDeleteAfterDays() { return deleteAfterDays; }
     public void setDeleteAfterDays(Long deleteAfterDays) { this.deleteAfterDays = deleteAfterDays; }
+
+    public Boolean getOptInToArchiveForSupportedResources() { return optInToArchiveForSupportedResources; }
+    public void setOptInToArchiveForSupportedResources(Boolean optInToArchiveForSupportedResources) {
+        this.optInToArchiveForSupportedResources = optInToArchiveForSupportedResources;
+    }
 }
