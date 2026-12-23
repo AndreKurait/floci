@@ -963,7 +963,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             request.put("CompatibleArchitectures", architectures);
         }
 
-        LambdaLayerVersion layer = lambdaLayerService.publishLayerVersion(region, layerName, request);
+        LambdaLayerVersion layer = lambdaLayerService.publishLayerVersion(region, layerName, request,
+                operationCaller.caller(region));
         // CloudFormation Ref on a LayerVersion returns the version ARN; the Lambda's Layers list
         // references it, and ContainerLauncher resolves it back to disk via resolveLayerByArn.
         r.setPhysicalId(layer.getLayerVersionArn());
