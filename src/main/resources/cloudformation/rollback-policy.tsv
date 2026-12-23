@@ -88,7 +88,7 @@ AWS::CodeDeploy::DeploymentConfig	own
 AWS::CodeDeploy::DeploymentGroup	own
 AWS::CodePipeline::CustomActionType	none:no property is updated in place
 AWS::CodePipeline::Pipeline	unchecked:replaying the previous properties is not checked yet
-AWS::CodePipeline::Webhook	unchecked:replaying the previous properties is not checked yet
+AWS::CodePipeline::Webhook	replay
 AWS::Cognito::IdentityPool	own
 AWS::Cognito::IdentityPoolPrincipalTag	own
 AWS::Cognito::IdentityPoolRoleAttachment	own
