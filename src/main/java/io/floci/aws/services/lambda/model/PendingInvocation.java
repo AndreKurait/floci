@@ -8,6 +8,7 @@ public class PendingInvocation {
     private final byte[] payload;
     private final long timeoutMs;
     private volatile long deadlineMs;
+    private volatile long dispatchedAtMs;
     private final String functionArn;
     private final CompletableFuture<InvokeResult> resultFuture;
     private final CompletableFuture<Void> dispatchedFuture = new CompletableFuture<>();
@@ -39,6 +40,7 @@ public class PendingInvocation {
     }
 
     public void markDispatched() {
+        dispatchedAtMs = timer.currentTimeMillis();
         timer.failAfter(resultFuture, Math.max(0, deadlineMs - timer.currentTimeMillis()));
         dispatchedFuture.complete(null);
     }
@@ -46,6 +48,8 @@ public class PendingInvocation {
     public String getRequestId() { return requestId; }
     public byte[] getPayload() { return payload; }
     public long getDeadlineMs() { return deadlineMs; }
+    /** When the runtime took the invocation, on the timer's clock; meaningful once the dispatched future is done. */
+    public long getDispatchedAtMs() { return dispatchedAtMs; }
     public String getFunctionArn() { return functionArn; }
     public String getClientContext() { return clientContext; }
     public void setClientContext(String clientContext) { this.clientContext = clientContext; }

@@ -4813,8 +4813,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
         long pollIntervalMs();
 
         /**
-         * Publish the AWS/Lambda event source mapping metrics of the mappings that set
-         * {@code MetricsConfig.Metrics} to {@code EventCount} to CloudWatch once a minute.
+         * Publish the AWS/Lambda function metrics of the functions that ran, and the event source mapping metrics of
+         * the mappings that set {@code MetricsConfig.Metrics} to {@code EventCount}, to CloudWatch once a minute.
          *
          * Env var: FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED
          */

@@ -168,6 +168,37 @@ runtime receives that trace in `_X_AMZN_TRACE_ID`, with the function segment as 
 function records nothing and receives the caller's header unchanged. Subsegments (`Initialization`,
 `Invocation`, `Overhead`) and asynchronous `Event` invocations are not recorded.
 
+### CloudWatch function metrics
+
+Floci publishes the `AWS/Lambda` metrics of the functions that ran to its CloudWatch once a minute, on the
+same schedule as the other generated metrics: each publication runs just after a minute boundary and is
+stamped with the minute that ended. Alarms, `GetMetricData`, `GetMetricStatistics` and `ListMetrics` see
+them with no `PutMetricData`.
+
+| Metric | Unit | Counts |
+|--------|------|--------|
+| `Invocations` | `Count` | Invocations that ran, whether the function returned an error or not; a throttled request is not one |
+| `Errors` | `Count` | Invocations that ended in a function error, including an init failure and a timeout |
+| `Throttles` | `Count` | Requests turned away by the function's concurrency or by Floci's Docker budget for Lambda; each throttled attempt of an asynchronous event counts |
+| `Duration` | `Milliseconds` | How long the runtime had the invocation, from its dispatch to its answer; a timed out run reports its `Timeout` |
+| `ConcurrentExecutions` | `Count` | The most invocations that ran at once in the minute, read with the `Maximum` statistic |
+
+Each is published on `FunctionName`; on `FunctionName` and `Resource`, which is the function's name for an
+unqualified call and `name:qualifier` for a version or alias; on `FunctionName`, `Resource` and
+`ExecutedVersion` for a call by alias, with the version the alias ran; and with no dimension, across all the
+functions of the account's Region. Synchronous and asynchronous invocations, and the attempts that retry
+one, all count. A function nothing happened to in the minute
+publishes nothing, so an alarm sees missing data for it. `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED=false`
+switches the publisher off, and the published function also appears under `AWS::Lambda::Function` for
+CloudWatch OTel enrichment.
+
+!!! note "Limits"
+    `ProvisionedConcurrencyInvocations`, `ProvisionedConcurrencySpilloverInvocations`,
+    `ProvisionedConcurrentExecutions`, `ProvisionedConcurrencyUtilization`, `UnreservedConcurrentExecutions`,
+    `ClaimedAccountConcurrency`, `DeadLetterErrors`, `DestinationDeliveryFailures`, `AsyncEventsReceived`,
+    `AsyncEventAge`, `AsyncEventsDropped` and `RecursiveInvocationsDropped` are not published. `Duration` is
+    published as one statistic set per minute, so its percentiles are not recoverable.
+
 ### Runtime management configuration
 
 `GetRuntimeManagementConfig` and `PutRuntimeManagementConfig` use the native
@@ -1118,7 +1149,7 @@ tags the update started from.
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_API_MAX_PORT` | `12499` | Last port in the Lambda Runtime API range. One port is held per running container, so the range width caps concurrent executions. Each running container also holds two streaming Docker connections plus one per extension, so a wider range needs a matching `FLOCI_DOCKER_STREAMING_MAX_CONNECTIONS` |
 | `FLOCI_SERVICES_LAMBDA_CODE_PATH` | `./data/lambda-code` | Directory where Lambda ZIP files are stored |
 | `FLOCI_SERVICES_LAMBDA_POLL_INTERVAL_MS` | `1000` | Event-source mapping poll interval (milliseconds) |
-| `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/Lambda` event source mapping metrics of a mapping with `MetricsConfig` `EventCount` |
+| `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/Lambda` function metrics of the functions that ran, and the event source mapping metrics of a mapping with `MetricsConfig` `EventCount`, to CloudWatch once a minute |
 | `FLOCI_SERVICES_LAMBDA_ASYNC_RETRY_DELAY_SECONDS` | `60` | Wait before the first retry of a failed asynchronous invocation (seconds); the second waits twice this, `0` retries back to back |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_IDLE_TIMEOUT_SECONDS` | `300` | Idle container shutdown timeout (seconds) |
 | `FLOCI_SERVICES_LAMBDA_INIT_TIMEOUT_SECONDS` | `10` | Time a newly started runtime has to finish its init and request its first invocation (seconds). A function whose `Timeout` plus 2 seconds is longer waits that long instead. See [Slow cold starts](#slow-cold-starts) |

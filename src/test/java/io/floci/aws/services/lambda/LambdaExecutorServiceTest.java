@@ -1473,6 +1473,98 @@ class LambdaExecutorServiceTest {
         assertTrue(new String(result.getPayload()).contains("InvocationError"));
     }
 
+    // Catches: an invocation that ran not counted for the function metrics, or counted without how long it took.
+    @Test
+    void syncInvocation_isCountedWithTheTimeTheRuntimeTookToAnswer() {
+        LambdaInvocationActivity activity = new LambdaInvocationActivity();
+        RuntimeApiServer rtas = mock(RuntimeApiServer.class);
+        when(warmPool.acquire(any())).thenReturn(new ContainerHandle("cid-metric", "test-fn", rtas, ContainerState.WARM));
+        dispatchAndCompleteAfter(rtas, Duration.ofMillis(400), "req-metric");
+
+        activityExecutor(activity).invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
+
+        LambdaInvocationActivity.Snapshot own = ownSeries(activity);
+        assertEquals(1, own.invocations());
+        assertEquals(0, own.errors());
+        assertEquals(1, own.durations());
+        assertEquals(400, own.durationSumMs());
+        assertEquals(1, own.concurrent());
+    }
+
+    // Catches: a function error answered with a 200 counted as a success in Errors.
+    @Test
+    void syncInvocation_thatEndsInAFunctionError_isCountedAsAnError() {
+        LambdaInvocationActivity activity = new LambdaInvocationActivity();
+        RuntimeApiServer rtas = mock(RuntimeApiServer.class);
+        when(warmPool.acquire(any())).thenReturn(new ContainerHandle("cid-error", "test-fn", rtas, ContainerState.WARM));
+        failEveryAttempt(rtas, failedAttempt("req-error"));
+
+        activityExecutor(activity).invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
+
+        LambdaInvocationActivity.Snapshot own = ownSeries(activity);
+        assertEquals(1, own.invocations());
+        assertEquals(1, own.errors());
+    }
+
+    // Catches: a timed out invocation missing from Errors, or its duration not the function's timeout.
+    @Test
+    void syncInvocation_thatTimesOut_isCountedAsAnErrorWithTheTimeoutAsItsDuration() {
+        LambdaInvocationActivity activity = new LambdaInvocationActivity();
+        RuntimeApiServer rtas = mock(RuntimeApiServer.class);
+        when(warmPool.acquire(any())).thenReturn(new ContainerHandle("cid-slow", "test-fn", rtas, ContainerState.WARM));
+        dispatchAndCompleteAfter(rtas, Duration.ofMillis(1200), "req-slow");
+
+        activityExecutor(activity).invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
+
+        LambdaInvocationActivity.Snapshot own = ownSeries(activity);
+        assertEquals(1, own.invocations());
+        assertEquals(1, own.errors());
+        assertEquals(1000, own.durationSumMs());
+    }
+
+    // Catches: a request the concurrency limit turned away missing from Throttles, or counted as an invocation.
+    @Test
+    void syncInvocation_overTheConcurrencyLimit_isCountedAsThrottledNotInvoked() {
+        LambdaInvocationActivity activity = new LambdaInvocationActivity();
+        when(concurrencyLimiter.acquire(any())).thenThrow(THROTTLED);
+
+        assertThrows(AwsException.class,
+                () -> activityExecutor(activity).invoke(fn, "{}".getBytes(), InvocationType.RequestResponse));
+
+        LambdaInvocationActivity.Snapshot own = ownSeries(activity);
+        assertEquals(1, own.throttles());
+        assertEquals(0, own.invocations());
+        assertEquals(0, own.concurrent());
+    }
+
+    // Catches: a launch refused by Lambda's Docker budget missing from Throttles, or leaving its place in the concurrency.
+    @Test
+    void syncInvocation_overTheDockerBudget_isCountedAsThrottledAndReleasesItsConcurrency() {
+        LambdaInvocationActivity activity = new LambdaInvocationActivity();
+        when(warmPool.acquire(fn)).thenThrow(
+                new IllegalStateException("launch failed", new DockerCapacityExceededException("lambda", 2)));
+
+        assertThrows(AwsException.class,
+                () -> activityExecutor(activity).invoke(fn, "{}".getBytes(), InvocationType.RequestResponse));
+
+        LambdaInvocationActivity.Snapshot own = ownSeries(activity);
+        assertEquals(1, own.throttles());
+        assertEquals(0, own.invocations());
+        assertEquals(List.of(), activity.drain(), "nothing stays in flight once the request was refused");
+    }
+
+    private LambdaExecutorService activityExecutor(LambdaInvocationActivity activity) {
+        return registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, null,
+                null, time.clock(), RETRY_DELAY, time.newScheduler(), new TimelineInvocationTimer(time), activity));
+    }
+
+    /** What the function's own series saw; draining it leaves what is still running for the next call. */
+    private static LambdaInvocationActivity.Snapshot ownSeries(LambdaInvocationActivity activity) {
+        return activity.drain().stream()
+                .filter(drained -> "test-fn".equals(drained.subject().functionName())).findFirst().orElseThrow()
+                .series().get(LambdaInvocationActivity.Dimensions.NONE);
+    }
+
     private LambdaExecutorService retryingExecutor(AsyncInvokeDestinationRouter router, LambdaService lambdaService,
                                                    Duration asyncRetryDelay) {
         return timedExecutor(router, lambdaService, asyncRetryDelay);
