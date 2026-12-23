@@ -2,7 +2,9 @@ package io.floci.aws.services.dynamodb.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -30,7 +32,9 @@ public class TableDefinition {
     private long itemCount;
     private long tableSizeBytes;
     private ProvisionedThroughput provisionedThroughput;
+    @JsonProperty("warmReadUnitsPerSecond")
     private long warmReadUnitsPerSecond;
+    @JsonProperty("warmWriteUnitsPerSecond")
     private long warmWriteUnitsPerSecond;
     private String tableArn;
     private volatile Map<String, String> tags;
@@ -68,14 +72,18 @@ public class TableDefinition {
     private Map<String, Long> replicaIndexReadCapacity = new LinkedHashMap<>();
     private Map<String, String> replicaTableClasses = new LinkedHashMap<>();
     private String globalTableHomeRegion;
+    // STRONG for a global table with multi-Region strong consistency, null for any other table, and
+    // the Region that is its witness when it has two replicas instead of three.
+    private String multiRegionConsistency;
+    private String witnessRegion;
     // Resource-based policy attached via PutResourcePolicy (JSON policy document text), and the
     // revision id AWS hands back so callers can pass ExpectedRevisionId for optimistic
     // concurrency on subsequent Put/DeleteResourcePolicy calls. The policy is null when none is
     // attached. The revision id outlives a delete, so the next policy never reuses it.
-    private String resourcePolicy;
-    private String resourcePolicyRevisionId;
+    private volatile String resourcePolicy;
+    private volatile String resourcePolicyRevisionId;
     // Keyed by stream label, null in tables stored before streams kept a policy.
-    private Map<String, StreamResourcePolicy> streamResourcePolicies;
+    private volatile Map<String, StreamResourcePolicy> streamResourcePolicies;
     // Null until the first UpdateContributorInsights call on the table itself.
     private ContributorInsights contributorInsights;
 
@@ -102,7 +110,8 @@ public class TableDefinition {
                             List<AttributeDefinition> attributeDefinitions,
                             String region, String accountId) {
         this(tableName, keySchema, attributeDefinitions,
-                AwsArnUtils.Arn.of("dynamodb", region, accountId, "table/" + tableName).toString());
+                AwsArnUtils.Arn.of("dynamodb", region, accountId,
+                        DynamoDbResourceType.TABLE.prefix() + tableName).toString());
     }
 
     public TableDefinition(String tableName,
@@ -200,21 +209,44 @@ public class TableDefinition {
     public ProvisionedThroughput getProvisionedThroughput() { return provisionedThroughput; }
     public void setProvisionedThroughput(ProvisionedThroughput provisionedThroughput) { this.provisionedThroughput = provisionedThroughput; }
 
+    @JsonIgnore
     public long getWarmReadUnitsPerSecond() {
-        if (warmReadUnitsPerSecond <= 0) {
-            return defaultWarmReadUnits(billingMode, provisionedThroughput);
+        if (iopsUpdating && warmReadUnitsPerSecond > 0) {
+            return warmReadUnitsPerSecond;
         }
-        return warmReadUnitsPerSecond;
+        return Math.max(warmReadUnitsPerSecond, defaultWarmReadUnits(billingMode, provisionedThroughput));
     }
-    public void setWarmReadUnitsPerSecond(long v) { this.warmReadUnitsPerSecond = v; }
+    public void setWarmReadUnitsPerSecond(long value) { warmReadUnitsPerSecond = value; }
 
+    @JsonIgnore
     public long getWarmWriteUnitsPerSecond() {
-        if (warmWriteUnitsPerSecond <= 0) {
-            return defaultWarmWriteUnits(billingMode, provisionedThroughput);
+        if (iopsUpdating && warmWriteUnitsPerSecond > 0) {
+            return warmWriteUnitsPerSecond;
         }
-        return warmWriteUnitsPerSecond;
+        return Math.max(warmWriteUnitsPerSecond, defaultWarmWriteUnits(billingMode, provisionedThroughput));
     }
-    public void setWarmWriteUnitsPerSecond(long v) { this.warmWriteUnitsPerSecond = v; }
+    public void setWarmWriteUnitsPerSecond(long value) { warmWriteUnitsPerSecond = value; }
+
+    public long rawWarmReadUnitsPerSecond() { return warmReadUnitsPerSecond; }
+    public long rawWarmWriteUnitsPerSecond() { return warmWriteUnitsPerSecond; }
+
+    /** Initialize a new resource from its final requested capacity, without constructor defaults. */
+    public void initializeWarmThroughput() {
+        warmReadUnitsPerSecond = defaultWarmReadUnits(billingMode, provisionedThroughput);
+        warmWriteUnitsPerSecond = defaultWarmWriteUnits(billingMode, provisionedThroughput);
+        for (GlobalSecondaryIndex index : getGlobalSecondaryIndexes()) {
+            index.initializeWarmThroughput(billingMode);
+        }
+    }
+
+    /** Retain the current effective peaks before and after a successful capacity or billing change. */
+    public void retainWarmThroughput() {
+        warmReadUnitsPerSecond = getWarmReadUnitsPerSecond();
+        warmWriteUnitsPerSecond = getWarmWriteUnitsPerSecond();
+        for (GlobalSecondaryIndex index : getGlobalSecondaryIndexes()) {
+            index.retainWarmThroughput(billingMode);
+        }
+    }
 
     public String getTableArn() { return tableArn; }
     public void setTableArn(String tableArn) { this.tableArn = tableArn; }
@@ -354,6 +386,14 @@ public class TableDefinition {
     public void setGlobalTableHomeRegion(String globalTableHomeRegion) {
         this.globalTableHomeRegion = globalTableHomeRegion;
     }
+
+    public String getMultiRegionConsistency() { return multiRegionConsistency; }
+    public void setMultiRegionConsistency(String multiRegionConsistency) {
+        this.multiRegionConsistency = multiRegionConsistency;
+    }
+
+    public String getWitnessRegion() { return witnessRegion; }
+    public void setWitnessRegion(String witnessRegion) { this.witnessRegion = witnessRegion; }
 
     public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
     public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = v; }

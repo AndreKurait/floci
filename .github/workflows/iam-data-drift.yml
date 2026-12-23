@@ -1,12 +1,13 @@
 name: IAM Data Drift
 
-# Checks the eleven vendored files that come from AWS's live service reference rather than from a
+# Checks the twelve vendored files that come from AWS's live service reference rather than from a
 # pinned dependency: the IAM service namespace list, the map of which resource each IAM action is
 # authorized against, the map of operations AWS authorizes as an action of another name, the
 # table of the operations that pass a role and the services they pass it to, the table of the
 # operations that pass a Lambda network connector, the table of the
 # tagging actions operations that tag what they create need, the table of the resources each
-# operation's request names, the DynamoDB condition key table, the IAM condition key table, the
+# operation's request names, the table of the tagging actions each resource needs through the
+# Resource Groups Tagging API, the DynamoDB condition key table, the IAM condition key table, the
 # S3 Control tag condition key table, and the request condition key table. It
 # also checks the routes rest-routes.json takes from the AWS page that documents an endpoint botocore does
 # not model (Glue's Iceberg REST endpoint) and the legacy routes it takes from the botocore release whose
@@ -21,7 +22,7 @@ name: IAM Data Drift
 #     hand-typed or mistyped entry would enter the repository. It checks only the files it touches,
 #     each with its generator and the modules that generator imports (the paths in the Makefile,
 #     above iam-data-verify): drift in a file it leaves alone is not its doing, and the weekly run
-#     reports it. Changes to Makefile, this workflow or the selector tests also trigger the job
+#     reports it. Changes to Makefile, this workflow, the runner or the selector tests also trigger the job
 #     so the selector regression tests run. Those changes alone select no live-data checks and
 #     cannot be failed by an upstream data outage.
 #   - Weekly, because the files also go stale without anyone touching them: AWS ships services
@@ -122,6 +123,18 @@ on:
       - 'tools/aws/sources/query-member-names.json'
       - 'tools/aws/fetch_query_member_names.py'
       - 'tools/aws/test_fetch_query_member_names.py'
+      - 'src/main/resources/aws/iam-tagging-api-actions.json'
+      - 'tools/aws/regen_iam_tagging_api_actions.py'
+      - 'tools/aws/test_regen_iam_tagging_api_actions.py'
+      - 'tools/aws/sources/tagging-api-permissions.json'
+      - 'tools/aws/fetch_tagging_api_permissions.py'
+      - 'tools/aws/test_fetch_tagging_api_permissions.py'
+      - 'tools/aws/sources/service-authorization-tagging-actions.json'
+      - 'tools/aws/fetch_service_authorization_tagging.py'
+      - 'tools/aws/test_fetch_service_authorization_tagging.py'
+      - 'tools/aws/sources/tagging-api-exceptions.json'
+      - 'tools/aws/fetch_tagging_api_exceptions.py'
+      - 'tools/aws/test_fetch_tagging_api_exceptions.py'
       - 'src/main/resources/aws/iam-request-resources.json'
       - 'tools/aws/regen_iam_request_resources.py'
       - 'tools/aws/test_regen_iam_request_resources.py'
@@ -258,6 +271,9 @@ on:
       - 'tools/aws/sources/s3-condition-keys.json'
       - 'tools/aws/fetch_s3_conditions.py'
       - 'tools/aws/test_fetch_s3_conditions.py'
+      - 'tools/aws/sources/secretsmanager-condition-keys.json'
+      - 'tools/aws/fetch_secretsmanager_conditions.py'
+      - 'tools/aws/test_fetch_secretsmanager_conditions.py'
       - 'tools/aws/sources/stepfunctions-version-permissions.json'
       - 'tools/aws/fetch_stepfunctions_version_permissions.py'
       - 'tools/aws/test_fetch_stepfunctions_version_permissions.py'
@@ -284,6 +300,33 @@ on:
       - 'tools/aws/fetch_secretsmanager_required_permissions.py'
       - 'tools/aws/sources/secretsmanager-required-permissions.json'
       - 'tools/aws/test_fetch_secretsmanager_required_permissions.py'
+      - 'tools/aws/fetch_secretsmanager_kms_permissions.py'
+      - 'tools/aws/sources/secretsmanager-kms-permissions.json'
+      - 'tools/aws/test_fetch_secretsmanager_kms_permissions.py'
+      - 'tools/aws/fetch_logs_kms_permissions.py'
+      - 'tools/aws/sources/logs-kms-permissions.json'
+      - 'tools/aws/test_fetch_logs_kms_permissions.py'
+      - 'tools/aws/fetch_dynamodb_kms_permissions.py'
+      - 'tools/aws/sources/dynamodb-kms-permissions.json'
+      - 'tools/aws/test_fetch_dynamodb_kms_permissions.py'
+      - 'tools/aws/fetch_ebs_kms_permissions.py'
+      - 'tools/aws/sources/ebs-kms-permissions.json'
+      - 'tools/aws/test_fetch_ebs_kms_permissions.py'
+      - 'tools/aws/fetch_sqs_kms_permissions.py'
+      - 'tools/aws/sources/sqs-kms-permissions.json'
+      - 'tools/aws/test_fetch_sqs_kms_permissions.py'
+      - 'tools/aws/fetch_sns_kms_permissions.py'
+      - 'tools/aws/sources/sns-kms-permissions.json'
+      - 'tools/aws/test_fetch_sns_kms_permissions.py'
+      - 'tools/aws/fetch_lambda_kms_permissions.py'
+      - 'tools/aws/sources/lambda-kms-permissions.json'
+      - 'tools/aws/test_fetch_lambda_kms_permissions.py'
+      - 'tools/aws/fetch_kinesis_kms_permissions.py'
+      - 'tools/aws/sources/kinesis-kms-permissions.json'
+      - 'tools/aws/test_fetch_kinesis_kms_permissions.py'
+      - 'tools/aws/fetch_eventbridge_kms_permissions.py'
+      - 'tools/aws/sources/eventbridge-kms-permissions.json'
+      - 'tools/aws/test_fetch_eventbridge_kms_permissions.py'
       - 'tools/aws/fetch_lambda_response_permissions.py'
       - 'tools/aws/sources/lambda-response-permissions.json'
       - 'tools/aws/test_fetch_lambda_response_permissions.py'
@@ -329,6 +372,9 @@ on:
       - 'tools/aws/fetch_aps_kms_permissions.py'
       - 'tools/aws/sources/aps-kms-permissions.json'
       - 'tools/aws/test_fetch_aps_kms_permissions.py'
+      - 'tools/aws/fetch_mwaa_kms_permissions.py'
+      - 'tools/aws/sources/mwaa-kms-permissions.json'
+      - 'tools/aws/test_fetch_mwaa_kms_permissions.py'
       - 'tools/aws/fetch_ssm_secret_references.py'
       - 'tools/aws/sources/ssm-secret-references.json'
       - 'tools/aws/test_fetch_ssm_secret_references.py'
@@ -362,6 +408,9 @@ on:
       - 'tools/aws/fetch_eventbridgev2_target_permissions.py'
       - 'tools/aws/sources/eventbridgev2-target-permissions.json'
       - 'tools/aws/test_fetch_eventbridgev2_target_permissions.py'
+      - 'tools/aws/fetch_pipes_role_permissions.py'
+      - 'tools/aws/sources/pipes-role-permissions.json'
+      - 'tools/aws/test_fetch_pipes_role_permissions.py'
       - 'tools/aws/fetch_bedrock_runtime_required_actions.py'
       - 'tools/aws/sources/bedrock-runtime-required-actions.json'
       - 'tools/aws/test_fetch_bedrock_runtime_required_actions.py'
@@ -567,11 +616,15 @@ on:
       - 'tools/aws/fetch_scheduler_templated_targets.py'
       - 'tools/aws/sources/scheduler-templated-targets.json'
       - 'tools/aws/test_fetch_scheduler_templated_targets.py'
+      - 'tools/aws/fetch_lambda_cross_account_actions.py'
+      - 'tools/aws/sources/lambda-cross-account-actions.json'
+      - 'tools/aws/test_fetch_lambda_cross_account_actions.py'
       - 'tools/aws/fetch_scheduler_unsupported_actions.py'
       - 'tools/aws/sources/scheduler-unsupported-actions.json'
       - 'tools/aws/test_fetch_scheduler_unsupported_actions.py'
       - '.github/workflows/iam-data-drift.yml'
       - 'tools/aws/test_iam_data_verify.py'
+      - 'tools/aws/run_iam_checks.py'
       - 'tools/aws/import_closure.py'
   schedule:
     # Mondays at 06:00 UTC, before the working week rather than during it.
@@ -593,7 +646,7 @@ jobs:
   iam-data-drift:
     name: Vendored IAM data still matches upstream
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -614,10 +667,13 @@ jobs:
         run: pip install -r tools/aws/requirements.txt
 
       # A pull request checks the files it changes; the weekly and manual runs check every file. A
-      # diff that cannot be read leaves CHANGED empty, which checks every file too.
+      # unreadable diff fails the step; an empty manifest checks every file too.
       - name: Check the vendored IAM files still match upstream
         env:
           EVENT_NAME: ${{ github.event_name }}
+          # The job's read-only token. The Smithy check sends it to api.github.com alone, where an anonymous request
+          # shares a rate limit with every other runner; it is never printed.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ "$EVENT_NAME" = pull_request ]; then
             changed_file="$RUNNER_TEMP/iam-changed-paths.txt"
