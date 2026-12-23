@@ -2227,6 +2227,45 @@ class ApiGatewayOpenApiImportTest {
                 """.formatted(title, ttlProperty, path);
     }
 
+    @ParameterizedTest
+    @Order(98)
+    @ValueSource(strings = {
+            "'Principal':{'AWS':[['111122223333','444455556666']]},'Action':'execute-api:Invoke','Resource':'*'",
+            "'Principal':'*','Action':'execute-api:Invoke','Resource':[['execute-api:/*']]",
+            "'Principal':'*','Action':'execute-api:Invoke','Resource':'*',"
+                    + "'Condition':{'IpAddress':{'aws:SourceIp':[['10.0.0.0/8']]}}"})
+    void aPolicyWithAListInsideAListIsRefused(String denial) {
+        String policy = "{'Version':'2012-10-17','Statement':[{'Effect':'Deny',%s}]}".formatted(denial)
+                .replace('\'', '"');
+        String spec = """
+                {"openapi":"3.0.1","info":{"title":"NestedPolicy","version":"1"},"paths":{},
+                 "x-amazon-apigateway-policy":%s}""".formatted(policy);
+        String flat = policy.replace("[[", "[").replace("]]", "]");
+        ObjectNode request = mapper.createObjectNode().put("name", "FlatPolicy").put("policy", flat);
+        String apiId = given().contentType(ContentType.JSON).body(request.toString()).post("/restapis")
+                .then().statusCode(201).extract().path("id");
+        try {
+            String stored = given().get("/restapis/" + apiId).then().statusCode(200).extract().path("policy");
+            ObjectNode update = mapper.createObjectNode();
+            update.putArray("patchOperations").addObject()
+                    .put("op", "replace").put("path", "/policy").put("value", policy);
+            String refusal = "Invalid policy document";
+
+            given().contentType(ContentType.JSON).body(spec).post("/restapis?mode=import")
+                    .then().statusCode(400).body("message", startsWith(refusal));
+            given().contentType(ContentType.JSON).body(spec).put("/restapis/" + apiId + "?mode=overwrite")
+                    .then().statusCode(400).body("message", startsWith(refusal));
+            given().contentType(ContentType.JSON).body(request.put("policy", policy).toString()).post("/restapis")
+                    .then().statusCode(400).body("message", startsWith(refusal));
+            given().contentType(ContentType.JSON).body(update.toString()).patch("/restapis/" + apiId)
+                    .then().statusCode(400).body("message", startsWith(refusal));
+            given().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("name", equalTo("FlatPolicy")).body("policy", equalTo(stored));
+        } finally {
+            given().delete("/restapis/" + apiId);
+        }
+    }
+
     // ──────────────────────────── Cleanup ────────────────────────────
 
     @Test

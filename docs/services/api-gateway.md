@@ -687,6 +687,10 @@ not the proxy's own loopback connection; a request whose connection names no add
 `aws:SourceIp`. `aws:SourceVpc` and `aws:SourceVpce` are not set, so a statement conditioned on
 one of them sees a request without that key.
 
+A policy with a list inside a list is refused with `400` wherever it is set. The
+[policy grammar](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html)
+knows none, and a `Deny` that names its callers that way would match nobody.
+
 A `PRIVATE` REST API's policy is evaluated like any other API's: the check depends on the method's
 `authorizationType`, on the API having a policy and on IAM enforcement, not on the endpoint type.
 What is missing for a private API is its networking. Calls do not arrive through a VPC endpoint,

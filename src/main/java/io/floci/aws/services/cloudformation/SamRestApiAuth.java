@@ -275,10 +275,10 @@ final class SamRestApiAuth {
         if (!accounts.isArray() && !accounts.isObject()) {
             throw invalid("ResourcePolicy account lists must be arrays or intrinsic objects.");
         }
-        JsonNode principals = accounts.isArray() ? accounts.deepCopy() : mapper.createArrayNode().add(accounts.deepCopy());
         ObjectNode statement = mapper.createObjectNode().put("Effect", effect).put("Action", "execute-api:Invoke");
         statement.set("Resource", resources.deepCopy());
-        statement.set("Principal", mapper.createObjectNode().set("AWS", principals));
+        // An intrinsic function may give a list, which would name nobody inside another list.
+        statement.set("Principal", mapper.createObjectNode().set("AWS", accounts.deepCopy()));
         appendPolicyStatements(policy, statement, false);
     }
 

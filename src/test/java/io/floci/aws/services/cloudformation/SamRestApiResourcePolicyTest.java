@@ -99,7 +99,7 @@ class SamRestApiResourcePolicyTest {
 
         JsonNode policy = expandBody(template).path("x-amazon-apigateway-policy");
         assertEquals("Deny", policy.at("/Statement/Effect").asText());
-        assertEquals(mapper.readTree("[{\"Ref\":\"BlockedAccounts\"}]"), policy.at("/Statement/Principal/AWS"));
+        assertEquals(mapper.readTree("{\"Ref\":\"BlockedAccounts\"}"), policy.at("/Statement/Principal/AWS"));
         assertEquals("execute-api:/${__Stage__}/GET/files/*/", policy.at("/Statement/Resource/0/Fn::Sub/0").asText());
         assertEquals("execute-api:/${__Stage__}/*/files/*/", policy.at("/Statement/Resource/1/Fn::Sub/0").asText());
     }
