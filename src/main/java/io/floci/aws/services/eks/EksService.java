@@ -1830,6 +1830,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current -> storeAutoMode(current, new AutoMode(compute, storage, loadBalancing)));
     }
 
+    /**
+     * Puts back the deletion protection an update changed: unlike UpdateClusterConfig it needs no active cluster and
+     * records no update.
+     */
+    public synchronized void restoreDeletionProtection(String name, boolean deletionProtection) {
+        Cluster cluster = requireClusterInRequestRegion(name);
+        saveClusterIfNotDeleting(regionResolver.getAccountId(), clusterKey(cluster),
+                current -> current.setDeletionProtection(deletionProtection));
+    }
+
     /** The log types a {@link Logging} setting enables; empty for a null setting. */
     public static Set<String> enabledLogTypes(Logging logging) {
         Set<String> enabled = new HashSet<>();

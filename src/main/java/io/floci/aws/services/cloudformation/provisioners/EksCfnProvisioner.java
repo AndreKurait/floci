@@ -67,7 +67,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     /** The cluster properties updateInPlace applies through UpdateClusterConfig, besides Tags. */
     private static final Set<String> CLUSTER_APPLIED =
             Set.of("ResourcesVpcConfig", "Logging", "AccessConfig", "UpgradePolicy", "ComputeConfig", "StorageConfig",
-                    "KubernetesNetworkConfig");
+                    "KubernetesNetworkConfig", "DeletionProtection");
     private static final String NODEGROUP_SNAPSHOT_ATTR = CfnRollback.EKS_NODEGROUP_UPDATE_SNAPSHOT_ATTR;
     // The tag keys the last deployment resolved, reserved ones included, as Ec2Tags.recordKeys records
     // them, so an update removes only those and keeps a tag added outside the stack.
@@ -142,6 +142,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setAccessConfig(createSetting(props, "AccessConfig", ctx, new TypeReference<>() { }));
         request.setLogging(logging(props, ctx));
         request.setUpgradePolicy(createSetting(props, "UpgradePolicy", ctx, new TypeReference<>() { }));
+        request.setDeletionProtection(createSetting(props, "DeletionProtection", ctx, new TypeReference<>() { }));
         Cluster created = eksService.createCluster(request);
         // The cluster this resource named before is gone or replaced; publish writes only what the
         // new one has, so its endpoint and certificate must not outlive it.
@@ -248,8 +249,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * The update AWS makes for the properties it does not replace on: the cluster keeps its name.
-     * Tags, Logging, AccessConfig.AuthenticationMode, UpgradePolicy and the endpoint access members of
-     * ResourcesVpcConfig are applied, and only when the template's value differs from the live cluster's.
+     * Tags, Logging, AccessConfig.AuthenticationMode, UpgradePolicy, DeletionProtection and the endpoint access
+     * members of ResourcesVpcConfig are applied, and only when the template's value differs from the live cluster's.
      * EksService has no UpdateClusterVersion, so a changed Version is accepted with a warning and not applied. AWS lets
      * UpdateClusterConfig choose different subnets and security groups, but floci does not apply that, so a
      * changed or dropped subnet or security group list fails the resource. The snapshot holds, and the
@@ -399,7 +400,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * cluster, or null when none does. A member the template dropped is read as its AWS default: public access
      * on, private access off, every address allowed, no log type exported and extended support; floci applies that
      * default itself.
-     * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back. A subnet or security
+     * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back, and neither does a dropped
+     * DeletionProtection: CloudFormation's reference names no value it returns to. A subnet or security
      * group list is named only when it differs from the live cluster's, a dropped list counting as an empty
      * one, so an unchanged list does not turn an endpoint change into a second type of update.
      */
@@ -471,13 +473,21 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 upgradePolicy = new UpgradePolicy(supportType);
             }
         }
+        Boolean protection = null;
+        if (changed(changes, "DeletionProtection")) {
+            Boolean desired = createSetting(props, "DeletionProtection", ctx, new TypeReference<>() { });
+            protection = desired == null || desired == live.isDeletionProtection() ? null : desired;
+        }
         AutoModeChange autoMode = autoModeChange(props, ctx, changes, live);
-        if (vpc == null && logging == null && access == null && upgradePolicy == null && autoMode == null) {
+        if (vpc == null && logging == null && access == null && upgradePolicy == null && protection == null
+                && autoMode == null) {
             return null;
         }
-        return autoMode == null ? new UpdateClusterConfigRequest(vpc, logging, access, upgradePolicy, null)
+        return autoMode == null
+                ? new UpdateClusterConfigRequest(vpc, logging, access, upgradePolicy, null,
+                        null, null, null, protection)
                 : new UpdateClusterConfigRequest(vpc, logging, access, upgradePolicy, null,
-                        autoMode.compute(), autoMode.storage(), autoMode.network());
+                        autoMode.compute(), autoMode.storage(), autoMode.network(), protection);
     }
 
     /** The EKS Auto Mode members of an UpdateClusterConfig request. */
@@ -576,6 +586,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         if (request.upgradePolicy() != null) {
             snapshot.set("upgradePolicy", MAPPER.valueToTree(live.getUpgradePolicy()));
         }
+        if (request.deletionProtection() != null) {
+            snapshot.put("deletionProtection", live.isDeletionProtection());
+        }
         if (request.changesAutoMode()) {
             ObjectNode autoMode = snapshot.putObject("autoMode");
             autoMode.set("compute", MAPPER.valueToTree(live.getComputeConfig()));
@@ -612,6 +625,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     snapshot.has("authenticationMode") ? JsonNodes.asText(snapshot.get("authenticationMode")) : null,
                     snapshot.has("upgradePolicy")
                             ? MAPPER.convertValue(snapshot.get("upgradePolicy"), UpgradePolicy.class) : null);
+        }
+        if (name != null && snapshot.has("deletionProtection")) {
+            eksService.restoreDeletionProtection(name, JsonNodes.asBoolean(snapshot.get("deletionProtection"), false));
         }
         JsonNode autoMode = snapshot.get("autoMode");
         if (name != null && autoMode != null) {

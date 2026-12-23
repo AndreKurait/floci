@@ -149,6 +149,36 @@ class EksCfnProvisionerTest {
     }
 
     @Test
+    void aClusterIsCreatedWithItsDeletionProtectionAndAnUpdateTurnsItOffUntilItRollsBack() throws Exception {
+        // Catches: a protection the template turns off that stays on, and one a rolled back update leaves off.
+        Cluster live = new Cluster();
+        live.setName("prod");
+        live.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(live);
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+        String role = "{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\"";
+        JsonNode on = props(role + ", \"DeletionProtection\": \"true\"}");
+        provisioner.provision(r, on, ctx());
+        ArgumentCaptor<CreateClusterRequest> create = ArgumentCaptor.forClass(CreateClusterRequest.class);
+        verify(eks).createCluster(create.capture());
+        assertEquals(true, create.getValue().getDeletionProtection());
+
+        live.setDeletionProtection(true);
+        when(eks.describeCluster("prod")).thenReturn(live);
+        JsonNode dropped = props(role + "}");
+        provisioner.provision(r, dropped, update(on, dropped));
+        verify(eks, never()).updateClusterConfig(any(), any());
+
+        JsonNode off = props(role + ", \"DeletionProtection\": false}");
+        provisioner.provision(r, off, update(on, off));
+        verify(eks).updateClusterConfig("prod",
+                new UpdateClusterConfigRequest(null, null, null, null, null, null, null, null, false));
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(eks).restoreDeletionProtection("prod", true);
+        verify(eks, never()).restoreClusterConfig(any(), any(), any(), any(), any());
+    }
+
+    @Test
     void aRollbackRestoresTheSubnetsAndSecurityGroupsTheUpdateChanged() throws Exception {
         Cluster created = new Cluster();
         created.setName("prod");

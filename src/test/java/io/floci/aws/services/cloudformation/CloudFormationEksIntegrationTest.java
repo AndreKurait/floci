@@ -367,6 +367,32 @@ class CloudFormationEksIntegrationTest {
     }
 
     @Test
+    void aClustersDeletionProtectionFollowsTheTemplateAndAStackRollback() {
+        // Catches: a template's DeletionProtection that never reaches the cluster, so a delete is not refused.
+        String stack = "cfn-eks-prot-" + Long.toString(System.nanoTime(), 36);
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(client, stack, protectedStack("true", false), "CREATE_COMPLETE");
+            String cluster = "/clusters/" + physicalId(client, stack, "Subject");
+            given().delete(cluster).then().statusCode(400).body(containsString("DeletionProtection"));
+
+            CfnStackWaits.updateStack(client, stack, protectedStack("false", true), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(true, given().get(cluster).jsonPath().getBoolean("cluster.deletionProtection"));
+
+            CfnStackWaits.updateStack(client, stack, protectedStack("false", false), "UPDATE_COMPLETE");
+            assertEquals(false, given().get(cluster).jsonPath().getBoolean("cluster.deletionProtection"));
+        } finally {
+            CfnStackWaits.deleteStack(stack);
+        }
+    }
+
+    private static String protectedStack(String protection, boolean fails) {
+        String template = subjectStack("", "", "AWS::EKS::Cluster", ROLE + "\"DeletionProtection\": " + protection);
+        return fails ? template.substring(0, template.length() - 2)
+                + CfnStackWaits.failingResourceAfter("Subject") + "}}" : template;
+    }
+
+    @Test
     void aSubnetOrSecurityGroupChangeIsAppliedInPlaceARefusedOneRollsBackAndAReorderingIsNoChange() {
         String stack = "cfn-eks-net-" + Long.toString(System.nanoTime(), 36);
         // {subnets, security groups, status, subnets change, security groups change}: a replaced subnet and a
