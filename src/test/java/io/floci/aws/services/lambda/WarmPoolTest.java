@@ -2003,6 +2003,56 @@ class WarmPoolTest {
         }
     }
 
+    /** A stack asks a function for its next custom resource while the handler that answered the last one is returning. */
+    @Test
+    void aCallThatComesAsTheLastOneEndsStartsNoEnvironment() throws Exception {
+        WarmPool pool = buildPool();
+        pool.freedFirstMillis = TimeUnit.SECONDS.toMillis(30);
+        LambdaFunction fn = function("burst-fn");
+        ContainerHandle other = initializing("cid-other", new CountDownLatch(0));
+        ContainerHandle busy = busyWhileOthersStart(pool, fn, new CountDownLatch(0), other);
+        try (ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<ContainerHandle> call = calls.submit(() -> pool.acquire(fn));
+            assertThrows(TimeoutException.class, () -> call.get(100, TimeUnit.MILLISECONDS));
+            verify(containerLauncher, times(1)).launch(any());
+
+            pool.release(busy);
+
+            assertSame(busy, call.get(5, TimeUnit.SECONDS));
+            assertEquals(ContainerState.BUSY, busy.getState());
+            // Of another function none is at work that could become free, so its call starts one at once.
+            assertSame(other, calls.submit(() -> pool.acquire(function("other-fn"))).get(5, TimeUnit.SECONDS));
+            verify(containerLauncher, times(2)).launch(any());
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void anInterruptedCallLeavesTheEnvironmentThatEndsToTheNextOne() throws Exception {
+        WarmPool pool = buildPool();
+        pool.init();
+        pool.freedFirstMillis = TimeUnit.SECONDS.toMillis(30);
+        LambdaFunction fn = function("burst-fn");
+        ContainerHandle busy = new ContainerHandle("cid-busy", "burst-fn", null, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(busy);
+        when(containerLauncher.isAlive(busy)).thenReturn(true);
+        assertSame(busy, pool.acquire(fn));
+        try (ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<ContainerHandle> call = calls.submit(() -> pool.acquire(fn));
+            assertThrows(TimeoutException.class, () -> call.get(100, TimeUnit.MILLISECONDS));
+
+            call.cancel(true);
+            pool.release(busy);
+
+            await().atMost(Duration.ofSeconds(5)).until(() -> busy.getState() == ContainerState.WARM);
+            assertSame(busy, calls.submit(() -> pool.acquire(fn)).get(5, TimeUnit.SECONDS));
+            verify(containerLauncher, times(1)).launch(any());
+        } finally {
+            pool.shutdown();
+        }
+    }
+
     /** The call has its own container then, and may leave it until the runtime has taken its invocation. */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})

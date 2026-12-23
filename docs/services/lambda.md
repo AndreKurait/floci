@@ -1387,11 +1387,12 @@ If that code reads one of them, leave the function out. With `ephemeral: true` t
 
 ### Calls while every environment is busy
 
-A call that finds no idle environment starts one. If another environment of the function becomes free before the new
-one is ready, the call runs there, and the new one waits for later calls. Several short calls at once are then not
-held up by a runtime that starts slowly. While the new one is still starting, the next call that finds none idle takes
-it instead of starting another. Hot-reloaded functions and `ephemeral: true` are the exception: there every call runs
-in the environment it started.
+A call that finds no idle environment starts one. When others of the function are at work, it gives them 50 ms to
+become free first, because many calls come while the one before is just ending. If another environment becomes free
+before the new one is ready, the call runs there, and the new one waits for later calls. Several short calls at once
+are then not held up by a runtime that starts slowly. While the new one is still starting, the next call that finds
+none idle takes it instead of starting another. Hot-reloaded functions and `ephemeral: true` are the exception: there
+every call runs in the environment it started.
 
 The answers are the same either way, but which environment gives them is Floci's own choice. AWS says only what
 happens when none is available: "Lambda creates a new execution environment instance to process the request"

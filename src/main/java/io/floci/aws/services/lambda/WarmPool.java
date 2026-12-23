@@ -39,6 +39,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 
 /**
@@ -53,9 +54,9 @@ import java.util.function.Predicate;
  *  - {@code true}: each invocation gets a fresh container that is stopped immediately
  *    after the invocation completes.
  *
- * In the first mode, a call that finds no idle container starts one, and takes another one of its function that becomes
- * free before the new one is ready. The new one then serves a later call. This is Floci's own choice, so that a slow
- * initialization holds up fewer calls: AWS says only that Lambda creates a new environment when none is available
+ * In the first mode, a call that finds no idle container starts one, a moment later when others are at work, and takes
+ * another one of its function that becomes free before the new one is ready. The new one then serves a later call. This is
+ * Floci's own choice, so that a slow initialization holds up fewer calls: AWS says only that Lambda creates a new environment when none is available
  * (Lambda Developer Guide, understanding function scaling). A call that the provisioned environments of its version or
  * alias are too busy for takes one of them in the same way.
  *
@@ -74,6 +75,12 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     private static final int AHEAD_INIT_SECONDS = 130;
     /** How long an environment ahead of calls waits for the calls that are starting theirs. */
     private static final long AHEAD_YIELD_NANOS = TimeUnit.SECONDS.toNanos(10);
+    /**
+     * How long a call leaves an environment that is at work to become free before it starts another one. Many calls come as
+     * the one before is ending: a function that answers a custom resource has the next one asked of it while its handler
+     * returns. The start takes far longer than this and holds up the launches that share Docker with it.
+     */
+    long freedFirstMillis = 50;
     /** How often a call whose own environment did not start looks whether another one is still at work. */
     private static final long FREED_CHECK_MILLIS = 20;
 
@@ -606,7 +613,25 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             }
             provisioned.release(idle, false);
         }
-        return ownOrFreed(fn, lease, startOr(own, fn, lease, admission), freed);
+        ContainerHandle justFreed = own == null ? justFreed(fn, lease, freed) : null;
+        return justFreed != null ? justFreed : ownOrFreed(fn, lease, startOr(own, fn, lease, admission), freed);
+    }
+
+    /** An environment that becomes free within {@link #freedFirstMillis}; null when none does, at once when none is at work. */
+    private ContainerHandle justFreed(LambdaFunction fn, Lease lease, CompletableFuture<ContainerHandle> freed) {
+        if (!activeLeases.containsValue(lease)) {
+            return null;
+        }
+        try {
+            return freed.get(freedFirstMillis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException | ExecutionException stillBusy) {
+            return null;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            stopWaiting(lease, freed);
+            throw new IllegalStateException("Interrupted while a call waited for an environment of function "
+                    + fn.getFunctionName(), interrupted);
+        }
     }
 
     /** The {@code spare} start that a call has taken, or one for the call itself when there is none or that one fails. */
