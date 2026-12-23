@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -68,7 +69,8 @@ class OrganizationsCfnProvisionerTest {
     private static final String TAGS_AC = "'Tags':[{'Key':'a','Value':'1'},{'Key':'c','Value':'3'}]";
 
     private final OrganizationsService organizations = mock(OrganizationsService.class);
-    private final OrganizationsCfnProvisioner provisioner = new OrganizationsCfnProvisioner(organizations);
+    private final OrganizationsCfnProvisioner provisioner = new OrganizationsCfnProvisioner(organizations,
+            new RegionResolver("us-east-1", ACCOUNT));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
@@ -789,9 +791,9 @@ class OrganizationsCfnProvisionerTest {
     // ──────────────────────────── Delete ────────────────────────────
 
     @Test
-    void deleteResolvesTheOwningManagementAccountFromThePhysicalId() {
+    void deleteAsksAsTheCaller() {
         when(organizations.findManagementAccountForResource("ou-ab12-abcd1234"))
-                .thenReturn(Optional.of(ACCOUNT));
+                .thenReturn(Optional.of("111111111111"));
 
         provisioner.delete("AWS::Organizations::OrganizationalUnit", "ou-ab12-abcd1234", "us-east-1");
 

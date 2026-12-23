@@ -761,7 +761,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new ConfigCfnProvisioner(awsConfigService));
             }
             if (organizationsService != null) {
-                discovered.add(new OrganizationsCfnProvisioner(organizationsService));
+                discovered.add(new OrganizationsCfnProvisioner(organizationsService,
+                        new RegionResolver("us-east-1", "000000000000")));
             }
             if (dsqlService != null) {
                 discovered.add(new DsqlCfnProvisioner(dsqlService));

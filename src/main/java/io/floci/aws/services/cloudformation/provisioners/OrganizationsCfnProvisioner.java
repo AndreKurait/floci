@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
@@ -45,10 +46,12 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final OrganizationsService organizationsService;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public OrganizationsCfnProvisioner(OrganizationsService organizationsService) {
+    public OrganizationsCfnProvisioner(OrganizationsService organizationsService, RegionResolver regionResolver) {
         this.organizationsService = organizationsService;
+        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -71,12 +74,13 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        // The delete path carries no caller identity, so recover the owning management account
-        // from the resource id. Nothing matching means the resource is already gone.
-        String caller = organizationsService.findManagementAccountForResource(physicalId).orElse(null);
-        if (caller == null) {
-            LOG.debugv("No organization owns {0}; treating {1} as already deleted",
-                    physicalId, resourceType);
+        String owner = organizationsService.findManagementAccountForResource(physicalId).orElse(null);
+        String caller = regionResolver.getAccountId();
+        // DeleteOrganization and DeleteResourcePolicy name no resource, so the id of another organization would
+        // delete the caller's own. A member of an organization is refused below.
+        if (owner == null || !owner.equals(caller) && organizationsService.isManagementAccount(caller)) {
+            LOG.debugv("The organization of {0} has no {1} {2}; treating it as already deleted",
+                    caller, resourceType, physicalId);
             return;
         }
         try {

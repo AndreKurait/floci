@@ -1857,11 +1857,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     /**
      * The management account that owns the given organization, root, OU, account, policy or
-     * resource-policy id, or empty when nothing matches.
-     *
-     * <p>CloudFormation's delete path carries no caller identity — {@code CfnResourceProvisioner}
-     * hands over a physical id and a region only — so the owner has to be recovered from the
-     * resource itself before a management-account-scoped operation can run against it.
+     * resource-policy id, or empty when nothing matches. It says whose the resource is, not that the caller may
+     * act for that account.
      */
     public Optional<String> findManagementAccountForResource(String resourceId) {
         if (resourceId == null || resourceId.isEmpty()) {

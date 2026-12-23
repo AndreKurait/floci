@@ -18,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
@@ -48,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class OrganizationsCfnIntegrationTest {
 
     private static final String MANAGEMENT_ACCOUNT = "666666666666";
+    private static final String OTHER_MANAGEMENT_ACCOUNT = "686868686868";
     private static final String STACK_NAME = "organizations-stack";
     private static final String ORGANIZATIONS_TARGET = "AWSOrganizationsV20161128.";
     private static final String JSON_1_1 = "application/x-amz-json-1.1";
@@ -161,11 +163,24 @@ class OrganizationsCfnIntegrationTest {
     }
 
     private static Response organizations(String action, String body) {
+        return organizations(MANAGEMENT_ACCOUNT, action, body);
+    }
+
+    private static Response organizations(String account, String action, String body) {
         return given()
-                .header("Authorization", authorization("organizations"))
+                .header("Authorization", EnforcementFixtures.auth(account, "20260823", "us-east-1", "organizations"))
                 .header("X-Amz-Target", ORGANIZATIONS_TARGET + action)
                 .contentType(JSON_1_1)
                 .body(body)
+                .when().post("/");
+    }
+
+    private static Response cloudControlDelete(String account, String type, String identifier) {
+        return given()
+                .header("Authorization", EnforcementFixtures.auth(account, "cloudcontrolapi"))
+                .header("X-Amz-Target", "CloudApiService.DeleteResource")
+                .contentType("application/x-amz-json-1.0")
+                .body("{\"TypeName\":\"" + type + "\",\"Identifier\":\"" + identifier + "\"}")
                 .when().post("/");
     }
 
@@ -393,8 +408,37 @@ class OrganizationsCfnIntegrationTest {
         accessRole("OtherAdmin").then().statusCode(404);
     }
 
+    /** A member is refused; an account in no organization and the manager of another one have nothing to delete. */
     @Test
     @Order(10)
+    void cloudControlDeletesOnlyWhatTheCallersOrganizationHas() {
+        organizations(OTHER_MANAGEMENT_ACCOUNT, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
+                .then().statusCode(200);
+        organizations(OTHER_MANAGEMENT_ACCOUNT, "PutResourcePolicy", "{\"Content\":\"{}\"}").then().statusCode(200);
+        Map<String, String> identifiers = Map.of(
+                "AWS::Organizations::Organization", MANAGEMENT_ACCOUNT,
+                "AWS::Organizations::OrganizationalUnit", ouId,
+                "AWS::Organizations::Account", memberAccountId,
+                "AWS::Organizations::Policy", policyId,
+                "AWS::Organizations::ResourcePolicy", output(describeStacks(), "ResourcePolicyId"));
+
+        identifiers.forEach((type, identifier) -> {
+            cloudControlDelete(memberAccountId, type, identifier)
+                    .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+            for (String account : List.of("676767676767", OTHER_MANAGEMENT_ACCOUNT)) {
+                cloudControlDelete(account, type, identifier)
+                        .then().statusCode(200).body("ProgressEvent.OperationStatus", equalTo("SUCCESS"));
+            }
+        });
+
+        theProvisionedResourcesAreRealAndWiredTogether();
+        organizations(OTHER_MANAGEMENT_ACCOUNT, "DescribeResourcePolicy", "{}").then().statusCode(200);
+        organizations(OTHER_MANAGEMENT_ACCOUNT, "DeleteResourcePolicy", "{}").then().statusCode(200);
+        organizations(OTHER_MANAGEMENT_ACCOUNT, "DeleteOrganization", "{}").then().statusCode(200);
+    }
+
+    @Test
+    @Order(11)
     void deleteStackTearsTheOrganizationDown() {
         CfnStackWaits.deleteStack(STACK_NAME, authorization("cloudformation"), Duration.ofSeconds(30));
         await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO).pollInterval(200, TimeUnit.MILLISECONDS)
@@ -407,7 +451,7 @@ class OrganizationsCfnIntegrationTest {
     }
 
     @Test
-    @Order(11)
+    @Order(12)
     void theManagementAccountIsFreeToStartOver() {
         // The teardown must leave no organization behind for this account, otherwise a second
         // stack — or a re-run of this test class — would hit AlreadyInOrganizationException.
