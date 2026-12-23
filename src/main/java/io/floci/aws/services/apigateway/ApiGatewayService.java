@@ -5958,6 +5958,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         OpenAPI openAPI = result.getOpenAPI();
         validateImportedAuthorizers(openAPI);
         List<String> warnings = result.getMessages() != null ? new ArrayList<>(result.getMessages()) : new ArrayList<>();
+        if (!warnings.isEmpty()) {
+            warnings.removeAll(SwaggerParserMessages.withoutAwsWarning(specBody));
+        }
         if (openAPI.getPaths() != null) {
             for (Map.Entry<String, PathItem> entry : openAPI.getPaths().entrySet()) {
                 PathItem pathItem = entry.getValue();
