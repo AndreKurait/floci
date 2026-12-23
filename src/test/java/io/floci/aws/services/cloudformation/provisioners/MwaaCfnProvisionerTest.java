@@ -164,7 +164,7 @@ class MwaaCfnProvisionerTest {
         Environment pending = environment(EnvironmentStatus.PENDING);
         pending.setDatabaseVpcEndpointService("com.amazonaws.vpce.us-east-1.vpce-svc-1");
         when(mwaa.getEnvironment("etl")).thenThrow(notFound()).thenReturn(pending);
-        when(mwaa.createEnvironment(eq("etl"), any())).thenReturn(pending);
+        when(mwaa.createEnvironment(eq("etl"), any(), any())).thenReturn(pending);
         StackResource r = resource();
         ObjectNode template = template();
         template.put("EndpointManagement", "CUSTOMER");
@@ -172,7 +172,7 @@ class MwaaCfnProvisionerTest {
         provisioner.provision(r, template, ctx(null, null));
 
         ArgumentCaptor<CreateEnvironmentRequest> sent = ArgumentCaptor.forClass(CreateEnvironmentRequest.class);
-        verify(mwaa).createEnvironment(eq("etl"), sent.capture());
+        verify(mwaa).createEnvironment(eq("etl"), sent.capture(), any());
         assertEquals("CUSTOMER", sent.getValue().getEndpointManagement());
         assertEquals("com.amazonaws.vpce.us-east-1.vpce-svc-1", r.getAttributes().get("DatabaseVpcEndpointService"));
         assertFalse(r.getAttributes().containsKey("WebserverVpcEndpointService"));
@@ -194,7 +194,7 @@ class MwaaCfnProvisionerTest {
     @Test
     void anEnvironmentWithoutEndpointServicesKeepsNoneOfAnEarlierOne() {
         when(mwaa.getEnvironment("etl")).thenThrow(notFound()).thenReturn(environment(EnvironmentStatus.AVAILABLE));
-        when(mwaa.createEnvironment(eq("etl"), any())).thenReturn(environment(EnvironmentStatus.CREATING));
+        when(mwaa.createEnvironment(eq("etl"), any(), any())).thenReturn(environment(EnvironmentStatus.CREATING));
         StackResource r = resource();
         r.getAttributes().put("DatabaseVpcEndpointService", "com.amazonaws.vpce.us-east-1.vpce-svc-1");
         r.getAttributes().put("WebserverVpcEndpointService", "com.amazonaws.vpce.us-east-1.vpce-svc-2");
