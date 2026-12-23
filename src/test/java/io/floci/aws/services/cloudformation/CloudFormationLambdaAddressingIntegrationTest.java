@@ -9,6 +9,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -382,6 +383,73 @@ class CloudFormationLambdaAddressingIntegrationTest {
                 () -> lambdaService.getAlias("us-east-1", fnName, "live"));
         assertEquals("ResourceNotFoundException", displaced.getErrorCode());
         CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+    }
+
+    @Test
+    void aPermissionWhoseSourceResolvesToNothingIsRefusedAndAnUpdateKeepsThePreviousStatement() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String fnName = "perm-source-fn-" + suffix;
+        String refused = "cfn-perm-source-empty-" + suffix;
+        deploy("CreateStack", refused, permissionTemplate(fnName, "", "{\"Ref\": \"Source\"}"), "ROLLBACK_COMPLETE");
+        CfnStackWaits.deleteStack(refused, CFN_AUTH);
+
+        String stackName = "cfn-perm-source-" + suffix;
+        deploy("CreateStack", stackName, permissionTemplate(fnName, "arn:aws:s3:::some-bucket",
+                "{\"Ref\": \"Source\"}"), "CREATE_COMPLETE");
+        Map<?, ?> created = permissionStatement(fnName);
+        assertEquals(Map.of("ArnLike", Map.of("AWS:SourceArn", "arn:aws:s3:::some-bucket")), created.get("Condition"));
+
+        deploy("UpdateStack", stackName, permissionTemplate(fnName, "", "{\"Ref\": \"Source\"}"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(created, permissionStatement(fnName));
+
+        deploy("UpdateStack", stackName, permissionTemplate(fnName, "",
+                "{\"Fn::If\": [\"NoSource\", {\"Ref\": \"AWS::NoValue\"}, {\"Ref\": \"Source\"}]}"), "UPDATE_COMPLETE");
+        assertNull(permissionStatement(fnName).get("Condition"));
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+    }
+
+    private Map<?, ?> permissionStatement(String fnName) {
+        Map<?, ?> policy = (Map<?, ?>) lambdaService.getPolicy("us-east-1", fnName, null).get("policy");
+        return (Map<?, ?>) ((List<?>) policy.get("Statement")).getFirst();
+    }
+
+    /** A function and a permission whose {@code SourceArn} is written as {@code sourceArn}. */
+    private static String permissionTemplate(String fnName, String source, String sourceArn) {
+        return """
+                {
+                  "Parameters": {"Source": {"Type": "String", "Default": "%s"}},
+                  "Conditions": {"NoSource": {"Fn::Equals": [{"Ref": "Source"}, ""]}},
+                  "Resources": {
+                    "Role": {
+                      "Type": "AWS::IAM::Role",
+                      "Properties": {
+                        "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [
+                          {"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
+                      }
+                    },
+                    "Fn": {
+                      "Type": "AWS::Lambda::Function",
+                      "Properties": {
+                        "FunctionName": "%s",
+                        "Runtime": "python3.12",
+                        "Handler": "index.handler",
+                        "Role": {"Fn::GetAtt": ["Role", "Arn"]},
+                        "Code": {"ZipFile": "def handler(e, c): return 'ok'"}
+                      }
+                    },
+                    "Perm": {
+                      "Type": "AWS::Lambda::Permission",
+                      "Properties": {
+                        "FunctionName": {"Ref": "Fn"},
+                        "Action": "lambda:InvokeFunction",
+                        "Principal": "s3.amazonaws.com",
+                        "SourceArn": %s
+                      }
+                    }
+                  }
+                }
+                """.formatted(source, fnName, sourceArn);
     }
 
     private static void deploy(String action, String stackName, String template, String expectedStatus) {

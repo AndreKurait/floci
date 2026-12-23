@@ -10,6 +10,8 @@ import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -35,6 +37,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -134,8 +137,57 @@ class LambdaAddressingCfnProvisionerTest {
                 "InvokedViaFunctionUrl", true), request.getValue());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"SourceArn", "SourceAccount", "PrincipalOrgID", "FunctionUrlAuthType", "EventSourceToken",
+            "InvokedViaFunctionUrl"})
+    void aConditionPropertyThatResolvesToNothingIsRefusedBeforeThePreviousStatementGoes(String property) {
+        ObjectNode empty = mapper.createObjectNode();
+        empty.putArray("Fn::Join").add("").addArray();
+        for (JsonNode value : List.of(mapper.getNodeFactory().stringNode(""), mapper.getNodeFactory().stringNode(" "),
+                empty)) {
+            StackResource r = resource();
+            r.setPhysicalId("app-fn|InvokePermission");
+            ObjectNode props = props("app-fn");
+            props.set(property, value);
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> provisioner.provision(r, props, engineCtx()), value.toString());
+
+            assertEquals("Property " + property + " cannot be empty.", refused.getMessage());
+        }
+        verifyNoInteractions(lambda);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SourceArn", "SourceAccount", "PrincipalOrgID", "FunctionUrlAuthType", "EventSourceToken",
+            "InvokedViaFunctionUrl"})
+    void aConditionPropertyOfNoValueIsLeftOut(String property) {
+        ObjectNode props = props("app-fn");
+        props.putObject(property).put("Ref", "AWS::NoValue");
+
+        provisioner.provision(resource(), props, engineCtx());
+
+        verify(lambda).addPermission(REGION, "app-fn", null, Map.of("StatementId", "InvokePermission",
+                "Action", "lambda:InvokeFunction", "Principal", "s3.amazonaws.com"));
+    }
+
+    @Test
+    void anInvokedViaFunctionUrlThatIsNoBooleanIsRefused() {
+        ObjectNode props = props("app-fn").put("InvokedViaFunctionUrl", "yes");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, engineCtx()));
+
+        verifyNoInteractions(lambda);
+    }
+
+    private ProvisionContext engineCtx() {
+        return new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", REGION, "test-stack",
+                mapper, null), REGION, "000000000000", "test-stack");
+    }
+
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);

@@ -115,27 +115,26 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
     private void provisionPermission(StackResource r, JsonNode props, ProvisionContext ctx) {
         String functionName = ctx.resolveOptional(props, "FunctionName");
         String statementId = r.getLogicalId();
+        Map<String, Object> request = new HashMap<>();
+        request.put("StatementId", statementId);
+        request.put("Action", ctx.resolveOptional(props, "Action"));
+        request.put("Principal", ctx.resolveOptional(props, "Principal"));
+        for (String property : PERMISSION_CONDITION_PROPERTIES) {
+            String value = permissionCondition(props, property, ctx);
+            if (value != null) {
+                request.put(property, value);
+            }
+        }
+        if (permissionCondition(props, "InvokedViaFunctionUrl", ctx) != null) {
+            request.put("InvokedViaFunctionUrl", ctx.resolveOptionalBoolean(props, "InvokedViaFunctionUrl"));
+        }
+
         // Stack updates re-provision every resource; drop the previous statement first so
         // AddPermission does not reject the duplicate Sid. The old physical id carries the
         // function the statement was originally attached to. AddPermission rejects a duplicate
         // Sid, so the new statement cannot simply be added first — instead the old one is
         // captured before removal and put back if the replacement is rejected.
         RemovedStatement removed = removePreviousStatement(r.getPhysicalId(), ctx.region());
-
-        Map<String, Object> request = new HashMap<>();
-        request.put("StatementId", statementId);
-        request.put("Action", ctx.resolveOptional(props, "Action"));
-        request.put("Principal", ctx.resolveOptional(props, "Principal"));
-        for (String property : PERMISSION_CONDITION_PROPERTIES) {
-            String value = ctx.resolveOptional(props, property);
-            if (value != null && !value.isBlank()) {
-                request.put(property, value);
-            }
-        }
-        String invokedViaFunctionUrl = ctx.resolveOptional(props, "InvokedViaFunctionUrl");
-        if (invokedViaFunctionUrl != null && !invokedViaFunctionUrl.isBlank()) {
-            request.put("InvokedViaFunctionUrl", Boolean.parseBoolean(invokedViaFunctionUrl));
-        }
         try {
             lambdaService.addPermission(ctx.region(), functionName, null, request);
         } catch (RuntimeException failure) {
@@ -152,6 +151,23 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
             throw failure;
         }
         r.setPhysicalId(functionName + "|" + statementId);
+    }
+
+    /**
+     * The value of a property that becomes a condition of the statement, or null when the template leaves it out,
+     * {@code AWS::NoValue} included. One that is written but resolves to nothing, as a {@code Ref} to an empty
+     * parameter does, is refused: without its condition the statement would allow more than the template asks for.
+     */
+    private static String permissionCondition(JsonNode props, String property, ProvisionContext ctx) {
+        if (props == null || !props.has(property)
+                || ctx.engine().omitNoValue(props.get(property)).isMissingNode()) {
+            return null;
+        }
+        String value = ctx.resolveOptional(props, property);
+        if (value == null || value.isBlank()) {
+            throw new AwsException("ValidationError", "Property " + property + " cannot be empty.", 400);
+        }
+        return value;
     }
 
     private void provisionUrl(StackResource r, JsonNode props, ProvisionContext ctx) {
