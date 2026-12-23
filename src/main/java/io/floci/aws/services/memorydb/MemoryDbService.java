@@ -979,11 +979,10 @@ public class MemoryDbService {
             return new TaggedResource(acl.getTags(), () -> acls.put(key(region, acl.getName()), acl));
         }
         if (resource.startsWith(MemoryDbResourceType.SUBNET_GROUP.prefix())) {
-            SubnetGroup group = subnetGroups.get(
-                    resource.substring(MemoryDbResourceType.SUBNET_GROUP.prefix().length()), region);
-            if (!resourceArn.equals(group.getArn())) {
-                throw new AwsException("SubnetGroupNotFoundFault", "Subnet group not found.", 400);
-            }
+            String name = resource.substring(MemoryDbResourceType.SUBNET_GROUP.prefix().length());
+            SubnetGroup group = subnetGroups.find(name, region)
+                    .filter(found -> resourceArn.equals(found.getArn()))
+                    .orElseThrow(() -> new AwsException("SubnetGroupNotFoundFault", name + " is not present", 400));
             return new TaggedResource(group.getTags(), () -> subnetGroups.save(group, region));
         }
         Cluster cluster = clusterByArn(resourceArn);

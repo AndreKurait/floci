@@ -88,7 +88,9 @@ class MemoryDbSubnetGroupsTest {
         String elsewhere = ec2.createSubnet(REGION, other, "10.62.1.0/24", REGION + "a").getSubnetId();
 
         assertFault("InvalidParameterValueException", () -> groups.create("g", null, List.of(), Map.of(), REGION));
-        assertFault("InvalidSubnet", () -> groups.create("g", null, List.of(first, "subnet-gone"), Map.of(), REGION));
+        assertEquals("The provided input subnet ids are invalid : [subnet-gone].",
+                assertFault("InvalidParameterValueException",
+                        () -> groups.create("g", null, List.of(first, "subnet-gone"), Map.of(), REGION)));
         assertFault("InvalidSubnet", () -> groups.create("g", null, List.of(first, elsewhere), Map.of(), REGION));
 
         groups.create("orders", "before", List.of(first), Map.of(), REGION);
@@ -109,6 +111,9 @@ class MemoryDbSubnetGroupsTest {
         assertEquals("after", placed.getDescription());
         assertEquals(List.of(second), List.copyOf(placed.getSubnetAvailabilityZones().keySet()));
         assertEquals(Map.of("team", "a"), placed.getTags());
+
+        assertEquals("No modifications were requested.", assertFault("InvalidParameterValueException",
+                () -> groups.update("orders", null, List.of(), REGION)));
     }
 
     @Test
@@ -213,9 +218,10 @@ class MemoryDbSubnetGroupsTest {
         assertEquals(VpcResource.inAnyVpcOf(ACCOUNT, REGION), groups.vpcOf(ACCOUNT, REGION, "cache", null));
     }
 
-    private static void assertFault(String code, Executable call) {
+    private static String assertFault(String code, Executable call) {
         AwsException refused = assertThrows(AwsException.class, call);
         assertEquals(code, refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
+        return refused.getMessage();
     }
 }

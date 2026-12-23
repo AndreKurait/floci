@@ -103,6 +103,9 @@ public class MemoryDbSubnetGroups {
     public synchronized SubnetGroup update(String requested, String description, List<String> subnetIds,
                                            String region) {
         SubnetGroup group = get(requested, region);
+        if (description == null && subnetIds.isEmpty()) {
+            throw invalid("No modifications were requested.");
+        }
         if (!subnetIds.isEmpty()) {
             place(group, subnetIds, region);
         }
@@ -162,7 +165,7 @@ public class MemoryDbSubnetGroups {
                 : vpcs.withoutItsSubnetGroup("MemoryDB cluster " + cluster + " of account " + accountId, name);
     }
 
-    private Optional<SubnetGroup> find(String name, String region) {
+    Optional<SubnetGroup> find(String name, String region) {
         Optional<SubnetGroup> stored = groups.get(key(region, name));
         return stored.filter(group -> inItsVpc(group, regionResolver.getAccountId(), region))
                 .or(() -> DEFAULT.equals(name) ? builtinDefault(region, stored) : Optional.empty());
@@ -203,7 +206,7 @@ public class MemoryDbSubnetGroups {
         Map<String, String> zones = zones(subnets, subnetIds);
         List<String> missing = subnetIds.stream().filter(id -> !zones.containsKey(id)).toList();
         if (!missing.isEmpty()) {
-            throw new AwsException("InvalidSubnet", "Subnets " + missing + " do not exist.", 400);
+            throw invalid("The provided input subnet ids are invalid : " + missing + ".");
         }
         String vpc = group.getVpcId() != null ? group.getVpcId() : subnets.getFirst().getVpcId();
         List<String> elsewhere = subnets.stream().filter(subnet -> !vpc.equals(subnet.getVpcId()))

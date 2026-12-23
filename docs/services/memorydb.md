@@ -94,10 +94,11 @@ default VPC with its default subnets. With VPC networks on, only workloads in th
 the cluster; see [Who reaches a resource in a VPC](ec2.md#who-reaches-a-resource-in-a-vpc). A cluster an older Floci stored
 without its subnet group stays reachable from every VPC of its account and Region until you create it again.
 
-Names are stored in lower case. A group's subnets must exist in the caller's account and be in one VPC, else the request
-fails with `InvalidSubnet`, and an update keeps the group in its VPC. The `default` group cannot be deleted, nor one that a
-cluster is in (`SubnetGroupInUseFault`). Floci does not place a cluster's nodes in particular subnets, so
-`UpdateSubnetGroup` never answers `SubnetInUse`, and `SupportedNetworkTypes` is not returned.
+Names are stored in lower case. A group's subnets must exist in the caller's account, else the request fails with
+`InvalidParameterValueException`, and be in one VPC, else it fails with `InvalidSubnet`. An update keeps the group in its
+VPC. The `default` group cannot be deleted, nor one that a cluster is in (`SubnetGroupInUseFault`). Floci does not place a
+cluster's nodes in particular subnets, so `UpdateSubnetGroup` never answers `SubnetInUse`, and `SupportedNetworkTypes` is
+not returned.
 
 ## Standalone parameter groups
 

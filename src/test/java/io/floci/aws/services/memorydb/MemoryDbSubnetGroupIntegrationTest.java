@@ -82,6 +82,9 @@ class MemoryDbSubnetGroupIntegrationTest {
                 .body("SubnetGroup.Name", equalTo("it-orders"));
         memorydb("DescribeSubnetGroups", "{\"SubnetGroupName\":\"it-orders\"}").statusCode(400)
                 .body("__type", equalTo("SubnetGroupNotFoundFault"));
+        memorydb("ListTags", "{\"ResourceArn\":\"" + arn + "\"}").statusCode(400)
+                .body("__type", equalTo("SubnetGroupNotFoundFault"))
+                .body("message", equalTo("it-orders is not present"));
     }
 
     private static ValidatableResponse memorydb(String action, String body) {
