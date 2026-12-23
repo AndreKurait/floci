@@ -749,6 +749,14 @@ aws dynamodb list-exports \
 
 The export writes `_started`, `manifest-summary.json`, `manifest-files.json` and an `.md5` file for each manifest to `s3://<bucket>/<prefix>/AWSDynamoDB/<exportId>/`, and the items to a `.json.gz` or `.ion.gz` file in its `data/` folder, the layout AWS uses. AWS writes one data file per partition. Floci writes one. An Ion line is `$ion_1_0 {Item:{...}}`, with sets annotated as `$dynamodb_SS`, `$dynamodb_NS` and `$dynamodb_BS`, and numbers as Ion decimals. As on AWS, every file is a multipart upload of one part, so its ETag ends in `-1`. As on AWS, an `S3Prefix` shorter than 3 characters or longer than 948 UTF-8 bytes is refused, and no slash is added after a prefix that ends with one.
 
+With IAM enforcement on, the caller needs `dynamodb:ExportTableToPointInTime` and the actions
+[the developer guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html) names
+on each object the export writes: `s3:PutObject`, `s3:AbortMultipartUpload` and `s3:PutObjectAcl`. A bucket that encrypts
+with a customer managed KMS key also takes `kms:GenerateDataKey` and `kms:Decrypt` on it. The caller's policies and the
+bucket's decide together, and another account's bucket needs a grant in both and `S3BucketOwner` naming that account. A
+refusal ends the export as `FAILED` with the code `S3AccessDenied`. A Step Functions task or an API Gateway integration
+exports with its role's permissions, though not to a bucket with a customer managed key.
+
 The export holds the items as they were at `ExportTime`, or at the request time when `ExportTime` is not set. As on AWS, `ExportTime` must not be before `EarliestRestorableDateTime` or the table creation, and must not be in the future. A time after `LatestRestorableDateTime` is accepted. As on AWS, a repeated request with the same `ClientToken` returns the export it started instead of starting another, and a reused `ClientToken` with different parameters returns `ExportConflictException`. Unlike AWS, a token does not expire after 8 hours.
 
 An incremental export writes the items that changed in a period:

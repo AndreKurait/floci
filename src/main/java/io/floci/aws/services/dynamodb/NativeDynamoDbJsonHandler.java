@@ -308,7 +308,7 @@ public class NativeDynamoDbJsonHandler {
             case "UpdateKinesisStreamingDestination" -> handleUpdateKinesisStreamingDestination(request, region);
             case "DisableKinesisStreamingDestination" -> handleDisableKinesisStreamingDestination(request, region);
             case "DescribeKinesisStreamingDestination" -> handleDescribeKinesisStreamingDestination(request, region);
-            case "ExportTableToPointInTime" -> handleExportTable(request, region);
+            case "ExportTableToPointInTime" -> handleExportTable(request, region, caller);
             case "CreateGlobalTable" -> handleCreateGlobalTable(request, region);
             case "DescribeGlobalTable" -> handleDescribeGlobalTable(request, region);
             case "UpdateGlobalTable" -> handleUpdateGlobalTable(request, region);
@@ -4831,7 +4831,7 @@ public class NativeDynamoDbJsonHandler {
         return node;
     }
 
-    private Response handleExportTable(JsonNode request, String region) {
+    private Response handleExportTable(JsonNode request, String region, Caller caller) {
         Map<String, Object> params = new HashMap<>();
         request.properties().iterator().forEachRemaining(e -> params.put(e.getKey(), e.getValue().isString()
                 ? JsonNodes.asText(e.getValue()) : e.getValue()));
@@ -4843,7 +4843,7 @@ public class NativeDynamoDbJsonHandler {
                 : null;
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ExportDescription", objectMapper.valueToTree(
-                findOrStartExport(params, timestampOrNull(request, "ExportTime"), incremental, region)));
+                findOrStartExport(params, timestampOrNull(request, "ExportTime"), incremental, region, caller)));
         return Response.ok(response).build();
     }
 
@@ -4852,16 +4852,19 @@ public class NativeDynamoDbJsonHandler {
      * the export start, so identical concurrent requests share one export. A request without a token takes no lock.
      */
     private ExportDescription findOrStartExport(Map<String, Object> params, Instant exportTime,
-                                                DynamoDbService.IncrementalExportRequest incremental, String region) {
+                                                DynamoDbService.IncrementalExportRequest incremental, String region,
+                                                Caller caller) {
         if (!(params.get("ClientToken") instanceof String clientToken)) {
-            return dynamoDbService.exportTable(params, exportTime, incremental, region);
+            return dynamoDbService.exportTable(params, exportTime, incremental, region,
+                    s3Access.as(caller, region));
         }
         synchronized (dynamoDbService.exportTokenLock(clientToken, region)) {
             ExportDescription existing = dynamoDbService.findExportByClientToken(params, exportTime, incremental);
             if (existing != null) {
                 return existing;
             }
-            return dynamoDbService.exportTable(params, exportTime, incremental, region);
+            return dynamoDbService.exportTable(params, exportTime, incremental, region,
+                    s3Access.as(caller, region));
         }
     }
 

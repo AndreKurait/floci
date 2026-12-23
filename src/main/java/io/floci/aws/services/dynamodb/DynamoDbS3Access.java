@@ -20,12 +20,14 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * What ImportTable reads from S3 for its caller: "You can import data from any Amazon S3 bucket you have permission to
- * read from", which takes {@code s3:ListBucket} on the bucket and {@code s3:GetObject} on its objects, and the use of
- * the AWS KMS key an object is encrypted with
- * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html). The caller's
- * policies and the bucket's decide together, as they do for the caller's own request. With IAM enforcement off nothing
- * is checked.
+ * What DynamoDB asks of S3 for its caller. ImportTable reads: "You can import data from any Amazon S3 bucket you have
+ * permission to read from", which takes {@code s3:ListBucket} on the bucket and {@code s3:GetObject} on its objects
+ * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html).
+ * ExportTableToPointInTime writes: "You can export your table data to any Amazon S3 bucket you have permission to write
+ * to", for which the caller's policy "needs to allow" {@link #EXPORT}
+ * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html). Both take the use of
+ * the AWS KMS key an object is encrypted with. The caller's policies and the bucket's decide together, as they do for
+ * the caller's own request. With IAM enforcement off nothing is checked.
  */
 @ApplicationScoped
 public class DynamoDbS3Access {
@@ -33,6 +35,8 @@ public class DynamoDbS3Access {
     private static final String DYNAMODB = ServicePrincipals.of("dynamodb");
     private static final String LIST_BUCKET = "s3:ListBucket";
     private static final String GET_OBJECT = "s3:GetObject";
+    /** The actions an export needs on each object it writes. */
+    static final List<String> EXPORT = List.of("s3:PutObject", "s3:AbortMultipartUpload", "s3:PutObjectAcl");
 
     private final IamEnforcementFilter enforcement;
     private final RoleResourceAccessAuthorizer roleAccess;
@@ -53,10 +57,10 @@ public class DynamoDbS3Access {
         this.regionResolver = regionResolver;
     }
 
-    /** Reads S3 for one caller. A refusal is an {@link AwsException} with the code {@code AccessDenied}. */
-    interface Reader {
+    /** Asks S3 for one caller. A refusal is an {@link AwsException} with the code {@code AccessDenied}. */
+    interface Requests {
 
-        /** Whether policies decide each read, so that another account's bucket can be read by the grant of its own. */
+        /** Whether policies decide each request, so that another account's bucket can be used by its policy's grant. */
         boolean checked();
 
         /** Refuses a caller who may not list the objects of {@code bucket} under {@code prefix}. */
@@ -64,11 +68,14 @@ public class DynamoDbS3Access {
 
         /** Opens the object, once the caller may read it. */
         S3Service.ObjectRead open(String bucket, String key);
+
+        /** Runs {@code write}, which writes the object, once the caller may perform each of {@code actions} on it. */
+        <T> T write(List<String> actions, String bucket, String key, Supplier<T> write);
     }
 
-    /** Reads whatever is asked, as with IAM enforcement off. */
-    static Reader unchecked(S3Service s3) {
-        return new Reader() {
+    /** Does whatever is asked, as with IAM enforcement off. */
+    static Requests unchecked(S3Service s3) {
+        return new Requests() {
             @Override
             public boolean checked() {
                 return false;
@@ -82,31 +89,36 @@ public class DynamoDbS3Access {
             public S3Service.ObjectRead open(String bucket, String key) {
                 return s3.openObject(bucket, key, null);
             }
+
+            @Override
+            public <T> T write(List<String> actions, String bucket, String key, Supplier<T> write) {
+                return write.get();
+            }
         };
     }
 
     /**
-     * The reads of {@code caller}, whose request in {@code region} is being served, for a thread that goes on in the
-     * request's account after its answer. A caller who is nobody known is refused each of them.
+     * The requests for {@code caller}, whose own request in {@code region} is being served, for a thread that goes on in
+     * the request's account after its answer. A caller who is nobody known is refused each of them.
      */
-    Reader as(Caller caller, String region) {
+    Requests as(Caller caller, String region) {
         if (!enforcement.enforces()) {
             return unchecked(s3);
         }
         return switch (caller) {
-            case Caller.Signer signer when signer.authorization() != null -> new SignerReader(
+            case Caller.Signer signer when signer.authorization() != null -> new SignerRequests(
                     enforcement.forwardableCaller().orElse(null), regionResolver.getAccountId());
             case Caller.Role role -> roleAccess.role(role.roleArn())
-                    .map(held -> new SessionReader(new Caller.Session(iam.resolvePrincipalContext(held.getArn()),
+                    .map(held -> new SessionRequests(new Caller.Session(iam.resolvePrincipalContext(held.getArn()),
                             roleAccess.serviceSession(held)), region))
-                    .orElseGet(() -> new SessionReader(null, region));
+                    .orElseGet(() -> new SessionRequests(null, region));
             case Caller.Session session when session.policies() != null && session.session() != null ->
-                    new SessionReader(session, region);
-            case null, default -> new SessionReader(null, region);
+                    new SessionRequests(session, region);
+            case null, default -> new SessionRequests(null, region);
         };
     }
 
-    private abstract class CheckedReader implements Reader {
+    private abstract class CheckedRequests implements Requests {
 
         @Override
         public boolean checked() {
@@ -126,6 +138,15 @@ public class DynamoDbS3Access {
             return read(bucket, key);
         }
 
+        @Override
+        public <T> T write(List<String> actions, String bucket, String key, Supplier<T> write) {
+            String object = S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key);
+            for (String action : actions) {
+                require(action, object, Map.of());
+            }
+            return asCaller(write);
+        }
+
         private void require(String action, String resource, Map<String, List<String>> context) {
             decide(action, resource, IamEnforcementFilter.withForwardedCall(context, DYNAMODB));
         }
@@ -134,22 +155,25 @@ public class DynamoDbS3Access {
 
         /** Opens the object with the caller's use of its AWS KMS key. */
         abstract S3Service.ObjectRead read(String bucket, String key);
+
+        /** Runs {@code call} with the caller's use of the AWS KMS key S3 needs for it. */
+        abstract <T> T asCaller(Supplier<T> call);
     }
 
-    /** Reads as the signer of the request, whose credential goes with it to the thread that reads. */
-    private final class SignerReader extends CheckedReader {
+    /** Asks as the signer of the request, whose credential goes with it to the thread that asks. */
+    private final class SignerRequests extends CheckedRequests {
 
         private final String accessKeyId;
         private final String accountId;
 
-        private SignerReader(String accessKeyId, String accountId) {
+        private SignerRequests(String accessKeyId, String accountId) {
             this.accessKeyId = accessKeyId;
             this.accountId = accountId;
         }
 
         @Override
         void decide(String action, String resource, Map<String, List<String>> context) {
-            asSigner(() -> {
+            asCaller(() -> {
                 try {
                     enforcement.authorizeDelegatedResource(action, resource, context);
                 } catch (AwsException refusal) {
@@ -162,22 +186,23 @@ public class DynamoDbS3Access {
 
         @Override
         S3Service.ObjectRead read(String bucket, String key) {
-            return asSigner(() -> s3.openObject(bucket, key, null));
+            return asCaller(() -> s3.openObject(bucket, key, null));
         }
 
-        private <T> T asSigner(Supplier<T> call) {
+        @Override
+        <T> T asCaller(Supplier<T> call) {
             return RequestScopes.callAsCredential(accountId, accessKeyId, call);
         }
     }
 
-    /** Reads as a session no request is signed by: a role's, or the identity a CloudFormation stack acts as. */
-    private final class SessionReader extends CheckedReader {
+    /** Asks as a session no request is signed by: a role's, or the identity a CloudFormation stack acts as. */
+    private final class SessionRequests extends CheckedRequests {
 
         private final Caller.Session session;
         private final String region;
 
         /** {@code session} is null for nobody known. */
-        private SessionReader(Caller.Session session, String region) {
+        private SessionRequests(Caller.Session session, String region) {
             this.session = session;
             this.region = region;
         }
@@ -196,6 +221,12 @@ public class DynamoDbS3Access {
         @Override
         S3Service.ObjectRead read(String bucket, String key) {
             return s3.openObjectAs(session, bucket, key, null);
+        }
+
+        /** S3 takes no session to write as: with no credential, it is refused a customer managed key. */
+        @Override
+        <T> T asCaller(Supplier<T> call) {
+            return RequestScopes.callAsCredential(regionResolver.getAccountId(), null, call);
         }
     }
 

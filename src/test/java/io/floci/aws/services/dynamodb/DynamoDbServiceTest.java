@@ -5194,7 +5194,7 @@ class DynamoDbServiceTest {
         Map<String, Object> request = Map.of("TableArn", tableArn, "S3Bucket", "bucket");
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.exportTable(request, Instant.EPOCH, null, "us-east-1"));
+                () -> service.exportTable(request, Instant.EPOCH, null, "us-east-1", DynamoDbS3Access.unchecked(null)));
 
         assertEquals("TableNotFoundException", e.getErrorCode());
         assertEquals("Table not found: " + tableArn, e.getMessage());
@@ -5209,8 +5209,8 @@ class DynamoDbServiceTest {
                 .thenThrow(new AwsException("InternalError", "We encountered an internal error. Please try again.", 500));
         DynamoDbService svc = inlineExportService(s3);
 
-        String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket"), null, null, "us-east-1")
-                .getExportArn();
+        String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket"), null, null, "us-east-1",
+                DynamoDbS3Access.unchecked(s3)).getExportArn();
 
         verify(s3).abortMultipartUpload(eq("bucket"), endsWith("/_started"), eq(upload.getUploadId()));
         assertEquals("FAILED", svc.describeExport(exportArn).getExportStatus());
@@ -5223,8 +5223,9 @@ class DynamoDbServiceTest {
         String longest = "a".repeat(948);
 
         String slashed = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket", "S3Prefix", "ends-with/"),
-                null, null, "us-east-1").getExportArn();
-        svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket", "S3Prefix", longest), null, null, "us-east-1");
+                null, null, "us-east-1", DynamoDbS3Access.unchecked(s3)).getExportArn();
+        svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket", "S3Prefix", longest), null, null, "us-east-1",
+                DynamoDbS3Access.unchecked(s3));
 
         String slashedId = slashed.substring(slashed.lastIndexOf('/') + 1);
         verify(s3).initiateMultipartUpload("bucket", "ends-with/AWSDynamoDB/" + slashedId + "/_started",
@@ -5243,7 +5244,7 @@ class DynamoDbServiceTest {
         svc.putItem("Users", mapper.readTree("{\"userId\": {\"S\": \"u1\"}, \"total\": {\"N\": \"150\"}}"), "us-east-1");
 
         String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket", "S3Prefix", "exports-ion",
-                "ExportFormat", "ION"), null, null, "us-east-1").getExportArn();
+                "ExportFormat", "ION"), null, null, "us-east-1", DynamoDbS3Access.unchecked(s3)).getExportArn();
 
         ExportDescription described = svc.describeExport(exportArn);
         assertEquals("COMPLETED", described.getExportStatus());
@@ -5262,7 +5263,8 @@ class DynamoDbServiceTest {
         DynamoDbService svc = inlineExportService(s3);
         svc.putItem("Users", item("userId", "u1", "😀", "😀"), "us-east-1");
 
-        svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket"), null, null, "us-east-1");
+        svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket"), null, null, "us-east-1",
+                DynamoDbS3Access.unchecked(s3));
 
         byte[] dataFile = uploadedFiles(s3).entrySet().stream().filter(file -> file.getKey().endsWith(".json.gz"))
                 .findFirst().orElseThrow().getValue();
@@ -5295,7 +5297,7 @@ class DynamoDbServiceTest {
 
         String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket", "S3Prefix", "inc",
                 "ExportType", "INCREMENTAL_EXPORT"), null, new DynamoDbService.IncrementalExportRequest(from, to, null),
-                "us-east-1").getExportArn();
+                "us-east-1", DynamoDbS3Access.unchecked(s3)).getExportArn();
 
         assertTrue(exportArn.matches(".*/export/\\d{11}000-[0-9a-f]{8}"), exportArn);
         ExportDescription described = svc.describeExport(exportArn);
@@ -5356,7 +5358,8 @@ class DynamoDbServiceTest {
 
         String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket", "ExportFormat", "ION",
                 "ExportType", "INCREMENTAL_EXPORT"), null,
-                new DynamoDbService.IncrementalExportRequest(from, null, "NEW_IMAGE"), "us-east-1").getExportArn();
+                new DynamoDbService.IncrementalExportRequest(from, null, "NEW_IMAGE"), "us-east-1",
+                DynamoDbS3Access.unchecked(s3)).getExportArn();
 
         ExportDescription described = svc.describeExport(exportArn);
         assertEquals("COMPLETED", described.getExportStatus());
@@ -5416,7 +5419,8 @@ class DynamoDbServiceTest {
     private static ExportDescription incrementalExport(DynamoDbService svc, String table, Instant from, Instant to) {
         return svc.exportTable(Map.of("TableArn", "arn:aws:dynamodb:us-east-1:000000000000:table/" + table,
                 "S3Bucket", "bucket", "ExportType", "INCREMENTAL_EXPORT"), null,
-                new DynamoDbService.IncrementalExportRequest(from, to, null), "us-east-1");
+                new DynamoDbService.IncrementalExportRequest(from, to, null), "us-east-1",
+                DynamoDbS3Access.unchecked(null));
     }
 
     /** Every file the export uploaded, by key. */
@@ -5441,7 +5445,8 @@ class DynamoDbServiceTest {
     /** A retry repeats the period and view type, where an omitted ExportToTime means "now" and ExportTime is ignored. */
     @Test
     void findExportByClientToken_incrementalExport_comparesPeriodAndViewType() {
-        DynamoDbService svc = incrementalExportService(exportBucket());
+        S3Service s3 = exportBucket();
+        DynamoDbService svc = incrementalExportService(s3);
         clock.advance(Duration.ofSeconds(1));
         Instant from = clock.instant();
         clock.advance(Duration.ofMinutes(20));
@@ -5449,7 +5454,8 @@ class DynamoDbServiceTest {
         Map<String, Object> request = Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket",
                 "ExportType", "INCREMENTAL_EXPORT", "ClientToken", "incremental-token");
         String exportArn = svc.exportTable(request, null,
-                new DynamoDbService.IncrementalExportRequest(from, to, null), "us-east-1").getExportArn();
+                new DynamoDbService.IncrementalExportRequest(from, to, null), "us-east-1",
+                DynamoDbS3Access.unchecked(s3)).getExportArn();
 
         assertEquals(exportArn, svc.findExportByClientToken(request, null,
                 new DynamoDbService.IncrementalExportRequest(from, to, "NEW_AND_OLD_IMAGES")).getExportArn());

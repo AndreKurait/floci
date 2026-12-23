@@ -3,25 +3,17 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
-import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
-import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.StepFunctionsTestClient;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentials;
-import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.core.sync.RequestBody;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
-import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.ImportStatus;
@@ -29,17 +21,11 @@ import software.amazon.awssdk.services.dynamodb.model.ImportTableDescription;
 import software.amazon.awssdk.services.dynamodb.model.InputFormat;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
-import software.amazon.awssdk.services.kms.KmsClient;
-import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
-import software.amazon.awssdk.services.sts.StsClient;
-import software.amazon.awssdk.services.sts.model.Credentials;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -60,23 +46,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
-class DynamoDbImportIamIntegrationTest {
+class DynamoDbImportIamIntegrationTest extends DynamoDbS3IamTestSupport {
 
-    private static final String ACCOUNT = "741681410061";
-    private static final String OTHER_ACCOUNT = "741681410062";
-    private static final Region REGION = Region.US_EAST_1;
     private static final String FIRST = "in/a.json";
     private static final String SECOND = "in/b.json";
-    private static final String DYNAMODB = statement("Allow", "dynamodb:*", "*");
     private static final String LIST = statement("Allow", "s3:ListBucket", "*");
     private static final String READ = statement("Allow", "s3:GetObject", "*");
     private static final String STACKS = statement("Allow", "cloudformation:*", "*");
-
-    @TestHTTPResource("/")
-    URI endpoint;
-
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Test
     void aCallerWhoMayReadTheBucketImportsIt() {
@@ -160,10 +136,7 @@ class DynamoDbImportIamIntegrationTest {
     @Test
     void anObjectsKeyIsUsedByTheCaller() {
         String bucket = bucket(ACCOUNT);
-        String key;
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, REGION, endpoint)) {
-            key = kms.createKey(r -> r.description("import key")).keyMetadata().arn();
-        }
+        String key = kmsKey();
         s3(ACCOUNT, s3 -> s3.putObject(r -> r.bucket(bucket).key(SECOND)
                 .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(key), line("2")));
 
@@ -326,10 +299,8 @@ class DynamoDbImportIamIntegrationTest {
 
     /** A bucket of {@code account} with one item in each of two objects. */
     private String bucket(String account) {
-        String bucket = "table-import-" + suffix();
+        String bucket = emptyBucket(account);
         s3(account, s3 -> {
-            s3.createBucket(r -> r.bucket(bucket));
-            cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), auth(account, "s3"), bucket));
             s3.putObject(r -> r.bucket(bucket).key(FIRST), line("1"));
             return s3.putObject(r -> r.bucket(bucket).key(SECOND), line("2"));
         });
@@ -340,65 +311,8 @@ class DynamoDbImportIamIntegrationTest {
         return RequestBody.fromString("{\"Item\":{\"pk\":{\"S\":\"" + pk + "\"}}}\n");
     }
 
-    private void bucketPolicy(String account, String bucket, String... statements) {
-        s3(account, s3 -> s3.putBucketPolicy(r -> r.bucket(bucket).policy(policy(statements))));
-    }
-
     /** Statements on listing {@code bucket} and on reading its objects. */
     private String grants(AwsCredentials caller, String effect, String bucket) {
         return grant(caller, effect, "s3:ListBucket", bucket) + "," + grant(caller, effect, "s3:GetObject", bucket);
-    }
-
-    private String grant(AwsCredentials caller, String effect, String action, String bucket) {
-        String resource = "s3:ListBucket".equals(action) ? "arn:aws:s3:::" + bucket : object(bucket, "*");
-        return "{\"Effect\":\"" + effect + "\",\"Principal\":{\"AWS\":\"" + arn(caller) + "\"},\"Action\":\"" + action
-                + "\",\"Resource\":\"" + resource + "\"}";
-    }
-
-    private static String object(String bucket, String key) {
-        return "arn:aws:s3:::" + bucket + "/" + key;
-    }
-
-    private AwsCredentials user(String... statements) {
-        String name = "importer-" + suffix();
-        String authorization = auth(ACCOUNT, REGION.id(), "iam");
-        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
-        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "p", policy(statements));
-        return AwsBasicCredentials.create(credentials.accessKeyId(), credentials.secretAccessKey());
-    }
-
-    private AwsCredentials session(String role, String policy) {
-        try (StsClient sts = AwsTestClients.create(StsClient.builder(), ACCOUNT, REGION, endpoint)) {
-            Credentials session = sts.assumeRole(r -> r.roleArn(role).roleSessionName("importer").policy(policy))
-                    .credentials();
-            return AwsSessionCredentials.create(session.accessKeyId(), session.secretAccessKey(),
-                    session.sessionToken());
-        }
-    }
-
-    private String arn(AwsCredentials caller) {
-        try (StsClient sts = AwsTestClients.create(StsClient.builder(), caller, REGION, endpoint)) {
-            return sts.getCallerIdentity().arn();
-        }
-    }
-
-    private static AwsCredentials root(String account) {
-        return AwsBasicCredentials.create(account, "secret");
-    }
-
-    private <T> T dynamoDb(AwsCredentials caller, Function<DynamoDbClient, T> body) {
-        try (DynamoDbClient db = AwsTestClients.create(DynamoDbClient.builder(), caller, REGION, endpoint)) {
-            return body.apply(db);
-        }
-    }
-
-    private <T> T s3(String account, Function<S3Client, T> body) {
-        try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account, REGION, endpoint)) {
-            return body.apply(s3);
-        }
-    }
-
-    private static String policy(String... statements) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
     }
 }
