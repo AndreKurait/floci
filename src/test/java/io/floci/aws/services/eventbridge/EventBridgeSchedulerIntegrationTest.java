@@ -394,6 +394,7 @@ class EventBridgeSchedulerIntegrationTest {
                     @Override public Optional<String> keyPath() { return Optional.empty(); }
                     @Override public Optional<String> extraCaPath() { return Optional.empty(); }
                     @Override public Optional<String> extraCaCerts() { return Optional.empty(); }
+                    @Override public boolean javaTrustOverridesCommandLine() { return false; }
                     @Override public boolean selfSigned() { return true; }
                     @Override public int httpsPort() { return 443; }
                     @Override public int awsHttpsFallbackPort() { return 0; }
