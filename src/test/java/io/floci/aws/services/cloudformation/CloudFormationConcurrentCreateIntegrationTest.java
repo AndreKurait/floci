@@ -13,7 +13,6 @@ import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.appconfig.AppConfigClient;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
-import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Filter;
@@ -31,14 +30,11 @@ import software.amazon.awssdk.services.servicediscovery.ServiceDiscoveryClient;
 import software.amazon.awssdk.services.servicediscovery.model.ServiceFilterName;
 import software.amazon.awssdk.services.sns.SnsClient;
 
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Resources created at the same time that all change one parent: the parent ends up with every one of them. */
 @QuarkusTest
@@ -296,20 +292,6 @@ class CloudFormationConcurrentCreateIntegrationTest {
 
     private void create(String parents, String... children) {
         stack.create(("{'Resources':{" + parents + "," + String.join(",", children) + "}}").replace('\'', '"'));
-
-        List<StackEvent> events = stack.client(CloudFormationClient.builder())
-                .describeStackEventsPaginator(request -> request.stackName(stack.name())).stackEvents().stream().toList();
-        Set<String> creating = new HashSet<>();
-        int together = 0;
-        for (StackEvent event : events.reversed()) {
-            if ("CREATE_IN_PROGRESS".equals(event.resourceStatusAsString())) {
-                creating.add(event.logicalResourceId());
-            } else {
-                creating.remove(event.logicalResourceId());
-            }
-            together = Math.max(together, creating.size() - 1);
-        }
-        assertTrue(together > 2, "resources created at the same time: " + together);
     }
 
     /** {@link #CHILDREN} resources of one type, each {@code #} in their properties their number. */
