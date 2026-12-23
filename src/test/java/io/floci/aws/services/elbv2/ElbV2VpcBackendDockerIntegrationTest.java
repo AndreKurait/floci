@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
@@ -145,6 +146,12 @@ class ElbV2VpcBackendDockerIntegrationTest {
         assertEquals(Set.of(subnetA, subnetB), original.stream().map(NetworkInterface::subnetId).collect(Collectors.toSet()));
         Set<String> identities = original.stream().map(NetworkInterface::networkInterfaceId).collect(Collectors.toSet());
         response(http, balancer.dnsName(), port, original, true);
+        for (Container zone : docker.listContainersCmd().withLabelFilter(
+                Map.of(ElbV2VpcNetworkManager.BALANCER_LABEL, balancer.loadBalancerArn())).exec()) {
+            ContainerExec.Result bounded = ContainerExec.run(docker, zone.getId(), new String[]{"sh", "-c",
+                    "test $(awk '/open files/ { print $4 }' /proc/$(pidof -s sockd)/limits) -le 65536"}, 5);
+            assertEquals(0, bounded.exitCode(), "the proxy closes every file its limit allows when it starts");
+        }
 
         elb.setSecurityGroups(r -> r.loadBalancerArn(balancer.loadBalancerArn()).securityGroups(targetGroup));
         health(elb, targetArn, "unhealthy");

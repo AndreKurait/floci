@@ -336,8 +336,9 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                     new String[]{"sh", "-c", "umask 077; printf '%s' \"$1\" > /tmp/floci-alb-sockd.conf",
                             "floci-alb-proxy", contents}, 10).throwIfTimedOut(namespace.helperId());
             requireSuccess(configured, "write ALB proxy configuration");
+            // sockd closes every file its limit allows when it starts. Where Docker sets no limit, that takes minutes.
             requireSuccess(ContainerExec.run(lifecycle.getDockerClient(), namespace.helperId(),
-                    new String[]{"sockd", "-D", "-f", "/tmp/floci-alb-sockd.conf"}, 10)
+                    new String[]{"sh", "-c", "ulimit -n 65536; exec sockd -D -f /tmp/floci-alb-sockd.conf"}, 10)
                     .throwIfTimedOut(namespace.helperId()), "start ALB backend proxy");
             requireSuccess(ContainerExec.run(lifecycle.getDockerClient(), namespace.helperId(),
                     new String[]{"sh", "-c",
