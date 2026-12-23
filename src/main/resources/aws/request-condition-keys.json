@@ -1859,11 +1859,13 @@
       "route53:VPCs"
     ],
     "s3:CompleteMultipartUpload": [
+      "s3:ObjectCreationOperation",
       "s3:if-match",
       "s3:if-none-match",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
     "s3:CopyObject": [
+      "s3:ObjectCreationOperation",
       "s3:if-match",
       "s3:if-none-match",
       "s3:x-amz-acl",
@@ -1892,6 +1894,7 @@
       "s3:x-amz-object-ownership"
     ],
     "s3:CreateMultipartUpload": [
+      "s3:ObjectCreationOperation",
       "s3:x-amz-acl",
       "s3:x-amz-grant-full-control",
       "s3:x-amz-grant-read",
@@ -1903,11 +1906,37 @@
       "s3:x-amz-storage-class",
       "s3:x-amz-website-redirect-location"
     ],
+    "s3:DeleteBucketInventoryConfiguration": [],
     "s3:DeleteObject": [
       "s3:if-match"
     ],
     "s3:DeleteObjectAnnotation": [
       "s3:x-amz-object-if-match"
+    ],
+    "s3:DeleteObjectVersion": [
+      "s3:versionid"
+    ],
+    "s3:DeleteObjectVersionAnnotation": [
+      "s3:versionid",
+      "s3:x-amz-object-if-match"
+    ],
+    "s3:DeleteObjectVersionTagging": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersion": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersionAcl": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersionAnnotation": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersionAttributes": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersionTagging": [
+      "s3:versionid"
     ],
     "s3:HeadBucket": [],
     "s3:ListBucket": [
@@ -1923,6 +1952,11 @@
     "s3:ListObjectAnnotations": [
       "s3:annotation-prefix",
       "s3:max-annotation-results"
+    ],
+    "s3:ListObjectVersionAnnotations": [
+      "s3:annotation-prefix",
+      "s3:max-annotation-results",
+      "s3:versionid"
     ],
     "s3:ListObjectVersions": [
       "s3:delimiter",
@@ -1947,7 +1981,14 @@
       "s3:x-amz-grant-write",
       "s3:x-amz-grant-write-acp"
     ],
+    "s3:PutBucketInventoryConfiguration": [
+      "s3:InventoryAccessibleOptionalFields"
+    ],
+    "s3:PutInventoryConfiguration": [
+      "s3:InventoryAccessibleOptionalFields"
+    ],
     "s3:PutObject": [
+      "s3:ObjectCreationOperation",
       "s3:if-match",
       "s3:if-none-match",
       "s3:x-amz-acl",
@@ -1972,10 +2013,28 @@
     "s3:PutObjectAnnotation": [
       "s3:x-amz-object-if-match"
     ],
+    "s3:PutObjectVersionAcl": [
+      "s3:versionid",
+      "s3:x-amz-acl",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write",
+      "s3:x-amz-grant-write-acp"
+    ],
+    "s3:PutObjectVersionAnnotation": [
+      "s3:versionid",
+      "s3:x-amz-object-if-match"
+    ],
+    "s3:PutObjectVersionTagging": [
+      "s3:versionid"
+    ],
     "s3:UploadPart": [
+      "s3:ObjectCreationOperation",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
     "s3:UploadPartCopy": [
+      "s3:ObjectCreationOperation",
       "s3:x-amz-copy-source",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
@@ -2320,19 +2379,418 @@
       "servicediscovery:ServiceName"
     ],
     "ses:AssociateEmailIdentityCertificate": [
+      "ses:ApiVersion",
       "ses:FromAddress"
+    ],
+    "ses:BatchGetMetricData": [
+      "ses:ApiVersion"
+    ],
+    "ses:CancelExportJob": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateConfigurationSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateConfigurationSetEventDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateContact": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateContactList": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateCustomVerificationEmailTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateDedicatedIpPool": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateDeliverabilityTestReport": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateDnsSetupUrl": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateEmailIdentity": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateEmailIdentityPolicy": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateEmailTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateExportJob": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateImportJob": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateIngressPoint": [
+      "ses:MailManagerIngressPointType",
+      "ses:MailManagerRuleSetArn",
+      "ses:MailManagerTrafficPolicyArn"
+    ],
+    "ses:CreateMultiRegionEndpoint": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateTenant": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateTenantResourceAssociation": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteConfigurationSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteConfigurationSetEventDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteContact": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteContactList": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteCustomVerificationEmailTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteDedicatedIpPool": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteEmailIdentity": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteEmailIdentityPolicy": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteEmailTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteMultiRegionEndpoint": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteSuppressedDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteTenant": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteTenantResourceAssociation": [
+      "ses:ApiVersion"
     ],
     "ses:DisassociateEmailIdentityCertificate": [
+      "ses:ApiVersion",
       "ses:FromAddress"
     ],
+    "ses:GetAccount": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetBlacklistReports": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetConfigurationSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetConfigurationSetEventDestinations": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetContact": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetContactList": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetCustomVerificationEmailTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetDedicatedIp": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetDedicatedIpPool": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetDedicatedIps": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetDeliverabilityDashboardOptions": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetDeliverabilityTestReport": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetDomainDeliverabilityCampaign": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetDomainStatisticsReport": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetEmailAddressInsights": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetEmailIdentity": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetEmailIdentityPolicies": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetEmailTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetExportJob": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetHealth": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetImportJob": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetMessageInsights": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetMultiRegionEndpoint": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetRecommendation": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetReputationEntity": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetSuppressedDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetTenant": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListConfigurationSets": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListContactLists": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListContacts": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListCustomVerificationEmailTemplates": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListDedicatedIpPools": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListDeliverabilityTestReports": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListDomainDeliverabilityCampaigns": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListEmailIdentities": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListEmailIdentityCertificates": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListEmailTemplates": [
+      "ses:ApiVersion"
+    ],
     "ses:ListExportJobs": [
+      "ses:ApiVersion",
       "ses:ExportSourceType"
     ],
+    "ses:ListImportJobs": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListMultiRegionEndpoints": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListRecommendationEvents": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListRecommendations": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListReputationEntities": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListResourceTenants": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListSuppressedDestinations": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListTagsForResource": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListTenantResources": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListTenants": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutAccountDedicatedIpWarmupAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutAccountDeliveryAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutAccountDetails": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutAccountPricingAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutAccountSendingAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutAccountSuppressionAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutAccountVdmAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutConfigurationSetArchivingOptions": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutConfigurationSetDeliveryOptions": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutConfigurationSetReputationOptions": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutConfigurationSetSendingOptions": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutConfigurationSetSuppressionOptions": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutConfigurationSetTrackingOptions": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutConfigurationSetVdmOptions": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutDedicatedIpInPool": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutDedicatedIpPoolScalingAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutDedicatedIpWarmupAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutDeliverabilityDashboardOption": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutEmailIdentityConfigurationSetAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutEmailIdentityDkimAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutEmailIdentityDkimSigningAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutEmailIdentityFeedbackAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutEmailIdentityMailFromAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutSuppressedDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:PutTenantSuppressionAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:SendBounce": [
+      "ses:FromAddress"
+    ],
     "ses:SendBulkEmail": [
+      "ses:ApiVersion",
+      "ses:MultiRegionEndpointId",
       "ses:TenantName"
     ],
+    "ses:SendBulkTemplatedEmail": [
+      "ses:ApiVersion",
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
+    ],
+    "ses:SendCustomVerificationEmail": [
+      "ses:ApiVersion",
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
+    ],
     "ses:SendEmail": [
+      "ses:ApiVersion",
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:MultiRegionEndpointId",
+      "ses:Recipients",
       "ses:TenantName"
+    ],
+    "ses:SendRawEmail": [
+      "ses:ApiVersion",
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
+    ],
+    "ses:SendTemplatedEmail": [
+      "ses:ApiVersion",
+      "ses:FeedbackAddress",
+      "ses:FromAddress",
+      "ses:FromDisplayName",
+      "ses:Recipients"
+    ],
+    "ses:TagResource": [
+      "ses:ApiVersion"
+    ],
+    "ses:TestRenderEmailTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:UntagResource": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateConfigurationSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateConfigurationSetEventDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateContact": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateContactList": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateCustomVerificationEmailTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateEmailIdentityPolicy": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateEmailTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateIngressPoint": [
+      "ses:MailManagerRuleSetArn",
+      "ses:MailManagerTrafficPolicyArn"
+    ],
+    "ses:UpdateRecommendation": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateReputationEntityCustomerManagedStatus": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateReputationEntityPolicy": [
+      "ses:ApiVersion"
     ],
     "signer:RevokeSigningProfile": [
       "signer:ProfileVersion"
@@ -3871,6 +4329,12 @@
     "route53:VPCs": [
       "String"
     ],
+    "s3:InventoryAccessibleOptionalFields": [
+      "ArrayOfString"
+    ],
+    "s3:ObjectCreationOperation": [
+      "Bool"
+    ],
     "s3:annotation-prefix": [
       "String"
     ],
@@ -3893,6 +4357,9 @@
       "Numeric"
     ],
     "s3:prefix": [
+      "String"
+    ],
+    "s3:versionid": [
       "String"
     ],
     "s3:x-amz-acl": [
@@ -4099,11 +4566,35 @@
     "servicediscovery:ServiceName": [
       "String"
     ],
+    "ses:ApiVersion": [
+      "String"
+    ],
     "ses:ExportSourceType": [
+      "String"
+    ],
+    "ses:FeedbackAddress": [
       "String"
     ],
     "ses:FromAddress": [
       "String"
+    ],
+    "ses:FromDisplayName": [
+      "String"
+    ],
+    "ses:MailManagerIngressPointType": [
+      "String"
+    ],
+    "ses:MailManagerRuleSetArn": [
+      "ARN"
+    ],
+    "ses:MailManagerTrafficPolicyArn": [
+      "ARN"
+    ],
+    "ses:MultiRegionEndpointId": [
+      "String"
+    ],
+    "ses:Recipients": [
+      "ArrayOfString"
     ],
     "ses:TenantName": [
       "String"
@@ -8269,12 +8760,66 @@
         "^x-amz-object-if-match"
       ]
     },
+    "s3:DeleteObjectVersion": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:DeleteObjectVersionAnnotation": {
+      "s3:versionid": [
+        "?versionId"
+      ],
+      "s3:x-amz-object-if-match": [
+        "^x-amz-object-if-match"
+      ]
+    },
+    "s3:DeleteObjectVersionTagging": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:GetObjectVersion": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:GetObjectVersionAcl": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:GetObjectVersionAnnotation": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:GetObjectVersionAttributes": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
+    "s3:GetObjectVersionTagging": {
+      "s3:versionid": [
+        "?versionId"
+      ]
+    },
     "s3:ListObjectAnnotations": {
       "s3:annotation-prefix": [
         "?annotation-prefix"
       ],
       "s3:max-annotation-results": [
         "?max-annotation-results"
+      ]
+    },
+    "s3:ListObjectVersionAnnotations": {
+      "s3:annotation-prefix": [
+        "?annotation-prefix"
+      ],
+      "s3:max-annotation-results": [
+        "?max-annotation-results"
+      ],
+      "s3:versionid": [
+        "?versionId"
       ]
     },
     "s3:ListObjectVersions": {
@@ -8328,6 +8873,11 @@
       ],
       "s3:x-amz-grant-write-acp": [
         "^x-amz-grant-write-acp"
+      ]
+    },
+    "s3:PutBucketInventoryConfiguration": {
+      "s3:InventoryAccessibleOptionalFields": [
+        "OptionalFields.Field"
       ]
     },
     "s3:PutObject": {
@@ -8391,6 +8941,42 @@
     "s3:PutObjectAnnotation": {
       "s3:x-amz-object-if-match": [
         "^x-amz-object-if-match"
+      ]
+    },
+    "s3:PutObjectVersionAcl": {
+      "s3:versionid": [
+        "?versionId"
+      ],
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write": [
+        "^x-amz-grant-write"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ]
+    },
+    "s3:PutObjectVersionAnnotation": {
+      "s3:versionid": [
+        "?versionId"
+      ],
+      "s3:x-amz-object-if-match": [
+        "^x-amz-object-if-match"
+      ]
+    },
+    "s3:PutObjectVersionTagging": {
+      "s3:versionid": [
+        "?versionId"
       ]
     },
     "s3:UploadPart": {
@@ -8984,6 +9570,17 @@
         "FromAddress"
       ]
     },
+    "ses:CreateIngressPoint": {
+      "ses:MailManagerIngressPointType": [
+        "Type"
+      ],
+      "ses:MailManagerRuleSetArn": [
+        "RuleSetId"
+      ],
+      "ses:MailManagerTrafficPolicyArn": [
+        "TrafficPolicyId"
+      ]
+    },
     "ses:DisassociateEmailIdentityCertificate": {
       "ses:FromAddress": [
         "FromAddress"
@@ -8995,13 +9592,84 @@
       ]
     },
     "ses:SendBulkEmail": {
+      "ses:MultiRegionEndpointId": [
+        "EndpointId"
+      ],
       "ses:TenantName": [
         "TenantName"
       ]
     },
+    "ses:SendBulkTemplatedEmail": {
+      "ses:FeedbackAddress": [
+        "ReturnPath"
+      ],
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destinations.member.*.Destination.ToAddresses.member.*",
+        "Destinations.member.*.Destination.CcAddresses.member.*",
+        "Destinations.member.*.Destination.BccAddresses.member.*"
+      ]
+    },
     "ses:SendEmail": {
+      "ses:FeedbackAddress": [
+        "ReturnPath"
+      ],
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:MultiRegionEndpointId": [
+        "EndpointId"
+      ],
+      "ses:Recipients": [
+        "Destination.ToAddresses.member.*",
+        "Destination.CcAddresses.member.*",
+        "Destination.BccAddresses.member.*"
+      ],
       "ses:TenantName": [
         "TenantName"
+      ]
+    },
+    "ses:SendRawEmail": {
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destinations.member.*"
+      ]
+    },
+    "ses:SendTemplatedEmail": {
+      "ses:FeedbackAddress": [
+        "ReturnPath"
+      ],
+      "ses:FromAddress": [
+        "Source"
+      ],
+      "ses:FromDisplayName": [
+        "Source"
+      ],
+      "ses:Recipients": [
+        "Destination.ToAddresses.member.*",
+        "Destination.CcAddresses.member.*",
+        "Destination.BccAddresses.member.*"
+      ]
+    },
+    "ses:UpdateIngressPoint": {
+      "ses:MailManagerRuleSetArn": [
+        "RuleSetId"
+      ],
+      "ses:MailManagerTrafficPolicyArn": [
+        "TrafficPolicyId"
       ]
     },
     "signer:RevokeSigningProfile": {
@@ -10939,9 +11607,39 @@
     "s3:DeleteObjectAnnotation": {
       "^x-amz-object-if-match": "ObjectIfMatch"
     },
+    "s3:DeleteObjectVersion": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:DeleteObjectVersionAnnotation": {
+      "?versionId": "ObjectVersionId",
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:DeleteObjectVersionTagging": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:GetObjectVersion": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:GetObjectVersionAcl": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:GetObjectVersionAnnotation": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:GetObjectVersionAttributes": {
+      "?versionId": "ObjectVersionId"
+    },
+    "s3:GetObjectVersionTagging": {
+      "?versionId": "ObjectVersionId"
+    },
     "s3:ListObjectAnnotations": {
       "?annotation-prefix": "AnnotationPrefix",
       "?max-annotation-results": "MaxAnnotationResults"
+    },
+    "s3:ListObjectVersionAnnotations": {
+      "?annotation-prefix": "AnnotationPrefix",
+      "?max-annotation-results": "MaxAnnotationResults",
+      "?versionId": "ObjectVersionId"
     },
     "s3:ListObjectVersions": {
       "?delimiter": "Delimiter",
@@ -10965,6 +11663,9 @@
       "^x-amz-grant-read-acp": "GrantReadACP",
       "^x-amz-grant-write": "GrantWrite",
       "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "InventoryOptionalField"
     },
     "s3:PutObject": {
       "^If-Match": "IfMatch",
@@ -10990,6 +11691,22 @@
     },
     "s3:PutObjectAnnotation": {
       "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:PutObjectVersionAcl": {
+      "?versionId": "ObjectVersionId",
+      "^x-amz-acl": "ObjectCannedACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObjectVersionAnnotation": {
+      "?versionId": "ObjectVersionId",
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:PutObjectVersionTagging": {
+      "?versionId": "ObjectVersionId"
     },
     "s3:UploadPart": {
       "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
@@ -11290,6 +12007,11 @@
     "ses:AssociateEmailIdentityCertificate": {
       "FromAddress": "EmailAddress"
     },
+    "ses:CreateIngressPoint": {
+      "RuleSetId": "RuleSetId",
+      "TrafficPolicyId": "TrafficPolicyId",
+      "Type": "IngressPointType"
+    },
     "ses:DisassociateEmailIdentityCertificate": {
       "FromAddress": "EmailAddress"
     },
@@ -11297,10 +12019,39 @@
       "ExportSourceType": "ExportSourceType"
     },
     "ses:SendBulkEmail": {
+      "EndpointId": "EndpointId",
       "TenantName": "TenantName"
     },
+    "ses:SendBulkTemplatedEmail": {
+      "Destinations.member.*.Destination.BccAddresses.member.*": "Address",
+      "Destinations.member.*.Destination.CcAddresses.member.*": "Address",
+      "Destinations.member.*.Destination.ToAddresses.member.*": "Address",
+      "ReturnPath": "Address",
+      "Source": "Address"
+    },
     "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": "Address",
+      "Destination.CcAddresses.member.*": "Address",
+      "Destination.ToAddresses.member.*": "Address",
+      "EndpointId": "EndpointId",
+      "ReturnPath": "Address",
+      "Source": "Address",
       "TenantName": "TenantName"
+    },
+    "ses:SendRawEmail": {
+      "Destinations.member.*": "Address",
+      "Source": "Address"
+    },
+    "ses:SendTemplatedEmail": {
+      "Destination.BccAddresses.member.*": "Address",
+      "Destination.CcAddresses.member.*": "Address",
+      "Destination.ToAddresses.member.*": "Address",
+      "ReturnPath": "Address",
+      "Source": "Address"
+    },
+    "ses:UpdateIngressPoint": {
+      "RuleSetId": "RuleSetId",
+      "TrafficPolicyId": "TrafficPolicyId"
     },
     "signer:RevokeSigningProfile": {
       "profileVersion": "ProfileVersion"
@@ -13137,9 +13888,39 @@
     "s3:DeleteObjectAnnotation": {
       "^x-amz-object-if-match": "string"
     },
+    "s3:DeleteObjectVersion": {
+      "?versionId": "string"
+    },
+    "s3:DeleteObjectVersionAnnotation": {
+      "?versionId": "string",
+      "^x-amz-object-if-match": "string"
+    },
+    "s3:DeleteObjectVersionTagging": {
+      "?versionId": "string"
+    },
+    "s3:GetObjectVersion": {
+      "?versionId": "string"
+    },
+    "s3:GetObjectVersionAcl": {
+      "?versionId": "string"
+    },
+    "s3:GetObjectVersionAnnotation": {
+      "?versionId": "string"
+    },
+    "s3:GetObjectVersionAttributes": {
+      "?versionId": "string"
+    },
+    "s3:GetObjectVersionTagging": {
+      "?versionId": "string"
+    },
     "s3:ListObjectAnnotations": {
       "?annotation-prefix": "string",
       "?max-annotation-results": "integer"
+    },
+    "s3:ListObjectVersionAnnotations": {
+      "?annotation-prefix": "string",
+      "?max-annotation-results": "integer",
+      "?versionId": "string"
     },
     "s3:ListObjectVersions": {
       "?delimiter": "string",
@@ -13163,6 +13944,9 @@
       "^x-amz-grant-read-acp": "string",
       "^x-amz-grant-write": "string",
       "^x-amz-grant-write-acp": "string"
+    },
+    "s3:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "string"
     },
     "s3:PutObject": {
       "^If-Match": "string",
@@ -13188,6 +13972,22 @@
     },
     "s3:PutObjectAnnotation": {
       "^x-amz-object-if-match": "string"
+    },
+    "s3:PutObjectVersionAcl": {
+      "?versionId": "string",
+      "^x-amz-acl": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write": "string",
+      "^x-amz-grant-write-acp": "string"
+    },
+    "s3:PutObjectVersionAnnotation": {
+      "?versionId": "string",
+      "^x-amz-object-if-match": "string"
+    },
+    "s3:PutObjectVersionTagging": {
+      "?versionId": "string"
     },
     "s3:UploadPart": {
       "^x-amz-server-side-encryption-customer-algorithm": "string"
@@ -13488,6 +14288,11 @@
     "ses:AssociateEmailIdentityCertificate": {
       "FromAddress": "string"
     },
+    "ses:CreateIngressPoint": {
+      "RuleSetId": "string",
+      "TrafficPolicyId": "string",
+      "Type": "string"
+    },
     "ses:DisassociateEmailIdentityCertificate": {
       "FromAddress": "string"
     },
@@ -13495,10 +14300,39 @@
       "ExportSourceType": "string"
     },
     "ses:SendBulkEmail": {
+      "EndpointId": "string",
       "TenantName": "string"
     },
+    "ses:SendBulkTemplatedEmail": {
+      "Destinations.member.*.Destination.BccAddresses.member.*": "string",
+      "Destinations.member.*.Destination.CcAddresses.member.*": "string",
+      "Destinations.member.*.Destination.ToAddresses.member.*": "string",
+      "ReturnPath": "string",
+      "Source": "string"
+    },
     "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": "string",
+      "Destination.CcAddresses.member.*": "string",
+      "Destination.ToAddresses.member.*": "string",
+      "EndpointId": "string",
+      "ReturnPath": "string",
+      "Source": "string",
       "TenantName": "string"
+    },
+    "ses:SendRawEmail": {
+      "Destinations.member.*": "string",
+      "Source": "string"
+    },
+    "ses:SendTemplatedEmail": {
+      "Destination.BccAddresses.member.*": "string",
+      "Destination.CcAddresses.member.*": "string",
+      "Destination.ToAddresses.member.*": "string",
+      "ReturnPath": "string",
+      "Source": "string"
+    },
+    "ses:UpdateIngressPoint": {
+      "RuleSetId": "string",
+      "TrafficPolicyId": "string"
     },
     "signer:RevokeSigningProfile": {
       "profileVersion": "string"
@@ -13779,9 +14613,39 @@
     "s3:DeleteObjectAnnotation": {
       "^x-amz-object-if-match": "ObjectIfMatch"
     },
+    "s3:DeleteObjectVersion": {
+      "?versionId": "VersionId"
+    },
+    "s3:DeleteObjectVersionAnnotation": {
+      "?versionId": "VersionId",
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:DeleteObjectVersionTagging": {
+      "?versionId": "VersionId"
+    },
+    "s3:GetObjectVersion": {
+      "?versionId": "VersionId"
+    },
+    "s3:GetObjectVersionAcl": {
+      "?versionId": "VersionId"
+    },
+    "s3:GetObjectVersionAnnotation": {
+      "?versionId": "VersionId"
+    },
+    "s3:GetObjectVersionAttributes": {
+      "?versionId": "VersionId"
+    },
+    "s3:GetObjectVersionTagging": {
+      "?versionId": "VersionId"
+    },
     "s3:ListObjectAnnotations": {
       "?annotation-prefix": "AnnotationPrefix",
       "?max-annotation-results": "MaxAnnotationResults"
+    },
+    "s3:ListObjectVersionAnnotations": {
+      "?annotation-prefix": "AnnotationPrefix",
+      "?max-annotation-results": "MaxAnnotationResults",
+      "?versionId": "VersionId"
     },
     "s3:ListObjectVersions": {
       "?delimiter": "Delimiter",
@@ -13805,6 +14669,9 @@
       "^x-amz-grant-read-acp": "GrantReadACP",
       "^x-amz-grant-write": "GrantWrite",
       "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "InventoryConfiguration.OptionalFields.*"
     },
     "s3:PutObject": {
       "^If-Match": "IfMatch",
@@ -13830,6 +14697,22 @@
     },
     "s3:PutObjectAnnotation": {
       "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:PutObjectVersionAcl": {
+      "?versionId": "VersionId",
+      "^x-amz-acl": "ACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObjectVersionAnnotation": {
+      "?versionId": "VersionId",
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:PutObjectVersionTagging": {
+      "?versionId": "VersionId"
     },
     "s3:UploadPart": {
       "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
@@ -13909,6 +14792,24 @@
     "sagemaker:InvokeEndpoint": {
       "^X-Amzn-SageMaker-Target-Model": "TargetModel"
     },
+    "ses:SendBulkTemplatedEmail": {
+      "Destinations.member.*.Destination.BccAddresses.member.*": "Destinations.*.Destination.BccAddresses.*",
+      "Destinations.member.*.Destination.CcAddresses.member.*": "Destinations.*.Destination.CcAddresses.*",
+      "Destinations.member.*.Destination.ToAddresses.member.*": "Destinations.*.Destination.ToAddresses.*"
+    },
+    "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": "Destination.BccAddresses.*",
+      "Destination.CcAddresses.member.*": "Destination.CcAddresses.*",
+      "Destination.ToAddresses.member.*": "Destination.ToAddresses.*"
+    },
+    "ses:SendRawEmail": {
+      "Destinations.member.*": "Destinations.*"
+    },
+    "ses:SendTemplatedEmail": {
+      "Destination.BccAddresses.member.*": "Destination.BccAddresses.*",
+      "Destination.CcAddresses.member.*": "Destination.CcAddresses.*",
+      "Destination.ToAddresses.member.*": "Destination.ToAddresses.*"
+    },
     "sts:AssumeRole": {
       "TransitiveTagKeys.member.*": "TransitiveTagKeys.*"
     }
@@ -13938,6 +14839,29 @@
     "apigateway:UpdateDomainName": {
       "domainNameConfigurations.*.endpointType": [
         "rest-json/2018-11-29"
+      ]
+    },
+    "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": [
+        "query/2010-12-01"
+      ],
+      "Destination.CcAddresses.member.*": [
+        "query/2010-12-01"
+      ],
+      "Destination.ToAddresses.member.*": [
+        "query/2010-12-01"
+      ],
+      "EndpointId": [
+        "rest-json/2019-09-27"
+      ],
+      "ReturnPath": [
+        "query/2010-12-01"
+      ],
+      "Source": [
+        "query/2010-12-01"
+      ],
+      "TenantName": [
+        "rest-json/2019-09-27"
       ]
     }
   },
@@ -14346,14 +15270,27 @@
     "s3:CreateMultipartUpload": "rest-xml",
     "s3:DeleteObject": "rest-xml",
     "s3:DeleteObjectAnnotation": "rest-xml",
+    "s3:DeleteObjectVersion": "rest-xml",
+    "s3:DeleteObjectVersionAnnotation": "rest-xml",
+    "s3:DeleteObjectVersionTagging": "rest-xml",
+    "s3:GetObjectVersion": "rest-xml",
+    "s3:GetObjectVersionAcl": "rest-xml",
+    "s3:GetObjectVersionAnnotation": "rest-xml",
+    "s3:GetObjectVersionAttributes": "rest-xml",
+    "s3:GetObjectVersionTagging": "rest-xml",
     "s3:ListObjectAnnotations": "rest-xml",
+    "s3:ListObjectVersionAnnotations": "rest-xml",
     "s3:ListObjectVersions": "rest-xml",
     "s3:ListObjects": "rest-xml",
     "s3:ListObjectsV2": "rest-xml",
     "s3:PutBucketAcl": "rest-xml",
+    "s3:PutBucketInventoryConfiguration": "rest-xml",
     "s3:PutObject": "rest-xml",
     "s3:PutObjectAcl": "rest-xml",
     "s3:PutObjectAnnotation": "rest-xml",
+    "s3:PutObjectVersionAcl": "rest-xml",
+    "s3:PutObjectVersionAnnotation": "rest-xml",
+    "s3:PutObjectVersionTagging": "rest-xml",
     "s3:UploadPart": "rest-xml",
     "s3:UploadPartCopy": "rest-xml",
     "s3tables:CreateTable": "rest-json",
@@ -14432,10 +15369,15 @@
     "servicediscovery:DiscoverInstances": "smithy-rpc-v2-cbor",
     "servicediscovery:DiscoverInstancesRevision": "smithy-rpc-v2-cbor",
     "ses:AssociateEmailIdentityCertificate": "rest-json",
+    "ses:CreateIngressPoint": "smithy-rpc-v2-cbor",
     "ses:DisassociateEmailIdentityCertificate": "rest-json",
     "ses:ListExportJobs": "rest-json",
     "ses:SendBulkEmail": "rest-json",
-    "ses:SendEmail": "rest-json",
+    "ses:SendBulkTemplatedEmail": "query",
+    "ses:SendEmail": "query",
+    "ses:SendRawEmail": "query",
+    "ses:SendTemplatedEmail": "query",
+    "ses:UpdateIngressPoint": "smithy-rpc-v2-cbor",
     "signer:RevokeSigningProfile": "rest-json",
     "sns:Subscribe": "query",
     "ssm:CreateDocument": "json",
@@ -14506,12 +15448,657 @@
     },
     "kms:ReEncryptTo": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "s3:CompleteMultipartUpload": {
+      "s3:ObjectCreationOperation": "true"
+    },
+    "s3:CopyObject": {
+      "s3:ObjectCreationOperation": "true"
+    },
+    "s3:CreateMultipartUpload": {
+      "s3:ObjectCreationOperation": "false"
+    },
+    "s3:PutObject": {
+      "s3:ObjectCreationOperation": "true"
+    },
+    "s3:UploadPart": {
+      "s3:ObjectCreationOperation": "false"
+    },
+    "s3:UploadPartCopy": {
+      "s3:ObjectCreationOperation": "false"
     }
   },
   "memberValues": {
     "kms:CreateKey": {
       "kms:MultiRegionKeyType": {
         "true": "PRIMARY"
+      }
+    }
+  },
+  "apiValues": {
+    "ses:AssociateEmailIdentityCertificate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:BatchGetMetricData": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CancelExportJob": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateConfigurationSet": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateConfigurationSetEventDestination": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateContact": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateContactList": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateCustomVerificationEmailTemplate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateDedicatedIpPool": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateDeliverabilityTestReport": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateDnsSetupUrl": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateEmailIdentity": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateEmailIdentityPolicy": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateEmailTemplate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateExportJob": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateImportJob": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateMultiRegionEndpoint": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateTenant": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateTenantResourceAssociation": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteConfigurationSet": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteConfigurationSetEventDestination": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteContact": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteContactList": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteCustomVerificationEmailTemplate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteDedicatedIpPool": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteEmailIdentity": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteEmailIdentityPolicy": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteEmailTemplate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteMultiRegionEndpoint": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteSuppressedDestination": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteTenant": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteTenantResourceAssociation": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DisassociateEmailIdentityCertificate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetAccount": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetBlacklistReports": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetConfigurationSet": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetConfigurationSetEventDestinations": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetContact": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetContactList": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetCustomVerificationEmailTemplate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetDedicatedIp": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetDedicatedIpPool": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetDedicatedIps": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetDeliverabilityDashboardOptions": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetDeliverabilityTestReport": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetDomainDeliverabilityCampaign": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetDomainStatisticsReport": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetEmailAddressInsights": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetEmailIdentity": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetEmailIdentityPolicies": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetEmailTemplate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetExportJob": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetHealth": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetImportJob": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetMessageInsights": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetMultiRegionEndpoint": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetRecommendation": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetReputationEntity": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetSuppressedDestination": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetTenant": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListConfigurationSets": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListContactLists": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListContacts": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListCustomVerificationEmailTemplates": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListDedicatedIpPools": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListDeliverabilityTestReports": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListDomainDeliverabilityCampaigns": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListEmailIdentities": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListEmailIdentityCertificates": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListEmailTemplates": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListExportJobs": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListImportJobs": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListMultiRegionEndpoints": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListRecommendationEvents": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListRecommendations": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListReputationEntities": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListResourceTenants": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListSuppressedDestinations": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListTagsForResource": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListTenantResources": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListTenants": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutAccountDedicatedIpWarmupAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutAccountDeliveryAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutAccountDetails": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutAccountPricingAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutAccountSendingAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutAccountSuppressionAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutAccountVdmAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutConfigurationSetArchivingOptions": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutConfigurationSetDeliveryOptions": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutConfigurationSetReputationOptions": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutConfigurationSetSendingOptions": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutConfigurationSetSuppressionOptions": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutConfigurationSetTrackingOptions": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutConfigurationSetVdmOptions": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutDedicatedIpInPool": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutDedicatedIpPoolScalingAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutDedicatedIpWarmupAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutDeliverabilityDashboardOption": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutEmailIdentityConfigurationSetAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutEmailIdentityDkimAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutEmailIdentityDkimSigningAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutEmailIdentityFeedbackAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutEmailIdentityMailFromAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutSuppressedDestination": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutTenantSuppressionAttributes": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SendBulkEmail": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SendBulkTemplatedEmail": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SendCustomVerificationEmail": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SendEmail": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SendRawEmail": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SendTemplatedEmail": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:TagResource": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:TestRenderEmailTemplate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UntagResource": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateConfigurationSet": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateConfigurationSetEventDestination": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateContact": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateContactList": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateCustomVerificationEmailTemplate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateEmailIdentityPolicy": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateEmailTemplate": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateRecommendation": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateReputationEntityCustomerManagedStatus": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateReputationEntityPolicy": {
+      "ses:ApiVersion": {
+        "rest-json/2019-09-27": "2"
       }
     }
   },
@@ -14622,6 +16209,25 @@
       }
     }
   },
+  "uploadKeys": {
+    "s3:CompleteMultipartUpload": {
+      "upload": "s3:CreateMultipartUpload",
+      "action": "s3:PutObject",
+      "keys": [
+        "s3:x-amz-server-side-encryption",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id"
+      ]
+    },
+    "s3:UploadPart": {
+      "upload": "s3:CreateMultipartUpload",
+      "action": "s3:PutObject",
+      "keys": [
+        "s3:x-amz-server-side-encryption",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id"
+      ],
+      "notHeld": "NoSuchUpload"
+    }
+  },
   "entryLists": {
     "acm-pca:BatchCreateCertificateAuthorityReplica": "Replicas",
     "aws-marketplace:StartChangeSet": "ChangeSet",
@@ -14630,6 +16236,46 @@
     "ecs:RegisterTaskDefinition": "containerDefinitions",
     "events:PutEvents": "Entries",
     "sagemaker:CreateTrainingJob": "InputDataConfig"
+  },
+  "addressForms": {
+    "ses:FeedbackAddress": "addrSpec",
+    "ses:FromAddress": "addrSpec",
+    "ses:FromDisplayName": "displayName",
+    "ses:Recipients": "addrSpec"
+  },
+  "memberHeaders": {
+    "ses:SendRawEmail": {
+      "ses:FeedbackAddress": {
+        "in": "RawMessage.Data",
+        "names": [
+          "Return-Path"
+        ],
+        "instances": "first"
+      },
+      "ses:FromAddress": {
+        "in": "RawMessage.Data",
+        "names": [
+          "From"
+        ],
+        "instances": "first"
+      },
+      "ses:FromDisplayName": {
+        "in": "RawMessage.Data",
+        "names": [
+          "From"
+        ],
+        "instances": "first"
+      },
+      "ses:Recipients": {
+        "in": "RawMessage.Data",
+        "names": [
+          "To",
+          "Cc",
+          "Bcc"
+        ],
+        "instances": "every"
+      }
+    }
   },
   "arnKeyResources": {
     "bedrock:Converse": {
@@ -15116,6 +16762,34 @@
         "type": "Secret",
         "fill": {
           "SecretId": "SecretId"
+        }
+      }
+    },
+    "ses:CreateIngressPoint": {
+      "ses:MailManagerRuleSetArn": {
+        "type": "mailmanager-rule-set",
+        "fill": {
+          "RuleSetId": "RuleSetId"
+        }
+      },
+      "ses:MailManagerTrafficPolicyArn": {
+        "type": "mailmanager-traffic-policy",
+        "fill": {
+          "TrafficPolicyId": "TrafficPolicyId"
+        }
+      }
+    },
+    "ses:UpdateIngressPoint": {
+      "ses:MailManagerRuleSetArn": {
+        "type": "mailmanager-rule-set",
+        "fill": {
+          "RuleSetId": "RuleSetId"
+        }
+      },
+      "ses:MailManagerTrafficPolicyArn": {
+        "type": "mailmanager-traffic-policy",
+        "fill": {
+          "TrafficPolicyId": "TrafficPolicyId"
         }
       }
     }

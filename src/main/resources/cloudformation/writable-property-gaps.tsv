@@ -117,6 +117,10 @@ AWS::Logs::SubscriptionFilter	ApplyOnTransformedLogs	explicitly rejected; native
 AWS::Logs::SubscriptionFilter	EmitSystemFields	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	FieldSelectionCriteria	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	RoleArn	explicitly rejected; native subscription filters do not support this property
+AWS::MWAA::Environment	EndpointManagement	accepted and ignored, as Floci's Amazon MWAA API does not store it
+AWS::MWAA::Environment	IdentityCenterConfiguration	accepted and ignored, as Floci's Amazon MWAA API does not store it
+AWS::MWAA::Environment	KmsKey	accepted and ignored, as Floci's Amazon MWAA API does not store it
+AWS::MWAA::Environment	Teams	accepted and ignored, as Floci's Amazon MWAA API does not store it
 AWS::RDS::DBCluster	DBInstanceParameterGroupName	accepted and ignored
 AWS::RDS::DBCluster	Domain	accepted and ignored
 AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored

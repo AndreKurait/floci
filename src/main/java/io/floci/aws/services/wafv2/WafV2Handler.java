@@ -489,6 +489,7 @@ public class WafV2Handler {
         setRawJson(node, "CaptchaConfig", acl.getCaptchaConfig());
         setRawJson(node, "ChallengeConfig", acl.getChallengeConfig());
         setRawJson(node, "AssociationConfig", acl.getAssociationConfig());
+        setRawJson(node, "DataProtectionConfig", acl.getDataProtectionConfig());
         setRawJson(node, "AnalyticsConfig", acl.getAnalyticsConfig());
         setRawJson(node, "ApplicationConfig", acl.getApplicationConfig());
         setRawJson(node, "MonetizationConfig", acl.getMonetizationConfig());

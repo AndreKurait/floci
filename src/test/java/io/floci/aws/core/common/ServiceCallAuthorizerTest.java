@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.lambda.LambdaLayerPolicyService;
 import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.s3.S3ObjectActions;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -135,9 +136,9 @@ class ServiceCallAuthorizerTest {
                 ? List.of(new ResourcePolicyProvider.ResourcePolicy(policy, OWNER)) : List.of());
 
         assertEquals(Decision.ALLOW, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER,
-                Map.of(IamConditionContextResolver.VERSION_ID, List.of("v2"))));
+                S3ObjectActions.versionConditions("s3:GetObjectVersion", "v2")));
         assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER,
-                Map.of(IamConditionContextResolver.VERSION_ID, List.of("v1"))));
+                S3ObjectActions.versionConditions("s3:GetObjectVersion", "v1")));
         assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER));
     }
 
