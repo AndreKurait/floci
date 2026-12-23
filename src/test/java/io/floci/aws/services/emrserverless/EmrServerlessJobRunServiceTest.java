@@ -2072,6 +2072,39 @@ class EmrServerlessJobRunServiceTest {
         assertEquals(List.of(false, true, false, false), runner.cancelledAsRunning);
     }
 
+    // Catches: a purged run's thread writes its end, tries it again or starts the next queued run.
+    @Test
+    void aRunsThreadWritesNothingAndStartsNoOtherAttemptOnceItsAccountIsPurged() {
+        FakeRunner runner = new FakeRunner();
+        EmrServerlessJobRunService service = dockerService(runner);
+        StartJobRunRequest resilient = request(null, null);
+        resilient.setRetryPolicy(Map.of("maxAttempts", 2));
+        String jobRunId = service.startJobRun(applicationId, resilient).getJobRunId();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+        runner.whileRunning = () -> service.purgeAccount(ACCOUNT_ID);
+
+        runNext();
+
+        assertEquals("RUNNING", store.get(jobRunId).orElseThrow().getJobRun().getState());
+        assertTrue(tasks.isEmpty());
+        assertEquals(List.of(ACCOUNT_ID), runner.purged);
+        assertEquals(List.of(false, true), runner.cancelledAsRunning);
+    }
+
+    // Catches: purging one account stops another account's run.
+    @Test
+    void aRunGoesOnWhileAnotherAccountIsPurged() {
+        FakeRunner runner = new FakeRunner();
+        EmrServerlessJobRunService service = dockerService(runner);
+        String jobRunId = service.startJobRun(applicationId, request(null, null)).getJobRunId();
+        runner.whileRunning = () -> service.purgeAccount("111111111111");
+
+        runNext();
+
+        assertEquals("SUCCESS", store.get(jobRunId).orElseThrow().getJobRun().getState());
+        assertEquals(List.of(false, false), runner.cancelledAsRunning);
+    }
+
     @Test
     void leftoverDriversAreRemovedWhenTheServiceStartsUnlessReconcilingIsOff() {
         for (boolean reconcile : List.of(true, false)) {
@@ -2418,6 +2451,24 @@ class EmrServerlessJobRunServiceTest {
         assertEquals(List.of("SUBMITTED", "SUBMITTED>RUNNING"), publishedStates());
     }
 
+    // Catches: the events of a closed account's runs are published after its purge, or another account's are lost.
+    @Test
+    void aPurgeDropsTheEventsNotYetPublishedOfThatAccountOnly() {
+        for (String purged : List.of("111111111111", ACCOUNT_ID)) {
+            published.clear();
+            EmrServerlessJobRunService service = publishingService(30, null);
+            service.startJobRun(applicationId, request(null, null));
+            clock.advance(Duration.ofSeconds(30));
+            service.stopApplication(applicationId);
+
+            service.purgeAccount(purged);
+            service.publishQueuedEvents();
+
+            assertEquals(!purged.equals(ACCOUNT_ID), publishedStates().contains("RUNNING>SUCCESS"), purged);
+            applications.startApplication(applicationId);
+        }
+    }
+
     // A service that sends its runs' state changes to EventBridge, the docker runner mode's when runner is given.
     private EmrServerlessJobRunService publishingService(int runDurationSeconds, SparkJobRunner runner) {
         EventBridgeService eventBridge = mock(EventBridgeService.class);
@@ -2458,6 +2509,7 @@ class EmrServerlessJobRunServiceTest {
     private static final class FakeRunner implements SparkJobRunner {
         final List<Job> jobs = new ArrayList<>();
         final Set<String> stopped = new HashSet<>();
+        final List<String> purged = new ArrayList<>();
         final Set<String> interrupted = new HashSet<>();
         final List<String> driversStarted = new ArrayList<>();
         // The session policy each run's credentials were scoped by, as its driver started.
@@ -2531,6 +2583,11 @@ class EmrServerlessJobRunServiceTest {
         @Override
         public void removeLeftoverDrivers(String service) {
             // A test's drivers live no longer than its runs.
+        }
+
+        @Override
+        public void purgeAccount(String accountId) {
+            purged.add(accountId);
         }
     }
 }

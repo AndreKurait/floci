@@ -68,6 +68,13 @@ public interface SparkJobRunner {
     default void removeLeftoverDriver(String service, String runId) {
     }
 
+    /**
+     * Stops the account's runs, of every service, starts none again and removes their containers, as the account is
+     * purged. Throws while one of them is left or may still start, so that the purge is tried again.
+     */
+    default void purgeAccount(String accountId) {
+    }
+
     /** What a run tells the service, and asks it, while it goes. */
     interface Progress {
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -69,7 +70,8 @@ import java.util.function.Supplier;
  * a session is IDLE once started, and a call to it is refused.
  */
 @ApplicationScoped
-public class EmrServerlessSessionService implements SparkConnectTargets, Resettable, ContainerVpcSource {
+public class EmrServerlessSessionService implements SparkConnectTargets, Resettable, AccountPurgeable,
+        ContainerVpcSource {
 
     private static final Logger LOG = Logger.getLogger(EmrServerlessSessionService.class);
 
@@ -189,6 +191,11 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
     @Override
     public void clear() {
         // The sessions live in storage, which the reset wipes.
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        servers.purgeAccount(accountId);
     }
 
     /**

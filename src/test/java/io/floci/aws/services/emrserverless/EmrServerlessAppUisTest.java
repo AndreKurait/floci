@@ -68,8 +68,8 @@ class EmrServerlessAppUisTest {
             new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 41808);
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
-    private final FakeDriverRunner runner = new FakeDriverRunner();
     private final FakeHistories histories = new FakeHistories();
+    private final FakeDriverRunner runner = new FakeDriverRunner(histories.events);
     private final Executor threads = task -> Thread.ofPlatform().daemon().start(task);
     private final MutableClock clock = new MutableClock();
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
@@ -332,6 +332,24 @@ class EmrServerlessAppUisTest {
         assertFalse(histories.lastSweep.test(jobRunId));
     }
 
+    // Catches: a closed account's link still opens its driver's UI, or its driver still holds the volume of a history
+    // as the histories are removed.
+    @Test
+    void purgingAnAccountRemovesItsLinksThenItsDriversThenItsHistories() {
+        String applicationId = application("SPARK");
+        String jobRunId = jobRuns.startJobRun(applicationId, sparkRun()).getJobRunId();
+        awaitRun(applicationId, jobRunId, "RUNNING");
+        String authority = URI.create(appUis.jobRunUrl(applicationId, jobRunId, 1)).getAuthority();
+
+        appUis.purgeAccount("111111111111");
+        assertNull(appUis.route(authority, "http").refusal());
+
+        appUis.purgeAccount(ACCOUNT_ID);
+        assertEquals(403, appUis.route(authority, "http").status());
+        assertEquals(List.of("drivers 111111111111", "histories 111111111111", "drivers " + ACCOUNT_ID,
+                "histories " + ACCOUNT_ID), histories.events);
+    }
+
     @Test
     void anEndedSessionsLinkOpensItsKeptHistory() {
         String applicationId = application("SPARK");
@@ -467,6 +485,11 @@ class EmrServerlessAppUisTest {
         void removeAllBut(Predicate<String> kept) {
             lastSweep = kept;
         }
+
+        @Override
+        void purgeAccount(String accountId) {
+            events.add("histories " + accountId);
+        }
     }
 
     /**
@@ -478,6 +501,16 @@ class EmrServerlessAppUisTest {
         final Map<String, CompletableFuture<Outcome>> ends = new ConcurrentHashMap<>();
         final Map<String, Job> jobs = new ConcurrentHashMap<>();
         private final Map<String, ContainerLifecycleManager.EndpointInfo> driverUis = new ConcurrentHashMap<>();
+        private final List<String> events;
+
+        FakeDriverRunner(List<String> events) {
+            this.events = events;
+        }
+
+        @Override
+        public void purgeAccount(String accountId) {
+            events.add("drivers " + accountId);
+        }
 
         @Override
         public Outcome run(Job job, Progress progress) {

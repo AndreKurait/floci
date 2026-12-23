@@ -4,6 +4,7 @@ import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -260,6 +261,18 @@ public class EmrServerlessHistories {
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not remove the kept histories of EMR Serverless runs: {0}", e.getMessage());
         }
+    }
+
+    /**
+     * Removes the account's kept histories and the containers serving them, and throws while one is left. A server
+     * being started, of any account, goes again, as with every sweep, and starts at the next look at its link.
+     */
+    void purgeAccount(String accountId) {
+        teardowns.incrementAndGet();
+        AccountContainers own = new AccountContainers(lifecycleManager, config, EmrServerlessJobRunService.SERVICE,
+                accountId);
+        own.removeContainers(SERVER_COMPONENT::equals);
+        own.removeVolumes(VOLUME_COMPONENT::equals);
     }
 
     // The containers serving this Floci's kept histories.

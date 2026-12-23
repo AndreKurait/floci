@@ -85,6 +85,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -2655,6 +2656,75 @@ class EmrServerlessSparkRunnerTest {
 
         verify(lifecycle).removeIfExists("left-behind");
         verify(lifecycle, never()).removeIfExists("hdfs");
+    }
+
+    // Catches: a closed account's driver runs on after the purge, another account's purge stops it, or a cluster's own
+    // container goes with the drivers.
+    @Test
+    void purgingAnAccountStopsItsRunsAndRemovesTheirContainersOnly() {
+        EmrServerlessSparkRunner runner = runner();
+        when(config.port()).thenReturn(4566);
+        List<Container> containers = List.of(accountContainer("driver", "123456789012", null),
+                accountContainer("executor", "123456789012", "emr-serverless-executor"),
+                accountContainer("node", "123456789012", "emr-node"),
+                accountContainer("others", "111111111111", null));
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(containers);
+        when(docker.inspectContainerCmd("driver").exec().getState().getRunning()).thenAnswer(look -> {
+            runner.purgeAccount("111111111111");
+            verify(lifecycle, never()).removeIfExistsStrict(anyString(), anyBoolean());
+            runner.purgeAccount("123456789012");
+            return true;
+        });
+
+        SparkJobRunner.Outcome outcome = runner.run(job(Duration.ZERO), progress);
+
+        assertTrue(outcome.stopped());
+        verify(lifecycle).removeIfExistsStrict("driver", true);
+        verify(lifecycle).removeIfExistsStrict("executor", true);
+        verify(lifecycle, never()).removeIfExistsStrict(eq("node"), anyBoolean());
+        verify(lifecycle, never()).removeIfExistsStrict(eq("others"), anyBoolean());
+    }
+
+    // Catches: a purge while the image is pulled is taken for finished, or the driver starts after it.
+    @Test
+    void aPurgeWhileARunStartsFailsAndIsDoneOnceTheRunHasStopped() {
+        EmrServerlessSparkRunner runner = runner();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(lifecycle.create(any())).thenAnswer(pulling -> {
+            assertThrows(IllegalStateException.class, () -> runner.purgeAccount("123456789012"));
+            return "driver";
+        });
+
+        SparkJobRunner.Outcome outcome = runner.run(job(Duration.ZERO), progress);
+
+        assertTrue(outcome.stopped());
+        verify(lifecycle, never()).startCreated(anyString(), any());
+        verify(lifecycle).stopAndRemove("driver", null, 0);
+        runner.purgeAccount("123456789012");
+        // A run handed over late starts no driver either.
+        assertTrue(runner.run(job(Duration.ZERO), progress).stopped());
+        verify(lifecycle, times(1)).create(any());
+    }
+
+    // Catches: a purge in a deployment that runs no Spark containers asks for Docker, and never finishes without it.
+    @Test
+    void purgingAnAccountThatRanNoDriverAsksNothingOfDocker() {
+        EmrServerlessSparkRunner runner = runner();
+
+        runner.purgeAccount("123456789012");
+
+        verify(docker, never()).listContainersCmd();
+    }
+
+    private static Container accountContainer(String id, String accountId, String component) {
+        Container container = driver(id, "4566");
+        Map<String, String> labels = new HashMap<>(container.getLabels());
+        labels.put(ContainerStorageHelper.ACCOUNT_LABEL, accountId);
+        if (component != null) {
+            labels.put(ContainerStorageHelper.COMPONENT_LABEL, component);
+        }
+        when(container.getLabels()).thenReturn(labels);
+        return container;
     }
 
     @Test

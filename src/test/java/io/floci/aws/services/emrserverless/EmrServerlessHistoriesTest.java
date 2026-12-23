@@ -20,6 +20,8 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -248,6 +250,39 @@ class EmrServerlessHistoriesTest {
         verify(lifecycle, never()).removeIfExistsStrict("server-kept");
         verify(lifecycle).removeOwnedVolume("volume-gone");
         verify(lifecycle, never()).removeOwnedVolume("volume-kept");
+    }
+
+    // Catches: a closed account's event logs or the server showing them stay, or another account's go.
+    @Test
+    void purgingAnAccountRemovesItsHistoriesAndTheirServersOnly() {
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        Container own = container("server-own", RUN);
+        Container other = container("server-other", "00fother00000001");
+        Map<String, String> ownLabels = EmrServerlessHistories.labels(config, RUN, "111111111111", "us-east-1",
+                EmrServerlessHistories.SERVER_COMPONENT);
+        Map<String, String> otherLabels = EmrServerlessHistories.labels(config, "00fother00000001", "222222222222",
+                "us-east-1", EmrServerlessHistories.SERVER_COMPONENT);
+        when(own.getLabels()).thenReturn(ownLabels);
+        when(other.getLabels()).thenReturn(otherLabels);
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(own, other));
+        InspectVolumeResponse ownVolume = volume("volume-own", RUN);
+        InspectVolumeResponse otherVolume = volume("volume-other", "00fother00000001");
+        Map<String, String> ownVolumeLabels = EmrServerlessHistories.labels(config, RUN, "111111111111",
+                "us-east-1", EmrServerlessHistories.VOLUME_COMPONENT);
+        Map<String, String> otherVolumeLabels = EmrServerlessHistories.labels(config, "00fother00000001",
+                "222222222222", "us-east-1", EmrServerlessHistories.VOLUME_COMPONENT);
+        when(ownVolume.getLabels()).thenReturn(ownVolumeLabels);
+        when(otherVolume.getLabels()).thenReturn(otherVolumeLabels);
+        when(docker.listVolumesCmd().withFilter(eq("label"), anyList()).exec().getVolumes())
+                .thenReturn(List.of(ownVolume, otherVolume));
+
+        histories.purgeAccount("111111111111");
+
+        verify(lifecycle).removeIfExistsStrict("server-own", true);
+        verify(lifecycle, never()).removeIfExistsStrict("server-other", true);
+        verify(lifecycle).removeOwnedVolumeStrict("volume-own");
+        verify(lifecycle, never()).removeOwnedVolumeStrict("volume-other");
     }
 
     @Test
