@@ -558,9 +558,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     JsonNodes.asText(prior.path("region")), null, DbInstanceSettings.unchanged(), null,
                     new DbInstanceScalingChanges(instanceClass, null, null, null), null);
         }
-        if (prior.path("settings").isObject()) {
+        if (prior.path("instanceSettings").isObject()) {
             rdsService.restoreDbInstanceSettings(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(),
-                    MAPPER.convertValue(prior.path("settings"), DbInstanceStoredSettings.class));
+                    MAPPER.convertValue(prior.path("instanceSettings"), DbInstanceStoredSettings.class));
         }
         // After the settings, since a source that keeps no backups of its own cannot replicate any.
         if (prior.path("backupReplication").isObject()) {
@@ -1235,7 +1235,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             saved.put("instanceClass", stateBefore.instanceClass());
         }
         if (!stateBefore.settings().equals(DbInstanceStoredSettings.of(instance))) {
-            saved.set("settings", MAPPER.valueToTree(stateBefore.settings()));
+            saved.set("instanceSettings", MAPPER.valueToTree(stateBefore.settings()));
         }
         if (replicationUndo != null) {
             saved.set("backupReplication", replicationUndo);
