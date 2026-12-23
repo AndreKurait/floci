@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -25,6 +26,7 @@ import io.floci.aws.services.secretsmanager.SecretKeyAccess.EncryptedValue;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.core.storage.StorageBackend;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -2187,6 +2189,34 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
             LOG.infov("Cancelled rotation for secret: {0}", secret.getName());
             return new CancelRotationResult(secret, pendingVersionId);
+        }
+    }
+
+    /** What {@link #rotateSecret} and {@link #cancelRotateSecret} set of a secret's rotation. */
+    @RegisterForReflection
+    public record RotationSettings(boolean enabled, boolean configured, String functionArn, Secret.RotationRules rules,
+                                   @JsonFormat(shape = JsonFormat.Shape.STRING) Instant nextRotationDate) {
+
+        public static RotationSettings of(Secret secret) {
+            return new RotationSettings(secret.isRotationEnabled(), secret.isRotationConfigured(),
+                    secret.getRotationLambdaArn(), secret.getRotationRules(), secret.getNextRotationDate());
+        }
+    }
+
+    /** Puts a secret's rotation back to {@code earlier}, starting none and leaving one that runs alone. */
+    public void restoreRotation(String secretId, RotationSettings earlier, String region) {
+        String arn = resolveSecret(secretId, region).getArn();
+        synchronized (lockFor(arn)) {
+            Secret secret = resolveSecret(arn, region);
+            throwIfPendingDeletion(secret);
+            throwIfReplica(secret);
+            secret.setRotationLambdaArn(earlier.functionArn());
+            secret.setRotationRules(earlier.rules());
+            secret.setRotationEnabled(earlier.enabled());
+            secret.setRotationConfigured(earlier.configured());
+            secret.setNextRotationDate(earlier.nextRotationDate());
+            secret.setLastChangedDate(clock.instant());
+            persist(secret, region);
         }
     }
 

@@ -268,6 +268,7 @@ AWS::SSO::Instance	engine
 AWS::Scheduler::Schedule	own:Cleanup addresses a schedule by group and name. Moving groups can keep the name.
 AWS::Scheduler::ScheduleGroup	provisioner
 AWS::SecretsManager::ResourcePolicy	engine
+AWS::SecretsManager::RotationSchedule	engine
 AWS::SecretsManager::Secret	unchecked:not read yet
 AWS::SecretsManager::SecretTargetAttachment	unchecked:not read yet
 AWS::ServiceDiscovery::HttpNamespace	engine

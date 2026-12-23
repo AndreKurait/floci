@@ -151,6 +151,7 @@ AWS::SSM::Document
 AWS::SSM::PatchBaseline
 AWS::SSM::ResourceDataSync
 AWS::SSO::Instance
+AWS::SecretsManager::RotationSchedule
 AWS::SecretsManager::SecretTargetAttachment
 AWS::ServiceDiscovery::HttpNamespace
 AWS::ServiceDiscovery::PublicDnsNamespace

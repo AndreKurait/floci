@@ -1,0 +1,99 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.InjectMock;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import java.util.Map;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+
+/**
+ * A stack's {@code AWS::SecretsManager::RotationSchedule} turns the rotation of a secret on, as far as the caller of
+ * the stack operation may through Secrets Manager, which needs {@code lambda:InvokeFunction} on the function too.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationRotationScheduleIntegrationTest extends CloudFormationEnforcementFixture {
+
+    @InjectMock
+    LambdaService lambda;
+
+    private final String secret = "rotated-" + suffix;
+    private final String function = "arn:aws:lambda:us-east-1:" + account + ":function:rotate-" + suffix;
+
+    @BeforeEach
+    void createSecret() {
+        Mockito.when(lambda.getFunctionByArn(anyString())).thenReturn(new LambdaFunction());
+        InvokeResult succeeded = new InvokeResult();
+        succeeded.setStatusCode(200);
+        Mockito.when(lambda.invoke(any(), any(), any(), any())).thenReturn(succeeded);
+        secrets("CreateSecret", "{\"Name\":\"" + secret + "\",\"SecretString\":\"v1\"}").statusCode(200);
+        cleanup.register(() -> secrets("DeleteSecret", "{\"SecretId\":\"" + secret
+                + "\",\"ForceDeleteWithoutRecovery\":true}"));
+    }
+
+    @Test
+    void theDocumentedPermissionsTurnTheRotationOnAndOff() {
+        Map<String, String> caller = caller(STACKS_ONLY, allow("secretsmanager:RotateSecret",
+                "secretsmanager:CancelRotateSecret"), invoke(function));
+
+        deploy("CreateStack", caller, template(), "CREATE_COMPLETE");
+        described().body("RotationEnabled", equalTo(true)).body("RotationLambdaARN", equalTo(function))
+                .body("RotationRules.AutomaticallyAfterDays", equalTo(7));
+        Mockito.verify(lambda, Mockito.timeout(10_000).atLeastOnce()).invoke(any(), eq(function), any(), any());
+
+        deleteStack(caller);
+        described().body("RotationEnabled", not(equalTo(true)));
+    }
+
+    @Test
+    void aCallerWhoMayNotInvokeTheFunctionTurnsNoRotationOn() {
+        assertCreateRefused(caller(STACKS_ONLY, allow("secretsmanager:*"), invoke(function + "-other")), template(),
+                "lambda:InvokeFunction", function);
+
+        described().body("RotationEnabled", not(equalTo(true)));
+        Mockito.verify(lambda, Mockito.never()).invoke(any(), any(), any(), any());
+    }
+
+    @Test
+    void aCallerWhoMayNotRotateTheSecretTurnsNoRotationOn() {
+        assertCreateRefused(caller(STACKS_ONLY, allow("lambda:*")), template(), "secretsmanager:RotateSecret",
+                ":secret:" + secret);
+
+        described().body("RotationEnabled", not(equalTo(true)));
+    }
+
+    private static String invoke(String functionArn) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"" + functionArn + "\"}";
+    }
+
+    private String template() {
+        return resource("AWS::SecretsManager::RotationSchedule", "\"SecretId\":\"" + secret
+                + "\",\"RotationLambdaARN\":\"" + function + "\",\"RotationRules\":{\"AutomaticallyAfterDays\":7}");
+    }
+
+    private ValidatableResponse described() {
+        return secrets("DescribeSecret", "{\"SecretId\":\"" + secret + "\"}").statusCode(200);
+    }
+
+    private ValidatableResponse secrets(String operation, String body) {
+        return given().port(port()).header("Authorization", auth(account, "secretsmanager"))
+                .header("X-Amz-Target", "secretsmanager." + operation).contentType("application/x-amz-json-1.1")
+                .body(body).when().post("/").then();
+    }
+}

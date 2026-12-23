@@ -102,7 +102,7 @@ type_order:
   AWS::Organizations: [Organization, OrganizationalUnit, Account, Policy, ResourcePolicy]
   AWS::KMS: [Key, Alias]
   AWS::VerifiedPermissions: [PolicyStore, PolicyTemplate, Policy]
-  AWS::SecretsManager: [Secret, ResourcePolicy, SecretTargetAttachment]
+  AWS::SecretsManager: [Secret, ResourcePolicy, RotationSchedule, SecretTargetAttachment]
   AWS::ECS: [Cluster, TaskDefinition, Service]
   AWS::EFS: [FileSystem, MountTarget, AccessPoint]
   AWS::EKS: [AccessEntry, Addon, Cluster, FargateProfile, IdentityProviderConfig, Nodegroup, PodIdentityAssociation]
