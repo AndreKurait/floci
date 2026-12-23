@@ -473,7 +473,10 @@ public class AutoScalingReconciler {
                             TimeUnit.NANOSECONDS.timedWait(instance, remaining);
                         }
                     }
-                    onGroupChanged(launch.group());
+                    // A launch that failed is tried again by the next sweep, not at once: its cause may well last.
+                    if (instance.getState() != null && "running".equals(instance.getState().getName())) {
+                        onGroupChanged(launch.group());
+                    }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 } finally {

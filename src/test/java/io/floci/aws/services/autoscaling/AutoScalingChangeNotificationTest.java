@@ -65,6 +65,29 @@ class AutoScalingChangeNotificationTest {
     }
 
     @Test
+    void aFailedLaunchLeavesItsGroupToTheNextSweep() {
+        AutoScalingService service = mock(AutoScalingService.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+                service, mock(Ec2Service.class), mock(ElbV2Service.class));
+        AutoScalingGroup group = new AutoScalingGroup();
+        group.setRegion(CHANGE.region());
+        group.setAutoScalingGroupName(CHANGE.name());
+        Instance instance = new Instance();
+        instance.setOwnerId(CHANGE.accountId());
+        instance.setInstanceId("i-failed");
+        instance.setState(InstanceState.pending());
+        try {
+            reconciler.watchPendingLaunch(group, instance);
+            instance.setState(InstanceState.terminated());
+            await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .untilAsserted(() -> verify(service, never()).describeAutoScalingGroups(any(), any()));
+        } finally {
+            reconciler.stop();
+        }
+    }
+
+    @Test
     void mutationDuringAReadQueuesAnotherPassAndUnrelatedGroupsProgress() throws Exception {
         AutoScalingService service = mock(AutoScalingService.class);
         CountDownLatch entered = new CountDownLatch(1);
