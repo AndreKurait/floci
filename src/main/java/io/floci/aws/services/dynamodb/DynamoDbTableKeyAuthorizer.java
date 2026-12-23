@@ -321,7 +321,7 @@ public class DynamoDbTableKeyAuthorizer {
     }
 
     private static Call with(Call call, JsonNode body) {
-        return new Call(call.scope(), call.api(), call.action(), body);
+        return new Call(call.scope(), call.api(), call.action(), body, call.caller());
     }
 
     private static String noSuchKey(String key) {

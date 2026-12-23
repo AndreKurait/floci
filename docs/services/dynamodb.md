@@ -792,7 +792,17 @@ aws dynamodb describe-import \
 aws dynamodb list-imports --endpoint-url $AWS_ENDPOINT_URL
 ```
 
-The import reads every object under the key prefix. Point it at the `data/` prefix of an export with `--input-compression-type GZIP` to load an export back. Floci does not evaluate bucket policies, so a bucket another account owns, or an `S3BucketOwner` that is not the bucket's owner, fails the import with `S3AccessDenied`, as AWS does without a policy grant. The table stays in `CREATING` until the import finishes, then becomes `ACTIVE`. `DeleteTable` and `UpdateTable` return `ResourceInUseException` while the table is `CREATING`. Item calls such as `GetItem`, `PutItem`, `Query` and `Scan` return `ResourceNotFoundException` until the table is `ACTIVE`, as on AWS. A line that is not valid DynamoDB JSON, is not valid UTF-8, or does not match the key schema is skipped and counted in `ErrorCount`. An object that cannot be read, for example a plain file under a `GZIP` import, an archived or SSE-C object, or one with a line longer than 2,097,152 bytes, is skipped and counted as one error. Keys ending in `/` are skipped. A missing bucket or an empty prefix ends the import as `FAILED` with a `FailureCode`. A reused `ClientToken` with different parameters returns `ImportConflictException`.
+The import reads every object under the key prefix. Point it at the `data/` prefix of an export with `--input-compression-type GZIP` to load an export back. An `S3BucketOwner` that is not the bucket's owner fails the import with `S3AccessDenied`; it [defaults to the caller's account](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html), so an import from another account's bucket names that account. The table stays in `CREATING` until the import finishes, then becomes `ACTIVE`. `DeleteTable` and `UpdateTable` return `ResourceInUseException` while the table is `CREATING`. Item calls such as `GetItem`, `PutItem`, `Query` and `Scan` return `ResourceNotFoundException` until the table is `ACTIVE`, as on AWS. A line that is not valid DynamoDB JSON, is not valid UTF-8, or does not match the key schema is skipped and counted in `ErrorCount`. An object that cannot be read, for example a plain file under a `GZIP` import, an archived or SSE-C object, or one with a line longer than 2,097,152 bytes, is skipped and counted as one error. Keys ending in `/` are skipped. A missing bucket or an empty prefix ends the import as `FAILED` with a `FailureCode`. A reused `ClientToken` with different parameters returns `ImportConflictException`.
+
+With IAM enforcement on, the caller needs `dynamodb:ImportTable` and, as AWS lets you import
+["from any Amazon S3 bucket you have permission to read from"](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html),
+`s3:ListBucket` on the bucket, `s3:GetObject` on each object under the prefix, and `kms:Decrypt` on the KMS key an object
+is encrypted with. The caller's policies and the bucket's decide together, so another account's bucket needs a grant in
+both. AWS checks these
+["after accepting the request"](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Validation.html),
+so a refusal ends the import as `FAILED` with the code `S3AccessDenied`. A Step Functions task or an API Gateway
+integration imports with its role's permissions. With IAM enforcement off no policy is evaluated, and another account's
+bucket fails the import.
 
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted. `CSV`, `ION` and `ZSTD` are rejected with a `ValidationException`.
 
@@ -852,8 +862,7 @@ Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionTy
 `ION` and `ZSTD` are rejected with a `ValidationException`. `MaxWriteRequestUnits` and `PerformanceTier` are stored
 and reported but do not change how fast Floci writes. `BulkOperationUsage` is not reported. The object count, object
 size and total size quotas are not enforced, and global tables are not refused. With IAM enforcement on, the caller's
-own `s3:GetObject`, `s3:ListBucket` and `s3:PutObject` permissions are not checked, as `ImportTable` does not check
-them. Reports are written once, when the
+own `s3:GetObject`, `s3:ListBucket` and `s3:PutObject` permissions are not checked. Reports are written once, when the
 operation ends, instead of while it runs.
 
 ## Replica auto scaling

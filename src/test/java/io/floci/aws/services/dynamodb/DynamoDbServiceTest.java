@@ -5005,11 +5005,12 @@ class DynamoDbServiceTest {
         S3Object object = s3Object("imp/part-0.json.gz",
                 gzip("{\"Item\":{\"userId\":{\"S\":\"u1\"}}}\nnot json\n{\"Item\":{\"userId\":{\"S\":\"u2\"}}}\n"));
         InMemoryStorage<String, ImportTableDescription> importStore = new InMemoryStorage<>();
-        DynamoDbService svc = serviceWithS3(s3With(object), importStore);
+        S3Service s3 = s3With(object);
+        DynamoDbService svc = serviceWithS3(s3, importStore);
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "GZIP");
 
-        svc.runImport(desc, "Users", "us-east-1");
+        svc.runImport(desc, "Users", "us-east-1", DynamoDbS3Access.unchecked(s3));
 
         assertEquals("COMPLETED", desc.getImportStatus());
         assertEquals(3L, desc.getProcessedItemCount());
@@ -5031,7 +5032,7 @@ class DynamoDbServiceTest {
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
         ((ObjectNode) desc.getS3BucketSource()).put("S3BucketOwner", "111111111111");
 
-        svc.runImport(desc, "Users", "us-east-1");
+        svc.runImport(desc, "Users", "us-east-1", DynamoDbS3Access.unchecked(s3));
 
         assertEquals("FAILED", desc.getImportStatus());
         assertEquals("S3AccessDenied", desc.getFailureCode());
@@ -5043,12 +5044,13 @@ class DynamoDbServiceTest {
     @Test
     void runImport_bucketOwnerIsTheCaller_readsTheBucket() {
         S3Object object = s3Object("imp/data.json", "{\"Item\":{\"userId\":{\"S\":\"u1\"}}}\n".getBytes(StandardCharsets.UTF_8));
-        DynamoDbService svc = serviceWithS3(s3With(object), new InMemoryStorage<>());
+        S3Service s3 = s3With(object);
+        DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
         ((ObjectNode) desc.getS3BucketSource()).put("S3BucketOwner", "000000000000");
 
-        svc.runImport(desc, "Users", "us-east-1");
+        svc.runImport(desc, "Users", "us-east-1", DynamoDbS3Access.unchecked(s3));
 
         assertEquals("COMPLETED", desc.getImportStatus());
         assertEquals(1L, desc.getImportedItemCount());
@@ -5059,11 +5061,12 @@ class DynamoDbServiceTest {
         S3Object object = s3Object("imp/data.json",
                 "{\"Item\":{\"userId\":{\"S\":\"u1\"}}}\n{\"Item\":{\"userId\":{\"S\":\"u2\"}}}\n".getBytes(StandardCharsets.UTF_8));
         InMemoryStorage<String, Map<String, JsonNode>> itemStore = new InMemoryStorage<>();
+        S3Service s3 = s3With(object);
         DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), itemStore, null, new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", "000000000000"), null, null, s3With(object), mapper);
+                new RegionResolver("us-east-1", "000000000000"), null, null, s3, mapper);
         createUsersTableInCreating(svc);
 
-        svc.runImport(importDescription("bucket", "imp/", "NONE"), "Users", "us-east-1");
+        svc.runImport(importDescription("bucket", "imp/", "NONE"), "Users", "us-east-1", DynamoDbS3Access.unchecked(s3));
 
         assertEquals(1, itemStore.scan(k -> true).size());
         assertEquals(2, itemStore.scan(k -> true).getFirst().size());
@@ -5073,11 +5076,12 @@ class DynamoDbServiceTest {
     void runImport_unreadableObject_isCountedAndTheRestIsLoaded() throws Exception {
         S3Object data = s3Object("imp/data.json.gz", gzip("{\"Item\":{\"userId\":{\"S\":\"u1\"}}}\n"));
         S3Object manifest = s3Object("imp/manifest-summary.json", "{}".getBytes(StandardCharsets.UTF_8));
-        DynamoDbService svc = serviceWithS3(s3With(data, manifest), new InMemoryStorage<>());
+        S3Service s3 = s3With(data, manifest);
+        DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "GZIP");
 
-        svc.runImport(desc, "Users", "us-east-1");
+        svc.runImport(desc, "Users", "us-east-1", DynamoDbS3Access.unchecked(s3));
 
         assertEquals("COMPLETED", desc.getImportStatus());
         assertEquals(1L, desc.getImportedItemCount());
@@ -5090,11 +5094,12 @@ class DynamoDbServiceTest {
         S3Object object = s3Object("imp/data.json",
                 ("{\"Item\":{\"userId\":{\"S\":\"u1\"},\"m\":{\"M\":\"not a map\"}}}\n"
                 + "{\"Item\":{\"userId\":{\"S\":\"u2\"}}}\n").getBytes(StandardCharsets.UTF_8));
-        DynamoDbService svc = serviceWithS3(s3With(object), new InMemoryStorage<>());
+        S3Service s3 = s3With(object);
+        DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
 
-        svc.runImport(desc, "Users", "us-east-1");
+        svc.runImport(desc, "Users", "us-east-1", DynamoDbS3Access.unchecked(s3));
 
         assertEquals("COMPLETED", desc.getImportStatus());
         assertEquals(1L, desc.getImportedItemCount());
@@ -5110,7 +5115,7 @@ class DynamoDbServiceTest {
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("missing", "imp/", "NONE");
 
-        svc.runImport(desc, "Users", "us-east-1");
+        svc.runImport(desc, "Users", "us-east-1", DynamoDbS3Access.unchecked(s3));
 
         assertEquals("FAILED", desc.getImportStatus());
         assertEquals("S3NoSuchBucket", desc.getFailureCode());
@@ -5127,7 +5132,7 @@ class DynamoDbServiceTest {
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
 
-        svc.runImport(desc, "Users", "us-east-1");
+        svc.runImport(desc, "Users", "us-east-1", DynamoDbS3Access.unchecked(s3));
 
         assertEquals("FAILED", desc.getImportStatus());
         assertEquals("S3AccessDenied", desc.getFailureCode());
@@ -5603,9 +5608,10 @@ class DynamoDbServiceTest {
     void aTableAndItsImportAreDatedOnTheServiceClock() {
         Instant start = Instant.parse("2026-03-04T05:06:07.890Z");
         ManualClock at = new ManualClock(start);
+        S3Service s3 = mock(S3Service.class);
         DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), null,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", "000000000000"), null, null, mock(S3Service.class), mapper, 0, 0, 0, at);
+                new RegionResolver("us-east-1", "000000000000"), null, null, s3, mapper, 0, 0, 0, at);
 
         TableDefinition table = svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, "us-east-1");
@@ -5613,10 +5619,11 @@ class DynamoDbServiceTest {
 
         at.advance(Duration.ofSeconds(90));
         ImportTableDescription finished = importDescription("bucket", "imp/", "NONE");
-        svc.runImport(finished, "Users", "us-east-1");
+        svc.runImport(finished, "Users", "us-east-1", DynamoDbS3Access.unchecked(s3));
         assertEquals(start.plusSeconds(90).getEpochSecond(), finished.getEndTime());
 
-        ImportTableDescription started = svc.startImport(importRequest("Users", "DYNAMODB_JSON"), table, "us-east-1");
+        ImportTableDescription started = svc.startImport(importRequest("Users", "DYNAMODB_JSON"), table, "us-east-1",
+                DynamoDbS3Access.unchecked(s3));
         assertEquals(start.plusSeconds(90).getEpochSecond(), started.getStartTime());
         assertTrue(started.getImportArn().startsWith("arn:aws:dynamodb:us-east-1:000000000000:table/Users/import/"
                 + start.plusSeconds(90).toEpochMilli() + "-"), started.getImportArn());

@@ -7413,7 +7413,9 @@ public class DynamoDbService {
                 && Objects.equals(existing.getTableCreationParameters(), request.get("TableCreationParameters"));
     }
 
-    public ImportTableDescription startImport(JsonNode request, TableDefinition table, String region) {
+    /** Loads {@code table} from the objects the request names, which {@code s3Access} reads for the request's caller. */
+    ImportTableDescription startImport(JsonNode request, TableDefinition table, String region,
+                                       DynamoDbS3Access.Reader s3Access) {
         String tableName = table.getTableName();
         String accountId = regionResolver.getAccountId();
         String importArn = regionResolver.buildArn("dynamodb", region, accountId,
@@ -7442,16 +7444,17 @@ public class DynamoDbService {
         // The worker gets its own copy so the object serialized into this response never
         // changes underneath the handler, and the request account so its writes land there.
         ImportTableDescription worker = objectMapper.convertValue(desc, ImportTableDescription.class);
-        Thread.ofVirtual().start(() -> RequestScopes.runAs(accountId, () -> runImport(worker, tableName, region)));
+        Thread.ofVirtual().start(() -> RequestScopes.runAs(accountId, region,
+                () -> runImport(worker, tableName, region, s3Access)));
         return desc;
     }
 
-    void runImport(ImportTableDescription desc, String tableName, String region) {
+    void runImport(ImportTableDescription desc, String tableName, String region, DynamoDbS3Access.Reader s3Access) {
         JsonNode source = desc.getS3BucketSource();
         String bucket = JsonNodes.asText(source.path("S3Bucket"));
         String prefix = JsonNodes.asText(source.path("S3KeyPrefix"), "");
         String bucketOwner = JsonNodes.asText(source.path("S3BucketOwner"), null);
-        DynamoDbS3InputReader s3Input = new DynamoDbS3InputReader(s3Service);
+        DynamoDbS3InputReader s3Input = new DynamoDbS3InputReader(s3Service, s3Access);
         try {
             List<S3Object> objects = s3Input.list(bucket, prefix, bucketOwner, regionResolver.getAccountId());
             if (objects.isEmpty()) {
@@ -7461,6 +7464,10 @@ public class DynamoDbService {
                     try {
                         importObject(desc, tableName, region, s3Input, bucket, object.getKey());
                     } catch (IOException | RuntimeException e) {
+                        // The caller may not read the object or use its key: the import ends, as for a refused bucket.
+                        if (e instanceof AwsException refusal && "AccessDenied".equals(refusal.getErrorCode())) {
+                            throw refusal;
+                        }
                         desc.setErrorCount(desc.getErrorCount() + 1);
                         LOG.warnv("Import {0} skipped object {1}: {2}", desc.getImportArn(), object.getKey(), e.getMessage());
                     }

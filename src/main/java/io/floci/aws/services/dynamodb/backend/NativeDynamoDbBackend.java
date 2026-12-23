@@ -119,7 +119,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public Reply execute(Call call) throws Exception {
         String region = call.scope().region();
         return RequestScopes.callAsChecked(call.scope().accountId(), () -> reply(switch (call.api()) {
-            case DYNAMODB -> jsonHandler.handle(call.action(), call.body(), region);
+            case DYNAMODB -> jsonHandler.handle(call.action(), call.body(), region, call.caller());
             case DYNAMODB_STREAMS -> streamsHandler.handle(call.action(), call.body(), region);
         }));
     }

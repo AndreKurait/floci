@@ -32,6 +32,7 @@ import io.floci.aws.services.dynamodb.model.SearchSchemaElement;
 import io.floci.aws.services.dynamodb.model.TableBackup;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kinesis.KinesisService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -100,15 +101,16 @@ public class NativeDynamoDbJsonHandler {
     private final DynamoDbBulkOperationService bulkOperations;
     private final Object importLock = new Object();
     private final DynamoDbCapacityMetrics capacityMetrics;
+    private final DynamoDbS3Access s3Access;
 
     @Inject
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                      ObjectMapper objectMapper, EmulatorConfig config,
                                      DynamoDbReplicaAutoScalingService replicaAutoScalingService,
                                      DynamoDbCapacityMetrics capacityMetrics,
-                                     DynamoDbBulkOperationService bulkOperations) {
+                                     DynamoDbBulkOperationService bulkOperations, DynamoDbS3Access s3Access) {
         this(dynamoDbService, tableService, objectMapper, config, replicaAutoScalingService, capacityMetrics,
-                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations);
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, s3Access);
     }
 
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
@@ -155,6 +157,15 @@ public class NativeDynamoDbJsonHandler {
                                       DynamoDbReplicaAutoScalingService replicaAutoScalingService,
                                       DynamoDbCapacityMetrics capacityMetrics, boolean randomizeOrder,
                                       DynamoDbBulkOperationService bulkOperations) {
+        this(dynamoDbService, tableService, objectMapper, config, replicaAutoScalingService, capacityMetrics,
+                randomizeOrder, bulkOperations, null);
+    }
+
+    private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                      ObjectMapper objectMapper, EmulatorConfig config,
+                                      DynamoDbReplicaAutoScalingService replicaAutoScalingService,
+                                      DynamoDbCapacityMetrics capacityMetrics, boolean randomizeOrder,
+                                      DynamoDbBulkOperationService bulkOperations, DynamoDbS3Access s3Access) {
         this.dynamoDbService = dynamoDbService;
         this.tableService = tableService;
         this.replicaAutoScalingService = replicaAutoScalingService;
@@ -164,6 +175,7 @@ public class NativeDynamoDbJsonHandler {
         this.randomizeOrder = randomizeOrder;
         this.partiQLHandler = new DynamoDbPartiQLHandler(dynamoDbService, objectMapper);
         this.bulkOperations = bulkOperations;
+        this.s3Access = s3Access;
     }
 
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
@@ -224,9 +236,15 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
+    /** Serves a request that names no caller, which IAM enforcement refuses what it reads of another service. */
     public Response handle(String action, JsonNode request, String region) throws Exception {
+        return handle(action, request, region, null);
+    }
+
+    /** Serves a request of {@code caller}'s, null for one that names nobody. */
+    public Response handle(String action, JsonNode request, String region, Caller caller) throws Exception {
         try {
-            return handleOperation(action, request, region);
+            return handleOperation(action, request, region, caller);
         } catch (ConditionalCheckFailedException failure) {
             publishCapacity(failure.capacityUsage());
             throw failure;
@@ -239,7 +257,7 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
-    private Response handleOperation(String action, JsonNode request, String region) throws Exception {
+    private Response handleOperation(String action, JsonNode request, String region, Caller caller) throws Exception {
         return switch (action) {
             case "DescribeTableReplicaAutoScaling" -> {
                 dynamoDbService.requireTableCallArn(textOrNull(request, "TableName"), region);
@@ -297,7 +315,7 @@ public class NativeDynamoDbJsonHandler {
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
             case "DescribeExport" -> handleDescribeExport(request, region);
             case "ListExports" -> handleListExports(request, region);
-            case "ImportTable" -> handleImportTable(request, region);
+            case "ImportTable" -> handleImportTable(request, region, caller);
             case "DescribeImport" -> handleDescribeImport(request, region);
             case "ListImports" -> handleListImports(request, region);
             case "StartBulkPutItems" -> bulkOperationResponse(
@@ -4877,14 +4895,14 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleImportTable(JsonNode request, String region) {
+    private Response handleImportTable(JsonNode request, String region, Caller caller) {
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("ImportTableDescription", objectMapper.valueToTree(findOrStartImport(request, region)));
+        response.set("ImportTableDescription", objectMapper.valueToTree(findOrStartImport(request, region, caller)));
         return Response.ok(response).build();
     }
 
     /** Held across the ClientToken lookup and the table creation so identical concurrent requests share one import. */
-    private ImportTableDescription findOrStartImport(JsonNode request, String region) {
+    private ImportTableDescription findOrStartImport(JsonNode request, String region, Caller caller) {
         synchronized (importLock) {
             ImportTableDescription existing = dynamoDbService.validateImportRequest(request);
             if (existing != null) {
@@ -4895,7 +4913,7 @@ public class NativeDynamoDbJsonHandler {
             return dynamoDbService.startImport(request,
                     createTableFromSpec(parameters, tableName, "tableCreationParameters.", region, "CREATING", null,
                             new LinkedHashMap<>()),
-                    region);
+                    region, s3Access.as(caller, region));
         }
     }
 

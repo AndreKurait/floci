@@ -851,7 +851,7 @@ public class DynamoDbBulkOperationService implements Resettable {
             options.withServerSideEncryption("AES256");
         }
         try {
-            if (!s3Input.ownedByCaller(bucket, JsonNodes.asText(output.path("S3BucketOwner"), null), accountId)) {
+            if (!s3Input.ownedAsExpected(bucket, JsonNodes.asText(output.path("S3BucketOwner"), null), accountId)) {
                 throw new AwsException("AccessDenied", DynamoDbS3InputReader.ACCESS_DENIED, 403);
             }
             if (!report.errors.isEmpty()) {

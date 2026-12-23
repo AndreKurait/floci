@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.MissingNode;
 
@@ -34,11 +35,16 @@ public interface DynamoDbOperations {
         }
     }
 
-    record Call(Scope scope, Api api, String action, JsonNode body) {
+    /** {@code caller} is whom the engine reads another service for, null where the call names nobody. */
+    record Call(Scope scope, Api api, String action, JsonNode body, Caller caller) {
         public Call {
             Objects.requireNonNull(scope, "scope is required");
             Objects.requireNonNull(api, "api is required");
             Objects.requireNonNull(action, "action is required");
+        }
+
+        public Call(Scope scope, Api api, String action, JsonNode body) {
+            this(scope, api, action, body, null);
         }
     }
 

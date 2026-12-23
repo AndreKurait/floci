@@ -74,7 +74,7 @@ public class DynamoDbJsonHandler {
             }
         }
         return toResponse(tableKeys.checking(operations, caller)
-                .execute(new Call(scope, Api.DYNAMODB, action, request)));
+                .execute(new Call(scope, Api.DYNAMODB, action, request, caller)));
     }
 
     public Response handleLegacy(String action, JsonNode request, String region, String authorization)

@@ -19,8 +19,8 @@ import java.util.Optional;
 import java.util.zip.GZIPInputStream;
 
 /**
- * Reads the DynamoDB JSON input ImportTable and StartBulkPutItems take from S3: the objects under a prefix of a bucket
- * the caller owns, each read from one snapshot of it, gunzipped when asked, and split into lines.
+ * Reads the DynamoDB JSON input ImportTable and StartBulkPutItems take from S3: the objects under a prefix of a
+ * bucket, each read from one snapshot of it, gunzipped when asked, and split into lines.
  */
 final class DynamoDbS3InputReader {
 
@@ -33,17 +33,25 @@ final class DynamoDbS3InputReader {
     record Failure(String code, String message) {}
 
     private final S3Service s3Service;
+    private final DynamoDbS3Access.Reader access;
 
+    /** Reads the caller's own buckets, and checks no permission of the caller's. */
     DynamoDbS3InputReader(S3Service s3Service) {
+        this(s3Service, DynamoDbS3Access.unchecked(s3Service));
+    }
+
+    DynamoDbS3InputReader(S3Service s3Service, DynamoDbS3Access.Reader access) {
         this.s3Service = s3Service;
+        this.access = access;
     }
 
     /**
-     * The objects under {@code prefix}, without folder markers. A bucket another account owns throws
-     * {@code AccessDenied}, and a missing one {@code NoSuchBucket}.
+     * The objects under {@code prefix}, without folder markers. A bucket the caller may not list, or that is not
+     * {@link #ownedAsExpected}, throws {@code AccessDenied}, and a missing one {@code NoSuchBucket}.
      */
     List<S3Object> list(String bucket, String prefix, String expectedOwner, String accountId) {
-        if (!ownedByCaller(bucket, expectedOwner, accountId)) {
+        access.requireMayList(bucket, prefix);
+        if (!ownedAsExpected(bucket, expectedOwner, accountId)) {
             throw new AwsException("AccessDenied", ACCESS_DENIED, 403);
         }
         return s3Service.listObjects(bucket, prefix, null, Integer.MAX_VALUE).stream()
@@ -52,23 +60,23 @@ final class DynamoDbS3InputReader {
     }
 
     /**
-     * Whether the bucket belongs to the caller, and to {@code expectedOwner} when the request names one. AWS reads or
-     * writes another account's bucket only when its bucket policy grants it, and Floci keeps no bucket policies; a
-     * bucket name can resolve to another account's bucket with {@code global-bucket-namespace} on. A missing bucket
-     * throws {@code NoSuchBucket}.
+     * Whether the bucket belongs to {@code expectedOwner}, which "defaults to the current user's account ID" where the
+     * request names none. Another account's bucket is one only where policies are decided, as AWS reads or writes it
+     * only when its bucket policy grants it; a bucket name can resolve to one with {@code global-bucket-namespace} on.
+     * A missing bucket throws {@code NoSuchBucket}.
      */
-    boolean ownedByCaller(String bucket, String expectedOwner, String accountId) {
-        // A named owner other than the caller fails before S3 is asked, as on AWS.
-        return (expectedOwner == null || expectedOwner.equals(accountId))
-                && accountId.equals(s3Service.getBucketOwnerAccountId(bucket));
+    boolean ownedAsExpected(String bucket, String expectedOwner, String accountId) {
+        String owner = expectedOwner == null ? accountId : expectedOwner;
+        return (access.checked() || owner.equals(accountId))
+                && owner.equals(s3Service.getBucketOwnerAccountId(bucket));
     }
 
     /**
      * Opens one snapshot of the object, refusing what an ordinary GetObject without extra headers would refuse: an
-     * archived or SSE-C object.
+     * object the caller may not read, and an archived or SSE-C one.
      */
     ObjectLines open(String bucket, String key, boolean gzip) throws IOException {
-        S3Service.ObjectRead read = s3Service.openObject(bucket, key, null);
+        S3Service.ObjectRead read = access.open(bucket, key);
         try {
             S3Object object = read.object();
             s3Service.requireArchivedObjectReadable(object);
