@@ -319,6 +319,22 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
         verifyNoRecord();
     }
 
+    /** Step Functions decides on the state machine's ARN, and the alias is states:StateMachineQualifier. */
+    @Test
+    void stateMachineAlias_isStartedByARoleAllowedTheStateMachineUnlessItsQualifierIsDenied() {
+        String machine = "arn:aws:states:" + REGION + ":" + ACCOUNT + ":stateMachine:eb-role-" + suffix();
+        String role = role(events(null), allow("states:StartExecution", machine)
+                + ",{\"Effect\":\"Deny\",\"Action\":\"states:StartExecution\",\"Resource\":\"*\",\"Condition\":{"
+                + "\"ForAnyValue:StringEquals\":{\"states:StateMachineQualifier\":\"PROD\"}}}");
+
+        assertRefused(target("sfn", machine + ":PROD", role), "explicit deny");
+        assertRefused(target("sfn", machine + ":beta", role(events(null), allow("states:StartExecution",
+                machine + "-other"))), "no identity-based policy allows the states:StartExecution action");
+        AwsException started = assertThrows(AwsException.class,
+                () -> invoker.invokeTarget(target("sfn", machine + ":beta", role), EVENT, REGION, RULE_ARN));
+        assertEquals("StateMachineDoesNotExist", started.getErrorCode());
+    }
+
     @Test
     void aRoleNamedInAnotherPartition_isRefusedForEveryTarget() {
         EcsResources resources = ecsResources();

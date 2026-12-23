@@ -953,13 +953,9 @@ public class ScheduleInvoker {
         return AwsArnUtils.isArnFor(arn, "events", EventBridgeResourceType.EVENT_BUS.stem());
     }
 
+    /** A state machine's ARN, which may end in a version number or an alias name. */
     private static boolean isStateMachineArn(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "states")) {
-            return false;
-        }
-        String resource = AwsArnUtils.parse(arn).resource();
-        String prefix = StepFunctionsResourceType.STATE_MACHINE.prefix();
-        return resource.startsWith(prefix) && resource.indexOf(':', prefix.length()) < 0;
+        return AwsArnUtils.isArnFor(arn, "states", StepFunctionsResourceType.STATE_MACHINE.stem());
     }
 
     private void deliverToEventBridge(Target target, String payload, String region) {
