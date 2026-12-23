@@ -29,12 +29,16 @@ import java.util.Set;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -58,6 +62,10 @@ class OrganizationsCfnProvisionerTest {
     private static final String ROOT_ID = "r-ab12";
     private static final String OU_PATH = ORG_ID + "/" + ROOT_ID + "/ou-ab12-abcd1234/";
     private static final String ACCOUNT_PATH = ORG_ID + "/" + ROOT_ID + "/123456789012/";
+    private static final String ACCOUNT_ID = "123456789012";
+    private static final String BASE = "'AccountName':'Dev','Email':'dev@example.com'";
+    private static final String TAGS_AB = "'Tags':[{'Key':'a','Value':'1'},{'Key':'b','Value':'2'}]";
+    private static final String TAGS_AC = "'Tags':[{'Key':'a','Value':'1'},{'Key':'c','Value':'3'}]";
 
     private final OrganizationsService organizations = mock(OrganizationsService.class);
     private final OrganizationsCfnProvisioner provisioner = new OrganizationsCfnProvisioner(organizations);
@@ -68,6 +76,16 @@ class OrganizationsCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
+        return new ProvisionContext(engine(), "us-east-1", ACCOUNT, "my-stack", priorPhysicalId);
+    }
+
+    /** An update of the account, from the template whose properties are {@code previous}. */
+    private ProvisionContext update(String previous) throws Exception {
+        return new ProvisionContext(engine(), "us-east-1", ACCOUNT, "my-stack", ACCOUNT_ID, event -> { },
+                mapper.readTree(previous));
+    }
+
+    private CloudFormationTemplateEngine engine() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
@@ -81,7 +99,7 @@ class OrganizationsCfnProvisionerTest {
             JsonNode node = inv.getArgument(0);
             return node.isString() ? node.asString() : node.toString();
         });
-        return new ProvisionContext(engine, "us-east-1", ACCOUNT, "my-stack", priorPhysicalId);
+        return engine;
     }
 
     private Organization organization(String featureSet) {
@@ -298,6 +316,181 @@ class OrganizationsCfnProvisionerTest {
 
         assertEquals("123456789012", r.getPhysicalId());
         verify(organizations, never()).createAccount(any(), any(), any(), any(), any(), anyBoolean());
+    }
+
+    /** Runs an update of the account from the previous template to the current one, in the stack's own context. */
+    private StackResource updateAccount(String previous, String current) throws Exception {
+        StackResource r = resource("AWS::Organizations::Account", "Dev");
+        r.setPhysicalId(ACCOUNT_ID);
+        provisioner.provision(r, ProvisionContexts.props(("{" + current + "}").replace('\'', '"')),
+                update(("{" + previous + "}").replace('\'', '"')));
+        return r;
+    }
+
+    @Test
+    void anUpdateThatDropsTheTagsRemovesEveryTagTheAccountHas() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account(ROOT_ID));
+        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(Map.of("a", "1"));
+
+        updateAccount(BASE + "," + TAGS_AB, BASE);
+
+        verify(organizations).untagResource(ACCOUNT, ACCOUNT_ID, List.of("a"));
+        verify(organizations, never()).tagResource(anyString(), anyString(), any());
+    }
+
+    @Test
+    void anUpdateOfATemplateThatNeverDeclaredTagsLeavesTheTagsAlone() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account(ROOT_ID));
+
+        updateAccount(BASE, BASE);
+
+        verify(organizations, never()).listTagsForResource(anyString(), anyString());
+        verify(organizations, never()).untagResource(anyString(), anyString(), any());
+        verify(organizations, never()).tagResource(anyString(), anyString(), any());
+    }
+
+    @Test
+    void anUpdateThatChangesTheTagsUntagsWhatWasDroppedAndTagsWhatIsDeclared() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account(ROOT_ID));
+        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(Map.of("a", "1", "b", "2"));
+
+        updateAccount(BASE + "," + TAGS_AB, BASE + "," + TAGS_AC);
+
+        verify(organizations).untagResource(ACCOUNT, ACCOUNT_ID, List.of("b"));
+        verify(organizations).tagResource(ACCOUNT, ACCOUNT_ID, Map.of("a", "1", "c", "3"));
+    }
+
+    @Test
+    void anUpdateThatChangesTheParentMovesTheAccountFromTheOneItIsIn() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account("ou-ab12-one11111"));
+
+        updateAccount(BASE + ",'ParentIds':['ou-ab12-one11111']", BASE + ",'ParentIds':['ou-ab12-two22222']");
+
+        verify(organizations).moveAccount(ACCOUNT, ACCOUNT_ID, "ou-ab12-one11111", "ou-ab12-two22222");
+    }
+
+    @Test
+    void anUpdateThatDropsTheParentIdsMovesTheAccountToTheRoot() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account("ou-ab12-one11111"));
+        when(organizations.describeOrganization(ACCOUNT)).thenReturn(organization("ALL"));
+
+        updateAccount(BASE + ",'ParentIds':['ou-ab12-one11111']", BASE);
+
+        verify(organizations).moveAccount(ACCOUNT, ACCOUNT_ID, "ou-ab12-one11111", ROOT_ID);
+    }
+
+    @Test
+    void anUpdateThatDropsTheParentIdsOfAnAccountInTheRootMovesNothing() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account(ROOT_ID));
+        when(organizations.describeOrganization(ACCOUNT)).thenReturn(organization("ALL"));
+
+        StackResource r = updateAccount(BASE + ",'ParentIds':['ou-ab12-one11111']", BASE);
+
+        verify(organizations, never()).moveAccount(anyString(), anyString(), anyString(), anyString());
+        assertNull(r.getAttributes().get(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void anUpdateThatChangesNothingTouchesNeitherTheTagsNorTheParent() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account("ou-ab12-one11111"));
+        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(Map.of("a", "1", "b", "2"));
+        String same = BASE + ",'ParentIds':['ou-ab12-one11111']," + TAGS_AB;
+
+        StackResource r = updateAccount(same, same);
+
+        verify(organizations, never()).moveAccount(anyString(), anyString(), anyString(), anyString());
+        verify(organizations, never()).untagResource(anyString(), anyString(), any());
+        verify(organizations, never()).tagResource(anyString(), anyString(), any());
+        assertNull(r.getAttributes().get(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aFailedStackUpdatePutsTheParentAndTheTagsOfAnUpdatedAccountBack() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(
+                account("ou-ab12-one11111"), account("ou-ab12-two22222"));
+        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(
+                Map.of("a", "1", "b", "2"), Map.of("a", "1", "b", "2"), Map.of("a", "1", "c", "3"));
+
+        StackResource r = updateAccount(BASE + ",'ParentIds':['ou-ab12-one11111']," + TAGS_AB,
+                BASE + ",'ParentIds':['ou-ab12-two22222']," + TAGS_AC);
+        verify(organizations).moveAccount(ACCOUNT, ACCOUNT_ID, "ou-ab12-one11111", "ou-ab12-two22222");
+
+        boolean restored = provisioner.rollbackUpdate(r);
+
+        assertTrue(restored);
+        verify(organizations).moveAccount(ACCOUNT, ACCOUNT_ID, "ou-ab12-two22222", "ou-ab12-one11111");
+        verify(organizations).untagResource(ACCOUNT, ACCOUNT_ID, List.of("c"));
+        verify(organizations).tagResource(ACCOUNT, ACCOUNT_ID, Map.of("a", "1", "b", "2"));
+        assertNull(r.getAttributes().get(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aStepThatFailsAfterTheMovePutsTheAccountBackBeforeTheFailurePropagates() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(
+                account("ou-ab12-one11111"), account("ou-ab12-two22222"));
+        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(Map.of("a", "1", "b", "2"));
+        doThrow(new AwsException("ConstraintViolationException", "too many tags", 400)).doNothing()
+                .when(organizations).tagResource(anyString(), anyString(), any());
+
+        StackResource r = resource("AWS::Organizations::Account", "Dev");
+        r.setPhysicalId(ACCOUNT_ID);
+        String previous = ("{" + BASE + ",'ParentIds':['ou-ab12-one11111']," + TAGS_AB + "}").replace('\'', '"');
+        String current = ("{" + BASE + ",'ParentIds':['ou-ab12-two22222']," + TAGS_AC + "}").replace('\'', '"');
+        ProvisionContext update = update(previous);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, ProvisionContexts.props(current), update));
+
+        verify(organizations).moveAccount(ACCOUNT, ACCOUNT_ID, "ou-ab12-two22222", "ou-ab12-one11111");
+        assertNull(r.getAttributes().get(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR));
+        assertNull(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void anUndoThatFailsKeepsTheSnapshotAndTheReasonForAContinueUpdateRollback() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(
+                account("ou-ab12-one11111"), account("ou-ab12-two22222"));
+        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(Map.of("a", "1", "b", "2"));
+        doThrow(new AwsException("ConstraintViolationException", "too many tags", 400))
+                .when(organizations).tagResource(anyString(), anyString(), any());
+        doNothing().doThrow(new AwsException("ServiceException", "unavailable", 500))
+                .when(organizations).moveAccount(anyString(), anyString(), anyString(), anyString());
+
+        StackResource r = resource("AWS::Organizations::Account", "Dev");
+        r.setPhysicalId(ACCOUNT_ID);
+        String previous = ("{" + BASE + ",'ParentIds':['ou-ab12-one11111']," + TAGS_AB + "}").replace('\'', '"');
+        String current = ("{" + BASE + ",'ParentIds':['ou-ab12-two22222']," + TAGS_AC + "}").replace('\'', '"');
+        ProvisionContext update = update(previous);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, ProvisionContexts.props(current), update));
+
+        String snapshot = r.getAttributes().get(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR);
+        assertTrue(snapshot != null && snapshot.contains("ou-ab12-one11111"));
+        assertTrue(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        StackResource restoredPrevious = resource("AWS::Organizations::Account", "Dev");
+        provisioner.mergeFailedUpdateResourceTracking(restoredPrevious, r);
+        assertEquals(snapshot, restoredPrevious.getAttributes().get(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR));
+        restoredPrevious.setStatus("UPDATE_FAILED");
+        assertTrue(provisioner.requiresUpdateRecovery(restoredPrevious));
+    }
+
+    @Test
+    void anAccountNoUpdateChangedIsReportedAsRestoredWithoutAnyCall() {
+        StackResource r = resource("AWS::Organizations::Account", "Dev");
+        r.setPhysicalId(ACCOUNT_ID);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verifyNoInteractions(organizations);
+    }
+
+    @Test
+    void otherOrganizationsTypesKeepTheDefaultRollback() {
+        StackResource r = resource("AWS::Organizations::OrganizationalUnit", "Unit");
+        r.setPhysicalId("ou-ab12-one11111");
+
+        assertFalse(provisioner.rollbackUpdate(r));
+
+        verifyNoInteractions(organizations);
     }
 
     @Test

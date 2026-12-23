@@ -1,6 +1,9 @@
 {
   "Resources": {
     "Images": {"Type": "AWS::ECR::Repository"},
+    "Org": {"Type": "AWS::Organizations::Organization", "Properties": {"FeatureSet": "ALL"}},
+    "OuOne": {"Type": "AWS::Organizations::OrganizationalUnit", "Properties": {"Name": "audit-one", "ParentId": {"Fn::GetAtt": ["Org", "RootId"]}}},
+    "OuTwo": {"Type": "AWS::Organizations::OrganizationalUnit", "Properties": {"Name": "audit-two", "ParentId": {"Fn::GetAtt": ["Org", "RootId"]}}},
     "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.0.0.0/16"}},
     "SubnetA": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.0.1.0/24", "AvailabilityZone": "us-east-1a"}},
     "SubnetB": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.0.2.0/24", "AvailabilityZone": "us-east-1b"}},
@@ -175,6 +178,8 @@
     "TargetFull": {"Value": {"Fn::GetAtt": ["TargetA", "TargetGroupFullName"]}},
     "UsersArn": {"Value": {"Fn::GetAtt": ["Users", "Arn"]}},
     "VersionANumber": {"Value": {"Fn::GetAtt": ["VersionA", "Version"]}},
-    "EipAId": {"Value": {"Fn::GetAtt": ["EipA", "AllocationId"]}}
+    "EipAId": {"Value": {"Fn::GetAtt": ["EipA", "AllocationId"]}},
+    "OuOneId": {"Value": {"Fn::GetAtt": ["OuOne", "Id"]}},
+    "OuTwoId": {"Value": {"Fn::GetAtt": ["OuTwo", "Id"]}}
   }
 }
