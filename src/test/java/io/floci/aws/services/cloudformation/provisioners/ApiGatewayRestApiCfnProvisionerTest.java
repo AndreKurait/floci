@@ -850,6 +850,39 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void methodPassesItsAuthorizationScopesToTheMethodItPuts() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET",
+                 "AuthorizationType": "COGNITO_USER_POOLS", "AuthorizerId": "auth-1",
+                 "AuthorizationScopes": ["orders/read", "orders/write"]}
+                """), ctx());
+
+        assertEquals(List.of("orders/read", "orders/write"), putMethodRequest().get("authorizationScopes"));
+    }
+
+    @Test
+    void methodUpdateWithoutScopesPutsAnEmptyListSoDroppedScopesAreCleared() throws Exception {
+        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET",
+                 "AuthorizationType": "COGNITO_USER_POOLS", "AuthorizerId": "auth-1"}
+                """), ctx("a1b2c3-d4e5f6-GET"));
+
+        assertEquals(List.of(), putMethodRequest().get("authorizationScopes"));
+    }
+
+    private Map<String, Object> putMethodRequest() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), request.capture());
+        return request.getValue();
+    }
+
+    @Test
     void failedMethodRestoreCarriesItsSnapshotForRollbackRetry() throws Exception {
         when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
         AwsException rejected = new AwsException("BadRequestException", "integration rejected", 400);

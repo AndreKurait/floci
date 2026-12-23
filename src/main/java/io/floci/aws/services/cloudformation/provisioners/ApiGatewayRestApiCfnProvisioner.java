@@ -1242,6 +1242,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (props != null && props.has("RequestParameters")) {
             req.put("requestParameters", resolveBooleanMap(props, "RequestParameters", engine));
         }
+        // The method is put again whole, so scopes the template dropped are gone with it.
+        req.put("authorizationScopes", ctx.resolveStringList(props, "AuthorizationScopes"));
 
         apiGatewayService.putMethodReplacing(region, apiId, resourceId, httpMethod, req);
         // putMethod upper-cases the method, so a change of case alone names the same method. The
