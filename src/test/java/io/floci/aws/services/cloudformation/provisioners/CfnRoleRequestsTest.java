@@ -80,6 +80,7 @@ class CfnRoleRequestsTest {
             AWS::Batch::JobDefinition | {"ContainerProperties":{"JobRoleArn":"@a","ExecutionRoleArn":"@b"},"EcsProperties":{"TaskProperties":[{"TaskRoleArn":"@c"}]},"NodeProperties":{"NodeRangeProperties":[{"Container":{"JobRoleArn":"@d"}}]}} | a>ecs-tasks b>ecs-tasks c>ecs-tasks d>ecs-tasks
             AWS::BedrockAgentCore::Memory | {"MemoryExecutionRoleArn":"@a"} | a>bedrock-agentcore
             AWS::BedrockAgentCore::Runtime | {"RoleArn":"@a"} | a>bedrock-agentcore
+            AWS::Budgets::BudgetsAction | {"ExecutionRoleArn":"@a"} | a>budgets
             AWS::CloudFormation::StackSet | {"AdministrationRoleARN":"@a"} | a>cloudformation
             AWS::CloudTrail::Trail | {"CloudWatchLogsRoleArn":"@a"} | a>cloudtrail
             AWS::CloudWatch::MetricStream | {"RoleArn":"@a"} | a>streams.metrics.cloudwatch

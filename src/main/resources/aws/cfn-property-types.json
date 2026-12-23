@@ -11,6 +11,8 @@
     "AWS::Athena::PreparedStatement": "AWS::Athena::PreparedStatement",
     "AWS::Athena::WorkGroup": "AWS::Athena::WorkGroup",
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
+    "AWS::Budgets::Budget": "AWS::Budgets::Budget",
+    "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::CodeDeploy::DeploymentConfig": "AWS::CodeDeploy::DeploymentConfig",
@@ -585,6 +587,374 @@
         "HttpTokens": "String",
         "HttpEndpoint": "String"
       }
+    },
+    "AWS::Budgets::Budget": {
+      "type": "structure",
+      "members": {
+        "Budget": "AWS::Budgets::Budget/BudgetData",
+        "Id": "String",
+        "NotificationsWithSubscribers": "AWS::Budgets::Budget.NotificationsWithSubscribers",
+        "ResourceTags": "AWS::Budgets::Budget.ResourceTags"
+      },
+      "required": [
+        "Budget"
+      ]
+    },
+    "AWS::Budgets::Budget.NotificationsWithSubscribers": {
+      "type": "list",
+      "member": "AWS::Budgets::Budget/NotificationWithSubscribers",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget.ResourceTags": {
+      "type": "list",
+      "member": "AWS::Budgets::Budget/ResourceTag",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/AutoAdjustData": {
+      "type": "structure",
+      "members": {
+        "AutoAdjustType": "String",
+        "HistoricalOptions": "AWS::Budgets::Budget/HistoricalOptions"
+      },
+      "required": [
+        "AutoAdjustType"
+      ]
+    },
+    "AWS::Budgets::Budget/BudgetData": {
+      "type": "structure",
+      "members": {
+        "TimePeriod": "AWS::Budgets::Budget/TimePeriod",
+        "PlannedBudgetLimits": "Json",
+        "CostFilters": "Json",
+        "CostTypes": "AWS::Budgets::Budget/CostTypes",
+        "BudgetType": "String",
+        "Metrics": "AWS::Budgets::Budget/BudgetData.Metrics",
+        "BudgetLimit": "AWS::Budgets::Budget/Spend",
+        "BillingViewArn": "String",
+        "AutoAdjustData": "AWS::Budgets::Budget/AutoAdjustData",
+        "TimeUnit": "String",
+        "FilterExpression": "AWS::Budgets::Budget/Expression",
+        "BudgetName": "String"
+      },
+      "required": [
+        "TimeUnit",
+        "BudgetType"
+      ]
+    },
+    "AWS::Budgets::Budget/BudgetData.Metrics": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/CostCategoryValues": {
+      "type": "structure",
+      "members": {
+        "Values": "AWS::Budgets::Budget/CostCategoryValues.Values",
+        "Key": "String",
+        "MatchOptions": "AWS::Budgets::Budget/CostCategoryValues.MatchOptions"
+      }
+    },
+    "AWS::Budgets::Budget/CostCategoryValues.MatchOptions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/CostCategoryValues.Values": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/CostTypes": {
+      "type": "structure",
+      "members": {
+        "IncludeSupport": "Boolean",
+        "IncludeOtherSubscription": "Boolean",
+        "IncludeTax": "Boolean",
+        "IncludeSubscription": "Boolean",
+        "UseBlended": "Boolean",
+        "IncludeUpfront": "Boolean",
+        "IncludeDiscount": "Boolean",
+        "IncludeCredit": "Boolean",
+        "IncludeRecurring": "Boolean",
+        "UseAmortized": "Boolean",
+        "IncludeRefund": "Boolean"
+      }
+    },
+    "AWS::Budgets::Budget/Expression": {
+      "type": "structure",
+      "members": {
+        "Not": "AWS::Budgets::Budget/Expression",
+        "Or": "AWS::Budgets::Budget/Expression.Or",
+        "And": "AWS::Budgets::Budget/Expression.And",
+        "Dimensions": "AWS::Budgets::Budget/ExpressionDimensionValues",
+        "CostCategories": "AWS::Budgets::Budget/CostCategoryValues",
+        "Tags": "AWS::Budgets::Budget/TagValues"
+      }
+    },
+    "AWS::Budgets::Budget/Expression.And": {
+      "type": "list",
+      "member": "AWS::Budgets::Budget/Expression",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/Expression.Or": {
+      "type": "list",
+      "member": "AWS::Budgets::Budget/Expression",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/ExpressionDimensionValues": {
+      "type": "structure",
+      "members": {
+        "Values": "AWS::Budgets::Budget/ExpressionDimensionValues.Values",
+        "Key": "String",
+        "MatchOptions": "AWS::Budgets::Budget/ExpressionDimensionValues.MatchOptions"
+      }
+    },
+    "AWS::Budgets::Budget/ExpressionDimensionValues.MatchOptions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/ExpressionDimensionValues.Values": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/HistoricalOptions": {
+      "type": "structure",
+      "members": {
+        "BudgetAdjustmentPeriod": "Integer"
+      },
+      "required": [
+        "BudgetAdjustmentPeriod"
+      ]
+    },
+    "AWS::Budgets::Budget/Notification": {
+      "type": "structure",
+      "members": {
+        "ComparisonOperator": "String",
+        "NotificationType": "String",
+        "Threshold": "Double",
+        "ThresholdType": "String"
+      },
+      "required": [
+        "ComparisonOperator",
+        "NotificationType",
+        "Threshold"
+      ]
+    },
+    "AWS::Budgets::Budget/NotificationWithSubscribers": {
+      "type": "structure",
+      "members": {
+        "Subscribers": "AWS::Budgets::Budget/NotificationWithSubscribers.Subscribers",
+        "Notification": "AWS::Budgets::Budget/Notification"
+      },
+      "required": [
+        "Subscribers",
+        "Notification"
+      ]
+    },
+    "AWS::Budgets::Budget/NotificationWithSubscribers.Subscribers": {
+      "type": "list",
+      "member": "AWS::Budgets::Budget/Subscriber",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/ResourceTag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::Budgets::Budget/Spend": {
+      "type": "structure",
+      "members": {
+        "Unit": "String",
+        "Amount": "Double"
+      },
+      "required": [
+        "Amount",
+        "Unit"
+      ]
+    },
+    "AWS::Budgets::Budget/Subscriber": {
+      "type": "structure",
+      "members": {
+        "Address": "String",
+        "SubscriptionType": "String"
+      },
+      "required": [
+        "SubscriptionType",
+        "Address"
+      ]
+    },
+    "AWS::Budgets::Budget/TagValues": {
+      "type": "structure",
+      "members": {
+        "Values": "AWS::Budgets::Budget/TagValues.Values",
+        "Key": "String",
+        "MatchOptions": "AWS::Budgets::Budget/TagValues.MatchOptions"
+      }
+    },
+    "AWS::Budgets::Budget/TagValues.MatchOptions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/TagValues.Values": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Budgets::Budget/TimePeriod": {
+      "type": "structure",
+      "members": {
+        "Start": "String",
+        "End": "String"
+      }
+    },
+    "AWS::Budgets::BudgetsAction": {
+      "type": "structure",
+      "members": {
+        "ActionId": "String",
+        "BudgetName": "String",
+        "NotificationType": "String",
+        "ActionType": "String",
+        "ActionThreshold": "AWS::Budgets::BudgetsAction/ActionThreshold",
+        "ExecutionRoleArn": "String",
+        "ApprovalModel": "String",
+        "Subscribers": "AWS::Budgets::BudgetsAction.Subscribers",
+        "Definition": "AWS::Budgets::BudgetsAction/Definition",
+        "ResourceTags": "AWS::Budgets::BudgetsAction.ResourceTags"
+      },
+      "required": [
+        "BudgetName",
+        "NotificationType",
+        "ActionType",
+        "ActionThreshold",
+        "ExecutionRoleArn",
+        "Definition",
+        "Subscribers"
+      ]
+    },
+    "AWS::Budgets::BudgetsAction.ResourceTags": {
+      "type": "list",
+      "member": "AWS::Budgets::BudgetsAction/ResourceTag"
+    },
+    "AWS::Budgets::BudgetsAction.Subscribers": {
+      "type": "list",
+      "member": "AWS::Budgets::BudgetsAction/Subscriber",
+      "minItems": 1,
+      "maxItems": 11
+    },
+    "AWS::Budgets::BudgetsAction/ActionThreshold": {
+      "type": "structure",
+      "members": {
+        "Value": "Double",
+        "Type": "String"
+      },
+      "required": [
+        "Value",
+        "Type"
+      ]
+    },
+    "AWS::Budgets::BudgetsAction/Definition": {
+      "type": "structure",
+      "members": {
+        "IamActionDefinition": "AWS::Budgets::BudgetsAction/IamActionDefinition",
+        "ScpActionDefinition": "AWS::Budgets::BudgetsAction/ScpActionDefinition",
+        "SsmActionDefinition": "AWS::Budgets::BudgetsAction/SsmActionDefinition"
+      }
+    },
+    "AWS::Budgets::BudgetsAction/IamActionDefinition": {
+      "type": "structure",
+      "members": {
+        "PolicyArn": "String",
+        "Roles": "AWS::Budgets::BudgetsAction/IamActionDefinition.Roles",
+        "Groups": "AWS::Budgets::BudgetsAction/IamActionDefinition.Groups",
+        "Users": "AWS::Budgets::BudgetsAction/IamActionDefinition.Users"
+      },
+      "required": [
+        "PolicyArn"
+      ]
+    },
+    "AWS::Budgets::BudgetsAction/IamActionDefinition.Groups": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 100
+    },
+    "AWS::Budgets::BudgetsAction/IamActionDefinition.Roles": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 100
+    },
+    "AWS::Budgets::BudgetsAction/IamActionDefinition.Users": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 100
+    },
+    "AWS::Budgets::BudgetsAction/ResourceTag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Budgets::BudgetsAction/ScpActionDefinition": {
+      "type": "structure",
+      "members": {
+        "PolicyId": "String",
+        "TargetIds": "AWS::Budgets::BudgetsAction/ScpActionDefinition.TargetIds"
+      },
+      "required": [
+        "PolicyId",
+        "TargetIds"
+      ]
+    },
+    "AWS::Budgets::BudgetsAction/ScpActionDefinition.TargetIds": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 100
+    },
+    "AWS::Budgets::BudgetsAction/SsmActionDefinition": {
+      "type": "structure",
+      "members": {
+        "Subtype": "String",
+        "Region": "String",
+        "InstanceIds": "AWS::Budgets::BudgetsAction/SsmActionDefinition.InstanceIds"
+      },
+      "required": [
+        "Subtype",
+        "Region",
+        "InstanceIds"
+      ]
+    },
+    "AWS::Budgets::BudgetsAction/SsmActionDefinition.InstanceIds": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 100
+    },
+    "AWS::Budgets::BudgetsAction/Subscriber": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Address": "String"
+      },
+      "required": [
+        "Type",
+        "Address"
+      ]
     },
     "AWS::CloudWatch::OTelEnrichment": {
       "type": "structure",

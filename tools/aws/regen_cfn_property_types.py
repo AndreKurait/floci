@@ -60,6 +60,8 @@ RESOURCE_TYPES = [
     'AWS::Athena::PreparedStatement',
     'AWS::Athena::WorkGroup',
     'AWS::AutoScaling::LaunchConfiguration',
+    'AWS::Budgets::Budget',
+    'AWS::Budgets::BudgetsAction',
     'AWS::CloudWatch::OTelEnrichment',
     'AWS::CloudWatch::ResourceMetricsConfiguration',
     'AWS::CodeDeploy::DeploymentConfig',

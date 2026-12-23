@@ -22,6 +22,8 @@ import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePolicyService;
+import io.floci.aws.services.budgets.BudgetsJsonHandler;
+import io.floci.aws.services.budgets.BudgetsService;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaPermissionCfnProvisioner;
@@ -50,6 +52,7 @@ import io.floci.aws.services.cloudformation.provisioners.BatchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockGuardrailCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.BudgetsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CdkMetadataCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnEksAccessEntries;
@@ -658,6 +661,8 @@ final class CfnProvisionerFixture {
             discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
                     mock(AthenaJsonHandler.class)));
             discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class)));
+            discovered.add(new BudgetsCfnProvisioner(mock(BudgetsService.class), mock(BudgetsJsonHandler.class),
+                    mock(RegionResolver.class)));
             discovered.add(new NeptuneCfnProvisioner(mock(NeptuneService.class)));
             discovered.add(new GlueSchemaRegistryCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueCatalogCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));

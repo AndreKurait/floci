@@ -62,6 +62,8 @@ AWS::BedrockAgentCore::Memory	provisioner
 AWS::BedrockAgentCore::ResourcePolicy	engine
 AWS::BedrockAgentCore::Runtime	provisioner
 AWS::BedrockAgentCore::RuntimeEndpoint	provisioner
+AWS::Budgets::Budget	engine
+AWS::Budgets::BudgetsAction	engine
 AWS::CDK::Metadata	unchecked:not read yet
 AWS::CertificateManager::Certificate	engine
 AWS::CloudFormation::CustomResource	own:The provider receives a Delete request with the displaced physical id and its properties.

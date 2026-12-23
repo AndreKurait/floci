@@ -270,6 +270,14 @@
     "AgentRuntimeId",
     "Name"
   ],
+  "AWS::Budgets::Budget": [
+    "Budget/BudgetName",
+    "NotificationsWithSubscribers"
+  ],
+  "AWS::Budgets::BudgetsAction": [
+    "ActionType",
+    "BudgetName"
+  ],
   "AWS::CertificateManager::Certificate": [
     "SubjectAlternativeNames",
     "DomainValidationOptions",

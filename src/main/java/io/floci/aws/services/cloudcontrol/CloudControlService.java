@@ -600,12 +600,15 @@ public class CloudControlService {
             // The registry marks both creation inputs as write-only.
             model.remove(List.of("AWSServiceName", "CustomSuffix"));
         }
-        // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>; its model names the template alone.
-        int separator = physicalId.indexOf('|');
         if (!IDENTIFIED_BY_PROPERTIES.contains(typeName)) {
-            model.put(primaryIdentifierField(typeName),
-                    "AWS::VerifiedPermissions::PolicyTemplate".equals(typeName) && separator >= 0
-                            ? physicalId.substring(separator + 1) : physicalId);
+            // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>, a budget action's
+            // <ActionId>|<BudgetName>; the model names the template and the action alone.
+            model.put(primaryIdentifierField(typeName), switch (typeName) {
+                case "AWS::VerifiedPermissions::PolicyTemplate" ->
+                        physicalId.substring(physicalId.indexOf('|') + 1);
+                case "AWS::Budgets::BudgetsAction" -> physicalId.split("\\|", 2)[0];
+                default -> physicalId;
+            });
         }
         return propertiesString(model);
     }
@@ -696,6 +699,7 @@ public class CloudControlService {
             case "AWS::Config::ConfigurationAggregator" -> "ConfigurationAggregatorName";
             case "AWS::Config::ConformancePack" -> "ConformancePackName";
             case "AWS::Config::ConfigurationRecorder", "AWS::Config::DeliveryChannel" -> "Name";
+            case "AWS::Budgets::BudgetsAction" -> "ActionId";
             default -> "Id";
         };
     }

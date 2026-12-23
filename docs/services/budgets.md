@@ -47,6 +47,13 @@ Pagination uses the operation-specific AWS limits. `DescribeBudgets` and `Descri
 
 `DescribeBudgetPerformanceHistory` returns deterministic local history metadata. Floci does not manufacture provider billing usage, forecasts, or provider-side failures that do not arise from local state.
 
+## CloudFormation
+
+A stack makes `AWS::Budgets::Budget` and `AWS::Budgets::BudgetsAction`. A budget without a `BudgetName` gets a
+generated one, and other `NotificationsWithSubscribers` replace the budget. The `Start` and `End` of a `TimePeriod`
+are epoch seconds or ISO 8601 date-times; anything else fails the resource. An action without an `ApprovalModel` is
+made with `MANUAL`.
+
 ## AWS-compatible failures
 
 Floci validates account IDs, budget names, budget/filter unions, tags, notification thresholds, subscriber quotas, action definitions, role ownership, action identifiers, and pagination. Deterministic failures use modeled AWS errors such as `InvalidParameterException`, `NotFoundException`, `DuplicateRecordException`, `CreationLimitExceededException`, `ServiceQuotaExceededException`, and `InvalidNextTokenException`.

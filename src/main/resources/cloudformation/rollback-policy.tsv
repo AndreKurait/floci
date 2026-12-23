@@ -62,6 +62,8 @@ AWS::BedrockAgentCore::Memory	own
 AWS::BedrockAgentCore::ResourcePolicy	own
 AWS::BedrockAgentCore::Runtime	own
 AWS::BedrockAgentCore::RuntimeEndpoint	own
+AWS::Budgets::Budget	own
+AWS::Budgets::BudgetsAction	own
 AWS::CDK::Metadata	none:an update changes nothing
 AWS::CertificateManager::Certificate	replay
 AWS::CloudFormation::CustomResource	own

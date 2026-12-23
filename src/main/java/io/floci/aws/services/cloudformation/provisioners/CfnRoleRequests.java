@@ -75,6 +75,7 @@ final class CfnRoleRequests {
                     lower("batch:RegisterJobDefinition", "ContainerProperties", "EcsProperties", "NodeProperties")),
             entry("AWS::BedrockAgentCore::Memory", lower("bedrock-agentcore:CreateMemory", "MemoryExecutionRoleArn")),
             entry("AWS::BedrockAgentCore::Runtime", lower("bedrock-agentcore:CreateAgentRuntime", "RoleArn")),
+            entry("AWS::Budgets::BudgetsAction", same("budgets:CreateBudgetAction", "ExecutionRoleArn")),
             entry("AWS::CloudFormation::StackSet",
                     same("cloudformation:CreateStackSet", "AdministrationRoleARN", "PermissionModel")),
             entry("AWS::CloudTrail::Trail", same("cloudtrail:CreateTrail", "CloudWatchLogsRoleArn")),
