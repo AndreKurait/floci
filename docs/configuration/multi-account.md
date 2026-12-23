@@ -225,6 +225,23 @@ including to a nondefault account when its owner is established by the caller's
 predicate. The separate migration helper for known older key formats continues
 to handle intentional account-prefixed legacy keys.
 
+For many services Floci can tell the owner of such an older record, from the ARN or
+the account ID it holds or from its key. They are CloudWatch and CloudWatch Logs,
+DynamoDB, EKS, ElastiCache, EventBridge, the Glue Schema Registry, Kinesis, KMS,
+Managed Service for Apache Flink, Amazon MQ, OpenSearch, Organizations, Redshift,
+SageMaker AI, Secrets Manager, SNS, SQS, Systems Manager and WAF. The record moves to
+its owner's account when the service starts, and no other account finds it. When the
+owner already has a record under that key, its own stays, and the older one is dropped
+with a warning in the log.
+
+A record that names no account goes with the record it is part of, as the history of a
+Systems Manager parameter goes with the parameter and the targets of an EventBridge rule
+with the rule. An ElastiCache parameter group or subnet group goes to the one account
+whose caches name it and that has none of that name itself. Every other record that names
+no account belongs to the default account (`FLOCI_DEFAULT_ACCOUNT_ID`): a Redshift
+cluster, for example, with its automated snapshots. A record that an earlier version of
+Floci already moved to the default account stays there.
+
 S3 handles older objects in twelve-digit bucket names explicitly. On a scoped
 miss, it verifies the stored bucket and object key before migrating metadata to
 the bucket owner's namespace. Unscoped data belongs to the configured default
