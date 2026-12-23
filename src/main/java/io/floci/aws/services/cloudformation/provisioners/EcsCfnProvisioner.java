@@ -178,7 +178,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * a freshly generated name. createCluster is idempotent, which is what makes an unchanged update
      * a no-op here. A new cluster is created with its declared {@code ClusterSettings}; an existing
      * one has them applied when they differ, and an in-place update snapshots the prior ones for
-     * its rollback.
+     * its rollback. Settings the previous template declared and this one drops are cleared, as a
+     * cluster created without them holds none; settings nobody declared stay.
      */
     private void provisionCluster(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR);
@@ -201,7 +202,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         // behind; an existing one (this resource's own on an update, or one the idempotent create
         // returned) has them applied below.
         EcsCluster cluster = ecsService.createCluster(clusterName, null, settings, ctx.region());
-        if (!settings.isEmpty() && !settings.equals(cluster.getSettings())) {
+        // Settings the previous template declared and this one drops go back to none, which is what a cluster
+        // created without ClusterSettings holds; settings nobody declared, put on the cluster outside the
+        // stack, stay.
+        boolean dropsSettings = inPlace && settings.isEmpty() && ctx.previouslyDeclared("ClusterSettings")
+                && cluster.getSettings() != null && !cluster.getSettings().isEmpty();
+        if (dropsSettings || !settings.isEmpty() && !settings.equals(cluster.getSettings())) {
             List<ClusterSetting> prior = cluster.getSettings() == null ? null : List.copyOf(cluster.getSettings());
             if (inPlace) {
                 ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
@@ -212,7 +218,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             // update adds was not created by the stack, and a failed update deletes an added
             // resource that carries an id. An update of this resource's own cluster keeps its id.
             try {
-                ecsService.updateClusterSettings(clusterName, settings, ctx.region());
+                ecsService.updateClusterSettings(clusterName, dropsSettings ? null : settings, ctx.region());
             } catch (RuntimeException failure) {
                 unwindSettings(r, clusterName, prior, ctx.region(), failure);
                 throw failure;

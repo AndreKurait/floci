@@ -1285,6 +1285,40 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
+    void clusterSettingsTheUpdateDropsGoBackToNoneAndRollBack() {
+        List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "enabled"));
+        EcsCluster prior = cluster("web");
+        prior.setSettings(priorSettings);
+        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("web");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, mapper.createObjectNode().put("ClusterName", "web"),
+                ctx("web", clusterWithInsights("enabled")));
+
+        assertEquals("web", r.getPhysicalId());
+        verify(ecs).updateClusterSettings("web", null, REGION);
+        assertTrue(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ecs).updateClusterSettings("web", priorSettings, REGION);
+    }
+
+    @Test
+    void clusterSettingsNobodyDeclaredSurviveAnUpdate() {
+        EcsCluster existing = cluster("web");
+        existing.setSettings(List.of(new ClusterSetting("containerInsights", "enabled")));
+        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(existing);
+        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("web");
+        ObjectNode unchanged = mapper.createObjectNode().put("ClusterName", "web");
+
+        ProvisionContexts.provisionUpdate(provisioner, r, unchanged, ctx("web", unchanged));
+
+        verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
+    }
+
+    @Test
     void aSettingsUpdateThatFailsPutsThePriorSettingsBackItself() {
         List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
         EcsCluster prior = cluster("web");
