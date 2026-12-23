@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.codebuild.BuildspecParser.ParsedBuildspec;
 import io.floci.aws.services.codebuild.model.Project;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
@@ -72,13 +71,7 @@ public class CodeBuildSecretVariables {
      *         phase's
      */
     Map<String, String> read(ParsedBuildspec buildspec, Project project, String serviceRole, String region) {
-        String projectArn = project.getArn();
-        if (!AwsArnUtils.isArnFor(projectArn, "codebuild")
-                || !AwsArnUtils.parse(projectArn).resource().startsWith(CodeBuildResourceType.PROJECT.prefix())) {
-            throw new AwsException("AccessDeniedException", "The project identity is unavailable.", 403);
-        }
-        ServiceRole role = new ServiceRole(serviceRole, AwsArnUtils.parse(projectArn).accountId(),
-                ServicePrincipals.of("codebuild"), projectArn);
+        ServiceRole role = CodeBuildServiceRole.of(project, serviceRole);
         Map<String, String> values = new LinkedHashMap<>();
         buildspec.parameterStoreVars().forEach((variable, name) -> values.put(variable,
                 named("Parameter does not exist: " + name, () -> parameters.read(role, name, region))));

@@ -32,7 +32,8 @@ import java.util.Map;
  *   accounts, so finding the bucket does not depend on the ambient account.
  *   {@code S3PresignedPostBucketPolicyAccountContextIntegrationTest},
  *   {@code LambdaLayerS3ReadIamIntegrationTest}, {@code DynamoDbImportIamIntegrationTest},
- *   {@code DynamoDbExportIamIntegrationTest}, {@code DynamoDbBulkOperationIamIntegrationTest} and
+ *   {@code DynamoDbExportIamIntegrationTest}, {@code DynamoDbBulkOperationIamIntegrationTest},
+ *   {@code CodeBuildS3SourceCrossAccountIamIntegrationTest} and
  *   {@code AccountRootAcrossAccountsEnforcementIntegrationTest}, which use another account's bucket, rely on
  *   it.</li>
  *   <li>{@code floci.services.ec2.image-catalog-path} names

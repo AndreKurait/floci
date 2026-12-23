@@ -114,6 +114,8 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
     private final CodeBuildImagePullService imagePulls;
     /** Reads a buildspec's secrets as the service role; null only in a test of a runner without enforcement. */
     private final CodeBuildSecretVariables secretVariables;
+    /** Asks S3 for the source and the artifacts as the service role; null only in a test of a runner without S3. */
+    private final CodeBuildS3Access s3Access;
 
     private final ConcurrentHashMap<String, String> runningContainers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicBoolean> stopFlags = new ConcurrentHashMap<>();
@@ -137,6 +139,27 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 ec2Service, roleCredentials, null, null);
     }
 
+    CodeBuildRunner(DockerClient dockerClient,
+                    DockerClient streamingDockerClient,
+                    ContainerBuilder containerBuilder,
+                    ContainerLifecycleManager lifecycleManager,
+                    ContainerLogStreamer logStreamer,
+                    S3Service s3Service,
+                    SsmService ssmService,
+                    SecretsManagerService secretsManagerService,
+                    EmulatorConfig config,
+                    ContainerDetector containerDetector,
+                    RegionResolver regionResolver,
+                    ContainerReachableEndpoint containerEndpoint,
+                    Ec2Service ec2Service,
+                    CodeBuildRoleCredentials roleCredentials,
+                    CodeBuildImagePullService imagePulls,
+                    CodeBuildSecretVariables secretVariables) {
+        this(dockerClient, streamingDockerClient, containerBuilder, lifecycleManager, logStreamer, s3Service,
+                ssmService, secretsManagerService, config, containerDetector, regionResolver, containerEndpoint,
+                ec2Service, roleCredentials, imagePulls, secretVariables, null);
+    }
+
     @Inject
     public CodeBuildRunner(DockerClient dockerClient,
                            @StreamingDocker DockerClient streamingDockerClient,
@@ -153,7 +176,8 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                            Ec2Service ec2Service,
                            CodeBuildRoleCredentials roleCredentials,
                            CodeBuildImagePullService imagePulls,
-                           CodeBuildSecretVariables secretVariables) {
+                           CodeBuildSecretVariables secretVariables,
+                           CodeBuildS3Access s3Access) {
         this.dockerClient = dockerClient;
         this.streamingDockerClient = streamingDockerClient;
         this.containerBuilder = containerBuilder;
@@ -171,6 +195,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         this.roleCredentials = roleCredentials;
         this.imagePulls = imagePulls;
         this.secretVariables = secretVariables;
+        this.s3Access = s3Access;
     }
 
     /**
@@ -571,8 +596,15 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         return vpcLeases.holdsVpc(regionResolver.getAccountId(), region, vpcId);
     }
 
-    private String resolveAndAcquireSource(String region, Build build, Project project,
-                                           String buildspecOverride, Path workspace) throws IOException {
+    /**
+     * The buildspec of the build, once its source is in {@code workspace}. An S3 source is read in the project's
+     * account as the build's service role, which needs {@code s3:GetObject} on it.
+     *
+     * @throws AwsException {@code AccessDenied} when the role may not read the source; {@code InvalidInputException}
+     *         when no buildspec is found
+     */
+    String resolveAndAcquireSource(String region, Build build, Project project, String buildspecOverride,
+                                   Path workspace) throws IOException {
         String sourceType = project.getSource() != null ? project.getSource().getType() : "NO_SOURCE";
 
         if ("S3".equals(sourceType) && project.getSource().getLocation() != null) {
@@ -582,11 +614,14 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 String bucket = location.substring(0, slash);
                 String key = location.substring(slash + 1);
                 try {
-                    S3Object obj = s3Service.getObject(bucket, key);
-                    if (obj != null && obj.getData() != null) {
-                        extractZip(obj.getData(), workspace);
+                    byte[] source = readSource(region, build, project, bucket, key);
+                    if (source != null) {
+                        extractZip(source, workspace);
                     }
                 } catch (Exception e) {
+                    if (e instanceof AwsException refusal && CodeBuildS3Access.isRefusal(refusal)) {
+                        throw refusal;
+                    }
                     LOG.warnv("Could not acquire S3 source {0}: {1}", location, e.getMessage());
                 }
             }
@@ -625,6 +660,20 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 credentials -> credentials == null
                 ? lifecycleManager.createAndStart(spec)
                 : lifecycleManager.createAndStartWithCredentials(spec, credentials));
+    }
+
+    /**
+     * Reads the source object in the project's account: the build runs on a thread of its own, which carries no
+     * request context, so a bucket name would otherwise be looked up in whichever account the emulator falls back to.
+     */
+    private byte[] readSource(String region, Build build, Project project, String bucket, String key) {
+        return RequestScopes.callAs(projectAccount(project), region, () -> {
+            if (s3Access != null) {
+                return s3Access.readSource(project, serviceRoleOf(build, project), region, bucket, key);
+            }
+            S3Object source = s3Service.getObject(bucket, key);
+            return source == null ? null : source.getData();
+        });
     }
 
     /** The service role the build was started with, which a later change to the project does not move. */
@@ -1044,14 +1093,17 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
     /**
      * Writes one artifact object. The build runs on a thread of its own, which carries no request context, so the
      * write is made in the project's account: an artifact bucket is the project's own account's, whichever account
-     * the emulator falls back to. An artifact is encrypted under the build's key as the build's service role, so a
-     * key that is missing, disabled or pending deletion, or one the role may not use, fails the upload, as it does
-     * when the role itself writes the object.
+     * the emulator falls back to. The service role needs {@code s3:PutObject} on it, and an artifact is encrypted
+     * under the build's key as the build's service role, so a key that is missing, disabled or pending deletion, or
+     * one the role may not use, fails the upload, as it does when the role itself writes the object.
      */
     private void putArtifact(String region, Build build, Project project, String bucket, String key, byte[] data,
                              String contentType) {
         String encryptionKey = artifactEncryptionKey(build, project);
         RequestScopes.runAs(projectAccount(project), region, () -> {
+            if (s3Access != null) {
+                s3Access.requireMayWrite(project, serviceRoleOf(build, project), region, bucket, key, encryptionKey);
+            }
             if (encryptionKey == null) {
                 s3Service.putObject(bucket, key, data, contentType, Map.of());
                 return;

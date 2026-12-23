@@ -62,6 +62,9 @@ class CodeBuildArtifactUploadIntegrationTest {
     @Inject
     S3Service s3Service;
 
+    @Inject
+    CodeBuildS3Access s3Access;
+
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
@@ -82,7 +85,7 @@ class CodeBuildArtifactUploadIntegrationTest {
     @BeforeEach
     void setUp() throws IOException {
         runner = new CodeBuildRunner(null, null, null, null, null, s3Service, null, null, null, null, null, null,
-                null, null);
+                null, null, null, null, s3Access);
         bucket = client().bucket(ACCOUNT, REGION, "cb-artifacts-");
         kmsKey = client().customerManagedKey(ACCOUNT);
         role = client().role(ACCOUNT, "cb-", CODEBUILD_TRUST, allow("arn:aws:s3:::" + bucket + "/*", "s3:PutObject"));
@@ -127,6 +130,76 @@ class CodeBuildArtifactUploadIntegrationTest {
         assertEquals("AccessDenied", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("kms:GenerateDataKey") && refused.getMessage().contains(kmsKey),
                 refused.getMessage());
+        assertEquals(404, object("out.txt").statusCode());
+    }
+
+    @Test
+    void aServiceRoleThatMayNotPutAnObjectWritesNothing() {
+        Project project = project(ACCOUNT);
+        project.setServiceRole(client().role(ACCOUNT, "cb-", CODEBUILD_TRUST,
+                allow("arn:aws:s3:::" + bucket + "/*", "s3:GetObject")));
+
+        AwsException refused = assertThrows(AwsException.class, () -> upload(project));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("s3:PutObject"), refused.getMessage());
+        assertEquals(404, object("out.txt").statusCode());
+    }
+
+    @Test
+    void aServiceRoleThatMayPutOnlyInAnotherBucketWritesNothing() {
+        Project project = project(ACCOUNT);
+        project.setServiceRole(client().role(ACCOUNT, "cb-", CODEBUILD_TRUST,
+                allow("arn:aws:s3:::" + client().bucket(ACCOUNT, REGION, "cb-other-") + "/*", "s3:PutObject")));
+
+        AwsException refused = assertThrows(AwsException.class, () -> upload(project));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals(404, object("out.txt").statusCode());
+    }
+
+    @Test
+    void aServiceRoleThatIsDeniedPutObjectWritesNothing() {
+        Project project = project(ACCOUNT);
+        project.setServiceRole(client().role(ACCOUNT, "cb-", CODEBUILD_TRUST, policy(List.of(
+                Map.of("Effect", "Allow", "Action", "s3:*", "Resource", "arn:aws:s3:::" + bucket + "/*"),
+                Map.of("Effect", "Deny", "Action", "s3:PutObject", "Resource", "arn:aws:s3:::" + bucket + "/*")))));
+
+        AwsException refused = assertThrows(AwsException.class, () -> upload(project));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals(404, object("out.txt").statusCode());
+    }
+
+    @Test
+    void theEncryptionTheUploadNamesIsWhatARolesConditionsAreDecidedOn() throws IOException {
+        Project encrypted = project(ACCOUNT);
+        encrypted.setEncryptionKey(kmsKey);
+        encrypted.setServiceRole(roleWritingOnlyUnder(kmsKey));
+
+        upload(encrypted);
+
+        assertEquals(200, object("out.txt").statusCode());
+
+        Project other = project(ACCOUNT);
+        String otherKey = client().customerManagedKey(ACCOUNT);
+        other.setEncryptionKey(otherKey);
+        other.setServiceRole(roleWritingOnlyUnder(kmsKey));
+
+        AwsException refused = assertThrows(AwsException.class, () -> upload(other));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("s3:PutObject"), refused.getMessage());
+    }
+
+    @Test
+    void anUnencryptedUploadIsRefusedToARoleThatMayWriteOnlyEncryptedObjects() {
+        Project project = project(ACCOUNT);
+        project.setServiceRole(roleWritingOnlyUnder(kmsKey));
+
+        AwsException refused = assertThrows(AwsException.class, () -> upload(project));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
         assertEquals(404, object("out.txt").statusCode());
     }
 
@@ -193,6 +266,21 @@ class CodeBuildArtifactUploadIntegrationTest {
         Response stored = object("out.txt");
         assertEquals(200, stored.statusCode(), stored.asString());
         assertNotEquals("aws:kms", stored.header("x-amz-server-side-encryption"));
+    }
+
+    /**
+     * A role that may put objects and generate a data key under any key, and is denied a put that does not name the
+     * key {@code required} for its encryption, as a bucket's owner asks of those who write to it.
+     */
+    private String roleWritingOnlyUnder(String required) {
+        List<Map<String, Object>> statements = new ArrayList<>();
+        String objects = "arn:aws:s3:::" + bucket + "/*";
+        statements.add(Map.of("Effect", "Allow", "Action", "s3:PutObject", "Resource", objects));
+        statements.add(Map.of("Effect", "Allow", "Action", "kms:GenerateDataKey", "Resource", "*"));
+        statements.add(Map.of("Effect", "Deny", "Action", "s3:PutObject", "Resource", objects,
+                "Condition", Map.of("StringNotEquals", Map.of("s3:x-amz-server-side-encryption-aws-kms-key-id",
+                        required))));
+        return client().role(ACCOUNT, "cb-", CODEBUILD_TRUST, policy(statements));
     }
 
     private String roleWithTheKey() {

@@ -128,6 +128,15 @@ When `artifacts.type=S3`, collected files are uploaded to the configured S3 buck
 
 Floci collects artifacts only from the source directory it copies out of the build container, `$CODEBUILD_SRC_DIR`. As in the [buildspec reference](https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html), `base-directory` is relative to the original build location and each `files` entry is relative to it or to the base directory. An absolute path or glob pattern, or one that climbs out of the source directory (through `..` or a symbolic link), fails the `UPLOAD_ARTIFACTS` phase with `CLIENT_ERROR`, and the build ends `FAILED`. Every entry is checked, even when the base directory is missing or nothing matches. To publish a file from elsewhere in the container, copy it under the source directory in a build command.
 
+## S3 source and artifacts under IAM enforcement
+
+With IAM enforcement on, a build reads an S3 source and writes S3 artifacts as the project's service role, in the
+project's account, which must trust `codebuild.amazonaws.com`. As in the policy the
+[user guide](https://docs.aws.amazon.com/codebuild/latest/userguide/setting-up-service-role.html) gives that role, it
+needs `s3:GetObject` on the source object and `s3:PutObject` on each artifact object, by its own policies and by the
+bucket's policy. An object encrypted with an AWS KMS key also needs the role allowed to use the key. A role that is
+refused fails the build in its `DOWNLOAD_SOURCE` phase or its `UPLOAD_ARTIFACTS` phase, with S3's `AccessDenied` message.
+
 ## IAM Condition Keys
 
 With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the CodeBuild condition keys that name a path of request members are read from the member at that path, as the [user guide](https://docs.aws.amazon.com/codebuild/latest/userguide/action-context-keys.html) describes them: `codebuild:vpcConfig.vpcId` holds a `CreateProject` or `UpdateProject` request's `vpcConfig.vpcId`, and `codebuild:environment.environmentVariables.name` each of its environment variables' names. A key holding a variable is read under each identifier the request gives: `codebuild:secondarySources/mySecondSource.location` holds the location of the secondary source whose `sourceIdentifier` is `mySecondSource`, and the same goes for `secondaryArtifacts/${artifactIdentifier}`, `fileSystemLocations/${identifier}` and `environment.environmentVariables/${name}.value`. The buildspec keys, which the guide says check only that the field exists, and the keys of `StartBuild` and `StartBuildBatch`, which send `...Override` members, are not read yet.
