@@ -22,6 +22,8 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
 import java.io.IOException;
@@ -141,11 +143,14 @@ class ProcessLauncherTest {
         assertThat(handle.isHotReload()).isFalse();
     }
 
-    @Test
-    void aZipPackageRunsFromACopyThatStopDeletes() throws IOException {
+    /** Also when the function's path leads to a package that other functions have, whose files stay as they are. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aZipPackageRunsFromACopyThatStopDeletes(boolean throughALink) throws IOException {
         Path code = codeDirectory(writeOutput("pwd", "pwd") + "exec sleep 30\n", false);
         Files.writeString(code.resolve("handler.txt"), "v1");
-        ContainerHandle handle = launcher.launch(function(code));
+        ContainerHandle handle = launcher.launch(function(
+                throughALink ? Files.createSymbolicLink(tempDir.resolve("function"), code) : code));
 
         Path copy = Path.of(awaitOutput("pwd").getFirst());
         Files.writeString(code.resolve("handler.txt"), "v2");
