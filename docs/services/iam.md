@@ -6929,17 +6929,19 @@ The replay set lives in memory, so a restart forgets it: keep the transport priv
 `sessionToken` (the session's token), `date` (`YYYYMMDD`), `region`, `service` and `level`.
 The date must be the current UTC date, or the neighbouring one within 15 minutes of midnight.
 
-**Eligible sessions.** The ones the issued-session endpoints above admit other than ECS task-role
-sessions, issued in this process: AssumeRole sessions (including those chained from a Lambda
-execution role) and EC2 instance-profile sessions minted through IMDS. IAM user keys, ECS task-role, Lambda execution,
-GetSessionToken, federation, web-identity, SAML and identity-role credentials, and any session
-restored after a restart, are refused.
+**Eligible sessions.** The ones the issued-session endpoints above admit, issued in this process:
+AssumeRole sessions (including those chained from a Lambda execution role), EC2 instance-profile
+sessions minted through IMDS, and the session of an ECS task's role while the task runs. IAM user
+keys, Lambda execution, GetSessionToken, federation, web-identity, SAML and identity-role
+credentials, and any session restored after a restart, are refused.
 
 **Response.** `correlationId`, `accessKeyId`, `credentialKind`, `date`, `region`, `service`,
 `level`, `derivedKey` (base64, 32 bytes) and `credentialExpiresAt`, with `Cache-Control: no-store`.
 A derived key stays a valid HMAC key for its whole date, so a verifier must stop using it at
-`credentialExpiresAt`. This endpoint does not return identity: for the principal, call
-`/_floci/iam/issued-sessions/lookup` (its own setting) as a second step.
+`credentialExpiresAt`. The session of an ECS task ends before that, when ECS begins to stop the task,
+so a verifier that keeps such a key has to look the session up again before each use. This endpoint does
+not return identity: for the principal, call `/_floci/iam/issued-sessions/lookup` (its own setting) as a
+second step.
 
 Errors contain only `{"code":"..."}`: 404 `DerivedSigningKeysDisabled`; 400
 `InvalidDerivedSigningKeyRequest`; 403 `DerivedSigningKeyCallerRefused`,

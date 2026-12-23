@@ -198,34 +198,18 @@ public class IssuedSessionVerifier {
     }
 
     /**
-     * Current sessions of this exact access key, the one of a running ECS task's role included, that this verifier
-     * admits ({@link #admitted}): an EC2 instance-profile session carries the issuance mark, as for {@link #eligible}.
+     * Current sessions of this exact access key, for the derived signing key endpoint: the one it derives for, and the
+     * one that may ask. Each is a session that {@link #snapshot} verifies, so an ECS task's role only while the task
+     * runs, and an EC2 instance-profile session must also carry the in-process issuance mark that live IMDS minting
+     * sets (never restored from storage).
      */
     List<Snapshot> current(String accessKeyId) {
-        return admitted(accessKeyId, true);
-    }
-
-    /**
-     * Current sessions of this exact access key that the derived signing key endpoint may derive for: the snapshots
-     * {@link #current} returns, but for an ECS task-role session, which is never eligible.
-     */
-    List<Snapshot> eligible(String accessKeyId) {
-        return admitted(accessKeyId, false);
-    }
-
-    /**
-     * The one admission both {@link #current} and {@link #eligible} go through, so they cannot drift apart: a session
-     * of this exact access key that {@link #snapshot} verifies, where an EC2 instance-profile session must also carry
-     * the in-process issuance mark that live IMDS minting sets (never restored from storage), and an ECS task-role
-     * session is admitted only with {@code ecsTask}.
-     */
-    private List<Snapshot> admitted(String accessKeyId, boolean ecsTask) {
         List<Snapshot> result = new ArrayList<>();
         if (accessKeyId == null) {
             return result;
         }
         for (SessionCredential candidate : iam.issuedSessionCandidates(accessKeyId)) {
-            Snapshot snapshot = ecsTask || candidate.getEcsTaskArn() == null ? snapshot(candidate) : null;
+            Snapshot snapshot = snapshot(candidate);
             if (snapshot == null || !accessKeyId.equals(snapshot.accessKey())
                     || ("EC2_INSTANCE_PROFILE".equals(snapshot.kind()) && candidate.getEc2InstanceArn() == null)) {
                 continue;

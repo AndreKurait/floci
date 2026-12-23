@@ -25,7 +25,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Parses a derive request, binds it to the configured scope, resolves the one eligible session and
+ * Parses a derive request, binds it to the configured scope, resolves the one current session and
  * derives its key. Every refusal carries a fixed code and no input.
  */
 final class DerivedSigningKeyService {
@@ -67,7 +67,7 @@ final class DerivedSigningKeyService {
             throw new Refused(Refusal.SCOPE_NOT_ALLOWED);
         }
         String accessKeyId = request.get("accessKeyId");
-        List<IssuedSessionVerifier.Snapshot> initial = verifier.eligible(accessKeyId);
+        List<IssuedSessionVerifier.Snapshot> initial = verifier.current(accessKeyId);
         if (initial.size() != 1) {
             throw new Refused(Refusal.CREDENTIAL_REFUSED);
         }
@@ -85,7 +85,7 @@ final class DerivedSigningKeyService {
             throw new Refused(Refusal.CREDENTIAL_REFUSED);
         }
         // A rotation or revocation between the lookup and the derivation refuses the answer.
-        if (!initial.equals(verifier.eligible(accessKeyId))) {
+        if (!initial.equals(verifier.current(accessKeyId))) {
             throw new Refused(Refusal.CREDENTIAL_REFUSED);
         }
         Map<String, Object> response = new LinkedHashMap<>();
