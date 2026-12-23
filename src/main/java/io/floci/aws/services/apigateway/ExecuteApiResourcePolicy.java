@@ -162,7 +162,7 @@ public class ExecuteApiResourcePolicy {
                                     boolean secureTransport) {
         String root = AwsArnUtils.Arn.global(parsed.partition(), "iam", parsed.accountId(),
                 IamResourceType.ROOT.prefix()).toString();
-        if (callers != null && callers.authorizeRequest(SigV4RequestValidator.LEGACY_ACCESS_KEY_ID,
+        if (callers != null && callers.authorizeRequestWithResourceKeys(SigV4RequestValidator.LEGACY_ACCESS_KEY_ID,
                 parsed.accountId(), root, action, arn, parsed.partition(), sourceIp, secureTransport)
                 == Decision.ALLOW) {
             return null;

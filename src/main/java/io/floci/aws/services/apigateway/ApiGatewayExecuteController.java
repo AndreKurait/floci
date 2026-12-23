@@ -2047,8 +2047,8 @@ public class ApiGatewayExecuteController {
         Decision decision = "*".equals(resource)
                 ? callerCallAuthorizer.authorizeUnscopedRequest(caller.accessKey(), caller.accountId(), caller.userArn(),
                         action, region, null, false, context)
-                : callerCallAuthorizer.authorize(caller.accessKey(), caller.accountId(), caller.userArn(), action,
-                        resource, regionResolver.partitionForRegion(region), context);
+                : callerCallAuthorizer.authorizeWithResourceKeys(caller.accessKey(), caller.accountId(),
+                        caller.userArn(), action, resource, regionResolver.partitionForRegion(region), context);
         return decision == Decision.ALLOW ? Optional.empty()
                 : Optional.of("The verified caller's policies do not allow " + action + " on " + resource);
     }

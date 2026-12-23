@@ -31,7 +31,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -107,7 +106,7 @@ class AppConfigAlarmRollbackTest {
         Scope scope = scope(fixture);
         Deployment next = deploy(fixture, scope, "2", 5, 5);
         when(fixture.authorizer().authorizeWithoutSourceContext(
-                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Decision.DENY);
         assertEquals("BadRequestException", assertThrows(AwsException.class,
                 () -> fixture.service().getDeployment(scope.app(), scope.env(), next.getDeploymentNumber()))
@@ -214,7 +213,7 @@ class AppConfigAlarmRollbackTest {
     }
 
     @Test
-    void metricMonitorUsesAlarmResourceTagsAndAdmissionChecksEveryConfiguredRole() {
+    void metricMonitorIsDecidedOnTheAlarmArnAndAdmissionChecksEveryConfiguredRole() {
         Fixture fixture = fixture(new InMemoryStorageFactory(ACCOUNT));
         scope(fixture);
         String arn = fixture.regions().buildArn("cloudwatch", REGION, "alarm:health");
@@ -224,7 +223,7 @@ class AppConfigAlarmRollbackTest {
         assertTrue(monitor.rollbackCause(List.of(new Monitor(arn, ROLE))).contains(arn));
         verify(fixture.authorizer(), atLeastOnce()).authorizeWithoutSourceContext(
                 eq("appconfig"), eq(ROLE), eq("cloudwatch:DescribeAlarms"), eq(arn),
-                eq(ACCOUNT), eq("aws"), eq(Map.of("aws:ResourceTag/team", List.of("service"))));
+                eq(ACCOUNT), eq("aws"));
         assertTrue(monitor.rollbackCause(List.of(
                 new Monitor(arn, ROLE), new Monitor(arn + "-missing", ROLE))).contains(arn));
         assertThrows(AwsException.class, () -> monitor.validateMonitors(List.of(
@@ -245,7 +244,7 @@ class AppConfigAlarmRollbackTest {
         Deployment next = deploy(fixture, scope, "2", 5, 5);
         fixture.cloudWatch().setAlarmState("health", state, "test", null, REGION);
         when(fixture.authorizer().authorizeWithoutSourceContext(
-                eq("appconfig"), eq(otherRole), anyString(), anyString(), anyString(), anyString(), anyMap()))
+                eq("appconfig"), eq(otherRole), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Decision.DENY);
 
         fixture.service().advanceDeployments();
@@ -294,7 +293,7 @@ class AppConfigAlarmRollbackTest {
         RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
         ServiceRoleCallAuthorizer authorizer = mock(ServiceRoleCallAuthorizer.class);
         when(authorizer.authorizeWithoutSourceContext(
-                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Decision.ALLOW);
         when(authorizer.authorizeUnscopedWithoutSourceContext(
                 anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(Decision.ALLOW);

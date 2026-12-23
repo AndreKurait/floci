@@ -766,8 +766,8 @@ public class WebSocketIntegrationInvoker {
             return "*".equals(resource)
                     ? callerCallAuthorizer.authorizeUnscopedRequest(caller.accessKey(), caller.accountId(),
                             caller.userArn(), action, region, null, false, context)
-                    : callerCallAuthorizer.authorize(caller.accessKey(), caller.accountId(), caller.userArn(),
-                            action, resource, regionResolver.getPartition(), context);
+                    : callerCallAuthorizer.authorizeWithResourceKeys(caller.accessKey(), caller.accountId(),
+                            caller.userArn(), action, resource, regionResolver.getPartition(), context);
         }
         if (integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)) {
             return Decision.ALLOW;

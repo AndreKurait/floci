@@ -126,7 +126,7 @@ public class SsmChannelAuthentication {
             throw denied("The channel credential is no longer valid.");
         }
         Decision decision = RequestScopes.callAs(caller.account(), caller.region(), () ->
-                authorizer.authorizeRequest(caller.accessKey(), caller.account(), caller.arn(),
+                authorizer.authorizeRequestWithResourceKeys(caller.accessKey(), caller.account(), caller.arn(),
                         "ssmmessages:" + action, resourceArn, AwsRegions.partitionFor(caller.region()),
                         caller.sourceIp(), caller.secureTransport()));
         if (decision != Decision.ALLOW) {

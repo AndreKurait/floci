@@ -132,10 +132,10 @@ public class AppConfigAgentController {
         Map<String, List<String>> context = scope.functionArn() == null ? Map.of()
                 : Map.of("lambda:SourceFunctionArn", List.of(scope.functionArn()));
         String partition = AwsRegions.partitionFor(scope.region());
-        if (authorizer.authorize(accessKeyId, callerAccount, callerArn, START_SESSION, arn, partition, context)
-                != Decision.ALLOW
-                || authorizer.authorize(accessKeyId, callerAccount, callerArn, GET_LATEST, arn, partition, context)
-                != Decision.ALLOW) {
+        if (authorizer.authorizeWithResourceKeys(accessKeyId, callerAccount, callerArn, START_SESSION, arn, partition,
+                context) != Decision.ALLOW
+                || authorizer.authorizeWithResourceKeys(accessKeyId, callerAccount, callerArn, GET_LATEST, arn,
+                partition, context) != Decision.ALLOW) {
             return null;
         }
         if (ids == null) {

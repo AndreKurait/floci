@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
@@ -44,6 +45,7 @@ class CallerResourceKeysTest {
 
     private EmulatorConfig config;
     private IamConditionContextResolver conditions;
+    private ResourcePolicyProvider provider;
     private CallerCallAuthorizer authorizer;
 
     @BeforeEach
@@ -56,8 +58,9 @@ class CallerResourceKeysTest {
         when(iam.resolveCallerArns("key")).thenReturn(Optional.of(new IamService.CallerArns(USER, USER)));
         when(iam.resolveCallerContext(eq("key"), any()))
                 .thenReturn(CallerContext.of(List.of(ALLOW_BUT_NOT_TEAM_X)));
+        provider = mock(ResourcePolicyProvider.class);
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
-        when(providers.iterator()).thenAnswer(ignored -> List.<ResourcePolicyProvider>of().iterator());
+        when(providers.iterator()).thenAnswer(ignored -> List.of(provider).iterator());
         Instance<ScpProvider> scps = mock(Instance.class);
         when(scps.isResolvable()).thenReturn(false);
         conditions = mock(IamConditionContextResolver.class);
@@ -99,11 +102,106 @@ class CallerResourceKeysTest {
     }
 
     @Test
+    void theRequestsOwnKeysAreGivenToTheResourcesSoADenyOnTheTagHolds() {
+        Map<String, List<String>> request = Map.of("lambda:SourceFunctionArn", List.of(FUNCTION));
+        when(conditions.withResourceContext(eq(request), eq(ACTION), eq(FUNCTION)))
+                .thenReturn(Map.of("lambda:SourceFunctionArn", List.of(FUNCTION),
+                        "aws:ResourceTag/team", List.of("x")));
+
+        assertEquals(Decision.DENY,
+                authorizer.authorizeWithResourceKeys("key", ACCOUNT, USER, ACTION, FUNCTION, "aws", request));
+    }
+
+    @Test
+    void theRequestsOwnKeysDoNotHideAResourceWithoutTheDeniedTag() {
+        Map<String, List<String>> request = Map.of("lambda:SourceFunctionArn", List.of(FUNCTION));
+        when(conditions.withResourceContext(eq(request), eq(ACTION), eq(FUNCTION)))
+                .thenReturn(Map.of("lambda:SourceFunctionArn", List.of(FUNCTION),
+                        "aws:ResourceTag/team", List.of("y")));
+
+        assertEquals(Decision.ALLOW,
+                authorizer.authorizeWithResourceKeys("key", ACCOUNT, USER, ACTION, FUNCTION, "aws", request));
+    }
+
+    @Test
+    void aRequestsTransportFactsAndTheResourcesTagsAreBothSeen() {
+        when(conditions.withResourceContext(
+                eq(Map.of("aws:SourceIp", List.of("192.0.2.1"), "aws:SecureTransport", List.of("true"))),
+                eq(ACTION), eq(FUNCTION)))
+                .thenReturn(Map.of("aws:SourceIp", List.of("192.0.2.1"), "aws:SecureTransport", List.of("true"),
+                        "aws:ResourceTag/team", List.of("x")));
+
+        assertEquals(Decision.DENY, authorizer.authorizeRequestWithResourceKeys(
+                "key", ACCOUNT, USER, ACTION, FUNCTION, "aws", "192.0.2.1", true));
+    }
+
+    @Test
+    void aRequestOnAResourceWhoseKeysCannotBeReadIsRefused() {
+        when(conditions.withResourceContext(any(), eq(ACTION), eq(FUNCTION)))
+                .thenThrow(new IllegalStateException("tags unreadable"));
+
+        assertEquals(Decision.DENY, authorizer.authorizeRequestWithResourceKeys(
+                "key", ACCOUNT, USER, ACTION, FUNCTION, "aws", "192.0.2.1", true));
+    }
+
+    @Test
+    void anAnonymousRequestOnAResourceWithTheDeniedTagIsRefused() {
+        publicPolicyDenyingTeamX();
+        when(conditions.withResourceContext(any(), eq(ACTION), eq(FUNCTION)))
+                .thenReturn(Map.of("aws:ResourceTag/team", List.of("x")));
+
+        assertEquals(Decision.DENY, authorizer.authorizeAnonymousResource(ACTION, FUNCTION, "192.0.2.1", true));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                authorizer.evaluateAnonymousResourcePolicy(ACTION, FUNCTION, "192.0.2.1", true));
+    }
+
+    @Test
+    void anAnonymousRequestOnAResourceWithoutTheDeniedTagIsAllowed() {
+        publicPolicyDenyingTeamX();
+        when(conditions.withResourceContext(any(), eq(ACTION), eq(FUNCTION)))
+                .thenReturn(Map.of("aws:ResourceTag/team", List.of("y")));
+
+        assertEquals(Decision.ALLOW, authorizer.authorizeAnonymousResource(ACTION, FUNCTION, "192.0.2.1", true));
+        assertEquals(ResourcePolicyDecision.ALLOW,
+                authorizer.evaluateAnonymousResourcePolicy(ACTION, FUNCTION, "192.0.2.1", true));
+    }
+
+    @Test
+    void anAnonymousRequestOnAResourceWhoseKeysCannotBeReadIsRefused() {
+        publicPolicyDenyingTeamX();
+        when(conditions.withResourceContext(any(), eq(ACTION), eq(FUNCTION)))
+                .thenThrow(new IllegalStateException("tags unreadable"));
+
+        assertEquals(Decision.DENY, authorizer.authorizeAnonymousResource(ACTION, FUNCTION, "192.0.2.1", true));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                authorizer.evaluateAnonymousResourcePolicy(ACTION, FUNCTION, "192.0.2.1", true));
+    }
+
+    @Test
+    void anAnonymousRequestOnAResourceWithNoPolicyReadsNoKeys() {
+        assertEquals(Decision.ALLOW, authorizer.authorizeAnonymousResource(ACTION, FUNCTION, "192.0.2.1", true));
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                authorizer.evaluateAnonymousResourcePolicy(ACTION, FUNCTION, "192.0.2.1", true));
+        verifyNoInteractions(conditions);
+    }
+
+    @Test
     void withEnforcementOffNothingIsRead() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
 
         assertEquals(Decision.ALLOW,
                 authorizer.authorizeWithResourceKeys(null, null, null, ACTION, FUNCTION, "aws"));
         verifyNoInteractions(conditions);
+    }
+
+    private void publicPolicyDenyingTeamX() {
+        String policy = "{\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"lambda:InvokeFunction\","
+                + "\"Resource\":\"" + FUNCTION + "\"},"
+                + "{\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"lambda:InvokeFunction\","
+                + "\"Resource\":\"" + FUNCTION + "\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"x\"}}}]}";
+        when(provider.getResourcePolicies("lambda", FUNCTION))
+                .thenReturn(List.of(new ResourcePolicyProvider.ResourcePolicy(policy, ACCOUNT)));
     }
 }

@@ -17,9 +17,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /** Reads an environment's alarms using its configured monitoring role. */
 @ApplicationScoped
@@ -92,17 +90,13 @@ public class AppConfigAlarmMonitor {
         List<Alarm> alarms = new ArrayList<>(described.metricAlarms());
         alarms.addAll(described.compositeAlarms());
         Alarm alarm = alarms.stream().filter(value -> arn.equals(value.getAlarmArn())).findFirst().orElse(null);
-        Map<String, List<String>> context = new HashMap<>();
-        if (alarm != null) {
-            alarm.getTags().forEach((key, value) -> context.put("aws:ResourceTag/" + key, List.of(value)));
-        }
         Decision decision = alarm instanceof CompositeAlarm
                 ? authorizer.authorizeUnscopedWithoutSourceContext(
                         "appconfig", monitor.alarmRoleArn(), "cloudwatch:DescribeAlarms",
                         id.accountId(), id.region())
                 : authorizer.authorizeWithoutSourceContext(
                         "appconfig", monitor.alarmRoleArn(), "cloudwatch:DescribeAlarms", arn,
-                        id.accountId(), id.partition(), context);
+                        id.accountId(), id.partition());
         if (decision != Decision.ALLOW) {
             throw unavailable(arn, "the monitoring role cannot describe this alarm");
         }

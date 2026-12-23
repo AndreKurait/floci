@@ -107,13 +107,13 @@ class SsmChannelAuthenticationTest {
         SsmChannelAuthentication.Caller caller = new SsmChannelAuthentication.Caller(
                 account, region, "session-key", callerArn, "192.0.2.1", true);
         when(iam.resolveAccountId("session-key")).thenReturn(Optional.of(account));
-        when(authorizer.authorizeRequest("session-key", account, callerArn,
+        when(authorizer.authorizeRequestWithResourceKeys("session-key", account, callerArn,
                 "ssmmessages:OpenDataChannel", sessionArn, partition, "192.0.2.1", true))
                 .thenReturn(Decision.ALLOW);
 
         authentication.authorizeResource(caller, "OpenDataChannel", sessionArn);
 
-        verify(authorizer).authorizeRequest("session-key", account, callerArn,
+        verify(authorizer).authorizeRequestWithResourceKeys("session-key", account, callerArn,
                 "ssmmessages:OpenDataChannel", sessionArn, partition, "192.0.2.1", true);
         verifyNoMoreInteractions(authorizer);
     }
@@ -137,14 +137,14 @@ class SsmChannelAuthenticationTest {
         SsmChannelAuthentication.Caller caller = new SsmChannelAuthentication.Caller(
                 "000000000000", "us-east-1", "test",
                 "arn:aws:iam::000000000000:root", "192.0.2.1", true);
-        when(authorizer.authorizeRequest(anyString(), anyString(), anyString(), anyString(),
+        when(authorizer.authorizeRequestWithResourceKeys(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyString(), anyString(), anyBoolean())).thenReturn(Decision.DENY);
 
         AwsException denied = assertThrows(AwsException.class, () -> authentication.authorizeResource(
                 caller, "OpenDataChannel", "arn:aws:ssm:us-east-1:000000000000:session/other-session"));
 
         assertEquals("AccessDeniedException", denied.getErrorCode());
-        verify(authorizer).authorizeRequest("test", "000000000000", caller.arn(),
+        verify(authorizer).authorizeRequestWithResourceKeys("test", "000000000000", caller.arn(),
                 "ssmmessages:OpenDataChannel", "arn:aws:ssm:us-east-1:000000000000:session/other-session",
                 "aws", "192.0.2.1", true);
     }

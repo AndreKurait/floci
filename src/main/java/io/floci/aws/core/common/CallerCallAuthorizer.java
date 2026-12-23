@@ -89,31 +89,65 @@ public class CallerCallAuthorizer {
      */
     public Decision authorizeWithResourceKeys(String accessKey, String account, String callerArn, String action,
                                               String resourceArn, String partition) {
+        return authorizeWithResourceKeys(accessKey, account, callerArn, action, resourceArn, partition, Map.of());
+    }
+
+    /**
+     * As {@link #authorizeWithResourceKeys(String, String, String, String, String, String)}, with the keys of the
+     * request itself ({@code requestContext}) joined to the resource's, so the caller's policies see both.
+     */
+    public Decision authorizeWithResourceKeys(String accessKey, String account, String callerArn, String action,
+                                              String resourceArn, String partition,
+                                              Map<String, List<String>> requestContext) {
         if (!enforcementEnabled()) {
             return Decision.ALLOW;
         }
-        Map<String, List<String>> resourceContext = Map.of();
-        if (conditions != null && AwsArnUtils.isArn(resourceArn)) {
-            try {
-                resourceContext = conditions.withResourceContext(Map.of(), action, resourceArn);
-            } catch (RuntimeException unreadable) {
-                LOG.warnv(unreadable, "The condition keys of {0} could not be read, so {1} may not {2} it",
-                        resourceArn, callerArn, action);
-                return Decision.DENY;
-            }
+        Map<String, List<String>> context = withResourceKeys(requestContext, action, resourceArn);
+        return context == null ? Decision.DENY
+                : authorize(accessKey, account, callerArn, action, resourceArn, partition, context);
+    }
+
+    /**
+     * The request's keys with the ones the resource gives {@code action}, as a direct request on it has them; the
+     * request's own when this authorizer has no resolver or the ARN is not one. Null when the resource's keys cannot
+     * be read: a check that cannot be decided does not allow the call.
+     */
+    private Map<String, List<String>> withResourceKeys(Map<String, List<String>> context, String action,
+                                                       String resourceArn) {
+        if (conditions == null || !AwsArnUtils.isArn(resourceArn)) {
+            return context;
         }
-        return authorize(accessKey, account, callerArn, action, resourceArn, partition, resourceContext);
+        try {
+            return conditions.withResourceContext(context, action, resourceArn);
+        } catch (RuntimeException unreadable) {
+            LOG.warnv(unreadable, "The condition keys of {0} could not be read, so {1} is refused", resourceArn,
+                    action);
+            return null;
+        }
+    }
+
+    /** As {@link #authorizeRequest}, for a call made on a stored resource whose own keys the caller's policies see. */
+    public Decision authorizeRequestWithResourceKeys(String accessKey, String account, String callerArn,
+                                                     String action, String resourceArn, String partition,
+                                                     String sourceIp, boolean secureTransport) {
+        return authorizeWithResourceKeys(accessKey, account, callerArn, action, resourceArn, partition,
+                transportContext(sourceIp, secureTransport));
     }
 
     /** Evaluates an inbound request using transport facts supplied by its endpoint. */
     public Decision authorizeRequest(String accessKey, String account, String callerArn, String action,
                                      String resourceArn, String partition, String sourceIp, boolean secureTransport) {
+        return authorize(accessKey, account, callerArn, action, resourceArn, partition,
+                transportContext(sourceIp, secureTransport));
+    }
+
+    private static Map<String, List<String>> transportContext(String sourceIp, boolean secureTransport) {
         Map<String, List<String>> context = new HashMap<>();
         if (sourceIp != null && !sourceIp.isBlank()) {
             context.put("aws:SourceIp", List.of(sourceIp));
         }
         context.put("aws:SecureTransport", List.of(Boolean.toString(secureTransport)));
-        return authorize(accessKey, account, callerArn, action, resourceArn, partition, context);
+        return context;
     }
 
     /** Includes the resource conditions resolved from the verified endpoint's backend request. */
@@ -176,7 +210,9 @@ public class CallerCallAuthorizer {
     /**
      * Evaluates an unauthenticated public endpoint's resource policy. An endpoint without a
      * policy retains public access; an attached policy must explicitly allow the anonymous
-     * caller. The transport supplies the source address, never a forwarded identity header.
+     * caller. The transport supplies the source address, never a forwarded identity header. The policy sees the
+     * resource's own keys, such as its tags, as it would on a direct request, and a resource whose keys cannot be
+     * read is refused.
      */
     public Decision authorizeAnonymousResource(String action, String resourceArn, String sourceIp,
                                                boolean secureTransport) {
@@ -198,7 +234,11 @@ public class CallerCallAuthorizer {
             context.put("aws:SourceIp", List.of(sourceIp));
         }
         context.put("aws:SecureTransport", List.of(Boolean.toString(secureTransport)));
-        context = IamConditionContextResolver.withGlobalContext(context, resourceArn, resource.region(),
+        Map<String, List<String>> keyed = withResourceKeys(context, action, resourceArn);
+        if (keyed == null) {
+            return Decision.DENY;
+        }
+        context = IamConditionContextResolver.withGlobalContext(keyed, resourceArn, resource.region(),
                 "anonymous", resource.accountId());
         putRequestTime(context, clock.instant());
         ResourcePolicyDecision grant = evaluator.evaluateResourcePolicyFor(documents, RequestPrincipal.anonymous(),
@@ -219,12 +259,19 @@ public class CallerCallAuthorizer {
         List<String> documents = ResourcePolicyProviders.policiesFor(providers, resource.service(), resourceArn)
                 .stream().map(ResourcePolicy::policyDocument)
                 .filter(document -> document != null && !document.isBlank()).toList();
+        if (documents.isEmpty()) {
+            return ResourcePolicyDecision.NEUTRAL;
+        }
         Map<String, List<String>> context = new HashMap<>();
         if (sourceIp != null && !sourceIp.isBlank()) {
             context.put("aws:SourceIp", List.of(sourceIp));
         }
         context.put("aws:SecureTransport", List.of(Boolean.toString(secureTransport)));
-        context = IamConditionContextResolver.withGlobalContext(context, resourceArn, resource.region(),
+        Map<String, List<String>> keyed = withResourceKeys(context, action, resourceArn);
+        if (keyed == null) {
+            return ResourcePolicyDecision.EXPLICIT_DENY;
+        }
+        context = IamConditionContextResolver.withGlobalContext(keyed, resourceArn, resource.region(),
                 "anonymous", resource.accountId());
         putRequestTime(context, clock.instant());
         return evaluator.evaluateResourcePolicyFor(documents, RequestPrincipal.anonymous(),

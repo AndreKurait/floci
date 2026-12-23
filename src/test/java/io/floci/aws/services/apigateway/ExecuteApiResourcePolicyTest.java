@@ -1,9 +1,12 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -354,6 +357,27 @@ class ExecuteApiResourcePolicyTest {
         assertNull(resourcePolicy.refusal(METHOD_ARN, null));
         verify(enforcement).signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of());
         verify(enforcement).anonymousCallerDecision(INVOKE, METHOD_ARN, Map.of());
+    }
+
+    /**
+     * The legacy {@code test} key acts as the root of the method's account, and its call is decided with the keys the
+     * method gives it, its tags among them, as a signed caller's is, so a Deny on them (a service control policy's)
+     * holds for it too.
+     */
+    @Test
+    void theLegacyKeysCallIsDecidedWithTheMethodsOwnKeysAndTheTransportFacts() {
+        CallerCallAuthorizer callers = mock(CallerCallAuthorizer.class);
+        resourcePolicy = new ExecuteApiResourcePolicy(enforcement, apiGatewayService, callers);
+        String legacy = "AWS4-HMAC-SHA256 Credential=" + SigV4RequestValidator.LEGACY_ACCESS_KEY_ID
+                + "/20261002/" + REGION + "/execute-api/aws4_request";
+        String root = "arn:aws:iam::" + ACCOUNT + ":root";
+        when(callers.authorizeRequestWithResourceKeys(SigV4RequestValidator.LEGACY_ACCESS_KEY_ID, ACCOUNT, root,
+                INVOKE, METHOD_ARN, "aws", "203.0.113.7", true)).thenReturn(Decision.DENY);
+
+        assertEquals("User: " + root + " is not authorized to perform: execute-api:Invoke on resource: "
+                + MASKED_ARN, resourcePolicy.refusal(METHOD_ARN, legacy, "203.0.113.7", true));
+        verify(callers).authorizeRequestWithResourceKeys(SigV4RequestValidator.LEGACY_ACCESS_KEY_ID, ACCOUNT, root,
+                INVOKE, METHOD_ARN, "aws", "203.0.113.7", true);
     }
 
     private String refusal(String verifiedCaller) {
