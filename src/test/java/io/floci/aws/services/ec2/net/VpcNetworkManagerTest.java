@@ -782,6 +782,20 @@ class VpcNetworkManagerTest {
         assertSame(timeout, assertThrows(AttachedDeviceUnconfirmedException.class, this::detachAdditional).getCause());
     }
 
+    @Test
+    void aDetachIsUnconfirmedWhereDockerDoesNotTellTheEndpoints() {
+        nativeHelper("vpc-net", "02:11:22:33:44:55");
+        InspectContainerCmd inspect = docker.inspectContainerCmd("helper");
+        RuntimeException timeout = new RuntimeException(new SocketTimeoutException("Read timed out"));
+        doThrow(timeout).when(inspect).exec();
+        assertSame(timeout, assertThrows(AttachedDeviceUnconfirmedException.class, this::detachAdditional).getCause());
+
+        NotFoundException gone = new NotFoundException("No such container: helper");
+        doThrow(gone).when(inspect).exec();
+        assertSame(gone, assertThrows(NotFoundException.class, this::detachAdditional));
+        verify(docker.disconnectFromNetworkCmd(), never()).exec();
+    }
+
     private void detachAdditional() {
         NativeVpcAddressSpace.detachAdditional(docker, "helper", "vpc-net", "02:11:22:33:44:55", "10.0.1.10");
     }
