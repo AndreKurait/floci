@@ -43,12 +43,10 @@ class S3ReplicationConfigurationIntegrationTest {
 
     @Test
     @Order(1)
-    void createBucket() {
-        given()
-        .when()
-            .put("/" + BUCKET)
-        .then()
-            .statusCode(200);
+    void createBuckets() {
+        createVersionedBucket(BUCKET);
+        createVersionedBucket(BUCKET + "-target");
+        createVersionedBucket(BUCKET + "-other");
     }
 
     /**
@@ -356,11 +354,7 @@ class S3ReplicationConfigurationIntegrationTest {
     @Order(16)
     void accelerateAndReplicationPrecedenceFollowsEachMethodsDispatchOrder() {
         String bucket = "replication-precedence-test";
-        given()
-        .when()
-            .put("/" + bucket)
-        .then()
-            .statusCode(200);
+        createVersionedBucket(bucket);
 
         // PUT ?accelerate&replication executes accelerate: the accelerate body is
         // accepted, and nothing lands in the replication store.
@@ -532,5 +526,85 @@ class S3ReplicationConfigurationIntegrationTest {
         .then()
             .statusCode(404)
             .body(containsString("ReplicationConfigurationNotFoundError"));
+    }
+
+    /** S3 refuses a configuration it cannot follow: replication needs versioning on two existing, different buckets. */
+    @Test
+    @Order(20)
+    void putReplicationNeedsVersioningOnTwoDifferentBuckets() {
+        String source = "replication-requirements-source";
+        String destination = "replication-requirements-destination";
+        String configuration = configuration("", destination);
+        given().when().put("/" + source).then().statusCode(200);
+        refused(source, configuration, "Versioning must be 'Enabled' on the bucket");
+
+        enableVersioning(source);
+        refused(source, configuration, "Destination bucket must exist.");
+
+        given().when().put("/" + destination).then().statusCode(200);
+        refused(source, configuration, "Destination bucket must have versioning enabled.");
+
+        refused(source, configuration("", source), "Destination bucket cannot be the same as the source bucket.");
+
+        enableVersioning(destination);
+        given().body(configuration("<Account>999999999999</Account>", destination))
+                .when().put("/" + source + "?replication").then().statusCode(400);
+        given().body(configuration).when().put("/" + source + "?replication").then().statusCode(200);
+    }
+
+    /** Versioning cannot be suspended on a bucket until its replication configuration is deleted. */
+    @Test
+    @Order(21)
+    void versioningCannotBeSuspendedWhileTheBucketReplicates() {
+        String source = "replication-requirements-source";
+        String suspended = "<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>";
+        given().body(suspended).when().put("/" + source + "?versioning")
+        .then()
+            .statusCode(409)
+            .body(containsString("InvalidBucketState"));
+
+        given().when().delete("/" + source + "?replication").then().statusCode(204);
+        given().body(suspended).when().put("/" + source + "?versioning").then().statusCode(200);
+    }
+
+    private static void refused(String bucket, String configuration, String message) {
+        given().body(configuration).when().put("/" + bucket + "?replication")
+        .then()
+            .statusCode(400)
+            .body(containsString("InvalidRequest"))
+            .body(containsString(message.replace("'", "&apos;")));
+        given().when().get("/" + bucket + "?replication").then().statusCode(404);
+    }
+
+    private static String configuration(String destinationSettings, String destination) {
+        return """
+                <ReplicationConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                    <Role>arn:aws:iam::000000000000:role/replication-role</Role>
+                    <Rule><Status>Enabled</Status>
+                    <Destination><Bucket>arn:aws:s3:::%s</Bucket>%s</Destination></Rule>
+                </ReplicationConfiguration>
+                """.formatted(destination, destinationSettings);
+    }
+
+    private static void createVersionedBucket(String bucket) {
+        given()
+        .when()
+            .put("/" + bucket)
+        .then()
+            .statusCode(200);
+        enableVersioning(bucket);
+    }
+
+    private static void enableVersioning(String bucket) {
+        given()
+            .body("""
+                    <VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                        <Status>Enabled</Status>
+                    </VersioningConfiguration>
+                    """)
+        .when()
+            .put("/" + bucket + "?versioning")
+        .then()
+            .statusCode(200);
     }
 }

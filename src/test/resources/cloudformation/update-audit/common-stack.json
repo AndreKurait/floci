@@ -28,7 +28,7 @@
     "TopicA": {"Type": "AWS::SNS::Topic"},
     "TopicB": {"Type": "AWS::SNS::Topic"},
     "BucketA": {"Type": "AWS::S3::Bucket"},
-    "BucketB": {"Type": "AWS::S3::Bucket"},
+    "BucketB": {"Type": "AWS::S3::Bucket", "Properties": {"VersioningConfiguration": {"Status": "Enabled"}}},
     "BucketPolicyA": {"Type": "AWS::S3::BucketPolicy", "Properties": {"Bucket": {"Ref": "BucketA"}, "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": ["cloudtrail.amazonaws.com", "delivery.logs.amazonaws.com"]}, "Action": "s3:*", "Resource": [{"Fn::GetAtt": ["BucketA", "Arn"]}, {"Fn::Sub": "${BucketA.Arn}/*"}]}]}}},
     "BucketPolicyB": {"Type": "AWS::S3::BucketPolicy", "Properties": {"Bucket": {"Ref": "BucketB"}, "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": ["cloudtrail.amazonaws.com", "delivery.logs.amazonaws.com"]}, "Action": "s3:*", "Resource": [{"Fn::GetAtt": ["BucketB", "Arn"]}, {"Fn::Sub": "${BucketB.Arn}/*"}]}]}}},
     "TopicPolicy": {"Type": "AWS::SNS::TopicPolicy", "Properties": {"Topics": [{"Ref": "TopicA"}, {"Ref": "TopicB"}], "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "cloudtrail.amazonaws.com"}, "Action": "sns:Publish", "Resource": "*"}]}}},

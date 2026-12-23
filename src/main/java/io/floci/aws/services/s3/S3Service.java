@@ -191,7 +191,7 @@ public class S3Service implements Resettable, ResourceProvider {
     public static final String TABLE_WAREHOUSE_BUCKET_SUFFIX = "--table-s3";
     private static final String AUTHENTICATED_USERS_GROUP_URI = "http://acs.amazonaws.com/groups/global/AuthenticatedUsers";
     private static final String LOG_DELIVERY_GROUP_URI = "http://acs.amazonaws.com/groups/s3/LogDelivery";
-    private static final String S3_XML_SCHEMA_ERROR =
+    static final String S3_XML_SCHEMA_ERROR =
             "The XML you provided was not well-formed or did not validate against our published schema.";
     private static final Set<String> OBJECT_OWNERSHIP_VALUES = Set.of(
             "BucketOwnerEnforced", "BucketOwnerPreferred", "ObjectWriter");
@@ -4427,8 +4427,9 @@ public class S3Service implements Resettable, ResourceProvider {
     /**
      * Sets the bucket's versioning status. Versioning cannot be suspended on a bucket with Object
      * Lock, and S3 was recorded refusing it with {@code 409 InvalidBucketState}; enabling it again
-     * is accepted. The check and the write take the bucket monitor that
-     * {@link #putObjectLockConfiguration} takes, so a concurrent suspend and lock cannot both pass.
+     * is accepted. Nor can it be suspended while the bucket has a replication configuration. The checks
+     * and the write take the bucket monitor that {@link #putObjectLockConfiguration} and
+     * {@link #putBucketReplication} take, so a concurrent suspend and lock cannot both pass.
      */
     public void putBucketVersioning(String bucketName, String status) {
         Bucket bucket = requireBucket(bucketName);
@@ -4441,6 +4442,11 @@ public class S3Service implements Resettable, ResourceProvider {
             if ("Suspended".equals(status) && bucket.isObjectLockEnabled()) {
                 throw new AwsException("InvalidBucketState",
                         "An Object Lock configuration is present on this bucket, so the versioning state "
+                                + "cannot be changed.", 409);
+            }
+            if ("Suspended".equals(status) && bucket.getReplicationConfiguration() != null) {
+                throw new AwsException("InvalidBucketState",
+                        "A replication configuration is present on this bucket, so the versioning state "
                                 + "cannot be changed.", 409);
             }
             bucket.setVersioningStatus(status);
@@ -9046,80 +9052,70 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     /**
-     * Stores the bucket replication configuration for round-trip fidelity. The document is
-     * validated minimally (well-formed as a whole, one {@code Role} and at least one {@code Rule}
-     * with a {@code Destination/Bucket}) and stored verbatim; Floci performs no actual replication.
+     * Stores the bucket replication configuration, which {@link S3ReplicationConfiguration} reads. Both buckets must
+     * have versioning enabled, and a rule's destination must exist.
      */
     public void putBucketReplication(String bucketName, String replicationXml) {
         mutateBucket(bucketName, bucket -> {
-            // The whole document is parsed, as S3 parses it: one that is not well-formed after its
-            // configuration ends is refused, not stored for the part that parsed.
-            XmlParser.XmlElement root = XmlParser.parseDocumentElementTree(replicationXml);
-            if (root == null || !"ReplicationConfiguration".equals(root.name())) {
-                throw new AwsException("MalformedXML",
-                        "The XML you provided was not well-formed or did not validate against our published schema.",
-                        400);
+            S3ReplicationConfiguration configuration = S3ReplicationConfiguration.parse(replicationXml);
+            configuration.requireAllowed();
+            if (!"Enabled".equals(bucket.getVersioningStatus())) {
+                throw new AwsException("InvalidRequest",
+                        "Versioning must be 'Enabled' on the bucket to apply a replication configuration", 400);
             }
-            List<Map<String, List<String>>> rules = XmlParser.extractGroupsMulti(replicationXml, "Rule");
-            // Role is a required scalar member of ReplicationConfiguration (botocore
-            // s3/2006-03-01/service-2.json: "Role":{"shape":"Role"}, a string), read from the
-            // configuration's own children and counted as Destination's Bucket is below: a second
-            // Role, or one holding elements, does not validate, and the one Role there is is the
-            // role IAM checks iam:PassRole on.
-            List<XmlParser.XmlElement> roles = root.children().stream()
-                    .filter(c -> "Role".equals(c.name())).toList();
-            XmlParser.XmlElement role = roles.size() == 1 && roles.get(0).children().isEmpty() ? roles.get(0) : null;
-            // A document-wide count of Rule vs Destination elements can't tell a well-formed
-            // document from one where a rule has two Destinations and another has none (the
-            // totals still balance). Destination is a direct child of Rule, so walking the parsed
-            // element tree and inspecting each Rule's own children is the only way to require
-            // that every rule carries exactly its own destination.
-            List<XmlParser.XmlElement> ruleElements = root.children().stream()
-                    .filter(c -> "Rule".equals(c.name())).toList();
-            if (role == null || role.text().isBlank() || ruleElements.isEmpty()) {
-                throw new AwsException("MalformedXML",
-                        "The XML you provided was not well-formed or did not validate against our published schema.",
-                        400);
-            }
-            // ReplicationRule/Status is Required: Yes with enum Enabled|Disabled. Storing an
-            // out-of-enum status would have GetBucketReplication echo back a document AWS
-            // would never have accepted.
-            for (Map<String, List<String>> rule : rules) {
-                List<String> statuses = rule.getOrDefault("Status", List.of());
-                if (statuses.size() != 1 || !REPLICATION_RULE_STATUSES.contains(statuses.get(0))) {
-                    throw new AwsException("MalformedXML",
-                            "The XML you provided was not well-formed or did not validate against "
-                                    + "our published schema.", 400);
+            S3OwnedBucket source = ownedBucket(getBucketOwnerAccountId(bucketName), bucket);
+            for (S3ReplicationConfiguration.Rule rule : configuration.rules()) {
+                Bucket destination = replicationDestination(source, rule.destination())
+                        .map(S3OwnedBucket::bucket)
+                        .orElseThrow(() -> new AwsException("InvalidRequest", "Destination bucket must exist.", 400));
+                if (destination == bucket) {
+                    throw new AwsException("InvalidRequest",
+                            "Destination bucket cannot be the same as the source bucket.", 400);
                 }
-            }
-            // Destination is Required: Yes on Rule, and ReplicationRuleAndOperator/Destination.Bucket
-            // is Required: Yes on Destination — checked against each rule's own children, not the
-            // document as a whole.
-            for (XmlParser.XmlElement ruleElement : ruleElements) {
-                List<XmlParser.XmlElement> ruleDestinations = ruleElement.children().stream()
-                        .filter(c -> "Destination".equals(c.name())).toList();
-                // Bucket is a required *scalar* member of Destination (botocore
-                // s3/2006-03-01/service-2.json: "Bucket":{"shape":"BucketName"}), not a list.
-                // child("Bucket") returns only the first match, so a Destination with two Bucket
-                // elements must be counted explicitly rather than silently accepting the first.
-                List<XmlParser.XmlElement> bucketElements = ruleDestinations.size() == 1
-                        ? ruleDestinations.get(0).children().stream()
-                                .filter(c -> "Bucket".equals(c.name())).toList()
-                        : List.of();
-                XmlParser.XmlElement bucketElement = bucketElements.size() == 1
-                        ? bucketElements.get(0) : null;
-                if (bucketElement == null || bucketElement.text().isBlank()) {
-                    throw new AwsException("MalformedXML",
-                            "The XML you provided was not well-formed or did not validate against "
-                                    + "our published schema.", 400);
+                if (!"Enabled".equals(destination.getVersioningStatus())) {
+                    throw new AwsException("InvalidRequest", "Destination bucket must have versioning enabled.", 400);
                 }
             }
             bucket.setReplicationConfiguration(replicationXml);
         });
     }
 
-    /** The {@code ReplicationRuleStatus} enum from the S3 model. */
-    private static final Set<String> REPLICATION_RULE_STATUSES = Set.of("Enabled", "Disabled");
+    /**
+     * The bucket a rule of {@code source} replicates to: the one of the account the rule gives, or else the source
+     * account's own, or else the one other account's. A bucket name is one bucket on AWS. Where several other accounts
+     * have it here, the rule does not say which it means, so it has none.
+     */
+    Optional<S3OwnedBucket> replicationDestination(S3OwnedBucket source,
+                                                   S3ReplicationConfiguration.Destination destination) {
+        if (!AwsArnUtils.isArnFor(destination.bucketArn(), "s3")) {
+            return Optional.empty();
+        }
+        Map<String, S3OwnedBucket> named = bucketsNamed(S3ResourceArns.bucketOf(destination.bucketArn()));
+        named.values().removeIf(bucket -> isScratchBucket(bucket.bucket())
+                || !bucket.arn().equals(destination.bucketArn()) || !bucket.partition().equals(source.partition()));
+        if (destination.account() != null) {
+            return Optional.ofNullable(named.get(destination.account()));
+        }
+        S3OwnedBucket onlyOne = named.size() == 1 ? named.values().iterator().next() : null;
+        return Optional.ofNullable(named.getOrDefault(source.account(), onlyOne));
+    }
+
+    /** Every account's bucket called {@code bucketName}, by account. */
+    private Map<String, S3OwnedBucket> bucketsNamed(String bucketName) {
+        Map<String, S3OwnedBucket> buckets = new HashMap<>();
+        if (bucketStore instanceof AccountAwareStorageBackend<Bucket> aware) {
+            // An account's own entry comes after a copy from before accounts, and replaces it.
+            aware.findAllAccountEntries(bucketName).forEach(entry ->
+                    buckets.put(entry.accountId(), ownedBucket(entry.accountId(), entry.value())));
+        } else {
+            bucketStore.get(bucketName).ifPresent(bucket -> buckets.put(ownerId(), ownedBucket(ownerId(), bucket)));
+        }
+        return buckets;
+    }
+
+    private S3OwnedBucket ownedBucket(String account, Bucket bucket) {
+        return new S3OwnedBucket(account, listedBucketRegion(bucket), bucket);
+    }
 
     public void deleteBucketReplication(String bucketName) {
         mutateBucket(bucketName, bucket -> bucket.setReplicationConfiguration(null));

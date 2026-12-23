@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.AnalyticsConfiguration;
 import software.amazon.awssdk.services.s3.model.AnalyticsS3BucketDestination;
+import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
 import software.amazon.awssdk.services.s3.model.IntelligentTieringConfiguration;
 import software.amazon.awssdk.services.s3.model.InventoryConfiguration;
 import software.amazon.awssdk.services.s3.model.InventoryS3BucketDestination;
@@ -87,7 +88,7 @@ class CloudFormationS3BucketConfigurationsIntegrationTest {
 
     @Test
     void declaredConfigurationsAreReturnedByS3() {
-        CfnStackWaits.createStack(cfn, stack, template(CONFIGURATIONS).toString(), "CREATE_COMPLETE");
+        createConfiguredBucket();
 
         assertEquals("Enabled", s3.getBucketAbac(request -> request.bucket(bucket)).abacStatus().statusAsString());
         assertEquals(List.of("exported", "plain"), analyticsIds());
@@ -132,7 +133,7 @@ class CloudFormationS3BucketConfigurationsIntegrationTest {
 
     @Test
     void anUpdateRemovesWhatItDropsAndKeepsAConfigurationAddedThroughS3() {
-        CfnStackWaits.createStack(cfn, stack, template(CONFIGURATIONS).toString(), "CREATE_COMPLETE");
+        createConfiguredBucket();
         s3.putBucketAnalyticsConfiguration(request -> request.bucket(bucket).id("external")
                 .analyticsConfiguration(configuration -> configuration.id("external")
                         .storageClassAnalysis(analysis -> { })));
@@ -151,7 +152,7 @@ class CloudFormationS3BucketConfigurationsIntegrationTest {
 
     @Test
     void aFailedUpdatePutsTheConfigurationsBack() {
-        CfnStackWaits.createStack(cfn, stack, template(CONFIGURATIONS).toString(), "CREATE_COMPLETE");
+        createConfiguredBucket();
 
         ObjectNode failed = template("{}");
         ObjectNode secret = failed.withObject("/Resources").putObject("Failure");
@@ -176,6 +177,13 @@ class CloudFormationS3BucketConfigurationsIntegrationTest {
                 """).toString(), "ROLLBACK_COMPLETE");
 
         assertTrue(s3.listBuckets().buckets().isEmpty(), "Creation rollback must remove the bucket");
+    }
+
+    private void createConfiguredBucket() {
+        s3.createBucket(request -> request.bucket("replica"));
+        s3.putBucketVersioning(request -> request.bucket("replica")
+                .versioningConfiguration(versioning -> versioning.status(BucketVersioningStatus.ENABLED)));
+        CfnStackWaits.createStack(cfn, stack, template(CONFIGURATIONS).toString(), "CREATE_COMPLETE");
     }
 
     private List<String> analyticsIds() {

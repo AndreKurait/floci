@@ -231,6 +231,13 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             applyBucketCorsConfiguration(bucketName, props, ctx);
+            boolean replicates = replication != null && replication.isObject();
+            // S3 refuses to suspend versioning while the bucket has a replication configuration, and to put one while
+            // versioning is not enabled.
+            if (!replicates && ctx.reusesPriorEntity(bucketName)
+                    && ctx.previouslyDeclared("ReplicationConfiguration")) {
+                s3Service.deleteBucketReplication(bucketName);
+            }
             applyBucketVersioningConfiguration(bucketName, props, ctx);
             applyObjectLockConfiguration(bucketName, props, ctx, objectLockEnabledOnCreate);
             applyPublicAccessBlockConfiguration(bucketName, props, ctx);
@@ -253,10 +260,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                     s3Service::deleteBucketIntelligentTieringConfiguration, ctx);
             applyConfigurations(bucketName, "InventoryConfigurations", inventories,
                     s3Service::putBucketInventoryConfiguration, s3Service::deleteBucketInventoryConfiguration, ctx);
-            if (replication != null && replication.isObject()) {
+            if (replicates) {
                 s3Service.putBucketReplication(bucketName, S3CfnConfigurationXml.replication(replication));
-            } else if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("ReplicationConfiguration")) {
-                s3Service.deleteBucketReplication(bucketName);
             }
             if (isSet(abacStatus)) {
                 s3Service.putBucketAbac(bucketName, abacStatus);

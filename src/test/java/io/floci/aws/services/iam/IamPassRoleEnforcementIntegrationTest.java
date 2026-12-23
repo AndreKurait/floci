@@ -113,8 +113,8 @@ class IamPassRoleEnforcementIntegrationTest {
         // ReplicationConfiguration its XML body is.
         String role = role("replication");
         String bucket = "passrole-replication-" + suffix();
-        admin("s3").put("/" + bucket).then().statusCode(200);
-        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ADMIN, "s3"), bucket));
+        EnforcementFixtures.createVersionedBucket(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), bucket);
+        EnforcementFixtures.createVersionedBucket(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), bucket + "-target");
         User user = user("passrole-replication");
         String configuration = """
                 <ReplicationConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Role>%s</Role>\

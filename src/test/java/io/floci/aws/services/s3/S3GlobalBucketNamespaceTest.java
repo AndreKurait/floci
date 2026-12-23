@@ -460,6 +460,10 @@ class S3GlobalBucketNamespaceTest {
         // The source (member) account owns the ELB access-logs bucket.
         caller.set(ACCOUNT_A);
         globalNs.createBucket("elb-access-logs-bucket", "us-east-1");
+        globalNs.putBucketVersioning("elb-access-logs-bucket", "Enabled");
+        caller.set(ACCOUNT_B);
+        globalNs.createBucket("central-logs", "us-east-1");
+        globalNs.putBucketVersioning("central-logs", "Enabled");
 
         // The replication custom-resource Lambda calls back under the default/management context.
         caller.set(DEFAULT_ACCT);
@@ -498,6 +502,9 @@ class S3GlobalBucketNamespaceTest {
 
         caller.set(ACCOUNT_A);
         globalNs.createBucket("elb-access-logs-bucket-2", "us-east-1");
+        globalNs.putBucketVersioning("elb-access-logs-bucket-2", "Enabled");
+        globalNs.createBucket("central-logs", "us-east-1");
+        globalNs.putBucketVersioning("central-logs", "Enabled");
         String xml = "<ReplicationConfiguration>"
                 + "<Role>arn:aws:iam::000000000001:role/replication</Role>"
                 + "<Rule><Status>Enabled</Status>"

@@ -469,6 +469,26 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Creates an S3 bucket with versioning enabled in the account {@code authorization} signs for, registering its
+     * deletion with {@code cleanup}.
+     *
+     * @param authorization an S3-scoped header for the account the bucket belongs to
+     */
+    public static void createVersionedBucket(PartitionCleanup cleanup, int port, String authorization,
+                                             String bucket) {
+        s3(port, authorization).when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> removeBucket(port, authorization, bucket));
+        enableVersioning(port, authorization, bucket);
+    }
+
+    /** Enables versioning on a bucket, which replication needs on the source and the destination. */
+    public static void enableVersioning(int port, String authorization, String bucket) {
+        s3(port, authorization).contentType("application/xml")
+                .body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+    }
+
+    /**
      * Deletes an S3 bucket after all its object versions and delete markers. Repeatedly removes
      * the first page so deleting a page cannot invalidate a continuation marker. Retained or
      * locked versions are left for the caller's cleanup to report as a failure.
