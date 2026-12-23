@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -28,8 +29,9 @@ import java.util.UUID;
  * {@code HttpNamespace}) and {@code AWS::ServiceDiscovery::Service}. {@code Ref} returns the id;
  * {@code Fn::GetAtt} exposes {@code Id} and {@code Arn}, plus {@code HostedZoneId} on a DNS
  * namespace and {@code Name} on a service.
- * Description, DnsConfig, HealthCheckConfig and Tags update in place, keeping the prior values to put
- * back when a later resource fails the update; a createOnly change replaces the resource, and the
+ * Description, DnsConfig, HealthCheckConfig, Tags and a DNS namespace's SOA TTL update in place,
+ * keeping the prior values to put back when a later resource fails the update; a createOnly
+ * change replaces the resource, and the
  * dispatcher records it through {@link ReplacementCleanup}. A {@code Ref} to a Number parameter
  * resolves to text, so the numeric DnsConfig and health check fields are coerced back to JSON numbers.
  */
@@ -75,11 +77,13 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         String description = ctx.resolveOptional(props, "Description");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String createOnly = Arrays.asList(name, vpc).toString();
+        boolean dns = !HTTP_NAMESPACE.equals(r.getResourceType());
+        Integer soaTtl = dns ? soaTtl(resolveJson(props, "Properties", ctx)) : null;
 
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             Namespace current = cloudMapService.getNamespace(ctx.priorPhysicalId());
-            snapshot(r, current.getDescription(), null, null, current.getTags());
-            cloudMapService.updateNamespace(ctx.priorPhysicalId(), description);
+            snapshot(r, current.getDescription(), null, null, current.getTags(), dns ? current.getSoaTtl() : null);
+            cloudMapService.updateNamespace(ctx.priorPhysicalId(), description, soaTtl);
             reconcileTags(r.getAttributes().get("Arn"), tags);
             return;
         }
@@ -87,8 +91,9 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         Operation op = switch (r.getResourceType()) {
             case HTTP_NAMESPACE -> cloudMapService.createHttpNamespace(name, null, description, tags, ctx.region());
             case PUBLIC_DNS_NAMESPACE ->
-                    cloudMapService.createPublicDnsNamespace(name, null, description, tags, ctx.region());
-            default -> cloudMapService.createPrivateDnsNamespace(name, vpc, null, description, tags, ctx.region());
+                    cloudMapService.createPublicDnsNamespace(name, null, description, tags, ctx.region(), soaTtl);
+            default -> cloudMapService.createPrivateDnsNamespace(name, vpc, null, description, tags, ctx.region(),
+                    soaTtl);
         };
         Namespace ns = cloudMapService.getNamespace(op.getTargets().get("NAMESPACE"));
         r.setPhysicalId(ns.getId());
@@ -123,7 +128,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             Service current = cloudMapService.getService(ctx.priorPhysicalId());
             snapshot(r, current.getDescription(), current.getDnsConfig(), current.getHealthCheckConfig(),
-                    current.getTags());
+                    current.getTags(), null);
             cloudMapService.updateService(ctx.priorPhysicalId(), description, json(dnsConfig),
                     json(healthCheckConfig));
             reconcileTags(r.getAttributes().get("Arn"), tags);
@@ -140,11 +145,26 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(CREATE_ONLY_ATTR, createOnly);
     }
 
+    /** The SOA time to live of the {@code Properties} a DNS namespace names, or null when it names none. */
+    private static Integer soaTtl(JsonNode properties) {
+        JsonNode ttl = properties.path("DnsProperties").path("SOA").path("TTL");
+        if (ttl.isMissingNode() || ttl.isNull()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(JsonNodes.asText(ttl, "").trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError",
+                    "Value of property Properties.DnsProperties.SOA.TTL must be an integer.", 400);
+        }
+    }
+
     /** Keeps what an in-place update overwrites, for {@link #rollbackUpdate} to put back. */
     private static void snapshot(StackResource r, String description, String dnsConfig,
-                                 String healthCheckConfig, Map<String, String> tags) {
+                                 String healthCheckConfig, Map<String, String> tags, Integer soaTtl) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("Description", description);
+        snapshot.put("SoaTtl", soaTtl);
         snapshot.put("DnsConfig", dnsConfig);
         snapshot.put("HealthCheckConfig", healthCheckConfig);
         snapshot.set("Tags", MAPPER.valueToTree(tags));
@@ -255,7 +275,9 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             cloudMapService.updateService(resource.getPhysicalId(), description,
                     snapshot.path("DnsConfig").stringValue(null), snapshot.path("HealthCheckConfig").stringValue(null));
         } else {
-            cloudMapService.updateNamespace(resource.getPhysicalId(), description);
+            JsonNode soaTtl = snapshot.path("SoaTtl");
+            cloudMapService.updateNamespace(resource.getPhysicalId(), description,
+                    soaTtl.isNumber() ? JsonNodes.intValue(soaTtl) : null);
         }
         Map<String, String> tags = new HashMap<>();
         snapshot.path("Tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));

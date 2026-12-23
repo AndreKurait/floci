@@ -8,11 +8,14 @@ import java.util.Map;
 
 /**
  * AWS Cloud Map namespace. {@code type} is one of DNS_PUBLIC, DNS_PRIVATE, HTTP.
- * DNS namespaces carry a synthesized {@code hostedZoneId}; private DNS namespaces
- * also record the {@code vpc} they were created against.
+ * DNS namespaces carry a synthesized {@code hostedZoneId} and the {@code soaTtl} their
+ * properties name; private DNS namespaces also record the {@code vpc} they were created against.
  */
 @RegisterForReflection
 public class Namespace {
+
+    /** The SOA time to live, in seconds, of a DNS namespace created without one. */
+    public static final int DEFAULT_SOA_TTL = 15;
 
     private String id;
     private String arn;
@@ -25,6 +28,7 @@ public class Namespace {
     private String region;
     private String vpc;
     private String hostedZoneId;
+    private int soaTtl = DEFAULT_SOA_TTL;
     private volatile Map<String, String> tags = new HashMap<>();
 
     public Namespace() {}
@@ -61,6 +65,9 @@ public class Namespace {
 
     public String getHostedZoneId() { return hostedZoneId; }
     public void setHostedZoneId(String hostedZoneId) { this.hostedZoneId = hostedZoneId; }
+
+    public int getSoaTtl() { return soaTtl; }
+    public void setSoaTtl(int soaTtl) { this.soaTtl = soaTtl; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }

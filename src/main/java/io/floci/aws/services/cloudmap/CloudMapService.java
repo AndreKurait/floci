@@ -129,7 +129,14 @@ public class CloudMapService implements StoredResourceArns {
 
     public Operation createPublicDnsNamespace(String name, String creatorRequestId,
                                               String description, Map<String, String> tags, String region) {
+        return createPublicDnsNamespace(name, creatorRequestId, description, tags, region, null);
+    }
+
+    /** As above, with the SOA time to live of the namespace's {@code Properties}, or null for the default. */
+    public Operation createPublicDnsNamespace(String name, String creatorRequestId, String description,
+                                              Map<String, String> tags, String region, Integer soaTtl) {
         Namespace ns = newNamespace(name, "DNS_PUBLIC", description, creatorRequestId, tags, region);
+        applySoaTtl(ns, soaTtl);
         ns.setHostedZoneId(createZone(ns, null));
         namespaceStore.put(ns.getId(), ns);
         return submitOperation("CREATE_NAMESPACE", "NAMESPACE", ns.getId(), region);
@@ -137,10 +144,18 @@ public class CloudMapService implements StoredResourceArns {
 
     public Operation createPrivateDnsNamespace(String name, String vpc, String creatorRequestId,
                                                String description, Map<String, String> tags, String region) {
+        return createPrivateDnsNamespace(name, vpc, creatorRequestId, description, tags, region, null);
+    }
+
+    /** As above, with the SOA time to live of the namespace's {@code Properties}, or null for the default. */
+    public Operation createPrivateDnsNamespace(String name, String vpc, String creatorRequestId,
+                                               String description, Map<String, String> tags, String region,
+                                               Integer soaTtl) {
         if (vpc == null || vpc.isBlank()) {
             throw new AwsException("InvalidInput", "Vpc is required for a private DNS namespace.", 400);
         }
         Namespace ns = newNamespace(name, "DNS_PRIVATE", description, creatorRequestId, tags, region);
+        applySoaTtl(ns, soaTtl);
         ns.setVpc(vpc);
         ns.setHostedZoneId(createZone(ns, new VpcAssociation(vpc, region)));
         namespaceStore.put(ns.getId(), ns);
@@ -250,9 +265,28 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     public void updateNamespace(String id, String description) {
+        updateNamespace(id, description, null);
+    }
+
+    /** Sets the description and, when given, the SOA time to live of a DNS namespace. */
+    public void updateNamespace(String id, String description, Integer soaTtl) {
         Namespace ns = requireNamespace(id);
+        if (soaTtl != null && !isDnsNamespace(ns)) {
+            throw new AwsException("InvalidInput", "Only a DNS namespace has an SOA time to live.", 400);
+        }
+        applySoaTtl(ns, soaTtl);
         ns.setDescription(description);
         namespaceStore.put(id, ns);
+    }
+
+    private static void applySoaTtl(Namespace ns, Integer soaTtl) {
+        if (soaTtl == null) {
+            return;
+        }
+        if (soaTtl < 0) {
+            throw new AwsException("InvalidInput", "The SOA TTL must be at least 0.", 400);
+        }
+        ns.setSoaTtl(soaTtl);
     }
 
     public Operation deleteNamespace(String id, String region) {

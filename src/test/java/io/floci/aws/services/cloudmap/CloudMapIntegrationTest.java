@@ -20,6 +20,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.startsWith;
 
@@ -247,6 +248,33 @@ class CloudMapIntegrationTest {
     }
 
     @Test
+    void dnsNamespacesAnswerTheSoaTtlTheyWereCreatedWith() {
+        String publicId = createDnsNamespace("CreatePublicDnsNamespace",
+                "{\"Name\":\"cm-soa-public.example.com\","
+                        + "\"Properties\":{\"DnsProperties\":{\"SOA\":{\"TTL\":120}}}}");
+        String privateId = createDnsNamespace("CreatePrivateDnsNamespace",
+                "{\"Name\":\"cm-soa-private.example.com\",\"Vpc\":\"vpc-cm123456\","
+                        + "\"Properties\":{\"DnsProperties\":{\"SOA\":{\"TTL\":0}}}}");
+        String defaultId = createDnsNamespace("CreatePublicDnsNamespace",
+                "{\"Name\":\"cm-soa-default.example.com\"}");
+
+        assertThat(soaTtl(publicId), equalTo(120));
+        assertThat(soaTtl(privateId), equalTo(0));
+        assertThat(soaTtl(defaultId), equalTo(15));
+    }
+
+    @Test
+    void aNegativeSoaTtlIsRefusedAndNoNamespaceIsCreated() {
+        call("CreatePublicDnsNamespace", "{\"Name\":\"cm-soa-negative.example.com\","
+                + "\"Properties\":{\"DnsProperties\":{\"SOA\":{\"TTL\":-1}}}}")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidInput"));
+
+        call("ListNamespaces", "{}").then().statusCode(200)
+                .body("Namespaces.Name", not(hasItem("cm-soa-negative.example.com")));
+    }
+
+    @Test
     void deleteNamespaceWithServicesKeepsNamespaceAndZone() {
         String nsId = createDnsNamespace("CreatePrivateDnsNamespace",
                 "{\"Name\":\"cm-inuse.example.com\",\"Vpc\":\"vpc-cm123456\"}");
@@ -328,6 +356,15 @@ class CloudMapIntegrationTest {
                 .extract().jsonPath().getString("OperationId");
         return call("GetOperation", "{\"OperationId\":\"" + operationId + "\"}")
                 .then().statusCode(200).extract().jsonPath().getString("Operation.Targets.NAMESPACE");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Integer soaTtl(String nsId) {
+        Map<String, Object> ns = call("GetNamespace", "{\"Id\":\"" + nsId + "\"}").then().statusCode(200)
+                .extract().jsonPath().getMap("Namespace");
+        Map<String, Object> props = (Map<String, Object>) ns.get("Properties");
+        Map<String, Object> dns = (Map<String, Object>) props.get("DnsProperties");
+        return (Integer) ((Map<String, Object>) dns.get("SOA")).get("TTL");
     }
 
     @SuppressWarnings("unchecked")

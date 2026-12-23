@@ -708,8 +708,8 @@
   "Namespace": {
     "type": "AWS::ServiceDiscovery::PrivateDnsNamespace",
     "fixed": {"Name": "{S}.internal", "Vpc": "@{Vpc}"},
-    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+    "a": {"Properties": {"DnsProperties": {"SOA": {"TTL": 30}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Description": "changed", "Properties": {"DnsProperties": {"SOA": {"TTL": 20}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
   "WebAcl": {
     "type": "AWS::WAFv2::WebACL",
