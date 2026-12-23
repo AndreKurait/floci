@@ -150,23 +150,23 @@ public class EventBridgeHandler {
     }
 
     /**
-     * @param creatorAccount the account of a caller whose request acts on a bus it names by ARN, or null for a request
-     *                       that runs in its caller's own account
+     * @param callerAccount the account of a caller whose request acts on a bus it names by ARN, or null for a request
+     *                      that runs in its caller's own account
      */
-    private Response respond(String action, JsonNode request, String region, String creatorAccount) {
+    private Response respond(String action, JsonNode request, String region, String callerAccount) {
         return switch (action) {
             case "CreateEventBus" -> handleCreateEventBus(request, region);
             case "DeleteEventBus" -> handleDeleteEventBus(request, region);
             case "DescribeEventBus" -> handleDescribeEventBus(request, region);
             case "UpdateEventBus" -> handleUpdateEventBus(request, region);
             case "ListEventBuses" -> handleListEventBuses(request, region);
-            case "PutRule" -> handlePutRule(request, region, creatorAccount);
+            case "PutRule" -> handlePutRule(request, region, callerAccount);
             case "DeleteRule" -> handleDeleteRule(request, region);
             case "DescribeRule" -> handleDescribeRule(request, region);
             case "ListRules" -> handleListRules(request, region);
             case "EnableRule" -> handleEnableRule(request, region);
             case "DisableRule" -> handleDisableRule(request, region);
-            case "PutTargets" -> handlePutTargets(request, region);
+            case "PutTargets" -> handlePutTargets(request, region, callerAccount);
             case "RemoveTargets" -> handleRemoveTargets(request, region);
             case "ListTargetsByRule" -> handleListTargetsByRule(request, region);
             case "ListRuleNamesByTarget" -> handleListRuleNamesByTarget(request, region);
@@ -344,7 +344,7 @@ public class EventBridgeHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    private Response handlePutTargets(JsonNode request, String region) {
+    private Response handlePutTargets(JsonNode request, String region, String callerAccount) {
         String ruleName = JsonNodes.asText(request.path("Rule"), null);
         String busName = JsonNodes.asText(request.path("EventBusName"), null);
         List<Target> targets = new ArrayList<>();
@@ -408,7 +408,7 @@ public class EventBridgeHandler {
                 targets.add(target);
             }
         }
-        int failed = eventBridgeService.putTargets(ruleName, busName, targets, region);
+        int failed = eventBridgeService.putTargets(ruleName, busName, targets, region, callerAccount);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("FailedEntryCount", failed);
         response.putArray("FailedEntries");

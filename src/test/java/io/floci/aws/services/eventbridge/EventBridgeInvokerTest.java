@@ -30,6 +30,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -699,6 +700,20 @@ class EventBridgeInvokerTest {
         verify(eventBridgeService).putEvents(captor.capture(), eq("eu-west-1"), eq("000000000002"));
         assertEquals("arn:aws:events:eu-west-1:000000000002:event-bus/other-account-bus",
                 captor.getValue().get(0).get("EventBusName"));
+    }
+
+    /** An event received from another account goes to the receiver's buses and back to its sender, and no further. */
+    @ParameterizedTest
+    @CsvSource({"000000000001,000000000002,false", "000000000002,000000000002,true",
+            "000000000001,000000000000,true", "000000000000,000000000002,true"})
+    void invokeTarget_eventBusTarget_sendsAReceivedEventOnToNoThirdAccount(String eventAccount, String busAccount,
+                                                                           boolean sent) {
+        Target target = new Target("id1", "arn:aws:events:eu-west-1:" + busAccount + ":event-bus/next", null, null);
+
+        invoker.invokeTarget(target, "{\"source\":\"s\",\"account\":\"" + eventAccount + "\",\"detail\":{}}",
+                "eu-west-1");
+
+        verify(eventBridgeService, times(sent ? 1 : 0)).putEvents(anyList(), any(), any());
     }
 
     @Test
