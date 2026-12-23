@@ -172,8 +172,6 @@ services.ssm.session.SsmSessionService	storage only
 services.ssmmessages.SsmMessageGateway	to do: open agent and session channels
 services.ssoadmin.SsoAdminService	to do: the index of who owns an identity store
 services.ssooidc.SsoOidcService	storage only
-services.stepfunctions.ExecutionLogs	to do: log events waiting for delivery
-services.stepfunctions.StepFunctionsService	to do: running executions, task tokens and activity queues
 services.swf.SwfService	to do: decision and activity task tokens
 services.textract.TextractService	to do: asynchronous jobs
 services.timestreaminfluxdb.TimestreamInfluxDbService	to do: the start and stop of its database containers

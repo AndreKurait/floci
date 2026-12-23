@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -77,11 +78,13 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class StepFunctionsService implements Resettable, ResourceProvider, StoredResourceArns {
+public class StepFunctionsService
+        implements Resettable, AccountPurgeable, ResourceProvider, StoredResourceArns {
     private static final int LIST_EXECUTIONS_MAX_TOKEN_LENGTH = 3096;
 
     private static final Logger LOG = Logger.getLogger(StepFunctionsService.class);
@@ -406,6 +409,56 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             synchronized (this) {
                 tokenResetsInProgress--;
             }
+        }
+    }
+
+    /**
+     * Aborts the account's running executions, as StopExecution does but without a status change event, ends the task
+     * tokens they wait for and forgets the rest of what is in memory for the account. The execution records only
+     * change their status: they are deleted later.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<Execution> executions = new ArrayList<>(executionStore.scanForAccount(accountId, key -> true));
+        synchronized (this) {
+            activeSyncExecutions.forEach((key, active) -> {
+                if (accountId.equals(key.accountId())) {
+                    executions.addAll(active);
+                }
+            });
+        }
+        executions.forEach(execution -> markAborted(execution.getExecutionArn(), execution, null, null));
+        Predicate<String> ofAccount = arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null));
+        Map<String, PendingTask> ended = new HashMap<>();
+        synchronized (this) {
+            pendingTaskTokens.replaceAll((token, task) -> {
+                if (!accountId.equals(task.accountId())) {
+                    return task;
+                }
+                PendingTask aborted = task.result() != null ? task
+                        : task.withResult(new TaskResult(null, new AslExecutor.ExecutionAbortedException()));
+                ended.put(token, aborted);
+                return aborted;
+            });
+            activityQueues.keySet().removeIf(ofAccount);
+            queuedActivityTasks.keySet().removeAll(ended.keySet());
+            pendingTokensByExecution.keySet().removeIf(ofAccount);
+            closedTaskTokens.values().removeIf(closed -> accountId.equals(closed.accountId()));
+        }
+        ended.forEach((token, task) -> {
+            task.result().complete(task.future());
+            synchronized (this) {
+                pendingTaskTokens.remove(token, task);
+                closedTaskTokens.remove(token);
+                taskHeartbeatNanos.remove(token);
+            }
+        });
+        historyCache.keySet().removeIf(ofAccount);
+        executionActivity.purgeAccount(accountId);
+        traces.purgeAccount(accountId);
+        if (executionLogs != null) {
+            // The aborts above were events, too.
+            executionLogs.purgeAccount(accountId);
         }
     }
 
