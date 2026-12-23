@@ -149,6 +149,59 @@ class ServiceRoleCallAuthorizerTest {
         assertTrue(sessions.isEmpty());
     }
 
+    // Catches: a service's own call, which AWS makes over TLS, refused by a role or resource policy that requires TLS.
+    @Test
+    void theServicesOwnCallMeetsAPolicyThatRequiresTls() {
+        String allowTls = """
+                {"Statement":{"Effect":"Allow","Action":"*","Resource":"*",
+                "Condition":{"Bool":{"aws:SecureTransport":"true"}}}}""";
+        String denyPlain = """
+                {"Statement":{"Effect":"Deny","Principal":"*","Action":"*","Resource":"*",
+                "Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}}""";
+        when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(allowTls)));
+        assertEquals(Decision.ALLOW, authorizer.authorize("events", ROLE, INVOKE, FUNCTION, RULE, ACCOUNT));
+        assertEquals(Decision.ALLOW, authorizer.authorizeUnscoped("events", ROLE, "logs:DescribeLogGroups", RULE,
+                ACCOUNT, "us-east-1"));
+
+        when(provider.getResourcePolicies("lambda", FUNCTION))
+                .thenReturn(List.of(new ResourcePolicyProvider.ResourcePolicy(denyPlain, ACCOUNT)));
+        assertEquals(Decision.ALLOW, authorizer.authorize("events", ROLE, INVOKE, FUNCTION, RULE, ACCOUNT));
+
+        when(provider.getResourcePolicies("lambda", FUNCTION)).thenReturn(List.of(
+                new ResourcePolicyProvider.ResourcePolicy(denyPlain.replace("false", "true"), ACCOUNT)));
+        assertEquals(Decision.DENY, authorizer.authorize("events", ROLE, INVOKE, FUNCTION, RULE, ACCOUNT),
+                "the resource's policy sees the key too");
+    }
+
+    // Catches: a role whose trust policy requires TLS not assumed by the service it trusts.
+    @Test
+    void theServicesRequestForTheRoleMeetsATrustPolicyThatRequiresTls() {
+        String condition = "\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"true\"},";
+        role.setAssumeRolePolicyDocument(TRUST.replace("\"Condition\":{", condition));
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("events", ROLE, INVOKE, FUNCTION, RULE, ACCOUNT));
+        assertTrue(authorizer.mayAssume("events", ROLE, RULE, ACCOUNT, Map.of()));
+
+        role.setAssumeRolePolicyDocument(TRUST.replace("\"Condition\":{", condition.replace("true", "false")));
+        assertEquals(Decision.DENY, authorizer.authorize("events", ROLE, INVOKE, FUNCTION, RULE, ACCOUNT));
+        assertFalse(authorizer.mayAssume("events", ROLE, RULE, ACCOUNT, Map.of()));
+        assertTrue(sessions.isEmpty());
+    }
+
+    // Catches: a request known to be sent in plain text let past a Deny on aws:SecureTransport false.
+    @Test
+    void aRequestKnownToBePlainIsStillDeniedByAPolicyThatRequiresTls() {
+        when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(ALLOW, """
+                {"Statement":{"Effect":"Deny","Action":"*","Resource":"*",
+                "Condition":{"Bool":{"aws:SecureTransport":"false"}}}}""")));
+        role.setAssumeRolePolicyDocument(APPCONFIG_TRUST);
+
+        assertEquals(Decision.DENY, authorizer.authorizeWithoutSourceContext("appconfig", ROLE, DESCRIBE_ALARMS,
+                ALARM, ACCOUNT, "aws", Map.of("aws:SecureTransport", List.of("false"))));
+        assertEquals(Decision.ALLOW, authorizer.authorizeWithoutSourceContext("appconfig", ROLE, DESCRIBE_ALARMS,
+                ALARM, ACCOUNT, "aws", Map.of()));
+    }
+
     @Test
     void whetherAServiceMayAssumeARoleIsAnsweredFromItsTrustAlone() {
         String stream = "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/orders";
