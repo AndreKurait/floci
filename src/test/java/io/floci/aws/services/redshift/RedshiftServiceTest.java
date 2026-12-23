@@ -564,6 +564,7 @@ class RedshiftServiceTest {
         when(clusterBackend.get("warehouse")).thenReturn(Optional.of(restored));
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(
                 new AccountAwareStorageBackend.AccountEntry<>("111111111111", "warehouse", restored)));
+        when(clusterBackend.getForAccount("111111111111", "warehouse")).thenReturn(Optional.of(restored));
         when(cm.getContainer("111111111111", "warehouse")).thenReturn(Optional.of(
                 new RedshiftContainerHandle("container", "warehouse", "localhost", 5432)));
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
@@ -721,6 +722,7 @@ class RedshiftServiceTest {
         cluster.setProxyPort(7107);
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(
                 new AccountAwareStorageBackend.AccountEntry<>("111111111111", "survivor", cluster)));
+        when(clusterBackend.getForAccount("111111111111", "survivor")).thenReturn(Optional.of(cluster));
         when(cm.adoptOrStart("111111111111", "survivor", "admin", "Secret123"))
                 .thenReturn(new RedshiftContainerHandle("surviving-container", "survivor", "localhost", 5432));
         doThrow(new IllegalStateException("proxy bind failed")).when(proxyManager).startProxy(
@@ -2147,6 +2149,8 @@ class RedshiftServiceTest {
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(
                 new AccountAwareStorageBackend.AccountEntry<>("111111111111", "cluster-a", clusterA),
                 new AccountAwareStorageBackend.AccountEntry<>("222222222222", "cluster-b", clusterB)));
+        when(clusterBackend.getForAccount("111111111111", "cluster-a")).thenReturn(Optional.of(clusterA));
+        when(clusterBackend.getForAccount("222222222222", "cluster-b")).thenReturn(Optional.of(clusterB));
         when(cm.getContainer(anyString(), anyString())).thenReturn(Optional.empty());
         when(cm.adoptOrStart(eq("111111111111"), eq("cluster-a"), eq("admin"), eq("pw-a")))
                 .thenReturn(new RedshiftContainerHandle("c-a", "cluster-a", "localhost", 5432));
@@ -2174,6 +2178,7 @@ class RedshiftServiceTest {
         cluster.setClusterStatus("available");
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(
                 new AccountAwareStorageBackend.AccountEntry<>("111111111111", "cluster-a", cluster)));
+        when(clusterBackend.getForAccount("111111111111", "cluster-a")).thenReturn(Optional.of(cluster));
         when(cm.getContainer("111111111111", "cluster-a"))
                 .thenReturn(Optional.of(new RedshiftContainerHandle("c-a", "cluster-a", "localhost", 5432)));
 
@@ -2192,6 +2197,7 @@ class RedshiftServiceTest {
         cluster.setClusterStatus("available");
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(
                 new AccountAwareStorageBackend.AccountEntry<>("111111111111", "cluster-a", cluster)));
+        when(clusterBackend.getForAccount("111111111111", "cluster-a")).thenReturn(Optional.of(cluster));
         when(cm.getContainer("111111111111", "cluster-a")).thenReturn(Optional.empty());
         when(cm.adoptOrStart(eq("111111111111"), eq("cluster-a"), eq("admin"), eq("pw-a"))).thenThrow(new RuntimeException("docker down"));
 
@@ -2217,6 +2223,7 @@ class RedshiftServiceTest {
         when(entry.accountId()).thenReturn("111111111111");
         when(entry.key()).thenReturn("c1");
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(entry));
+        when(clusterBackend.getForAccount("111111111111", "c1")).thenReturn(Optional.of(persisted));
         when(cm.getContainer("111111111111", "c1")).thenReturn(Optional.empty());
         RedshiftContainerHandle handle = mock(RedshiftContainerHandle.class);
         when(handle.getHost()).thenReturn("172.17.0.12");

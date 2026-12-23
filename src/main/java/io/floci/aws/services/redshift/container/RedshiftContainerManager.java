@@ -297,6 +297,22 @@ public class RedshiftContainerManager {
         }
     }
 
+    /**
+     * As {@link #stop}, but a container not held here is given up, with a warning, while no Docker daemon answers that
+     * could say whether it is there. A reset would otherwise fail for good where Docker is gone. A later cluster of
+     * the same name removes such a container before it starts its own.
+     */
+    public void stopForReset(String accountId, String clusterIdentifier) {
+        String key = containerKey(accountId, clusterIdentifier);
+        if (!containers.containsKey(key) && !adoptedContainers.containsKey(key)
+                && !lifecycleManager.isDockerReachable()) {
+            LOG.warnv("No Docker daemon answers, so the reset did not look for the container {0}",
+                    containerName(accountId, clusterIdentifier));
+            return;
+        }
+        stop(accountId, clusterIdentifier);
+    }
+
     /** Rolls back startup without destroying a container that survived an earlier process. */
     public void rollbackStartup(String accountId, String clusterIdentifier) {
         String key = containerKey(accountId, clusterIdentifier);
@@ -327,6 +343,13 @@ public class RedshiftContainerManager {
 
     public Optional<RedshiftContainerHandle> getContainer(String accountId, String clusterIdentifier) {
         return Optional.ofNullable(containers.get(containerKey(accountId, clusterIdentifier)));
+    }
+
+    /** The accounts with a container held here, a cluster's or a workgroup's. */
+    public Set<String> accountIds() {
+        return Stream.concat(containers.keySet().stream(), adoptedContainers.keySet().stream())
+                .map(key -> key.substring(0, key.indexOf('/')))
+                .collect(Collectors.toSet());
     }
 
     /** The account's clusters whose container is held here, including one that could not be removed. */

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
@@ -88,6 +89,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
@@ -153,6 +155,10 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     private final List<BiConsumer<String, String>> clusterRemovalListeners = new CopyOnWriteArrayList<>();
     // The accounts closed since the last reset: nothing takes a lock of theirs to change a resource any more.
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
+    // While a reset runs, nothing takes a lock to change a resource of any account.
+    private volatile boolean resetting;
+    // How long a purge or a reset waits for the work under way before it fails, to be tried again.
+    Duration workWait = Duration.ofSeconds(15);
 
     private record ResourceKey(String accountId, String kind, String identifier) { }
 
@@ -166,7 +172,10 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     }
 
     <T> T withResourceLock(String accountId, String kind, String identifier, Supplier<T> work) {
-        return withLockEvenIfPurged(new ResourceKey(accountId, kind, identifier), () -> {
+        return withLockUnchecked(new ResourceKey(accountId, kind, identifier), () -> {
+            if (resetting) {
+                throw new AwsException("ServiceUnavailable", "Floci's state is being reset. Try again.", 503);
+            }
             if (purgedAccounts.contains(accountId)) {
                 boolean snapshot = RedshiftResourceType.SNAPSHOT.stem().equals(kind);
                 throw new AwsException(snapshot ? "ClusterSnapshotNotFound" : "ClusterNotFound",
@@ -176,7 +185,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         });
     }
 
-    private <T> T withLockEvenIfPurged(ResourceKey key, Supplier<T> work) {
+    private <T> T withLockUnchecked(ResourceKey key, Supplier<T> work) {
         ResourceLock scoped = resourceLocks.compute(key, (ignored, existing) -> {
             ResourceLock selected = existing == null ? new ResourceLock() : existing;
             selected.users++;
@@ -189,6 +198,31 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             scoped.lock.unlock();
             resourceLocks.compute(key, (ignored, existing) -> --scoped.users == 0 ? null : scoped);
         }
+    }
+
+    /**
+     * Waits for the work that holds a lock of an account {@code ofAccount} accepts, and returns whether all of it has
+     * ended in time. The caller has the work after it refused first.
+     */
+    private boolean awaitWork(Predicate<String> ofAccount) {
+        long deadline = System.nanoTime() + workWait.toNanos();
+        for (Map.Entry<ResourceKey, ResourceLock> held : resourceLocks.entrySet()) {
+            if (!ofAccount.test(held.getKey().accountId())) {
+                continue;
+            }
+            // Its work began before the caller refused the rest, so this very lock is the one it ends with.
+            ReentrantLock lock = held.getValue().lock;
+            try {
+                if (!lock.tryLock(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+                    return false;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            lock.unlock();
+        }
+        return true;
     }
 
     // Acquire resource locks before the service monitor; snapshot I/O never takes the monitor.
@@ -392,10 +426,42 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                 AwsArnUtils.accountOrDefault(integration.getIntegrationArn(), integration.getAccountId()));
     }
 
-    /** Lets an account that was closed before the reset have clusters again. */
+    /** Refuses new work and waits for what is under way, so that nothing starts a container or writes a dump later. */
+    @Override
+    public void checkReset() {
+        resetting = true;
+        if (!awaitWork(accountId -> true)) {
+            throw new AwsException("ServiceUnavailable",
+                    "Work on Redshift resources is still in progress. Retry the reset.", 503);
+        }
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        resetting = false;
+    }
+
+    /**
+     * Removes every account's clusters while their records still name them. One that could not be stopped stays on
+     * record with its port and fails the reset, which can then run again.
+     */
+    @Override
+    public void beforeReset() {
+        ContainerTeardowns.stopForReset(clusterPurges(accountId -> true, containerManager::stopForReset),
+                Runnable::run);
+        AccountPurgeable.purgeEach(containerManager.accountIds(), this::purgeUnrecordedBackends);
+    }
+
+    /** Deletes the dumps, which no record names any more, and lets an account that was closed have clusters again. */
     @Override
     public void clear() {
+        SnapshotDumpDirectories.deleteAllForReset(dumpRoot());
         purgedAccounts.clear();
+    }
+
+    @Override
+    public void afterReset() {
+        resetting = false;
     }
 
     /**
@@ -407,42 +473,56 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     public void purgeAccount(String accountId) {
         purgedAccounts.add(accountId);
         // What has one of the account's locks began before and ends first; what takes one from here on is refused.
-        for (ResourceKey key : List.copyOf(resourceLocks.keySet())) {
-            if (accountId.equals(key.accountId())) {
-                withLockEvenIfPurged(key, () -> null);
-            }
+        if (!awaitWork(accountId::equals)) {
+            throw new IllegalStateException("Work on Redshift resources of account " + accountId
+                    + " is still in progress");
         }
-        List<Runnable> owned = new ArrayList<>();
-        clusters.scanAllAccountEntries(key -> true).stream()
-                .filter(entry -> accountId.equals(entry.accountId()))
-                .forEach(entry -> owned.add(() -> purgeCluster(entry)));
+        List<Runnable> owned = new ArrayList<>(clusterPurges(accountId::equals, containerManager::stop));
         owned.add(() -> purgeUnrecordedBackends(accountId));
         owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(dumpRoot(), accountId));
         AccountPurgeable.purgeEach(owned, Runnable::run);
     }
 
-    private void purgeCluster(AccountAwareStorageBackend.AccountEntry<Cluster> entry) {
-        String identifier = entry.value().getClusterIdentifier();
-        stopBackend(entry.accountId(), identifier);
+    private List<Runnable> clusterPurges(Predicate<String> ofAccount, BiConsumer<String, String> stopContainer) {
+        return clusters.scanAllAccountEntries(key -> true).stream()
+                .filter(entry -> ofAccount.test(entry.accountId()))
+                .<Runnable>map(entry -> () -> withLockUnchecked(clusterKey(entry), () -> {
+                    purgeCluster(entry.accountId(), entry.key(), stopContainer);
+                    return null;
+                })).toList();
+    }
+
+    private static ResourceKey clusterKey(AccountAwareStorageBackend.AccountEntry<Cluster> entry) {
+        return new ResourceKey(entry.accountId(), RedshiftResourceType.CLUSTER.stem(), entry.key());
+    }
+
+    /** Called with the cluster's lock. The record is read again, as the recovery at startup may have changed it. */
+    private void purgeCluster(String accountId, String key, BiConsumer<String, String> stopContainer) {
+        Cluster cluster = AccountAwareStorageBackend.readInAccount(clusters, accountId, key).orElse(null);
+        if (cluster == null) {
+            return;
+        }
+        String identifier = cluster.getClusterIdentifier();
+        stopBackend(accountId, identifier, stopContainer);
         if (auditLogPublisher != null) {
-            auditLogPublisher.unregister(entry.accountId(), identifier);
+            auditLogPublisher.unregister(accountId, identifier);
         }
         // Off the record before its port is free, so that a purge that runs again frees no port that is taken anew.
-        clusters.deleteForAccount(entry.accountId(), entry.key());
+        AccountAwareStorageBackend.deleteInRecordAccount(clusters, accountId, key);
         clusters.flush();
-        releaseProxyPort(entry.value().getProxyPort());
+        releaseProxyPort(cluster.getProxyPort());
     }
 
     /** Stops what a failed create could not, for which no cluster is on record. Workgroups are Serverless's to stop. */
     private void purgeUnrecordedBackends(String accountId) {
         AccountPurgeable.purgeEach(containerManager.clusterIdentifiers(accountId).stream()
                 .filter(identifier -> !identifier.startsWith(RedshiftContainerManager.SERVERLESS_PREFIX)).toList(),
-                identifier -> stopBackend(accountId, identifier));
+                identifier -> stopBackend(accountId, identifier, containerManager::stop));
     }
 
-    private void stopBackend(String accountId, String identifier) {
+    private void stopBackend(String accountId, String identifier, BiConsumer<String, String> stopContainer) {
         proxyManager.stopProxy(relayKey(accountId, identifier));
-        containerManager.stop(accountId, identifier);
+        stopContainer.accept(accountId, identifier);
         proxyManager.forgetSpectrumRuntime(relayKey(accountId, identifier));
     }
 
@@ -460,14 +540,15 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                         .filter(entry -> "available".equals(entry.value().getClusterStatus()))
                         .toList();
         for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : availableClusters) {
-            // Under the cluster's lock, which a purge of its account waits for before it looks for containers.
-            withLockEvenIfPurged(new ResourceKey(entry.accountId(), RedshiftResourceType.CLUSTER.stem(), entry.key()),
-                    () -> {
-                        if (!purgedAccounts.contains(entry.accountId())) {
-                            recoverCluster(entry);
-                        }
-                        return null;
-                    });
+            // Under the cluster's lock, which a purge or a reset takes before it removes the cluster.
+            withLockUnchecked(clusterKey(entry), () -> {
+                if (!purgedAccounts.contains(entry.accountId())
+                        && AccountAwareStorageBackend.readInAccount(clusters, entry.accountId(), entry.key())
+                                .isPresent()) {
+                    recoverCluster(entry);
+                }
+                return null;
+            });
         }
         clusters.flush();
     }
@@ -1814,7 +1895,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     public void release(String secretArn, String region) {
         ResourceKey key = managedRotationReservations.get(secretArn);
         if (key != null) {
-            withLockEvenIfPurged(key, () -> {
+            withLockUnchecked(key, () -> {
                 managedRotationReservations.remove(secretArn, key);
                 return null;
             });
@@ -2098,11 +2179,13 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
 
         // Replacement containers do not reattach the old anonymous volume, so a plain stop+recreate
         // would silently drop the cluster's data. Dump before stopping and
-        // restore immediately after starting, using a throwaway temp file, so no Snapshot resource is
-        // created or exposed to the caller.
+        // restore immediately after starting, using a throwaway file, so no Snapshot resource is
+        // created or exposed to the caller. It lies with the account's dumps, so that one a failed
+        // reboot keeps goes with them when the account is closed or the state is reset.
         Path tempDump;
         try {
-            tempDump = Files.createTempFile("redshift-reboot-" + clusterIdentifier, ".sql");
+            Path rebootDumps = Files.createDirectories(accountDumpDir().resolve("reboots"));
+            tempDump = Files.createTempFile(rebootDumps, clusterIdentifier + "-", ".sql");
         } catch (IOException e) {
             throw new AwsException("InternalFailure", "Failed to prepare reboot dump file: " + e.getMessage(), 500);
         }

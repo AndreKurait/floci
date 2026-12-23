@@ -57,6 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -970,10 +971,40 @@ class RedshiftContainerManagerTest {
         assertEquals(Optional.of(handle), manager.getContainer(ACCOUNT_ID, "owned"));
         assertEquals(Set.of("owned"), manager.clusterIdentifiers(ACCOUNT_ID));
         assertEquals(Set.of(), manager.clusterIdentifiers("222222222222"));
+        assertEquals(Set.of(ACCOUNT_ID), manager.accountIds());
         doNothing().when(lifecycleManager).removeIfExistsStrict("cont-owned", true);
         manager.stop(ACCOUNT_ID, "owned");
         assertTrue(manager.getContainer(ACCOUNT_ID, "owned").isEmpty());
         assertEquals(Set.of(), manager.clusterIdentifiers(ACCOUNT_ID));
+        assertEquals(Set.of(), manager.accountIds());
+    }
+
+    // Catches: a reset of every service failing for good over one stored cluster where there is no Docker.
+    @Test
+    void aResetWithoutDockerGivesUpOnlyAContainerThatIsNotHeldHere() {
+        when(lifecycleManager.isDockerReachable()).thenReturn(false);
+
+        manager.stopForReset(ACCOUNT_ID, "stored");
+
+        verify(lifecycleManager, never()).removeIfFlociCreatedExistsStrict(anyString(), anyBoolean(), any());
+
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("cont-owned", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        manager.start(ACCOUNT_ID, "owned", "admin", "pass");
+        doThrow(new IllegalStateException("Docker removal failed"))
+                .when(lifecycleManager).removeIfExistsStrict("cont-owned", true);
+        assertThrows(IllegalStateException.class, () -> manager.stopForReset(ACCOUNT_ID, "owned"));
+    }
+
+    @Test
+    void aResetWithDockerLooksForAContainerThatIsNotHeldHere() {
+        when(lifecycleManager.isDockerReachable()).thenReturn(true);
+
+        manager.stopForReset(ACCOUNT_ID, "stored");
+
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(anyString(), anyBoolean(), any());
     }
 
     @Test

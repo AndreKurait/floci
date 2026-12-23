@@ -1887,12 +1887,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         workgroups.clear();
         snapshots.clear();
         // Reset empties the stores before it calls this, so no snapshot is left to name a dump.
-        Path root = dumpRoot();
-        try {
-            SnapshotDumpDirectories.delete(root);
-        } catch (IOException e) {
-            LOG.warnv(e, "Could not delete the snapshot dump directory {0} while clearing state", root);
-        }
+        SnapshotDumpDirectories.deleteAllForReset(dumpRoot());
         purgedAccounts.clear();
     }
 

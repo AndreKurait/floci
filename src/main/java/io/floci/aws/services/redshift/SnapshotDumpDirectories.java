@@ -1,5 +1,7 @@
 package io.floci.aws.services.redshift;
 
+import org.jboss.logging.Logger;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -9,6 +11,8 @@ import java.util.stream.Stream;
 
 /** Deletes directories of snapshot dumps, of which each account has one of its own under a service's root. */
 public final class SnapshotDumpDirectories {
+    private static final Logger LOG = Logger.getLogger(SnapshotDumpDirectories.class);
+
     private SnapshotDumpDirectories() {
     }
 
@@ -28,8 +32,20 @@ public final class SnapshotDumpDirectories {
         }
     }
 
+    /**
+     * Deletes every account's dumps under {@code root} once a reset has wiped the records that name them. A file that
+     * cannot be deleted is logged and left to the next reset, which needs no record to find it.
+     */
+    public static void deleteAllForReset(Path root) {
+        try {
+            delete(root);
+        } catch (IOException e) {
+            LOG.warnv(e, "Could not delete the snapshot dump directory {0} while clearing state", root);
+        }
+    }
+
     /** Deletes {@code directory} with everything in it, if it is there. */
-    public static void delete(Path directory) throws IOException {
+    private static void delete(Path directory) throws IOException {
         if (!Files.isDirectory(directory)) {
             return;
         }

@@ -6,31 +6,41 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.lifecycle.EmulatorInfoController;
+import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.lifecycle.Resettable;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,7 +59,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** What permanently closing an account removes of its provisioned clusters, and what it leaves alone. */
+/** What permanently closing an account, or a reset of the state, removes of the provisioned clusters. */
 class RedshiftAccountPurgeTest {
     private static final String CLOSED = "111111111111";
     private static final String OTHER = "222222222222";
@@ -65,28 +75,34 @@ class RedshiftAccountPurgeTest {
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private AccountAwareStorageBackend<Cluster> clusters;
     private AccountAwareStorageBackend<Snapshot> snapshots;
+    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    private final ServiceConfigAccess access = mock(ServiceConfigAccess.class);
+    private StorageFactory factory;
     private RedshiftService service;
 
     @BeforeEach
     void setUp() {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(directory.toString());
         when(config.defaultAccountId()).thenReturn(CLOSED);
         when(config.services().redshift().proxyBasePort()).thenReturn(7100);
         when(config.services().redshift().proxyMaxPort()).thenReturn(7109);
         when(config.services().redshift().endpointHost()).thenReturn(Optional.of("localhost"));
-        ServiceConfigAccess access = mock(ServiceConfigAccess.class);
         when(access.storageMode("redshift")).thenReturn("persistent");
-        StorageFactory factory = new StorageFactory(config, access);
-        clusters = factory.create("redshift", "redshift-clusters.json", new TypeReference<Map<String, Cluster>>() { });
-        snapshots = factory.create("redshift", "redshift-snapshots.json",
-                new TypeReference<Map<String, Snapshot>>() { });
         when(containers.start(any(), any(), any(), any(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("container", "cluster", "127.0.0.1", 5432));
         doAnswer(invocation -> {
             Files.writeString(invocation.getArgument(3, Path.class), "-- dump");
             return null;
         }).when(containers).takeSnapshot(any(), any(), any(), any(Path.class));
+        open();
+    }
+
+    /** Starts the service on what is stored in {@link #directory}. */
+    private void open() {
+        factory = new StorageFactory(config, access);
+        clusters = factory.create("redshift", "redshift-clusters.json", new TypeReference<Map<String, Cluster>>() { });
+        snapshots = factory.create("redshift", "redshift-snapshots.json",
+                new TypeReference<Map<String, Snapshot>>() { });
         service = new RedshiftService(factory, containers, config, new RegionResolver(REGION, CLOSED), proxies,
                 mock(DockerHostResolver.class), new RedshiftCredentialBroker(), allowServiceCalls());
     }
@@ -241,6 +257,184 @@ class RedshiftAccountPurgeTest {
         verify(containers).stop(CLOSED, "second");
         assertTrue(clusters.scanForAccount(CLOSED, key -> true).isEmpty());
         assertTrue(clusters.getForAccount(OTHER, "third").isPresent());
+    }
+
+    // Catches: the only copy of a cluster's data that a failed reboot kept staying on disk for good.
+    @Test
+    void theDumpAFailedRebootKeepsGoesWithTheAccount() throws Exception {
+        service.createCluster("warehouse", "dc2.large", "admin", "Secret123");
+        when(containers.start(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("daemon down"));
+
+        assertThrows(AwsException.class, () -> service.rebootCluster("warehouse"));
+
+        try (Stream<Path> kept = Files.list(dumps(CLOSED).resolve("reboots"))) {
+            assertEquals(List.of("-- dump"), kept.map(RedshiftAccountPurgeTest::read).toList());
+        }
+        service.purgeAccount(CLOSED);
+        assertFalse(Files.exists(dumps(CLOSED)));
+    }
+
+    // Catches: a cluster stored before records named their account not coming back at startup, or staying for good.
+    @Test
+    void aClusterStoredWithoutAnAccountIsRecoveredAndRemovedLikeAnyOther() throws Exception {
+        clusters.putForAccount(CLOSED, "old", cluster("old", 7101));
+        factory.shutdownAll();
+        Path stored = directory.resolve("redshift-clusters.json");
+        Files.writeString(stored, Files.readString(stored).replace(CLOSED + "/old", "old"));
+        open();
+        assertTrue(clusters.getLegacyForAccount(CLOSED, "old").isPresent());
+        when(containers.adoptOrStart(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new RedshiftContainerHandle("container", "old", "127.0.0.1", 5432));
+
+        service.onStart(null);
+        verify(containers).adoptOrStart(eq(CLOSED), eq("old"), any(), any(), any(), any());
+        service.purgeAccount(CLOSED);
+
+        verify(containers).stop(CLOSED, "old");
+        assertTrue(clusters.scanAllAccountEntries(key -> true).isEmpty());
+        assertTrue(service.reserveProxyPort(7101));
+    }
+
+    // Catches: containers, proxies, ports and dumps that outlive the records which name them.
+    @Test
+    void aResetRemovesTheClustersAndDumpsOfEveryAccount() throws Exception {
+        Cluster warehouse = service.createCluster("warehouse", "dc2.large", "admin", "Secret123");
+        service.createSnapshot("nightly", "warehouse");
+        clusters.putForAccount(OTHER, "sales", cluster("sales", 7105));
+        service.reserveProxyPort(7105);
+        Files.writeString(Files.createDirectories(dumps(OTHER)).resolve("nightly.sql"), "-- other");
+        when(containers.accountIds()).thenReturn(Set.of(OTHER));
+        when(containers.clusterIdentifiers(OTHER)).thenReturn(Set.of("left-over", "serverless_us-east-1_wg"));
+        clearInvocations(containers, proxies);
+
+        reset(service);
+
+        verify(proxies).stopProxy(CLOSED + ":warehouse");
+        verify(containers).stopForReset(CLOSED, "warehouse");
+        verify(proxies).stopProxy(OTHER + ":sales");
+        verify(containers).stopForReset(OTHER, "sales");
+        verify(containers).stop(OTHER, "left-over");
+        verify(containers, never()).stop(OTHER, "serverless_us-east-1_wg");
+        assertTrue(clusters.scanAllAccountEntries(key -> true).isEmpty());
+        assertFalse(Files.exists(directory.resolve("redshift-dumps")));
+        assertTrue(service.reserveProxyPort(7105));
+        assertEquals(warehouse.getProxyPort(),
+                service.createCluster("warehouse", "dc2.large", "admin", "Secret123").getProxyPort());
+    }
+
+    // Catches: a reset that wipes the record of a container that still runs, so that no later one can remove it.
+    @Test
+    void aClusterThatCannotBeStoppedFailsTheResetAndIsStoppedByTheNext() {
+        Cluster stuck = service.createCluster("stuck", "dc2.large", "admin", "Secret123");
+        service.createCluster("warehouse", "dc2.large", "admin", "Secret123");
+        service.createSnapshot("nightly", "warehouse");
+        doThrow(new IllegalStateException("daemon down")).doNothing().when(containers).stopForReset(CLOSED, "stuck");
+
+        assertThrows(IllegalStateException.class, () -> reset(service));
+
+        assertTrue(clusters.getForAccount(CLOSED, "stuck").isPresent());
+        assertFalse(service.reserveProxyPort(stuck.getProxyPort()));
+        assertTrue(clusters.getForAccount(CLOSED, "warehouse").isEmpty(), "one failure must not keep the rest");
+        assertTrue(Files.exists(Path.of(snapshots.getForAccount(CLOSED, "nightly").orElseThrow().getSqlDump())),
+                "a snapshot that stays on record keeps its dump");
+
+        reset(service);
+        assertTrue(clusters.getForAccount(CLOSED, "stuck").isEmpty());
+        assertTrue(service.reserveProxyPort(stuck.getProxyPort()));
+        assertFalse(Files.exists(dumps(CLOSED)));
+    }
+
+    // Catches: a create that was under way during the reset leaving a container nobody removes.
+    @Test
+    void aResetWaitsForACreateAndRefusesTheNextUntilItIsOver() throws Exception {
+        when(containers.start(any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            block();
+            return new RedshiftContainerHandle("container", "late", "127.0.0.1", 5432);
+        });
+        Future<Cluster> creating = executor.submit(
+                () -> service.createCluster("late", "dc2.large", "admin", "Secret123"));
+        assertTrue(working.await(5, TimeUnit.SECONDS));
+
+        service.workWait = Duration.ofMillis(50);
+        assertUnavailable(() -> reset(service));
+        verify(containers, never()).stopForReset(any(), any());
+        service.workWait = Duration.ofSeconds(10);
+        Future<?> resetting = executor.submit(() -> reset(service));
+        assertThrows(TimeoutException.class, () -> resetting.get(200, TimeUnit.MILLISECONDS));
+        assertUnavailable(() -> service.createCluster("later", "dc2.large", "admin", "Secret123"));
+        finish.countDown();
+        creating.get(5, TimeUnit.SECONDS);
+        resetting.get(5, TimeUnit.SECONDS);
+
+        verify(containers).stopForReset(CLOSED, "late");
+        assertTrue(clusters.scanAllAccountEntries(key -> true).isEmpty());
+        assertEquals("available",
+                service.createCluster("later", "dc2.large", "admin", "Secret123").getClusterStatus());
+    }
+
+    // Catches: clusters gone, or refused for good, after a reset that another service did not let happen.
+    @Test
+    void aResetAnotherServiceRefusesLeavesTheClustersAlone() {
+        service.createCluster("warehouse", "dc2.large", "admin", "Secret123");
+        Resettable refusing = mock(Resettable.class);
+        IllegalStateException refusal = new IllegalStateException("busy");
+        doThrow(refusal).when(refusing).checkReset();
+
+        assertSame(refusal, assertThrows(IllegalStateException.class, () -> reset(service, refusing)));
+
+        verify(containers, never()).stopForReset(any(), any());
+        assertEquals("nightly", service.createSnapshot("nightly", "warehouse").getSnapshotIdentifier());
+    }
+
+    // Catches: a cluster whose container the recovery at startup brings up again after the reset removed it.
+    @Test
+    void aResetDuringTheRecoveryAtStartupLeavesNoContainer() throws Exception {
+        for (int i = 0; i < 4; i++) {
+            clusters.putForAccount(i % 2 == 0 ? CLOSED : OTHER, "cluster-" + i, cluster("cluster-" + i, 7101 + i));
+        }
+        Set<String> running = ConcurrentHashMap.newKeySet();
+        when(containers.adoptOrStart(any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            block();
+            running.add(invocation.getArgument(1));
+            return new RedshiftContainerHandle("container", invocation.getArgument(1), "127.0.0.1", 5432);
+        });
+        doAnswer(invocation -> running.remove(invocation.<String>getArgument(1)))
+                .when(containers).stopForReset(any(), any());
+        Future<?> starting = executor.submit(() -> service.onStart(null));
+        assertTrue(working.await(5, TimeUnit.SECONDS));
+        Future<?> resetting = executor.submit(() -> reset(service));
+        assertThrows(TimeoutException.class, () -> resetting.get(200, TimeUnit.MILLISECONDS));
+        finish.countDown();
+        starting.get(5, TimeUnit.SECONDS);
+        resetting.get(5, TimeUnit.SECONDS);
+
+        assertEquals(Set.of(), running);
+        assertTrue(clusters.scanAllAccountEntries(key -> true).isEmpty());
+    }
+
+    /** Resets the state as the endpoint does, which wipes the storage before it has the services clear theirs. */
+    private void reset(Resettable... services) {
+        Instance<Resettable> resettables = mock();
+        when(resettables.iterator()).thenAnswer(invocation -> List.of(services).iterator());
+        Instance<ContainerTeardown> teardowns = mock();
+        when(teardowns.iterator()).thenAnswer(invocation -> List.<ContainerTeardown>of().iterator());
+        new EmulatorInfoController(null, null, factory, resettables, teardowns, null, config,
+                (Instance<InfoContributor>) null).reset();
+    }
+
+    private static void assertUnavailable(Runnable work) {
+        AwsException refused = assertThrows(AwsException.class, work::run);
+        assertEquals("ServiceUnavailable", refused.getErrorCode());
+        assertEquals(503, refused.getHttpStatus());
+    }
+
+    private static String read(Path file) {
+        try {
+            return Files.readString(file);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /** Purges the account while {@code work} is blocked, and has both end. */
