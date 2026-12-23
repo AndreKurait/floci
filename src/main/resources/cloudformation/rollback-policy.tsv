@@ -110,7 +110,7 @@ AWS::EC2::SecurityGroup	own
 AWS::EC2::SecurityGroupEgress	none:no property is updated in place
 AWS::EC2::SecurityGroupIngress	none:no property is updated in place
 AWS::EC2::Subnet	own
-AWS::EC2::SubnetNetworkAclAssociation	unchecked:replaying the previous properties is not checked yet
+AWS::EC2::SubnetNetworkAclAssociation	own
 AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::VPC	own
 AWS::EC2::VPCCidrBlock	own
