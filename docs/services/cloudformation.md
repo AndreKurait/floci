@@ -1234,7 +1234,9 @@ An [`AWS::Serverless::WebSocketApi`](https://docs.aws.amazon.com/serverless-appl
 becomes an API, a stage (`default` unless `StageName` names it), and for each of its `Routes` a route, a Lambda
 integration and a permission to invoke the function for that route only. `Auth` guards the `$connect` route: with
 `CUSTOM` it adds an authorizer for `AuthArn`, which API Gateway invokes with `InvokeRole` or by a permission. As in
-SAM, `Auth` without a `$connect` route or without an `AuthType` fails the template. `Domain` takes no
+SAM, `Auth` without a `$connect` route or without an `AuthType` fails the template, and so does a property the
+resource doesn't have. `Auth` or `AuthorizationType` under a route, which SAM ignores, fails it too, as the API would be
+open. `Domain` takes no
 `MutualTlsAuthentication` or `OwnershipVerificationCertificateArn`. `<Api>.Stage` and `<Api>.DomainName` refer to
 the generated stage and domain name.
 

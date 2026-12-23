@@ -23,6 +23,10 @@ import java.util.regex.Pattern;
  */
 final class SamWebSocketApi {
 
+    private static final Set<String> PROPERTIES = Set.of("AccessLogSettings", "ApiKeySelectionExpression", "Auth",
+            "DefaultRouteSettings", "Description", "DisableExecuteApiEndpoint", "DisableSchemaValidation", "Domain",
+            "FailOnWarnings", "IpAddressType", "Name", "PropagateTags", "RouteSelectionExpression", "RouteSettings",
+            "Routes", "StageName", "StageVariables", "Tags");
     private static final String CONNECT = "$connect";
     private static final String DEFAULT_STAGE = "default";
     private static final Set<String> PREDEFINED_ROUTES = Set.of(CONNECT, "$disconnect", "$default");
@@ -47,6 +51,9 @@ final class SamWebSocketApi {
 
     /** Replaces the API by what it expands into and returns the logical ID of its stage. */
     String expand() {
+        properties.propertyNames().stream().filter(property -> !PROPERTIES.contains(property)).forEach(property -> {
+            throw invalid("property " + property + " not defined for resource of type AWS::Serverless::WebSocketApi");
+        });
         JsonNode routes = parameters.apply(required("Routes"));
         if (!routes.isObject() || routes.isEmpty()) {
             throw invalid("WebSocket API must have at least one route.");
@@ -125,6 +132,11 @@ final class SamWebSocketApi {
         if (!declared.isObject() || !declared.hasNonNull("FunctionArn")) {
             throw invalid("Route must have associated function.");
         }
+        // SAM drops these without a word, which leaves the API open.
+        declared.propertyNames().stream().filter(property -> property.startsWith("Auth")).forEach(property -> {
+            throw invalid("Route '" + routeKey + "' has no property '" + property
+                    + "'. The 'Auth' of the API applies to its $connect route.");
+        });
         if (!PREDEFINED_ROUTES.contains(routeKey) && !ROUTE_KEY.matcher(routeKey).matches()) {
             throw invalid("Route key '" + routeKey + "' must be alphanumeric. Only $connect, $disconnect, and "
                     + "$default special routes are supported.");
