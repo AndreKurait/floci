@@ -406,7 +406,7 @@ public class ApiGatewayExecuteController {
         String refusal = resourcePolicy.connectionsRefusal(regionResolver.partitionForRegion(owner.region()),
                 owner.region(), owner.accountId(), apiId, stageName, httpMethod, proxy,
                 AccountResolver.SIGV4_SCHEME + " Credential=" + signed.credential(), routeContext.sourceIp(),
-                isSecureTransport(uriInfo));
+                routeContext.isSecure(uriInfo));
         if (refusal != null) {
             LOG.debugv("@connections call to API {0} refused: {1}", apiId, refusal);
             return connectionsForbidden();
@@ -904,7 +904,7 @@ public class ApiGatewayExecuteController {
                 && callerCallAuthorizer.evaluateAnonymousResourcePolicy("execute-api:Invoke",
                         buildMethodArn(region, apiId, stageName, httpMethod,
                                 preserveTrailingSlash(path, uriInfo.getRequestUri().getRawPath())), routeContext.sourceIp(),
-                        isSecureTransport(uriInfo)) == ResourcePolicyDecision.EXPLICIT_DENY) {
+                        routeContext.isSecure(uriInfo)) == ResourcePolicyDecision.EXPLICIT_DENY) {
             return gatewayResponse(scope, GatewayResponseType.ACCESS_DENIED, 403,
                     "User is not authorized to access this resource");
         }
@@ -923,7 +923,7 @@ public class ApiGatewayExecuteController {
             String invokeArn = buildMethodArn(region, apiId, stageName, httpMethod,
                     preserveTrailingSlash(path, uriInfo.getRequestUri().getRawPath()));
             if (callerCallAuthorizer.authorizeAnonymousResource("execute-api:Invoke", invokeArn,
-                    routeContext.sourceIp(), isSecureTransport(uriInfo)) != Decision.ALLOW) {
+                    routeContext.sourceIp(), routeContext.isSecure(uriInfo)) != Decision.ALLOW) {
                 return gatewayResponse(scope, GatewayResponseType.ACCESS_DENIED, 403,
                         "User is not authorized to access this resource");
             }
@@ -1139,7 +1139,7 @@ public class ApiGatewayExecuteController {
         return resourcePolicy.refusal(buildMethodArn(region, apiId, stageName, httpMethod,
                         preserveTrailingSlash(path, uriInfo.getRequestUri().getRawPath())),
                 signed ? AccountResolver.SIGV4_SCHEME + " Credential=" + verifiedCredential : null,
-                routeContext.sourceIp(), isSecureTransport(uriInfo));
+                routeContext.sourceIp(), routeContext.isSecure(uriInfo));
     }
 
     /**
@@ -1857,9 +1857,9 @@ public class ApiGatewayExecuteController {
             String methodArn = buildMethodArn(region, apiId, stageName, httpMethod,
                     preserveTrailingSlash(requestPath, uriInfo.getRequestUri().getRawPath()));
             Map<String, List<String>> conditions = AuthorizerPolicyEvaluator.requestConditions(
-                    routeContext.connection(isSecureTransport(uriInfo)));
+                    routeContext.connection(uriInfo));
             ResourcePolicyDecision resourceDecision = callerCallAuthorizer.evaluateAnonymousResourcePolicy(
-                    "execute-api:Invoke", methodArn, routeContext.sourceIp(), isSecureTransport(uriInfo));
+                    "execute-api:Invoke", methodArn, routeContext.sourceIp(), routeContext.isSecure(uriInfo));
             String authorizerMethodArn = buildMethodArn(region, apiId, stageName, httpMethod, requestPath);
             if (!restLambdaAuthorizer.permits(verified, authorizerMethodArn, conditions, resourceDecision)) {
                 return authorizerError(scope, GatewayResponseType.ACCESS_DENIED, 403);
@@ -3770,7 +3770,7 @@ public class ApiGatewayExecuteController {
                     apiId + "/" + stageName + "/" + routeResource).toString();
             String refusal = resourcePolicy.routeRefusal(invokeArn,
                     AccountResolver.SIGV4_SCHEME + " Credential=" + iamResult.credential(),
-                    routeContext.sourceIp(), isSecureTransport(uriInfo));
+                    routeContext.sourceIp(), routeContext.isSecure(uriInfo));
             if (refusal != null) {
                 LOG.debugv("execute-api AWS_IAM refused an HTTP API request: {0}", refusal);
                 return httpApiForbidden();
@@ -4104,7 +4104,8 @@ public class ApiGatewayExecuteController {
         String sourceIp = routeContext.sourceIp();
         // $request.header.* mappings keep the caller's values; only what reaches the backend changes.
         Map<String, List<String>> backendHeaders = HttpApiForwardedHeaders.apply(multiValueHeaders, sourceIp,
-                routeContext.localIp(), headers.getHeaderString("Host"), isSecureTransport(uriInfo) ? "https" : "http");
+                routeContext.localIp(), headers.getHeaderString("Host"),
+                routeContext.isSecure(uriInfo) ? "https" : "http");
         String requestId = routeContext.requestId(headers);
         io.floci.aws.services.apigatewayv2.proxy.RequestContext ctx =
                 new io.floci.aws.services.apigatewayv2.proxy.RequestContext(
@@ -4576,7 +4577,7 @@ public class ApiGatewayExecuteController {
 
             String methodArn = buildMethodArn(region, apiId, stageName, httpMethod, path);
             if (!authorizerPolicyEvaluator.permits(policyDocument, methodArn,
-                    routeContext.connection(isSecureTransport(uriInfo)))) {
+                    routeContext.connection(uriInfo))) {
                 return new RequestAuthorizerResult(Response.status(403)
                         .entity(jsonMessage("User is not authorized to access this resource"))
                         .type(MediaType.APPLICATION_JSON).build(), null);
@@ -4601,10 +4602,6 @@ public class ApiGatewayExecuteController {
     private ObjectNode requestAuthorizerContext(JsonNode response) {
         JsonNode context = response.path("context");
         return context.isObject() && !context.isEmpty() ? (ObjectNode) context : null;
-    }
-
-    private static boolean isSecureTransport(UriInfo uriInfo) {
-        return "https".equals(uriInfo.getRequestUri().getScheme());
     }
 
     /**

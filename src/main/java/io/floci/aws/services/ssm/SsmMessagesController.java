@@ -2,6 +2,7 @@ package io.floci.aws.services.ssm;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ssm.SsmChannelAuthentication.Caller;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -102,7 +103,7 @@ public class SsmMessagesController {
     private Caller authenticate(HttpServerRequest request, byte[] bytes, String action) {
         return authentication.authenticate(request.method().name(), URI.create(request.absoluteURI()),
                 request::getHeader, request::getParam, bytes, action,
-                request.remoteAddress().hostAddress(), request.isSSL());
+                request.remoteAddress().hostAddress(), RequestTransport.isSecure(request));
     }
 
     private void requireEnabled() {

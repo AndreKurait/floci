@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestSourceAddress;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
@@ -419,7 +420,7 @@ public class WebSocketHandler {
         // Extract source IP and user agent from the upgrade request
         String sourceIp = sourceIp(ctx.request());
         String userAgent = ctx.request().getHeader("User-Agent");
-        RequestConnection upgrade = new RequestConnection(sourceIp, ctx.request().isSSL(),
+        RequestConnection upgrade = new RequestConnection(sourceIp, RequestTransport.isSecure(ctx.request()),
                 RequestConnection.headerKeys(ctx.request()));
         // The connection's record, which its authorizer completes and every event of it reads
         ConnectionInfo connection = new ConnectionInfo(connectionId, apiId, stageName, region,

@@ -49,8 +49,9 @@ public record RequestConnection(String sourceIp, boolean secure, Map<String, Str
 
     /** The connection {@code request} arrived on. */
     public static RequestConnection of(HttpServerRequest request) {
-        return new RequestConnection(RequestSourceAddress.of(request), request.isSSL(), headerKeys(request), null,
-                RequestSigning.of(request, Instant.now()), request.isSSL() ? tlsVersion(request.sslSession()) : null);
+        boolean secure = RequestTransport.isSecure(request);
+        return new RequestConnection(RequestSourceAddress.of(request), secure, headerKeys(request), null,
+                RequestSigning.of(request, Instant.now()), secure ? tlsVersion(request.sslSession()) : null);
     }
 
     /** The version of the TLS {@code session} speaks, {@code 1.2} for {@code TLSv1.2}, null for none. */

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.services.ecr.EcrResourceType;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
@@ -881,7 +882,7 @@ public class EcrRegistryDataPlane {
         String arn = AwsArnUtils.Arn.of(
                 "ecr", request.region(), request.accountId(), EcrResourceType.REPOSITORY.prefix() + repository).toString();
         Map<String, List<String>> conditions = new LinkedHashMap<>();
-        conditions.put("aws:SecureTransport", List.of(Boolean.toString(context.request().isSSL())));
+        conditions.put("aws:SecureTransport", List.of(Boolean.toString(RequestTransport.isSecure(context.request()))));
         if (context.request().remoteAddress() != null) {
             conditions.put("aws:SourceIp", List.of(context.request().remoteAddress().hostAddress()));
         }
