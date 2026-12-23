@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
@@ -57,6 +58,7 @@ class ManagedSecretImmediateRotationServiceTest {
         String alias = "alias/managed";
         String first = "arn:aws:kms:us-east-1:000000000000:key/first";
         KmsService kms = Mockito.mock(KmsService.class);
+        Mockito.when(kms.describeKey(alias, REGION)).thenReturn(new KmsKey());
         Mockito.when(kms.findKeyArnOfAccount(alias, "000000000000", REGION)).thenReturn(Optional.of(first));
         FailingStore store = new FailingStore();
         SecretsManagerService service = service(store, kms);

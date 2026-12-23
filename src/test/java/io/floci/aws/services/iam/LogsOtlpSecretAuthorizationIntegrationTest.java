@@ -126,7 +126,7 @@ class LogsOtlpSecretAuthorizationIntegrationTest {
 
         putFilter(user(LOGS + "," + read(managed)), group, "apiKey", managed).statusCode(200);
         call(user(LOGS), "PutSubscriptionFilter", Map.of("logGroupName", group, "filterName", "plain",
-                "filterPattern", "", "destinationArn", "arn:aws:lambda:" + REGION + ":" + ACCOUNT + ":function:none"))
+                "filterPattern", "", "otlpDestination", Map.of("endpoint", "https://otlp.example.com")))
                 .statusCode(200);
     }
 
