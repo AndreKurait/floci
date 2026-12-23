@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -559,14 +560,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public void stopManagedContainers() {
         beginTeardown();
         drainTaskStopper();
-        try (ExecutorService shutdownStopper = newTaskStopper()) {
-            List<CompletableFuture<Void>> stops = new ArrayList<>();
-            for (String taskArn : new ArrayList<>(taskHandles.keySet())) {
-                stops.add(CompletableFuture.runAsync(() -> RequestScopes.runAs(taskAccountId(taskArn),
-                        () -> stopTaskOnShutdown(taskArn)), shutdownStopper));
-            }
-            CompletableFuture.allOf(stops.toArray(CompletableFuture[]::new)).join();
-        }
+        ContainerTeardowns.stopContainers(new ArrayList<>(taskHandles.keySet()),
+                taskArn -> RequestScopes.runAs(taskAccountId(taskArn), () -> stopTaskOnShutdown(taskArn)),
+                "Could not stop every ECS task");
         // Task state is memory-only, so an ENI left behind here would outlive every task that
         // could claim it and reload from EC2's store as an orphan on the next start.
         for (EcsTask task : tasks.values()) {

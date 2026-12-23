@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecs;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -24,6 +25,7 @@ import tools.jackson.core.type.TypeReference;
 
 import java.io.Closeable;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,7 +76,8 @@ class EcsServiceTeardownTest {
             EcsTask task = invocation.getArgument(0);
             return new EcsTaskHandle(task.getTaskArn(), Map.of("app", task.getTaskArn()), Map.of());
         });
-        CountDownLatch firstWave = new CountDownLatch(8);
+        int bound = ContainerTeardowns.CONTAINER_STOP_WIDTH;
+        CountDownLatch firstWave = new CountDownLatch(bound);
         CountDownLatch finishStops = new CountDownLatch(1);
         AtomicInteger active = new AtomicInteger();
         AtomicInteger peak = new AtomicInteger();
@@ -99,8 +102,12 @@ class EcsServiceTeardownTest {
         definition.setImage("busybox:stable");
         service.registerTaskDefinition("parallel-shutdown", List.of(definition), null, null, null,
                 null, null, List.of(), REGION);
-        List<EcsTask> launched = service.runTask(null, "parallel-shutdown", 9, LaunchType.FARGATE, null, null,
-                List.of(), null, REGION);
+        List<EcsTask> launched = new ArrayList<>();
+        while (launched.size() <= bound) {
+            // RunTask places at most ten tasks.
+            launched.addAll(service.runTask(null, "parallel-shutdown", Math.min(10, bound + 1 - launched.size()),
+                    LaunchType.FARGATE, null, null, List.of(), null, REGION));
+        }
         for (EcsTask task : launched) {
             awaitLastStatus(() -> service.describeTasks(null, List.of(task.getTaskArn()), REGION).getFirst(),
                     EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING");
@@ -121,19 +128,19 @@ class EcsServiceTeardownTest {
         shutdown.start();
         try {
             assertTrue(firstWave.await(5, TimeUnit.SECONDS),
-                    "slow ECS tasks must enter shutdown together, within the existing eight-task bound");
+                    "slow ECS tasks must enter shutdown together, up to the teardown's bound");
             assertTrue(shutdown.isAlive(), "shutdown must wait for the task stops");
-            assertEquals(8, peak.get());
+            assertEquals(bound, peak.get());
             verify(manager, never()).releaseTaskNetwork(any(), anyString());
             finishStops.countDown();
             shutdown.join(5000);
             assertFalse(shutdown.isAlive());
             assertNull(failure.get());
             assertEquals(interrupted, interruptionPreserved.get());
-            assertEquals(9, stopped.size());
-            assertEquals(8, peak.get(), "queued tasks must not increase the existing stop concurrency");
-            verify(manager, times(9)).stopTask(any());
-            verify(manager, times(9)).releaseTaskNetwork(any(), anyString());
+            assertEquals(bound + 1, stopped.size());
+            assertEquals(bound, peak.get(), "queued tasks must not increase the stop concurrency");
+            verify(manager, times(bound + 1)).stopTask(any());
+            verify(manager, times(bound + 1)).releaseTaskNetwork(any(), anyString());
         } finally {
             finishStops.countDown();
             shutdown.join(5000);
