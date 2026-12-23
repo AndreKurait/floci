@@ -282,6 +282,21 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
                 self.assertIn(image, self.pulled(calls))
                 self.assertNotIn("prefetch skipped: " + service + "." + key, log)
 
+    def test_opensearch_checks_pull_the_default_engine_image_with_its_digest(self):
+        source = (ROOT / "src/main/java/io/floci/aws/services/opensearch/OpenSearchVersions.java").read_text()
+        default = re.search(r'DEFAULT_VERSION = "([^"]+)"', source).group(1)
+        image = re.search(r'put\("' + re.escape(default) + r'", "([^"]+)"', source).group(1)
+        self.assertRegex(image, r"@sha256:[0-9a-f]{64}$")
+        with tempfile.TemporaryDirectory(prefix="digest-prefetch-test-") as directory:
+            root = Path(directory)
+            catalog = root / "src/main/java/io/floci/aws/services/opensearch"
+            catalog.mkdir(parents=True)
+            shutil.copyfile(ROOT / "src/main/java/io/floci/aws/services/opensearch/OpenSearchVersions.java",
+                            catalog / "OpenSearchVersions.java")
+            calls, log = run_shard(root, "OpenSearchDomainRestartNightlyIntegrationTest")
+        self.assertIn(image, self.pulled(calls))
+        self.assertNotIn("prefetch skipped: OpenSearch default image", log)
+
     def test_unrelated_shard_pulls_neither_pinned_image(self):
         calls, _ = self.shard("UnrelatedUnitTest")
         self.assertEqual([], self.pulled(calls))
