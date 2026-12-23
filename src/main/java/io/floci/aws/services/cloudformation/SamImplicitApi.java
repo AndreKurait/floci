@@ -24,11 +24,11 @@ final class SamImplicitApi {
     }
 
     /**
-     * @param id        {@link #REST} or {@link #HTTP}
-     * @param functions the functions with such events
-     * @param globals   what the template's {@code Globals} say about every function
+     * @param id      {@link #REST} or {@link #HTTP}
+     * @param owners  the functions and state machines with such events
+     * @param globals the template's {@code Globals}
      */
-    static ObjectNode resource(ObjectMapper mapper, String id, Collection<JsonNode> functions, JsonNode globals,
+    static ObjectNode resource(ObjectMapper mapper, String id, Collection<JsonNode> owners, JsonNode globals,
                                SamConditions conditions) {
         ObjectNode api = mapper.createObjectNode();
         api.put("Type", HTTP.equals(id) ? "AWS::Serverless::HttpApi" : "AWS::Serverless::Api");
@@ -36,36 +36,37 @@ final class SamImplicitApi {
         if (REST.equals(id)) {
             properties.put("StageName", "Prod");
         }
-        for (JsonNode function : functions) {
-            JsonNode tags = setting(function, globals, "Tags");
-            if (tags.isObject() && SamTransformProcessor.isTruthy(setting(function, globals, "PropagateTags"))) {
+        for (JsonNode owner : owners) {
+            JsonNode tags = setting(owner, globals, "Tags");
+            if (tags.isObject() && SamTransformProcessor.isTruthy(setting(owner, globals, "PropagateTags"))) {
                 ObjectNode all = properties.path("Tags") instanceof ObjectNode existing
                         ? existing : properties.putObject("Tags");
                 tags.properties().forEach(tag -> all.set(tag.getKey(), tag.getValue().deepCopy()));
                 properties.put("PropagateTags", true);
             }
         }
-        List<String> functionConditions = functions.stream().map(SamConditions::of).toList();
-        if (functionConditions.stream().allMatch(Objects::nonNull)) {
+        List<String> ownerConditions = owners.stream().map(SamConditions::of).toList();
+        if (ownerConditions.stream().allMatch(Objects::nonNull)) {
             api.put("Condition", conditions.any(id + "Condition",
-                    functionConditions.stream().distinct().sorted().toList()));
+                    ownerConditions.stream().distinct().sorted().toList()));
         }
-        policy(functions, "DeletionPolicy", List.of("Retain", "Delete"))
+        policy(owners, "DeletionPolicy", List.of("Retain", "Delete"))
                 .ifPresent(policy -> api.put("DeletionPolicy", policy));
-        policy(functions, "UpdateReplacePolicy", List.of("Retain", "Snapshot", "Delete"))
+        policy(owners, "UpdateReplacePolicy", List.of("Retain", "Snapshot", "Delete"))
                 .ifPresent(policy -> api.put("UpdateReplacePolicy", policy));
         return api;
     }
 
-    private static JsonNode setting(JsonNode function, JsonNode globals, String name) {
-        JsonNode own = function.path("Properties").path(name);
-        return SamTransformProcessor.isTruthy(own) ? own : globals.path(name);
+    private static JsonNode setting(JsonNode owner, JsonNode globals, String name) {
+        JsonNode own = owner.path("Properties").path(name);
+        String section = SamEvent.Owner.of(owner) == SamEvent.Owner.STATE_MACHINE ? "StateMachine" : "Function";
+        return SamTransformProcessor.isTruthy(own) ? own : globals.path(section).path(name);
     }
 
-    /** The first of {@code policies} that a function has. */
-    private static Optional<String> policy(Collection<JsonNode> functions, String attribute, List<String> policies) {
-        List<String> declared = functions.stream()
-                .map(function -> JsonNodes.asText(function.path(attribute), "")).toList();
+    /** The first of {@code policies} that a function or state machine has. */
+    private static Optional<String> policy(Collection<JsonNode> owners, String attribute, List<String> policies) {
+        List<String> declared = owners.stream()
+                .map(owner -> JsonNodes.asText(owner.path(attribute), "")).toList();
         return policies.stream().filter(declared::contains).findFirst();
     }
 }

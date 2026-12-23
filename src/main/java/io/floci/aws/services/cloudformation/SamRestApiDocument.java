@@ -231,7 +231,7 @@ final class SamRestApiDocument {
     }
 
     /** Has {@code operation} take the model that an event names, and validate what the event says. */
-    void addRequestModel(SamFunctionEvent event, JsonNode models, ObjectNode operation) {
+    void addRequestModel(SamEvent event, JsonNode models, ObjectNode operation) {
         JsonNode declared = parameters.apply(event.properties().path("RequestModel"));
         if (!isSet(declared)) {
             return;
@@ -270,7 +270,7 @@ final class SamRestApiDocument {
         }
     }
 
-    private static boolean flag(SamFunctionEvent event, JsonNode declared, String property) {
+    private static boolean flag(SamEvent event, JsonNode declared, String property) {
         JsonNode flag = declared.path(property);
         if (!flag.isMissingNode() && !flag.isNull() && !flag.isBoolean()) {
             throw event.invalid("Unable to set Validator to RequestModel. " + property + " must be a boolean type, "

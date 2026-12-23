@@ -35,10 +35,10 @@ final class SamRestApiEvents {
     private final ObjectMapper mapper;
     private final UnaryOperator<JsonNode> parameters;
     private final SamConditions conditions;
-    private final SamFunctionTargets targets;
+    private final SamEventTargets targets;
 
     SamRestApiEvents(ObjectMapper mapper, UnaryOperator<JsonNode> parameters, SamConditions conditions,
-                     SamFunctionTargets targets) {
+                     SamEventTargets targets) {
         this.mapper = mapper;
         this.parameters = parameters;
         this.conditions = conditions;
@@ -46,10 +46,10 @@ final class SamRestApiEvents {
     }
 
     /**
-     * @param condition the function's condition, or {@code null}
+     * @param condition the condition of the function or state machine, or {@code null}
      * @param method    in lower case, {@code any} for every method
      */
-    record Route(SamFunctionEvent event, String condition, String apiId, String path, String method) {
+    record Route(SamEvent event, String condition, String apiId, String path, String method) {
 
         String operationName() {
             return "any".equals(method) ? SamTransformProcessor.ANY_METHOD : method;
@@ -61,10 +61,10 @@ final class SamRestApiEvents {
      *
      * @param implicitApi the API of the events that name none
      */
-    static List<Route> collect(List<SamFunctionEvent> events, JsonNode resources, String implicitApi,
+    static List<Route> collect(List<SamEvent> events, JsonNode resources, String implicitApi,
                                UnaryOperator<JsonNode> parameters) {
         List<Route> routes = new ArrayList<>();
-        for (SamFunctionEvent event : events) {
+        for (SamEvent event : events) {
             if (!"Api".equals(event.type())) {
                 continue;
             }
@@ -75,7 +75,7 @@ final class SamRestApiEvents {
                 throw event.invalid(REFERENCE);
             }
             String method = event.requiredText("Method", parameters.apply(event.properties().path("Method")));
-            routes.add(new Route(event, SamConditions.of(resources.path(event.functionId())), apiId,
+            routes.add(new Route(event, SamConditions.of(resources.path(event.ownerId())), apiId,
                     event.requiredText("Path", parameters.apply(event.properties().path("Path"))),
                     SamTransformProcessor.ANY_METHOD.equalsIgnoreCase(method) ? "any"
                             : method.toLowerCase(Locale.ROOT)));
@@ -84,12 +84,12 @@ final class SamRestApiEvents {
     }
 
     /** Whether an event belongs to the API that all events without a {@code RestApiId} share. */
-    private static boolean sharesImplicitApi(SamFunctionEvent event, JsonNode resources) {
+    private static boolean sharesImplicitApi(SamEvent event, JsonNode resources) {
         return !event.properties().hasNonNull("RestApiId")
                 || SamImplicitApi.REST.equals(apiId(event)) && !resources.has(SamImplicitApi.REST);
     }
 
-    private static String apiId(SamFunctionEvent event) {
+    private static String apiId(SamEvent event) {
         JsonNode reference = event.properties().path("RestApiId");
         return JsonNodes.asText(reference.isString() ? reference : reference.path("Ref"), null);
     }
@@ -161,12 +161,16 @@ final class SamRestApiEvents {
                     + route.path() + "\".");
         }
         ObjectNode operation = existing.isObject() ? (ObjectNode) existing.deepCopy() : mapper.createObjectNode();
-        ObjectNode integration = integration(route, eventAuth, api.path("Auth"), auth);
-        operation.set("x-amazon-apigateway-integration", integration);
-        operation.putObject("responses");
-        new SamRestApiDocument(mapper, apiId, document, parameters)
-                .addRequestModel(route.event(), api.path("Models"), operation);
-        addParameters(route.event(), operation, integration, SamRestApiDocument.isSwagger(document));
+        if (route.event().owner() == SamEvent.Owner.STATE_MACHINE) {
+            SamStateMachine.integrate(route.event(), targets.id(route.event().ownerId()), operation, parameters);
+        } else {
+            ObjectNode integration = integration(route, eventAuth, api.path("Auth"), auth);
+            operation.set("x-amazon-apigateway-integration", integration);
+            operation.putObject("responses");
+            new SamRestApiDocument(mapper, apiId, document, parameters)
+                    .addRequestModel(route.event(), api.path("Models"), operation);
+            addParameters(route.event(), operation, integration, SamRestApiDocument.isSwagger(document));
+        }
         if (SamTransformProcessor.isTruthy(eventAuth)) {
             auth.guard(route.event(), eventAuth, document, operation);
         }
@@ -219,7 +223,7 @@ final class SamRestApiEvents {
         JsonNode event = route.event().properties();
         String transferMode = JsonNodes.asText(parameters.apply(event.path("ResponseTransferMode")), "");
         ObjectNode integration = mapper.createObjectNode().put("type", "aws_proxy").put("httpMethod", "POST");
-        integration.set("uri", functionUri(route.event().functionId(), STREAM.equals(transferMode)));
+        integration.set("uri", functionUri(route.event().ownerId(), STREAM.equals(transferMode)));
         if (STREAM.equals(transferMode)) {
             integration.put("responseTransferMode", "STREAM");
         }
@@ -265,7 +269,7 @@ final class SamRestApiEvents {
                 ? mapper.missingNode() : role.deepCopy();
     }
 
-    private void addParameters(SamFunctionEvent event, ObjectNode operation, ObjectNode integration,
+    private void addParameters(SamEvent event, ObjectNode operation, ObjectNode integration,
                                boolean swagger) {
         JsonNode declared = event.properties().path("RequestParameters");
         if (!SamTransformProcessor.isTruthy(declared)) {
