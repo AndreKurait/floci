@@ -207,9 +207,10 @@ class ImageDefaultsPinnedTest {
      * The ECR backing registry keeps its {@code registry:2} tag and adds the digest of the tag's
      * multi-architecture index. A bare {@code registry:2} names a tag that a machine with an old
      * cached copy keeps running: an old registry build reads query strings differently, which
-     * changes how ECR access checks behave. {@code ImageCacheService} only reuses a local image
-     * whose digests include the one in the reference, so the pin also keeps the CI prefetch and Floci
-     * on one image.
+     * changes how ECR access checks behave. {@code ImageCacheService} reuses a local image only when
+     * its digests include the one in the reference, whichever repository name it was pulled under, so
+     * the pin also keeps the CI prefetch and Floci on one image. Where no registry answers, it falls
+     * back to the local image of the tag, with a warning.
      */
     @Test
     void ecrRegistryDefaultKeepsItsTagAndPinsAnImageDigest() throws Exception {
