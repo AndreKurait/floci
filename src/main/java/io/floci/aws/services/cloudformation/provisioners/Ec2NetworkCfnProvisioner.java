@@ -583,6 +583,10 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         Boolean enableDns64 = ctx.resolveOptionalBoolean(props, "EnableDns64");
         JsonNode dnsNames = props != null && props.hasNonNull("PrivateDnsNameOptionsOnLaunch")
                 ? ctx.engine().resolveNode(props.get("PrivateDnsNameOptionsOnLaunch")) : null;
+        // Read before the subnet is created, so that a value that is no boolean leaves none behind.
+        Boolean aRecord = dnsNames == null ? null : ctx.resolveOptionalBoolean(dnsNames, "EnableResourceNameDnsARecord");
+        Boolean aaaaRecord = dnsNames == null ? null
+                : ctx.resolveOptionalBoolean(dnsNames, "EnableResourceNameDnsAAAARecord");
         Integer lniIndex = ctx.resolveOptionalInt(props, "EnableLniAtDeviceIndex");
         boolean ipv6Native = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "Ipv6Native"));
         String outpostArn = nonBlank(ctx.resolveOptionalWritten(props, "OutpostArn"));
@@ -647,11 +651,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             if (dnsNames != null && dnsNames.isObject()) {
                 setSubnetAttribute(r, subnet, reuse, ctx, "privateDnsHostnameTypeOnLaunch",
                         ctx.resolveOptionalWritten(dnsNames, "HostnameType"), subnet.getPrivateDnsHostnameTypeOnLaunch());
-                Boolean aRecord = ctx.resolveOptionalBoolean(dnsNames, "EnableResourceNameDnsARecord");
                 setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsARecordOnLaunch",
                         aRecord == null ? null : aRecord.toString(),
                         String.valueOf(subnet.isEnableResourceNameDnsARecordOnLaunch()));
-                Boolean aaaaRecord = ctx.resolveOptionalBoolean(dnsNames, "EnableResourceNameDnsAAAARecord");
                 setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsAAAARecordOnLaunch",
                         aaaaRecord == null ? null : aaaaRecord.toString(),
                         String.valueOf(subnet.isEnableResourceNameDnsAAAARecordOnLaunch()));
@@ -660,15 +662,15 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Applies one ModifySubnetAttribute setting. On a reused subnet whose value changes, the value
-     * it has now is recorded first, so a rollback puts it back.
+     * Applies one ModifySubnetAttribute setting. A reused subnet that has the value already is left alone; when its
+     * value changes, the one it has now is recorded first, so a rollback puts it back.
      */
     private void setSubnetAttribute(StackResource r, Subnet subnet, boolean reuse, ProvisionContext ctx,
                                     String attribute, String desired, String current) {
-        if (desired == null) {
+        if (desired == null || reuse && desired.equals(current)) {
             return;
         }
-        if (reuse && ctx.isUpdate() && !desired.equals(current)) {
+        if (reuse && ctx.isUpdate()) {
             ObjectNode prior = inPlacePrior(r, subnet.getSubnetId(), ctx);
             ObjectNode attributes = prior.has("subnetAttributes")
                     ? (ObjectNode) prior.get("subnetAttributes") : prior.putObject("subnetAttributes");
