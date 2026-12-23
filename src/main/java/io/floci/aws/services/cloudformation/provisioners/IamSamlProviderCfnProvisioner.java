@@ -169,7 +169,7 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
+        SettledValues.carryFailedUndo(previous, attempted, SNAPSHOT_ATTR);
     }
 
     @Override
