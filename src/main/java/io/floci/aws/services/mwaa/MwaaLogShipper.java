@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.ModuleLoggingConfiguration;
@@ -139,7 +140,7 @@ public class MwaaLogShipper {
         String account = MwaaEnvironmentManager.environmentAccount(environment);
         String region = regionResolver.regionOf(environment.getArn());
         sink.ensureGroup(account, group, region);
-        return AwsArnUtils.Arn.of("logs", region, account, "log-group:" + group + ":*").toString();
+        return AwsArnUtils.Arn.of("logs", region, account, CloudWatchLogsResourceType.LOG_GROUP.prefix() + group + ":*").toString();
     }
 
     /** Whether a log type is enabled at {@code DEBUG}, which Airflow only logs when told to. */

@@ -1,7 +1,6 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.iam.ServicePrincipalKeys;
 import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.Yaml;
 
@@ -17,9 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ApsAlertManagerDefinitionFileTest {
 
     private static final String FLOCI = "http://floci.test:4566";
-    private static final String WORKSPACE_ACCOUNT = "111111111111";
-    private static final ServicePrincipalKeys.Key WORKSPACE_KEY = new ServicePrincipalKeys().issue("aps",
-            "arn:aws:aps:us-east-1:" + WORKSPACE_ACCOUNT + ":workspace/ws-1", WORKSPACE_ACCOUNT);
+    private static final ApsPublishKeys.Key WORKSPACE_KEY =
+            new ApsPublishKeys.Key("AKIAPUBLISHKEY000001", "minted+secret/0123456789");
 
     @Test
     void anSnsReceiverPublishesToFlociWithTheKeyStandingForAmpActingForTheWorkspace() {

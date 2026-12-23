@@ -2,6 +2,7 @@ package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.mwaa.MwaaEnvironmentManager;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
@@ -97,7 +98,8 @@ public class MwaaWebProxy {
 
     private final Duration restApiTimeout;
 
-    private HttpServer server;
+    /** One server per address, all on one port. */
+    private List<HttpServer> servers = List.of();
     private HttpClient client;
 
     public MwaaWebProxy(String environmentName, Vertx vertx, String backendHost, int backendPort,
@@ -133,19 +135,35 @@ public class MwaaWebProxy {
      * {@code serverKeyCertOptions} the proxy serves HTTPS with that key and certificate.
      */
     public void start(int proxyPort, KeyCertOptions serverKeyCertOptions) throws Exception {
+        start(proxyPort, serverKeyCertOptions, List.of("127.0.0.1"));
+    }
+
+    /** {@link #start(int, KeyCertOptions)} on each of {@code hosts}, one server apiece sharing the handler. */
+    public void start(int proxyPort, KeyCertOptions serverKeyCertOptions, List<String> hosts) throws Exception {
+        start(proxyPort, serverKeyCertOptions, hosts, ConnectionAdmission.ALL);
+    }
+
+    /** {@link #start(int, KeyCertOptions, List)}, serving only the connections {@code admission} admits. */
+    public void start(int proxyPort, KeyCertOptions serverKeyCertOptions, List<String> hosts,
+                      ConnectionAdmission admission) throws Exception {
         client = vertx.createHttpClient(new HttpClientOptions()
                 .setConnectTimeout(5000)
                 .setKeepAlive(true));
-        HttpServerOptions serverOptions = new HttpServerOptions()
-                .setHost("0.0.0.0")
-                .setPort(proxyPort);
-        if (serverKeyCertOptions != null) {
-            serverOptions.setSsl(true).setKeyCertOptions(serverKeyCertOptions);
-        }
-        server = vertx.createHttpServer(serverOptions);
-        server.requestHandler(this::handleRequest);
+        List<HttpServer> created = new ArrayList<>();
+        servers = created;
         try {
-            server.listen().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            for (String host : hosts) {
+                HttpServerOptions serverOptions = new HttpServerOptions()
+                        .setHost(host)
+                        .setPort(proxyPort);
+                if (serverKeyCertOptions != null) {
+                    serverOptions.setSsl(true).setKeyCertOptions(serverKeyCertOptions);
+                }
+                HttpServer server = vertx.createHttpServer(serverOptions);
+                server.requestHandler(ConnectionAdmission.requests(vertx, admission, this::handleRequest));
+                created.add(server);
+                server.listen().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            }
         } catch (ExecutionException e) {
             // The manager only tracks proxies that started, so release what this one holds here.
             stop();
@@ -155,15 +173,20 @@ public class MwaaWebProxy {
             stop();
             throw new IllegalStateException("Timed out binding MWAA web proxy for environment "
                     + environmentName + " on port " + proxyPort, e);
+        } catch (InterruptedException e) {
+            stop();
+            throw e;
+        } catch (RuntimeException e) {
+            // One that throws while it opens leaves none of those before it listening.
+            stop();
+            throw e;
         }
         LOG.infov("MWAA web proxy started for environment {0} on port {1} -> {2}:{3}",
                 environmentName, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
 
     public void stop() {
-        if (server != null) {
-            server.close();
-        }
+        servers.forEach(HttpServer::close);
         if (client != null) {
             client.close();
         }

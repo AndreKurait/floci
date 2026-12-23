@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -15,11 +16,15 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
 import io.floci.aws.services.eventbridge.ScheduleExpressionParser;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -77,9 +82,9 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     private static final String PUBLIC_PARAMETER_PATH = "/aws/service";
     private static final String PUBLIC_PARAMETER_PREFIX = PUBLIC_PARAMETER_PATH + "/";
-    private static final String DOCUMENT_PREFIX = "document/";
-    private static final String PARAMETER_PREFIX = "parameter/";
-    private static final String ASSOCIATION_PREFIX = "association/";
+    private static final String DOCUMENT_PREFIX = SsmResourceType.DOCUMENT.prefix();
+    private static final String PARAMETER_PREFIX = SsmResourceType.PARAMETER.prefix();
+    private static final String ASSOCIATION_PREFIX = SsmResourceType.ASSOCIATION.prefix();
     private static final String ECS_AL2023_RECOMMENDED =
             "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended";
     private static final String ECS_AL2023_ARM64_RECOMMENDED =
@@ -92,7 +97,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static final Set<String> DESCRIBE_PARAMETERS_FILTER_KEYS =
             Set.of("Name", "Type", "KeyId", "Path", "Tier", "DataType");
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
-    private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
+    private static final String DEFAULT_SSM_KEY_ID = KmsResourceType.ALIAS.resource("aws/ssm");
     // The SSM model sets no length on Value. The limits are 4 KB Standard and 8 KB Advanced, see
     // https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html
     // The unit is characters: the AWS error messages say "4096 characters" and "8192 characters", as a
@@ -113,12 +118,22 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static final ObjectMapper POLICY_JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
+    private static final ObjectMapper DOCUMENT_JSON = JacksonConfig.jsonMapperBuilder().build();
     /** The tail AWS appends to every rejected parameter name, whichever prefix the operation reserves. */
     private static final String PARAMETER_NAME_FORMAT_RULE = "If formed as a path, it can consist of sub-paths "
             + "divided by slash symbol; each sub-path can be formed as a mix of letters, numbers and the following "
             + "3 symbols .-_";
     /** The characters a parameter name may hold: letters, numbers, {@code .-_} and the {@code /} separator. */
     private static final Pattern PARAMETER_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_./-]+");
+    /** A hybrid-activated managed node's ID, as a session's Target gives it. */
+    private static final Pattern MANAGED_NODE_TARGET = Pattern.compile("mi-[0-9a-f]{17}");
+    /**
+     * The request members the generated tables read a node ID through: a session's {@code Target}, an association's
+     * or a patch query's {@code InstanceId}, a list of them, and the values of a {@code Targets} entry keyed
+     * {@code InstanceIds}. Tag and resource-group targets name no node until the command or association runs.
+     */
+    private static final Set<String> NODE_ID_MEMBERS = Set.of("Target", "InstanceId", "InstanceIds[]",
+            "Targets[].Values[]");
     /** A bare name, or a path of non-empty segments; AWS also lets a colon through here. */
     private static final Pattern UNLABEL_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_.:-]+|(/[A-Za-z0-9_.:-]+)+");
 
@@ -137,7 +152,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     );
 
     /** The resource part of a service setting ARN ahead of the setting id, which supplies the slash. */
-    private static final String SERVICE_SETTING_RESOURCE = "servicesetting";
+    private static final String SERVICE_SETTING_RESOURCE = SsmResourceType.SERVICE_SETTING.stem();
 
     private final StorageBackend<String, Parameter> parameterStore;
     private final StorageBackend<String, List<ParameterHistory>> historyStore;
@@ -346,9 +361,29 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      * Returns the new version.
      */
     public long restoreParameter(String name, String value, String type, String description, String keyId,
-                                 String allowedPattern, String tier, List<JsonNode> policies, String region) {
+                                 String allowedPattern, String tier, List<JsonNode> policies, String dataType,
+                                 String region) {
         return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, tier, policies,
-                null, null, region, false);
+                dataType, null, region, false);
+    }
+
+    /** The policies in {@code PutParameter}'s {@code Policies} text, or null when the request has none. */
+    public static List<JsonNode> parsePolicies(String policiesText) {
+        if (policiesText == null || policiesText.isEmpty()) {
+            return null;
+        }
+        JsonNode parsed;
+        try {
+            parsed = JacksonConfig.jsonMapper().readTree(policiesText);
+        } catch (JacksonException e) {
+            throw new AwsException("ValidationException", "Invalid policies input: " + e.getOriginalMessage(), 400);
+        }
+        if (!parsed.isArray()) {
+            throw new AwsException("ValidationException", "Invalid policies input: expected a JSON array.", 400);
+        }
+        List<JsonNode> policies = new ArrayList<>();
+        parsed.forEach(policies::add);
+        return policies;
     }
 
     private long writeParameter(String name, String value, String type, String description,
@@ -421,11 +456,12 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
         long version = (existing != null) ? existing.getVersion() + 1 : 1;
 
-        // AWS requires a type only when a parameter is created: an overwrite without one keeps the stored type.
-        if (type == null) {
-            type = existing != null && existing.getType() != null ? existing.getType() : "String";
+        String effectiveType = type;
+        if (effectiveType == null) {
+            // Type is not needed on an overwrite: the parameter keeps the type it has.
+            effectiveType = existing != null && existing.getType() != null ? existing.getType() : "String";
         }
-        Parameter parameter = new Parameter(name, value, type);
+        Parameter parameter = new Parameter(name, value, effectiveType);
         parameter.setVersion(version);
         if (dataType != null) {
             parameter.setDataType(dataType);
@@ -506,6 +542,24 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         }
     }
 
+    /**
+     * Removes leading and trailing ASCII spaces. Other whitespace is preserved for the operation's validation.
+     */
+    public static String withoutSurroundingSpaces(String name) {
+        if (name == null) {
+            return null;
+        }
+        int start = 0;
+        int end = name.length();
+        while (start < end && name.charAt(start) == ' ') {
+            start++;
+        }
+        while (end > start && name.charAt(end - 1) == ' ') {
+            end--;
+        }
+        return name.substring(start, end);
+    }
+
     /** The encryption context AWS encrypts and decrypts the SecureString values of a parameter with. */
     static Map<String, String> encryptionContext(String parameterArn) {
         return Map.of("PARAMETER_ARN", parameterArn);
@@ -518,7 +572,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     /** AWS's form is {@code parameter/<name>} whether or not the name starts with a slash. */
     public static String parameterResource(String name) {
-        return "parameter" + (name.startsWith("/") ? name : "/" + name);
+        return SsmResourceType.PARAMETER.stem() + (name.startsWith("/") ? name : "/" + name);
     }
 
     /** Reads on behalf of ECS task secrets, CodeBuild and CloudFormation ssm-secure, which decrypt and may pass an ARN. */
@@ -571,7 +625,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             return secretsManager.describeSecret(secretId, region).getArn();
         } catch (AwsException expected) {
             // No such secret: check the name instead, so the caller is refused either way.
-            return regionResolver.buildArn("secretsmanager", region, "secret:" + secretId);
+            return regionResolver.buildArn("secretsmanager", region, SecretsManagerResourceType.SECRET.prefix() + secretId);
         }
     }
 
@@ -617,7 +671,37 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         parameter.setDataType(null);
         parameter.setSelector(selector == null ? null : ":" + selector);
         parameter.setSourceResult(sourceResult(secret, version));
+        parameter.setSecretVersionId(version.getVersionId());
         return parameter;
+    }
+
+    /** A secret a parameter read answers with, as the GetSecretValue Parameter Store makes for it names it. */
+    record SecretRead(String secretId, String versionId, String versionStage) {
+    }
+
+    /**
+     * The secret {@link #getParameter(String, String)} answers {@code nameOrArn} with; empty for a parameter, and for
+     * a malformed reference, which AWS rejects before it calls Secrets Manager.
+     */
+    Optional<SecretRead> secretRead(String nameOrArn, String region) {
+        String name = parameterName(nameOrArn, region);
+        if (name == null || !name.startsWith(SECRET_REFERENCE_PREFIX)) {
+            return Optional.empty();
+        }
+        SecretReferenceName reference = SecretReferenceName.of(name);
+        if (reference.malformed()) {
+            return Optional.empty();
+        }
+        String selector = reference.selector();
+        boolean byId;
+        try {
+            byId = selector != null
+                    && secretsManager.describeSecret(reference.secretId(), region).getVersions().containsKey(selector);
+        } catch (AwsException missing) {
+            // Whether the reader may learn that there is no such secret is for the check of this read to decide.
+            byId = false;
+        }
+        return Optional.of(new SecretRead(reference.secretId(), byId ? selector : null, byId ? null : selector));
     }
 
     /** The secret id and the version id or staging label after the first colon, if any. */
@@ -1297,17 +1381,20 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         switch (resourceType) {
             case "Document" -> {
                 SsmDocument document = taggableDocument(resourceId, region);
-                Map<String, String> updated = new LinkedHashMap<>(document.getTags());
+                // A store that refuses the write leaves the document the tags it had: IAM reads them.
+                Map<String, String> previous = document.getTags();
+                Map<String, String> updated = new LinkedHashMap<>(previous);
                 change.accept(updated);
                 document.setTags(updated);
-                documentStore.put(storageKey, document);
+                TagCommits.put(documentStore, storageKey, document, previous, document::setTags);
             }
             case "Association" -> {
                 SsmAssociation association = taggableAssociation(resourceId, region);
-                Map<String, String> updated = new LinkedHashMap<>(association.getTags());
+                Map<String, String> previous = association.getTags();
+                Map<String, String> updated = new LinkedHashMap<>(previous);
                 change.accept(updated);
                 association.setTags(updated);
-                associationStore.put(storageKey, association);
+                TagCommits.put(associationStore, storageKey, association, previous, association::setTags);
             }
             default -> {
                 return false;
@@ -1335,30 +1422,13 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 .orElseThrow(() -> new AwsException("InvalidResourceId",
                         "Resource " + resourceId + " not found.", 400));
 
-        Map<String, String> updated = copyOfTags(param);
-        updated.putAll(tags);
-        param.setTags(updated);
-        parameterStore.put(storageKey, param);
+        // A store that refuses the write leaves the parameter the tags it had: IAM reads them.
+        Map<String, String> previous = param.getTags();
+        param.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(parameterStore, storageKey, param, previous, param::setTags);
         LOG.debugv("Added tags to parameter: {0}", resourceId);
     }
 
-    /**
-     * Removes leading and trailing ASCII spaces. Other whitespace is preserved for the operation's validation.
-     */
-    public static String withoutSurroundingSpaces(String name) {
-        if (name == null) {
-            return null;
-        }
-        int start = 0;
-        int end = name.length();
-        while (start < end && name.charAt(start) == ' ') {
-            start++;
-        }
-        while (end > start && name.charAt(end - 1) == ' ') {
-            end--;
-        }
-        return name.substring(start, end);
-    }
 
     /**
      * The key constraint AWS checks before any lookup, naming the offending key by its 1-based
@@ -1400,25 +1470,12 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 .orElseThrow(() -> new AwsException("InvalidResourceId",
                         "Resource " + resourceId + " not found.", 400));
 
-        if (param.getTags() != null) {
-            Map<String, String> updated = copyOfTags(param);
-            tagKeys.forEach(updated::remove);
-            param.setTags(updated);
-            parameterStore.put(storageKey, param);
+        Map<String, String> previous = param.getTags();
+        if (previous != null) {
+            param.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(parameterStore, storageKey, param, previous, param::setTags);
         }
         LOG.debugv("Removed tags from parameter: {0}", resourceId);
-    }
-
-    /**
-     * A new map of the parameter's tags, to put in place of the held one: filled one entry at a time, as the held map
-     * was, so ListTagsForResource lists them in the same order.
-     */
-    private static Map<String, String> copyOfTags(Parameter parameter) {
-        Map<String, String> copy = new HashMap<>();
-        if (parameter.getTags() != null) {
-            parameter.getTags().forEach(copy::put);
-        }
-        return copy;
     }
 
     /**
@@ -1682,31 +1739,31 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         } catch (IllegalArgumentException e) {
             return resourceId;
         }
-        if (!"ssm".equals(arn.service()) || !arn.resource().startsWith("parameter")) {
+        if (!"ssm".equals(arn.service()) || !arn.resource().startsWith(SsmResourceType.PARAMETER.stem())) {
             return resourceId;
         }
-        String name = arn.resource().substring("parameter".length());
+        String name = arn.resource().substring(SsmResourceType.PARAMETER.stem().length());
         if (name.isEmpty() || name.startsWith("/") || !arn.partition().equals(partition)
                 || !arn.region().equals(region) || !arn.accountId().equals(accountId)) {
             return resourceId;
         }
         return new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
-                "parameter/" + name).toString();
+                SsmResourceType.PARAMETER.prefix() + name).toString();
     }
 
     private String parameterName(String nameOrArn, String region, boolean parameterRead) {
         if (AwsArnUtils.looksLikeArn(nameOrArn)) {
             try {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(nameOrArn);
-                if ("ssm".equals(arn.service()) && arn.resource().startsWith("parameter")) {
+                if ("ssm".equals(arn.service()) && arn.resource().startsWith(SsmResourceType.PARAMETER.stem())) {
                     if (parameterRead) {
-                        if (!arn.resource().startsWith("parameter/")
-                                || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
+                        if (!arn.resource().startsWith(SsmResourceType.PARAMETER.prefix())
+                                || arn.resource().startsWith(SsmResourceType.PARAMETER.stem() + SECRET_REFERENCE_PREFIX)
                                 || !arn.region().equals(region)
                                 || !arn.partition().equals(regionResolver.partitionForRegion(region))) {
                             return nameOrArn;
                         }
-                        String candidate = arn.resource().substring("parameter".length());
+                        String candidate = arn.resource().substring(SsmResourceType.PARAMETER.stem().length());
                         boolean publicParameter = candidate.startsWith(PUBLIC_PARAMETER_PREFIX)
                                 && !hasStoredParameterByName(candidate, region);
                         boolean expectedAccount = publicParameter
@@ -1716,7 +1773,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                             return nameOrArn;
                         }
                     }
-                    String name = arn.resource().substring("parameter".length());
+                    String name = arn.resource().substring(SsmResourceType.PARAMETER.stem().length());
                     int separator = name.lastIndexOf(':');
                     String baseName = separator > 0 ? name.substring(0, separator) : name;
                     if (baseName.startsWith("/") && !baseName.startsWith("//")
@@ -1777,6 +1834,9 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             return requireOwnedDocument(nameOrArn, region);
         }
         String name = arn.resource().substring(DOCUMENT_PREFIX.length());
+        if (arn.accountId().isEmpty()) {
+            return BuiltinAwsDocuments.findAssociable(name).orElseThrow(() -> missingDocument(nameOrArn));
+        }
         String caller = regionResolver.getAccountId();
         if (arn.accountId().equals(caller)) {
             return requireOwnedDocument(name, region);
@@ -1848,6 +1908,11 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return createDocument(name, content, documentType, Map.of(), region);
     }
 
+    public synchronized SsmDocument createDocument(String name, String content, String documentType, String region,
+                                                   Map<String, String> tags) {
+        return createDocument(name, content, documentType, tags, region);
+    }
+
     public synchronized SsmDocument createDocument(String name, String content, String documentType,
                                                    Map<String, String> tags, String region) {
         validateTagKeys(tags);
@@ -1866,7 +1931,42 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return document;
     }
 
-    public SsmDocument updateDocument(String name, String content, String region) {
+    public synchronized Map<String, String> listDocumentTags(String name, String region) {
+        return documentForTags(name, region).getTags();
+    }
+
+    public synchronized void addDocumentTags(String name, Map<String, String> tags, String region) {
+        validateTagKeys(tags);
+        SsmDocument document = documentForTags(name, region);
+        Map<String, String> previous = document.getTags();
+        document.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(documentStore, regionKey(region, name), document, previous, document::setTags);
+    }
+
+    public synchronized void removeDocumentTags(String name, List<String> keys, String region) {
+        SsmDocument document = documentForTags(name, region);
+        Map<String, String> previous = document.getTags();
+        document.setTags(TagCommits.without(previous, keys));
+        TagCommits.put(documentStore, regionKey(region, name), document, previous, document::setTags);
+    }
+
+    private SsmDocument documentForTags(String name, String region) {
+        return documentStore.get(regionKey(region, name))
+                .orElseThrow(() -> new AwsException("InvalidResourceId",
+                        "Document " + name + " does not exist.", 400));
+    }
+
+    /** The built-in Session documents StartSession starts are owned by AWS; their ARNs have no account. */
+    public static boolean isAwsSessionDocument(String name) {
+        return BuiltinAwsDocuments.isSession(name) || SsmSessionDocument.isAwsSessionDocument(name);
+    }
+
+    /** The built-in command documents this emulator executes are owned by AWS. */
+    public static boolean isAwsCommandDocument(String name) {
+        return "AWS-RunShellScript".equals(name) || "AWS-RunPowerShellScript".equals(name);
+    }
+
+    public synchronized SsmDocument updateDocument(String name, String content, String region) {
         String storageKey = regionKey(region, name);
         SsmDocument document = documentStore.get(storageKey)
                 .orElseThrow(() -> new AwsException("InvalidDocument",
@@ -1877,10 +1977,30 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                             + "Change the content of the document and try again.", 400);
         }
         long newVersion = document.getDocumentVersion() + 1;
+        document.getVersions();
+        document.setDefaultVersion(document.getDefaultVersion());
         document.setContent(content);
         document.setDocumentVersion(newVersion);
         document.getVersions().put(String.valueOf(newVersion), content);
         documentStore.put(storageKey, document);
+        return document;
+    }
+
+    public synchronized SsmDocument updateDocumentDefaultVersion(String name, String version, String region) {
+        SsmDocument document = getDocument(name, region);
+        long selectedVersion;
+        try {
+            selectedVersion = Long.parseLong(version);
+        } catch (NumberFormatException e) {
+            throw new AwsException("InvalidDocumentVersion",
+                    "The document version is not valid or does not exist.", 400);
+        }
+        if (selectedVersion < 1 || !Long.toString(selectedVersion).equals(version) || !document.hasVersion(version)) {
+            throw new AwsException("InvalidDocumentVersion",
+                    "The document version is not valid or does not exist.", 400);
+        }
+        document.setDefaultVersion(selectedVersion);
+        documentStore.put(regionKey(region, name), document);
         return document;
     }
 
@@ -1983,7 +2103,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      * Rejects a {@code DocumentVersion} that cannot resolve on the target document.
      * Stored document versions are retained across updates, so numeric versions are accepted
      * when they exist in the document's version history; {@code $LATEST}/{@code $DEFAULT}
-     * always resolve to the current version. {@link SsmDocument#hasVersion} also accepts a
+     * reference the latest or selected default version. {@link SsmDocument#hasVersion} also accepts a
      * numeric version that predates the retained history (see its javadoc) rather than rejecting
      * a version that legitimately existed just because its content was never captured.
      * Non-existent versions or malformed inputs throw {@code InvalidDocumentVersion}, matching
@@ -2002,7 +2122,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     // ──────────────────────── Associations ───────────────────────────────────
 
-    public synchronized SsmAssociation createAssociation(
+    public SsmAssociation createAssociation(
             String name,
             String associationName,
             String documentVersion,
@@ -2015,7 +2135,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 scheduleExpression, null, null, null, region);
     }
 
-    public synchronized SsmAssociation createAssociation(
+    public SsmAssociation createAssociation(
             String name,
             String associationName,
             String documentVersion,
@@ -2031,7 +2151,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, Map.of(), region);
     }
 
-    public synchronized SsmAssociation createAssociation(
+    public SsmAssociation createAssociation(
             String name,
             String associationName,
             String documentVersion,
@@ -2048,7 +2168,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, false, tags, region);
     }
 
-    public synchronized SsmAssociation createAssociation(
+    public SsmAssociation createAssociation(
             String name,
             String associationName,
             String documentVersion,
@@ -2063,6 +2183,26 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             Map<String, String> tags,
             String region) {
         validateTagKeys(tags);
+        requireAllowedParameters(name, documentVersion, parameters, region);
+        return storeAssociation(name, associationName, documentVersion, instanceId, targets, parameters,
+                scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, applyOnlyAtCronInterval, tags,
+                region);
+    }
+
+    private synchronized SsmAssociation storeAssociation(
+            String name,
+            String associationName,
+            String documentVersion,
+            String instanceId,
+            List<SsmAssociation.Target> targets,
+            Map<String, List<String>> parameters,
+            String scheduleExpression,
+            String maxErrors,
+            String maxConcurrency,
+            String complianceSeverity,
+            boolean applyOnlyAtCronInterval,
+            Map<String, String> tags,
+            String region) {
         SsmDocument document = associatedDocument(name, region);
         validateDocumentVersion(document, documentVersion);
         validateScheduleAndCronFlag(scheduleExpression, applyOnlyAtCronInterval);
@@ -2101,14 +2241,11 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         association.setApplyOnlyAtCronInterval(applyOnlyAtCronInterval);
         association.setAssociationVersion("1");
         association.setTags(tags);
-        if (applyOnlyAtCronInterval) {
-            association.setStatus(new SsmAssociation.AssociationStatus("Pending", "Pending", now, null));
-            association.setOverview(new SsmAssociation.AssociationOverview("Pending", "Pending"));
-        } else {
-            association.setStatus(new SsmAssociation.AssociationStatus("Success", "Success", now, null));
-            association.setOverview(new SsmAssociation.AssociationOverview("Success", "Success"));
-            association.setLastExecutionDate(now);
-        }
+        // Execution starts only when a targeted agent discovers this association, or when
+        // SsmStateManagerService runs it for a node with no connected agent.
+        association.setStatus(new SsmAssociation.AssociationStatus(
+                "Pending", "Awaiting association execution", now, null));
+        association.setOverview(new SsmAssociation.AssociationOverview("Pending", "Creating"));
         association.setCreatedDate(now);
         association.setLastUpdateAssociationDate(now);
 
@@ -2118,7 +2255,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return association;
     }
 
-    public synchronized SsmAssociation updateAssociation(
+    public SsmAssociation updateAssociation(
             String associationId,
             String associationName,
             String documentVersion,
@@ -2133,7 +2270,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, null, region);
     }
 
-    public synchronized SsmAssociation updateAssociation(
+    public SsmAssociation updateAssociation(
             String associationId,
             String associationName,
             String documentVersion,
@@ -2145,51 +2282,115 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             String complianceSeverity,
             Boolean applyOnlyAtCronInterval,
             String region) {
-        String storageKey = regionKey(region, associationId);
-        SsmAssociation association = associationStore.get(storageKey)
+        return updateAssociation(associationId, null, associationName, documentVersion, targets, parameters,
+                scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, applyOnlyAtCronInterval, null,
+                region);
+    }
+
+    public SsmAssociation updateAssociation(
+            String associationId,
+            String name,
+            String associationName,
+            String documentVersion,
+            List<SsmAssociation.Target> targets,
+            Map<String, List<String>> parameters,
+            String scheduleExpression,
+            String maxErrors,
+            String maxConcurrency,
+            String complianceSeverity,
+            Boolean applyOnlyAtCronInterval,
+            String expectedAssociationVersion,
+            String region) {
+        String checkedVersion = null;
+        if (parameters != null && !parameters.isEmpty()) {
+            SsmAssociation current = requireAssociation(associationId, region);
+            checkedVersion = current.getAssociationVersion();
+            boolean documentChanged = name != null && !name.equals(current.getName());
+            requireAllowedParameters(name == null ? current.getName() : name,
+                    documentVersion == null && !documentChanged ? current.getDocumentVersion() : documentVersion,
+                    parameters, region);
+        }
+        return storeAssociationUpdate(associationId, name, associationName, documentVersion, targets, parameters,
+                scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, applyOnlyAtCronInterval,
+                expectedAssociationVersion, checkedVersion, region);
+    }
+
+    /** Runs without the lock: a document's pattern may take a second to decide. */
+    private void requireAllowedParameters(String name, String documentVersion, Map<String, List<String>> parameters,
+                                          String region) {
+        if (parameters == null || parameters.isEmpty()) {
+            return;
+        }
+        SsmDocument document = associatedDocument(name, region);
+        validateDocumentVersion(document, documentVersion);
+        SsmCommandDocument.requireAllowedParameters(DOCUMENT_JSON, document, documentVersion, parameters);
+    }
+
+    private SsmAssociation requireAssociation(String associationId, String region) {
+        return associationStore.get(regionKey(region, associationId))
                 .orElseThrow(() -> new AwsException("AssociationDoesNotExist",
                         "The specified association does not exist.", 400));
+    }
 
-        if (documentVersion != null) {
-            validateDocumentVersion(associatedDocument(association.getName(), region), documentVersion);
-        }
-
-        String effectiveSchedule = scheduleExpression != null ? scheduleExpression : association.getScheduleExpression();
-        boolean effectiveApplyOnlyAtCron = applyOnlyAtCronInterval != null
-                ? applyOnlyAtCronInterval : association.isApplyOnlyAtCronInterval();
-        validateScheduleAndCronFlag(effectiveSchedule, effectiveApplyOnlyAtCron);
-
-        if (associationName != null) {
-            association.setAssociationName(associationName);
-        }
-        if (documentVersion != null) {
-            association.setDocumentVersion(documentVersion);
-        }
-        if (targets != null) {
-            association.setTargets(targets);
-        }
-        if (parameters != null) {
-            association.setParameters(parameters);
-        }
-        if (scheduleExpression != null) {
-            association.setScheduleExpression(scheduleExpression);
-        }
-        if (maxErrors != null) {
-            association.setMaxErrors(maxErrors);
-        }
-        if (maxConcurrency != null) {
-            association.setMaxConcurrency(maxConcurrency);
-        }
-        if (complianceSeverity != null) {
-            association.setComplianceSeverity(complianceSeverity);
-        }
-        if (applyOnlyAtCronInterval != null) {
-            association.setApplyOnlyAtCronInterval(applyOnlyAtCronInterval);
+    private synchronized SsmAssociation storeAssociationUpdate(
+            String associationId,
+            String name,
+            String associationName,
+            String documentVersion,
+            List<SsmAssociation.Target> targets,
+            Map<String, List<String>> parameters,
+            String scheduleExpression,
+            String maxErrors,
+            String maxConcurrency,
+            String complianceSeverity,
+            Boolean applyOnlyAtCronInterval,
+            String expectedAssociationVersion,
+            String checkedVersion,
+            String region) {
+        String storageKey = regionKey(region, associationId);
+        SsmAssociation association = requireAssociation(associationId, region);
+        if (checkedVersion != null && !checkedVersion.equals(association.getAssociationVersion())) {
+            throw new AwsException("TooManyUpdates",
+                    "There are concurrent updates for a resource that supports one update at a time.", 400);
         }
 
         long currentVersion = parseAssociationVersion(association.getAssociationVersion());
+        if (expectedAssociationVersion != null && !"$LATEST".equals(expectedAssociationVersion)
+                && !Long.toString(currentVersion).equals(expectedAssociationVersion)) {
+            throw new AwsException("InvalidAssociationVersion",
+                    "The association version must match the latest version.", 400);
+        }
+
+        String selectedName = name == null ? association.getName() : name;
+        boolean documentChanged = !Objects.equals(selectedName, association.getName());
+        String selectedVersion = documentVersion;
+        if (selectedVersion == null) {
+            selectedVersion = documentChanged ? "$DEFAULT" : association.getDocumentVersion();
+        }
+        if (name != null || documentVersion != null) {
+            validateDocumentVersion(associatedDocument(selectedName, region), selectedVersion);
+        }
+        boolean cronOnly = Boolean.TRUE.equals(applyOnlyAtCronInterval);
+        validateScheduleAndCronFlag(scheduleExpression, cronOnly);
+
+        // Validate against the new document before mutating the stored association.
+        if (name != null) association.setName(name);
+        association.setAssociationName(associationName);
+        if (documentVersion != null || documentChanged) association.setDocumentVersion(selectedVersion);
+        if (targets != null) association.setTargets(targets);
+        association.setParameters(parameters);
+        association.setScheduleExpression(scheduleExpression);
+        association.setMaxErrors(maxErrors);
+        association.setMaxConcurrency(maxConcurrency);
+        association.setComplianceSeverity(complianceSeverity);
+        association.setApplyOnlyAtCronInterval(cronOnly);
+
         association.setAssociationVersion(String.valueOf(currentVersion + 1));
-        association.setLastUpdateAssociationDate(Instant.now());
+        Instant now = Instant.now();
+        association.setStatus(new SsmAssociation.AssociationStatus(
+                "Pending", "Awaiting association execution", now, null));
+        association.setOverview(new SsmAssociation.AssociationOverview("Pending", "Updating"));
+        association.setLastUpdateAssociationDate(now);
 
         associationStore.put(storageKey, association);
         LOG.infov("Updated association {0} in region {1}", associationId, region);
@@ -2260,6 +2461,125 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     public List<SsmAssociation> listAssociations(String region) {
         return listAssociations(region, Map.of());
+    }
+
+    synchronized void recordAssociationExecution(String associationId, String expectedVersion, String instanceId,
+                                                 SsmAssociation.InstanceExecution execution,
+                                                 Set<String> targetedInstances, String region) {
+        SsmAssociation association = describeAssociation(associationId, null, null, region);
+        if (!Objects.equals(expectedVersion, associationVersion(association))) {
+            throw new AwsException("InvalidAssociationVersion",
+                    "The association version must match the latest version.", 400);
+        }
+        Map<String, SsmAssociation.InstanceExecution> executions = new HashMap<>(association.getInstanceExecutions());
+        if (supersedes(executions.get(instanceId), execution)) {
+            return;
+        }
+        executions.put(instanceId, execution);
+        association.setInstanceExecutions(executions);
+        SsmAssociation.AssociationOverview overview = executionOverview(association, targetedInstances);
+        Instant last = association.getLastExecutionDate();
+        if (last == null || execution.executionDate().isAfter(last)) {
+            association.setLastExecutionDate(execution.executionDate());
+        }
+        association.setStatus(new SsmAssociation.AssociationStatus(
+                overview.getStatus(), "Latest execution reported by targeted agents",
+                association.getLastExecutionDate(), null));
+        association.setOverview(overview);
+        associationStore.put(regionKey(region, associationId), association);
+    }
+
+    /**
+     * Records what a simulated run of {@code association}'s {@code version} answered for its nodes. Only their
+     * executions are merged into the stored ones, so a report {@link #recordAssociationExecution} took since the run
+     * began stays, and the association's status counts it: over {@code targeted}, or the run's own
+     * {@code runStatus} where that is empty, no node running its own agent. Nothing is recorded for an association
+     * deleted or updated since; an update's own run follows it. {@code association} is left as stored.
+     */
+    synchronized void recordSimulatedExecutions(SsmAssociation association, String version,
+                                                Map<String, SsmAssociation.InstanceExecution> simulated,
+                                                Set<String> targeted, String runStatus,
+                                                Map<String, Integer> statusCounts, Instant executedAt,
+                                                String region) {
+        String storageKey = regionKey(region, association.getAssociationId());
+        SsmAssociation stored = associationStore.get(storageKey).orElse(null);
+        if (stored == null || !version.equals(associationVersion(stored))) {
+            return;
+        }
+        Map<String, SsmAssociation.InstanceExecution> executions = new HashMap<>(stored.getInstanceExecutions());
+        simulated.forEach((instanceId, execution) -> {
+            if (!supersedes(executions.get(instanceId), execution)) {
+                executions.put(instanceId, execution);
+            }
+        });
+        stored.setInstanceExecutions(executions);
+        String status = targeted.isEmpty() ? runStatus : executionOverview(stored, targeted).getStatus();
+        Instant last = stored.getLastExecutionDate();
+        if (last == null || executedAt.isAfter(last)) {
+            stored.setLastExecutionDate(executedAt);
+        }
+        if ("Success".equals(runStatus)) {
+            stored.setLastSuccessfulExecutionDate(executedAt);
+        }
+        stored.setStatus(new SsmAssociation.AssociationStatus(status, status, stored.getLastExecutionDate(), null));
+        stored.setOverview(new SsmAssociation.AssociationOverview(
+                status, status, statusCounts.isEmpty() ? null : statusCounts));
+        associationStore.put(storageKey, stored);
+
+        association.setInstanceExecutions(stored.getInstanceExecutions());
+        association.setLastExecutionDate(stored.getLastExecutionDate());
+        association.setLastSuccessfulExecutionDate(stored.getLastSuccessfulExecutionDate());
+        association.setStatus(stored.getStatus());
+        association.setOverview(stored.getOverview());
+    }
+
+    /** Whether {@code previous} is the later report of the same version of the association, so it stays. */
+    private static boolean supersedes(SsmAssociation.InstanceExecution previous,
+                                      SsmAssociation.InstanceExecution execution) {
+        return previous != null && Objects.equals(execution.associationVersion(), previous.associationVersion())
+                && (previous.executionDate().isAfter(execution.executionDate())
+                || (previous.executionDate().equals(execution.executionDate())
+                && isTerminalExecution(previous.status()) && !isTerminalExecution(execution.status())));
+    }
+
+    /** What the targeted nodes' executions of the association's current version add up to. */
+    static SsmAssociation.AssociationOverview executionOverview(SsmAssociation association,
+                                                                Set<String> targetedInstances) {
+        String version = associationVersion(association);
+        List<String> statuses = targetedInstances.stream().map(id -> {
+            SsmAssociation.InstanceExecution reported = association.getInstanceExecutions().get(id);
+            return reported != null && version.equals(reported.associationVersion()) ? reported.status() : "Pending";
+        }).toList();
+        boolean failed = statuses.stream().anyMatch(status ->
+                isTerminalExecution(status) && !"Success".equals(status));
+        String status = failed ? "Failed"
+                : !statuses.isEmpty() && statuses.stream().allMatch("Success"::equals) ? "Success" : "Pending";
+        String detail = "Pending".equals(status) && statuses.contains("InProgress") ? "InProgress" : status;
+        return new SsmAssociation.AssociationOverview(status, detail);
+    }
+
+    private static boolean isTerminalExecution(String status) {
+        return !"Pending".equals(status) && !"InProgress".equals(status);
+    }
+
+    static String associationVersion(SsmAssociation association) {
+        return Long.toString(parseAssociationVersion(association.getAssociationVersion()));
+    }
+
+    static String resolveDocumentVersion(SsmDocument document, String requested) {
+        String version;
+        if (requested == null || requested.isBlank() || "$DEFAULT".equals(requested)) {
+            version = String.valueOf(document.getDefaultVersion());
+        } else if ("$LATEST".equals(requested)) {
+            version = String.valueOf(document.getDocumentVersion());
+        } else {
+            version = requested;
+        }
+        if (!document.hasRetainedContent(version)) {
+            throw new AwsException("InvalidDocumentVersion",
+                    "The document version is not valid or does not exist.", 400);
+        }
+        return version;
     }
 
     public List<SsmAssociation> listAssociations(String region, Map<String, List<String>> filters) {
@@ -2352,11 +2672,12 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     /**
      * Return AWS-owned predefined patch baselines matching the given DescribePatchBaselines filters
-     * (supported keys: OWNER, OPERATING_SYSTEM, NAME_PREFIX). There are no customer-owned baselines.
+     * (supported keys: OWNER, OPERATING_SYSTEM, NAME_PREFIX).
+     * SsmPatchBaselineService owns customer baselines and combines their identities with this catalog.
      */
     public List<PatchBaselineIdentity> describePatchBaselines(Map<String, List<String>> filters) {
         List<String> owners = filters.getOrDefault("OWNER", List.of());
-        // OWNER=Self matches only customer-owned baselines, of which there are none.
+        // This catalog contains only AWS-owned baseline identities.
         if (!owners.isEmpty() && !owners.contains("AWS") && !owners.contains("All")) {
             return List.of();
         }
@@ -2411,7 +2732,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         requireKnownSetting(settingId);
         ServiceSetting setting = new ServiceSetting(settingId, settingValue,
                 settingArn(settingId, region), "Customized",
-                regionResolver.buildGlobalArn("iam", "root"));
+                regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
         serviceSettingStore.put(settingKey(region, settingId), setting);
     }
 
@@ -2579,10 +2900,10 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             return Optional.empty();
         }
         String name = names.getFirst();
-        if ("document".equals(type) && BuiltinAwsDocuments.contains(name)) {
+        if (SsmResourceType.DOCUMENT.stem().equals(type) && BuiltinAwsDocuments.contains(name)) {
             return Optional.of(documentArn(region, regionResolver.getAccountId(), name));
         }
-        if (!"parameter".equals(type)) {
+        if (!SsmResourceType.PARAMETER.stem().equals(type)) {
             return Optional.empty();
         }
         String arn = withLegacyParameterSlash(name, regionResolver.partitionForRegion(region), region,
@@ -2605,18 +2926,38 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     }
 
     @Override
+    public Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+        if ("ssm:SendCommand".equals(operation) && SsmResourceType.DOCUMENT.stem().equals(type) && isAwsCommandDocument(name)) {
+            return Optional.of(new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "ssm", region,
+                    "", SsmResourceType.DOCUMENT.prefix() + name).toString());
+        }
+        return Optional.empty();
+    }
+
+    @Override
     public Optional<String> findDefault(String type, String region) {
-        return "document".equals(type)
+        return SsmResourceType.DOCUMENT.stem().equals(type)
                 ? Optional.of(regionResolver.buildArn("ssm", region,
                         DOCUMENT_PREFIX + SessionDocumentResolver.DEFAULT_DOCUMENT_NAME))
                 : Optional.empty();
     }
 
+    /**
+     * The node a node-ID member ({@code NODE_ID_MEMBERS}) names: an EC2 instance, or a hybrid-activated managed node,
+     * whose IDs the Session Manager guide distinguishes by their "mi-" prefix, as the {@code managed-instance} type's
+     * ARN names it.
+     */
     @Override
     public List<String> through(String member, String value, String region) {
-        if (!"Target".equals(member) || !SsmSessionService.isEc2Target(value)) {
+        if (!NODE_ID_MEMBERS.contains(member) || value == null) {
             return List.of();
         }
-        return List.of(regionResolver.buildArn("ec2", region, "instance/" + value));
+        if (SsmSessionService.isEc2Target(value)) {
+            return List.of(regionResolver.buildArn("ec2", region, Ec2ResourceType.INSTANCE.prefix() + value));
+        }
+        if (MANAGED_NODE_TARGET.matcher(value).matches()) {
+            return List.of(regionResolver.buildArn("ssm", region, SsmResourceType.MANAGED_INSTANCE.prefix() + value));
+        }
+        return List.of();
     }
 }

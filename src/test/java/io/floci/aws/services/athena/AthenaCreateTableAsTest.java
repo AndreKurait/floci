@@ -2,6 +2,7 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.athena.AthenaCreateTableAs.Format;
+import io.floci.aws.services.athena.AthenaService.QueryCredentials;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Table;
@@ -98,7 +99,7 @@ class AthenaCreateTableAsTest {
         partitionedQuery();
 
         assertThrows(AwsException.class, () -> executor().execute(parse(PARTITIONED), target(null), "",
-                "000000000000"));
+                QueryCredentials.ofAccount("000000000000")));
 
         ArgumentCaptor<Table> created = ArgumentCaptor.forClass(Table.class);
         verify(glue).createTable(eq("db"), created.capture());
@@ -115,7 +116,7 @@ class AthenaCreateTableAsTest {
             if (key.contains("p=2")) {
                 throw new IllegalStateException("denied");
             }
-        }), "", "000000000000"));
+        }), "", QueryCredentials.ofAccount("000000000000")));
 
         assertEquals(List.of("results tables/id/p=1/id_0.parquet", "results tables/id/p=2/id_0.parquet"), checked);
         verify(duck, never()).query(startsWith("COPY"), any(), any(), any());
@@ -174,8 +175,8 @@ class AthenaCreateTableAsTest {
 
         String message = assertThrows(AwsException.class, () -> executor.execute(
                 parse("CREATE TABLE t WITH (external_location = 's3://b/t/') AS SELECT 1 AS a"),
-                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", true, null), "", "000000000000"))
-                .getMessage();
+                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", true, null), "",
+                QueryCredentials.ofAccount("000000000000"))).getMessage();
 
         assertTrue(message.contains("enforces a centralized output location"), message);
         verifyNoInteractions(duck);

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -14,9 +15,11 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 class DynamoDbJsonHandlerTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final RegionResolver REGIONS = new RegionResolver("us-east-1", "000000000000");
 
     @Test
     void anotherAccountsTableArnIsDeniedBeforeTheBackendRuns() throws Exception {
@@ -24,7 +27,7 @@ class DynamoDbJsonHandlerTest {
         DynamoDbJsonHandler handler = new DynamoDbJsonHandler(call -> {
             calls.add(call);
             return new Reply(200, MAPPER.createObjectNode(), Map.of());
-        }, new RegionResolver("us-east-1", "000000000000"));
+        }, REGIONS, new DynamoDbTableKeyAuthorizer(null, null, mock(DynamoDbTableAccess.class), REGIONS));
 
         AwsException denied = assertThrows(AwsException.class, () -> handler.handle("DescribeTable",
                 json("{\"TableName\":\"arn:aws:dynamodb:us-east-1:111111111111:table/orders\"}"), null));
@@ -105,7 +108,7 @@ class DynamoDbJsonHandlerTest {
         return new DynamoDbJsonHandler(call -> {
             calls.add(call);
             return new Reply(200, MAPPER.createObjectNode(), Map.of());
-        }, new RegionResolver("us-east-1", "000000000000"));
+        }, REGIONS, new DynamoDbTableKeyAuthorizer(null, null, mock(DynamoDbTableAccess.class), REGIONS));
     }
 
     private static JsonNode json(String body) throws Exception {

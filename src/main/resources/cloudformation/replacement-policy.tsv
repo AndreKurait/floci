@@ -1,3 +1,5 @@
+AWS::ACMPCA::CertificateAuthority	provisioner
+AWS::ACMPCA::Permission	engine
 AWS::ApiGateway::Account	unchecked:not read yet
 AWS::ApiGateway::ApiKey	unchecked:not read yet
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
@@ -24,8 +26,10 @@ AWS::ApiGatewayV2::Stage	unchecked:not read yet
 AWS::ApiGatewayV2::VpcLink	provisioner
 AWS::AppConfig::Application	engine
 AWS::AppConfig::ConfigurationProfile	engine
+AWS::AppConfig::Deployment	provisioner
 AWS::AppConfig::DeploymentStrategy	engine
 AWS::AppConfig::Environment	engine
+AWS::AppConfig::HostedConfigurationVersion	provisioner
 AWS::AppSync::ApiKey	unchecked:not read yet
 AWS::AppSync::DataSource	unchecked:not read yet
 AWS::AppSync::FunctionConfiguration	unchecked:not read yet
@@ -34,7 +38,7 @@ AWS::AppSync::GraphQLSchema	unchecked:not read yet
 AWS::AppSync::Resolver	unchecked:not read yet
 AWS::ApplicationAutoScaling::ScalableTarget	engine
 AWS::ApplicationAutoScaling::ScalingPolicy	engine
-AWS::AutoScaling::AutoScalingGroup	own:Only an existing group is displaced on rename.
+AWS::AutoScaling::AutoScalingGroup	own:Only an existing group is displaced, on a changed name or InstanceId.
 AWS::AutoScaling::LaunchConfiguration	own:Reusing a live configuration returns before recording, even if it has the same name as a prior dispatcher stub.
 AWS::AutoScaling::LifecycleHook	unchecked:not read yet
 AWS::AutoScaling::ScalingPolicy	unchecked:not read yet
@@ -66,6 +70,7 @@ AWS::CloudTrail::Trail	unchecked:not read yet
 AWS::CloudWatch::Alarm	unchecked:not read yet
 AWS::CloudWatch::CompositeAlarm	provisioner
 AWS::CloudWatch::Dashboard	provisioner
+AWS::CloudWatch::InsightRule	provisioner
 AWS::CloudWatch::OTelEnrichment	unchecked:not read yet
 AWS::CloudWatch::ResourceMetricsConfiguration	engine
 AWS::CodeBuild::Project	unchecked:not read yet
@@ -87,6 +92,7 @@ AWS::Config::ConfigRule	inline:Provision attempts to delete the previous rule on
 AWS::DSQL::Cluster	unchecked:not read yet
 AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement flag. Both table arms track adoption.
 AWS::DynamoDB::Table	own:The create-only change decides replacement and rollback preserves an adopted table.
+AWS::EC2::DHCPOptions	provisioner
 AWS::EC2::EIP	engine
 AWS::EC2::EgressOnlyInternetGateway	engine
 AWS::EC2::FlowLog	unchecked:not read yet
@@ -107,7 +113,11 @@ AWS::EC2::Subnet	engine
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
 AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::VPC	engine
-AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
+AWS::EC2::VPCCidrBlock	provisioner
+AWS::EC2::VPCDHCPOptionsAssociation	provisioner
+AWS::EC2::VPCEndpoint	provisioner
+AWS::EC2::VPCEndpointService	own:Every property updates in place, so no resource is displaced.
+AWS::EC2::VPCEndpointServicePermissions	inline:Provision revokes the previous service's permissions when ServiceId changes.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
 AWS::ECR::Repository	provisioner
 AWS::ECS::CapacityProvider	unchecked:not read yet
@@ -118,8 +128,13 @@ AWS::ECS::TaskDefinition	engine
 AWS::EFS::AccessPoint	engine
 AWS::EFS::FileSystem	engine
 AWS::EFS::MountTarget	engine
+AWS::EKS::AccessEntry	engine
+AWS::EKS::Addon	engine
 AWS::EKS::Cluster	own:Recreating a missing cluster records the engine's replacement decision even if the resolved name differs.
+AWS::EKS::FargateProfile	engine
+AWS::EKS::IdentityProviderConfig	own:A replacement can keep the name of the provider it replaces, which is disassociated first.
 AWS::EKS::Nodegroup	own:Updating a nodegroup with a legacy name-only id publishes the composite id for the same nodegroup.
+AWS::EKS::PodIdentityAssociation	engine
 AWS::EMR::Cluster	engine
 AWS::EMR::InstanceFleetConfig	provisioner
 AWS::EMR::InstanceGroupConfig	provisioner
@@ -135,6 +150,7 @@ AWS::ElastiCache::ServerlessCache	engine
 AWS::ElastiCache::SubnetGroup	engine
 AWS::ElastiCache::User	engine
 AWS::ElastiCache::UserGroup	engine
+AWS::ElasticLoadBalancing::LoadBalancer	provisioner
 AWS::ElasticLoadBalancingV2::Listener	provisioner
 AWS::ElasticLoadBalancingV2::ListenerCertificate	provisioner
 AWS::ElasticLoadBalancingV2::ListenerRule	provisioner
@@ -165,7 +181,7 @@ AWS::IoT::TopicRule	provisioner
 AWS::KMS::Alias	unchecked:not read yet
 AWS::KMS::Key	unchecked:not read yet
 AWS::Kinesis::Stream	own:Only an existing stream is displaced on rename.
-AWS::KinesisFirehose::DeliveryStream	unchecked:not read yet
+AWS::KinesisFirehose::DeliveryStream	engine
 AWS::Lambda::Alias	unchecked:not read yet
 AWS::Lambda::CodeSigningConfig	engine
 AWS::Lambda::EventInvokeConfig	engine
@@ -184,6 +200,7 @@ AWS::Lambda::WebFunctionRevision	engine
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
 AWS::Logs::MetricFilter	unchecked:not read yet
+AWS::Logs::SubscriptionFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.
 AWS::MWAA::Environment	engine
 AWS::ObservabilityAdmin::TelemetryEnrichment	unchecked:not read yet
 AWS::Organizations::Account	unchecked:not read yet
@@ -194,11 +211,16 @@ AWS::Organizations::ResourcePolicy	unchecked:not read yet
 AWS::Pipes::Pipe	own:The pipe rename record tracks the prior pipe, region and cleanup attempts.
 AWS::RDS::DBCluster	provisioner
 AWS::RDS::DBClusterParameterGroup	inline:Provision deletes the previous cluster parameter group on rename.
-AWS::RDS::DBInstance	inline:Provision deletes the previous instance on rename. A storage encryption change has a separate replacement record.
+AWS::RDS::DBInstance	inline:Provision deletes the previous instance on rename. A change of the storage encryption, KMS key, Availability Zone or data source has a separate replacement record.
 AWS::RDS::DBParameterGroup	inline:Provision deletes the previous parameter group on rename.
-AWS::RDS::DBProxy	unchecked:not read yet
-AWS::RDS::DBProxyTargetGroup	unchecked:not read yet
+AWS::RDS::DBProxy	engine
+AWS::RDS::DBProxyEndpoint	engine
+AWS::RDS::DBProxyTargetGroup	engine
 AWS::RDS::DBSubnetGroup	inline:Provision deletes the previous subnet group on rename.
+AWS::RDS::EventSubscription	engine
+AWS::RDS::GlobalCluster	engine
+AWS::RDS::Integration	engine
+AWS::RDS::OptionGroup	engine
 AWS::Redshift::Cluster	provisioner
 AWS::Redshift::ClusterParameterGroup	provisioner
 AWS::Redshift::ClusterSecurityGroup	unchecked:not read yet
@@ -223,7 +245,11 @@ AWS::SNS::Topic	own:Rollback preserves a topic the update adopted.
 AWS::SNS::TopicPolicy	unchecked:not read yet
 AWS::SQS::Queue	provisioner
 AWS::SQS::QueuePolicy	unchecked:not read yet
+AWS::SSM::Association	provisioner
+AWS::SSM::Document	provisioner
 AWS::SSM::Parameter	provisioner
+AWS::SSM::PatchBaseline	provisioner
+AWS::SSM::ResourceDataSync	provisioner
 AWS::SSO::Instance	engine
 AWS::Scheduler::Schedule	own:Cleanup addresses a schedule by group and name. Moving groups can keep the name.
 AWS::Scheduler::ScheduleGroup	provisioner
@@ -236,6 +262,8 @@ AWS::ServiceDiscovery::Service	engine
 AWS::Signer::SigningProfile	engine
 AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
+AWS::StepFunctions::StateMachineAlias	provisioner
+AWS::StepFunctions::StateMachineVersion	provisioner
 AWS::Transfer::Server	unchecked:not read yet
 AWS::Transfer::User	provisioner
 AWS::VerifiedPermissions::Policy	provisioner

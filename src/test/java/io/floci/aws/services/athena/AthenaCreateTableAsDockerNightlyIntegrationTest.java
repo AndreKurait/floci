@@ -1,6 +1,7 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.athena.AthenaService.QueryCredentials;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
@@ -184,7 +185,8 @@ class AthenaCreateTableAsDockerNightlyIntegrationTest {
 
         asCaller(() -> {
             executor.execute(AthenaCreateTableAs.parse(create + "(VALUES (1, 'a/b c'), (2, NULL)) AS s (id, p)",
-                    AthenaService.DEFAULT_CATALOG), target, "", AthenaSidecarQueryRunner.ACCOUNT);
+                    AthenaService.DEFAULT_CATALOG), target, "",
+                    QueryCredentials.ofAccount(AthenaSidecarQueryRunner.ACCOUNT));
             glue.deleteTable(DATABASE, "checked");
             return null;
         });
@@ -195,7 +197,8 @@ class AthenaCreateTableAsDockerNightlyIntegrationTest {
             executor.execute(AthenaCreateTableAs.parse(create + "(SELECT i AS id, "
                     + "CAST(random() * 1000000000 AS integer) AS p FROM range(50) AS r (i))",
                     AthenaService.DEFAULT_CATALOG), new AthenaCreateTableAsExecutor.Target("r", DATABASE,
-                    "s3://" + bucket + "/random/r", false, (name, key) -> { }), "", AthenaSidecarQueryRunner.ACCOUNT);
+                    "s3://" + bucket + "/random/r", false, (name, key) -> { }), "",
+                    QueryCredentials.ofAccount(AthenaSidecarQueryRunner.ACCOUNT));
             return null;
         }));
         assertTrue(failed.getMessage().contains("write permission was not checked"), failed.getMessage());

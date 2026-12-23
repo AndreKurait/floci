@@ -9,7 +9,6 @@ import io.floci.aws.services.aps.model.AlertManagerDefinition;
 import io.floci.aws.services.aps.model.LabelSetLimit;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
-import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,11 +19,11 @@ import org.mockito.ArgumentCaptor;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -343,30 +342,31 @@ class ApsServiceCortexTest {
     }
 
     @Test
-    void aWorkspaceKeepsItsKeyAcrossARestartSoACortexSetByItsUrlKeepsSigningWithIt() {
-        Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
-        StorageFactory shared = mock(StorageFactory.class);
-        when(shared.create(anyString(), anyString(), any())).thenAnswer(invocation -> stores.computeIfAbsent(
-                invocation.getArgument(1), file -> AccountAwareStorageBackend.inMemory(ACCOUNT)));
-        ApsService before = restartable(shared, new ApsAlertManagerKeys(shared));
-        String workspace = before.createWorkspace(REGION, "restarted", null, null).getWorkspaceId();
-        before.createAlertManagerDefinition(REGION, workspace, DEFINITION);
-
-        ServicePrincipalKeys restarted = new ApsAlertManagerKeys(shared);
-        String arn = restartable(shared, restarted).describeWorkspace(REGION, workspace).getArn();
-
-        // Kept in AMP's storage, under its storage mode, as the workspaces are.
-        verify(shared, times(2)).create(eq("aps"), eq("aps-alert-manager-keys.json"), any());
-        // The key the definition was handed with is the one the Floci that starts finds for the workspace.
-        verify(cortex).putAlertManagerDefinition(eq(CORTEX), eq(ACCOUNT + "_" + workspace),
-                contains("access_key: " + restarted.issue("aps", arn, ACCOUNT).accessKeyId()));
-    }
-
-    private ApsService restartable(StorageFactory storageFactory, ServicePrincipalKeys keys) {
-        return new ApsService(storageFactory, new RegionResolver(REGION, ACCOUNT),
+    void aDefinitionIsWrittenForTheCortexItIsHandedToNotTheOneBeforeIt() {
+        // Floci's endpoint as Cortex reaches it is known once Cortex is ready: in a container, Floci's address on
+        // the backend network of the Cortex just started.
+        String beforeStart = "http://floci-before-start.test:4566";
+        String onItsNetwork = "http://192.0.2.10:4566";
+        AtomicReference<String> endpoint = new AtomicReference<>(beforeStart);
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any()))
+                .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
+        ApsService starting = new ApsService(storageFactory, new RegionResolver(REGION, ACCOUNT),
                 new ApsEndpointFormatter(false, null, "http://localhost:4566"), mock(TlsCertificateManager.class),
-                cortex, () -> FLOCI, new ApsLoggingStore(storageFactory), (name, groupRegion) -> false,
-                new ApsScraperStore(storageFactory), new ApsAnomalyDetectorStore(storageFactory), keys);
+                cortex, endpoint::get);
+        String workspace = starting.createWorkspace(REGION, "starting", null, null).getWorkspaceId();
+        when(cortex.ready()).thenAnswer(invocation -> {
+            endpoint.set(onItsNetwork);
+            return Optional.of(new CortexSidecarManager.Ready(CORTEX, 2));
+        });
+
+        starting.createAlertManagerDefinition(REGION, workspace, DEFINITION);
+        endpoint.set(beforeStart);
+        starting.putAlertManagerDefinition(REGION, workspace, DEFINITION);
+
+        verify(cortex, times(2)).putAlertManagerDefinition(eq(CORTEX), eq(ACCOUNT + "_" + workspace),
+                contains("api_url: " + onItsNetwork));
+        verify(cortex, never()).putAlertManagerDefinition(anyString(), anyString(), contains(beforeStart));
     }
 
     @Test

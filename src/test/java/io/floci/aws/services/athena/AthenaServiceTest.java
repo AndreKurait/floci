@@ -52,6 +52,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -97,7 +98,7 @@ class AthenaServiceTest {
         when(services.athena()).thenReturn(athena);
         when(athena.mock()).thenReturn(false);
 
-        regionResolver = mock(RegionResolver.class);
+        regionResolver = spy(new RegionResolver("us-east-1", "000000000000"));
         iamEnforcementFilter = mock(IamEnforcementFilter.class);
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service,
                 config, vertx, ddlBuilder, regionResolver, icebergStatements, iamEnforcementFilter);
@@ -112,10 +113,13 @@ class AthenaServiceTest {
     void createTableAsNeedsTheCallersPermissionOnTheTablesLocationAndItsResult() {
         when(regionResolver.buildGlobalArn(anyString(), anyString(), anyString()))
                 .thenAnswer(call -> "arn:aws:s3:::" + call.getArgument(2));
+        when(iamEnforcementFilter.enforces()).thenReturn(true);
+        when(s3Service.bucketExists("results")).thenReturn(true);
         String sql = "CREATE TABLE t WITH (external_location = 's3://data/t') AS SELECT 1 AS a";
         for (String denied : List.of("s3:ListBucket arn:aws:s3:::data", "s3:PutObject arn:aws:s3:::results/")) {
-            when(iamEnforcementFilter.serviceRequestRefusal(anyString(), anyString())).thenAnswer(call ->
-                    (call.getArgument(0) + " " + call.getArgument(1)).startsWith(denied)
+            when(iamEnforcementFilter.serviceRequestRefusal(eq(AthenaService.ATHENA_PRINCIPAL), anyString(),
+                    anyString())).thenAnswer(call ->
+                    (call.getArgument(1) + " " + call.getArgument(2)).startsWith(denied)
                             ? Optional.of("denied") : Optional.empty());
 
             String id = service.startQueryExecution(sql, "primary", null, new ResultConfiguration("s3://results/"));
@@ -124,7 +128,8 @@ class AthenaServiceTest {
             assertEquals(QueryExecutionState.FAILED, status.getState(), denied);
             assertEquals("Insufficient permissions to execute the query. denied ", status.getStateChangeReason());
         }
-        verifyNoInteractions(duckClient, s3Service);
+        verifyNoInteractions(duckClient);
+        verify(s3Service, never()).createBucket(anyString(), anyString());
     }
 
     @Test
@@ -629,6 +634,35 @@ class AthenaServiceTest {
         synchronized (execution) {
             return execution.getStatus().getState();
         }
+    }
+
+    /**
+     * Under IAM enforcement the engine's S3 requests never sign as the account's id, which IAM takes for the account's
+     * root and checks against nothing: they are the caller's ({@link AthenaForwardAccessTest}).
+     */
+    @Test
+    void underIamEnforcementTheEngineNeverSignsAsTheAccount() {
+        IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+        when(enforcement.enforces()).thenReturn(true);
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        doAnswer(invocation -> AccountAwareStorageBackend.inMemory("000000000000"))
+                .when(storageFactory).create(anyString(), anyString(), any());
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.athena()).thenReturn(mock(EmulatorConfig.AthenaServiceConfig.class));
+        service = new AthenaService(storageFactory, duckClient, glueService, s3Service, config, vertx, ddlBuilder,
+                regionResolver, icebergStatements, enforcement);
+
+        String id = service.startQueryExecution("SELECT 1", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        await("Athena query " + id + " to finish").atMost(10, TimeUnit.SECONDS).pollInterval(10, TimeUnit.MILLISECONDS)
+                .until(() -> readQueryState(id),
+                        state -> state != QueryExecutionState.QUEUED && state != QueryExecutionState.RUNNING);
+
+        verify(duckClient, never()).execute(anyString(), any(), any(), eq("000000000000"), any());
+        verify(duckClient, never()).query(anyString(), any(), eq("000000000000"));
+        verify(s3Service, never()).createBucket(anyString(), anyString());
     }
 
     @Test

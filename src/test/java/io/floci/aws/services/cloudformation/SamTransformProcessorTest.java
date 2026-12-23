@@ -39,6 +39,37 @@ class SamTransformProcessorTest {
     }
 
     @Test
+    void provisionedConcurrencyIsPreservedOnTheGeneratedAlias() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {"Transform":"AWS::Serverless-2016-10-31","Resources":{"Function":{
+              "Type":"AWS::Serverless::Function","Properties":{
+                "Runtime":"python3.12","Handler":"index.handler","InlineCode":"def handler(e,c): return e",
+                "AutoPublishAlias":"live",
+                "ProvisionedConcurrencyConfig":{"ProvisionedConcurrentExecutions":{"Ref":"WarmCount"}}
+              }}}}
+            """);
+        JsonNode expanded = processor.expandSamTemplate(template);
+        JsonNode aliasProperties = expanded.at("/Resources/FunctionAliasLive/Properties");
+        assertFalse(aliasProperties.isMissingNode());
+        assertEquals(template.at("/Resources/Function/Properties/ProvisionedConcurrencyConfig"),
+                aliasProperties.path("ProvisionedConcurrencyConfig"));
+        assertFalse(expanded.at("/Resources/Function/Properties").has("ProvisionedConcurrencyConfig"));
+    }
+
+    @Test
+    void provisionedConcurrencyRequiresAutoPublishAlias() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {"Transform":"AWS::Serverless-2016-10-31","Resources":{"Function":{
+              "Type":"AWS::Serverless::Function","Properties":{
+                "Runtime":"python3.12","Handler":"index.handler","InlineCode":"def handler(e,c): return e",
+                "ProvisionedConcurrencyConfig":{"ProvisionedConcurrentExecutions":1}
+              }}}}
+            """);
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertTrue(error.getMessage().contains("AutoPublishAlias"));
+    }
+
+    @Test
     void webFunctionUsesSuppliedRoleAndDefaultEndpoint() {
         JsonNode template = objectMapper.readTree("""
                 {"Transform":"AWS::Serverless-2016-10-31","Resources":{
@@ -1400,6 +1431,40 @@ class SamTransformProcessorTest {
 
         assertEquals("my-bucket", code.path("S3Bucket").asString());
         assertEquals("code.zip", code.path("S3Key").asString());
+    }
+
+    @Test
+    void expandSamTemplate_functionTakesItsLocationAsALayerDoes() throws Exception {
+        assertEquals(objectMapper.readTree("""
+                {"S3Bucket": "my-bucket", "S3Key": "code.zip", "S3ObjectVersion": "v1"}
+                """), samCode("\"s3://my-bucket/code.zip?versionId=v1\""));
+        assertEquals(objectMapper.readTree("""
+                {"S3Bucket": "my-bucket", "S3Key": "code.zip?foo=1"}
+                """), samCode("\"s3://my-bucket/code.zip?foo=1\""));
+        assertEquals(objectMapper.readTree("""
+                {"S3Bucket": "packages", "S3Key": "a/b.zip", "S3ObjectVersion": "v2"}
+                """), samCode("{\"Ref\": \"Package\"}"));
+        assertEquals("// SAM local code: ./src", samCode("{\"Ref\": \"Local\"}").path("ZipFile").asString());
+
+        for (String unusable : List.of("\"s3://my-bucket\"", "\"s3://my-bucket/\"", "{\"Bucket\": \"my-bucket\"}",
+                "{\"Ref\": \"Unknown\"}")) {
+            AwsException refused = assertThrows(AwsException.class, () -> samCode(unusable), unusable);
+            assertTrue(refused.getMessage().contains("'CodeUri'"), refused.getMessage());
+        }
+    }
+
+    private JsonNode samCode(String codeUri) throws Exception {
+        return processor.expandSamTemplate(objectMapper.readTree("""
+                {
+                  "Transform": "AWS::Serverless-2016-10-31",
+                  "Parameters": {
+                    "Package": {"Type": "String", "Default": "s3://packages/a/b.zip?versionId=v2"},
+                    "Local": {"Type": "String", "Default": "./src"}
+                  },
+                  "Resources": {"MyFunc": {"Type": "AWS::Serverless::Function", "Properties": {
+                    "Handler": "index.handler", "Runtime": "nodejs20.x", "CodeUri": %s}}}
+                }
+                """.formatted(codeUri))).path("Resources").path("MyFunc").path("Properties").path("Code");
     }
 
     @Test

@@ -27,7 +27,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -308,17 +307,73 @@ class ApsScraperServiceTest {
         assertEquals(List.of(created.getScraperId()), collectors.started);
     }
 
+    // Re-pointed from #11774's aKafkaExporterOfAClusterThatMeetsThePrerequisitesRuns, which expected it ACTIVE.
+    // Catches: a Kafka exporter accepted while collectors run on their VPC network alone, where it has no way to its
+    // broker, or a refusal that hides one of AWS's own reasons. The cluster still meets every prerequisite, so the
+    // refusal is Floci's alone; no scraper with the exporter is made and no collector starts for one.
     @Test
-    void aKafkaExporterOfAClusterThatMeetsThePrerequisitesRuns() {
+    void aKafkaExporterOfAClusterThatMeetsThePrerequisitesIsRefusedWhileCollectorsRunOnTheirVpcNetworkAlone() {
         mskClusters.put(KAFKA_CLUSTER, kafkaCluster());
+        ObjectNode withoutExporter = kafkaRequest(KAFKA_CONFIGURATION, null);
+        JsonNode exporters = withoutExporter.remove("exporters");
+        String scraperId = service.createScraper(REGION, withoutExporter).getScraperId();
+        ObjectNode addition = JSON.createObjectNode();
+        addition.set("exporters", exporters);
 
-        Scraper created = service.createScraper(REGION, kafkaRequest(KAFKA_CONFIGURATION, "^orders.*$"));
+        AwsException created = assertThrows(AwsException.class,
+                () -> service.createScraper(REGION, kafkaRequest(KAFKA_CONFIGURATION, "^orders.*$")));
+        AwsException updated = assertThrows(AwsException.class,
+                () -> service.updateScraper(REGION, scraperId, addition));
 
-        assertEquals("ACTIVE", service.describeScraper(REGION, created.getScraperId()).getStatus());
+        for (AwsException refused : List.of(created, updated)) {
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertEquals("Floci does not run the managed Kafka exporter.", refused.getMessage());
+            assertEquals("OTHER", refused.getExtendedData().get("reason"));
+        }
+        assertEquals(1, service.listScrapers(REGION, Map.of(), null, null).items().size());
+        Scraper kept = service.describeScraper(REGION, scraperId);
+        assertEquals("ACTIVE", kept.getStatus());
+        assertNull(kept.getExporters());
+        assertEquals(List.of(scraperId), collectors.started);
     }
 
     // Catches: a scraper accepted for a Kafka exporter that can never collect, where AWS validates the cluster, its
     // filters and the configuration's job when the scraper is created.
+    // Catches: a VPC source's configuration that rewrites where a target is scraped accepted at CreateScraper or
+    // UpdateScraper, though its collector, on its VPC network alone, scrapes the targets its configuration names.
+    @Test
+    void aVpcSourcesConfigurationRewritingATargetsAddressIsAValidationExceptionAtCreateAndUpdate() {
+        String rewriting = Base64.getEncoder().encodeToString(("scrape_configs:\n  - job_name: j\n"
+                + "    static_configs:\n      - targets: ['10.0.1.5:9100']\n"
+                + "    relabel_configs:\n      - {source_labels: [__meta_x], target_label: __address__}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        ObjectNode create = kafkaRequest(rewriting, null);
+        create.remove("exporters");
+        ObjectNode vpc = kafkaRequest(CONFIGURATION, null);
+        vpc.remove("exporters");
+        String scraperId = service.createScraper(REGION, vpc).getScraperId();
+        ObjectNode update = JSON.createObjectNode();
+        update.putObject("scrapeConfiguration").put("configurationBlob", rewriting);
+
+        AwsException created = assertThrows(AwsException.class, () -> service.createScraper(REGION, create));
+        AwsException updated = assertThrows(AwsException.class,
+                () -> service.updateScraper(REGION, scraperId, update));
+
+        for (AwsException refused : List.of(created, updated)) {
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertTrue(refused.getMessage().startsWith("The scrape job j relabels __address__ (action replace): "),
+                    refused.getMessage());
+            assertEquals("OTHER", refused.getExtendedData().get("reason"));
+        }
+        assertEquals(CONFIGURATION, service.describeScraper(REGION, scraperId).getConfigurationBlob());
+        assertEquals(1, service.listScrapers(REGION, Map.of(), null, null).items().size());
+        // An EKS source keeps its relabeling.
+        ObjectNode eks = request(CLUSTER, WORKSPACE, null);
+        eks.putObject("scrapeConfiguration").put("configurationBlob", rewriting);
+        assertEquals("ACTIVE", service.describeScraper(REGION,
+                service.createScraper(REGION, eks).getScraperId()).getStatus());
+    }
+
     @Test
     void aKafkaExporterThatCannotRunIsAValidationExceptionAndMakesNoScraper() {
         AwsException missing = assertThrows(AwsException.class,
@@ -337,11 +392,12 @@ class ApsScraperServiceTest {
     }
 
     // Catches: an update of the alias alone accepted while the exporter's cluster is gone, where AWS validates the
-    // cluster on every update.
+    // cluster on every update. Re-pointed: CreateScraper refuses the exporter now, so the scraper is one an earlier
+    // Floci stored with it; the assertions are #11774's.
     @Test
     void anyUpdateChecksTheExporterTheScraperKeeps() {
         mskClusters.put(KAFKA_CLUSTER, kafkaCluster());
-        String scraperId = service.createScraper(REGION, kafkaRequest(KAFKA_CONFIGURATION, null)).getScraperId();
+        String scraperId = storedWithAKafkaExporter();
         mskClusters.clear();
         ObjectNode alias = JSON.createObjectNode().put("alias", "renamed");
 
@@ -356,20 +412,25 @@ class ApsScraperServiceTest {
     }
 
     // Catches: an update that drops the kafka-exporter job while the scraper keeps its exporter, which the guide
-    // says an update without exporters does.
+    // says an update without exporters does. Re-pointed: the scraper is one an earlier Floci stored with the exporter,
+    // and an update that keeps both the exporter and the job is refused too, as CreateScraper's would be.
     @Test
     void anUpdateKeepsTheExporterItDoesNotNameSoTheJobMustStayUntilTheExportersAreEmptied() {
         mskClusters.put(KAFKA_CLUSTER, kafkaCluster());
-        String scraperId = service.createScraper(REGION, kafkaRequest(KAFKA_CONFIGURATION, null)).getScraperId();
+        String scraperId = storedWithAKafkaExporter();
         ObjectNode withoutJob = JSON.createObjectNode();
         withoutJob.putObject("scrapeConfiguration").put("configurationBlob", CONFIGURATION);
+        ObjectNode alias = JSON.createObjectNode().put("alias", "renamed");
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> service.updateScraper(REGION, scraperId, withoutJob));
+        AwsException kept = assertThrows(AwsException.class, () -> service.updateScraper(REGION, scraperId, alias));
         withoutJob.putArray("exporters");
         service.updateScraper(REGION, scraperId, withoutJob);
 
         assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("kafka-exporter"), refused.getMessage());
+        assertEquals(ScraperCollectorManager.KAFKA_EXPORTER_REFUSED, kept.getMessage());
         Scraper updated = service.describeScraper(REGION, scraperId);
         assertEquals("ACTIVE", updated.getStatus());
         assertEquals("[]", updated.getExporters());
@@ -623,19 +684,52 @@ class ApsScraperServiceTest {
         assertTrue(collectors.started.isEmpty());
     }
 
-    // Catches: an update that keeps the domain resolved before it, so a recreated domain is never collected from,
-    // where the guide says to "update the existing one with UpdateScraper to collect from it".
+    // Catches: an OpenSearch exporter accepted while collectors run on their VPC network alone, where it has no way to
+    // its domain's node, whichever request names it. No scraper with the exporter is made and no collector starts.
     @Test
-    void anUpdateResolvesTheOpenSearchDomainAnew() {
-        String scraperId = service.createScraper(REGION, openSearchRequest(OPENSEARCH_CONFIGURATION)).getScraperId();
-        assertEquals(Instant.EPOCH.plusSeconds(1),
-                service.describeScraper(REGION, scraperId).getOpenSearchDomainCreatedAt());
+    void anOpenSearchExporterIsRefusedWhileCollectorsRunOnTheirVpcNetworkAlone() {
+        ObjectNode withoutExporter = openSearchRequest(OPENSEARCH_CONFIGURATION);
+        ObjectNode addition = JSON.createObjectNode();
+        addition.set("exporters", withoutExporter.remove("exporters"));
+        String scraperId = service.createScraper(REGION, withoutExporter).getScraperId();
 
-        service.updateScraper(REGION, scraperId, JSON.createObjectNode().put("alias", "renamed"));
+        AwsException created = assertThrows(AwsException.class,
+                () -> service.createScraper(REGION, openSearchRequest(OPENSEARCH_CONFIGURATION)));
+        AwsException updated = assertThrows(AwsException.class,
+                () -> service.updateScraper(REGION, scraperId, addition));
 
-        assertEquals(Arrays.asList(null, null), collectors.domainsAtStart);
-        assertEquals(Instant.EPOCH.plusSeconds(2),
-                service.describeScraper(REGION, scraperId).getOpenSearchDomainCreatedAt());
+        for (AwsException refused : List.of(created, updated)) {
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertEquals(ScraperCollectorManager.OPENSEARCH_EXPORTER_REFUSED, refused.getMessage());
+            assertEquals("OTHER", refused.getExtendedData().get("reason"));
+        }
+        assertEquals(1, service.listScrapers(REGION, Map.of(), null, null).items().size());
+        assertNull(service.describeScraper(REGION, scraperId).getExporters());
+        assertEquals(List.of(scraperId), collectors.started);
+    }
+
+    // Catches: an update that keeps the domain resolved before it, so a recreated domain is never collected from,
+    // where the guide says to "update the existing one with UpdateScraper to collect from it". Re-pointed: the scraper
+    // is one an earlier Floci stored with the exporter, and one an update may keep only by its removal.
+    @Test
+    void anUpdateForgetsTheOpenSearchDomainResolvedBeforeIt() {
+        ObjectNode request = openSearchRequest(OPENSEARCH_CONFIGURATION);
+        String exporters = JSON.writeValueAsString(request.remove("exporters"));
+        String scraperId = service.createScraper(REGION, request).getScraperId();
+        String key = ApsScraperStore.key(REGION, scraperId);
+        Scraper stored = store.scrapers().get(key).orElseThrow();
+        stored.setExporters(exporters);
+        stored.setOpenSearchDomainCreatedAt(Instant.EPOCH.plusSeconds(1));
+        store.scrapers().put(key, stored);
+        ObjectNode removal = JSON.createObjectNode();
+        removal.putArray("exporters");
+
+        AwsException kept = assertThrows(AwsException.class, () -> service.updateScraper(REGION, scraperId,
+                JSON.createObjectNode().put("alias", "renamed")));
+        service.updateScraper(REGION, scraperId, removal);
+
+        assertEquals(ScraperCollectorManager.OPENSEARCH_EXPORTER_REFUSED, kept.getMessage());
+        assertNull(service.describeScraper(REGION, scraperId).getOpenSearchDomainCreatedAt());
     }
 
     @Test
@@ -828,6 +922,23 @@ class ApsScraperServiceTest {
         return request;
     }
 
+    /**
+     * The ID of an ACTIVE scraper of a VPC source with a managed Kafka exporter of {@link #KAFKA_CLUSTER}, as a Floci
+     * that ran such exporters stored it: CreateScraper refuses one now
+     * ({@link ScraperCollectorManager#KAFKA_EXPORTER_REFUSED}), so it is made without and given the exporter in the
+     * store.
+     */
+    private String storedWithAKafkaExporter() {
+        ObjectNode request = kafkaRequest(KAFKA_CONFIGURATION, null);
+        String exporters = JSON.writeValueAsString(request.remove("exporters"));
+        String scraperId = service.createScraper(REGION, request).getScraperId();
+        String key = ApsScraperStore.key(REGION, scraperId);
+        Scraper stored = store.scrapers().get(key).orElseThrow();
+        stored.setExporters(exporters);
+        store.scrapers().put(key, stored);
+        return scraperId;
+    }
+
     private static MskCluster kafkaCluster() {
         MskCluster cluster = KafkaExporterTest.cluster();
         cluster.setClusterArn(KAFKA_CLUSTER);
@@ -869,8 +980,6 @@ class ApsScraperServiceTest {
         final List<String> started = new ArrayList<>();
         final List<String> stopped = new ArrayList<>();
         final Set<String> running = new HashSet<>();
-        /** The OpenSearch domain each start was given as resolved, by its creation time; null to resolve anew. */
-        final List<Instant> domainsAtStart = new ArrayList<>();
         /** Why the next start fails, or null for a start that succeeds. */
         String failure;
         /** Runs while a collector starts, as a request racing the start does. */
@@ -895,14 +1004,6 @@ class ApsScraperServiceTest {
             }
             running.add(scraper.getArn());
             scraper.setCollectorSubnetId("subnet-1");
-            if (ManagedExporter.of(scraper.getExporters()) != null && ManagedExporter.of(scraper.getExporters()).kind()
-                    == ManagedExporter.Kind.OPENSEARCH) {
-                domainsAtStart.add(scraper.getOpenSearchDomainCreatedAt());
-                if (scraper.getOpenSearchDomainCreatedAt() == null) {
-                    // As the manager resolves it: once per create or update.
-                    scraper.setOpenSearchDomainCreatedAt(Instant.EPOCH.plusSeconds(domainsAtStart.size()));
-                }
-            }
             return Optional.empty();
         }
 

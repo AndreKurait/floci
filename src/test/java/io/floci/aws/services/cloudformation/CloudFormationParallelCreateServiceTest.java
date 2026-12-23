@@ -7,12 +7,10 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
-import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -42,10 +40,10 @@ class CloudFormationParallelCreateServiceTest {
     private final LambdaService lambda = mock(LambdaService.class);
     private final CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
     private final S3Service s3 = mock(S3Service.class);
+    private final WaitConditionSignals signals = new WaitConditionSignals();
     private final CloudFormationService service = CloudFormationServiceFixture.create(
-            CfnProvisionerFixture.builder().lambda(lambda).s3(s3).logs(logs)
-                    .waitConditionSignals(new WaitConditionSignals()).build(),
-            s3, Clock.systemUTC(), new InMemoryStorageFactory("000000000000"));
+            CfnProvisionerFixture.builder().lambda(lambda).s3(s3).logs(logs).waitConditionSignals(signals).build(),
+            s3, 4, signals);
     private final List<String> deleted = new CopyOnWriteArrayList<>();
     private final CountDownLatch release = new CountDownLatch(1);
     private final CountDownLatch failed = new CountDownLatch(1);
@@ -85,14 +83,15 @@ class CloudFormationParallelCreateServiceTest {
         assertEquals("CREATE_COMPLETE", stack.getResources().get("Consumer").getStatus());
         assertEquals("CREATE_IN_PROGRESS", stack.getResources().get("Slow").getStatus());
         String expected = "ready:" + stack.getResources().get("Fast").getAttributes().get("Arn");
-        verify(lambda).createFunction(eq(REGION), argThat(request -> expected.equals(request.get("Description"))));
+        verify(lambda).createFunction(eq(REGION), argThat(request -> expected.equals(request.get("Description"))),
+                any());
         release.countDown();
         create.get(10, TimeUnit.SECONDS);
         assertEquals("CREATE_COMPLETE", stack.getStatus());
     }
 
     @Test
-    void literalPermissionWaitsForTheEarlierFunctionWhileAnotherFunctionRunsAhead() throws Exception {
+    void aPermissionNamingItsFunctionByALiteralWaitsForNoResource() throws Exception {
         Future<?> create = start("""
                 Resources:
                   Slow:
@@ -105,8 +104,9 @@ class CloudFormationParallelCreateServiceTest {
                     Type: AWS::Lambda::Function
                 """, 1);
         Stack stack = stack(STACK);
-        await().atMost(10, TimeUnit.SECONDS).until(() -> events(stack).contains("Other:CREATE_COMPLETE"));
-        assertFalse(stack.resourcesSnapshot().containsKey("Grant"));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> events(stack).containsAll(
+                List.of("Grant:CREATE_COMPLETE", "Other:CREATE_COMPLETE")));
+        assertEquals("CREATE_IN_PROGRESS", stack.resourcesSnapshot().get("Slow").getStatus());
         release.countDown();
         create.get(10, TimeUnit.SECONDS);
         assertEquals("CREATE_COMPLETE", stack.getStatus());
@@ -114,7 +114,7 @@ class CloudFormationParallelCreateServiceTest {
     }
 
     @Test
-    void serialResourcesKeepTheirOrderWhileIndependentFunctionsRunAndWaitStartsLast() throws Exception {
+    void independentResourcesOfEveryTypeRunAtOnce() throws Exception {
         CountDownLatch logging = new CountDownLatch(1);
         doAnswer(call -> {
             logging.countDown();
@@ -123,7 +123,6 @@ class CloudFormationParallelCreateServiceTest {
         }).when(logs).createLogGroup(eq("first"), isNull(), anyMap(), eq(false), isNull(), isNull(), eq(REGION));
         Future<?> create = start("""
                 Resources:
-                  Wait: {Type: AWS::CloudFormation::WaitCondition}
                   First:
                     Type: AWS::Logs::LogGroup
                     Properties: {LogGroupName: first}
@@ -136,14 +135,12 @@ class CloudFormationParallelCreateServiceTest {
                 """, 1);
         assertTrue(logging.await(10, TimeUnit.SECONDS));
         Stack stack = stack(STACK);
-        assertEquals(List.of("First", "Function"), List.copyOf(stack.resourcesSnapshot().keySet()));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> events(stack).contains("Second:CREATE_COMPLETE"));
+        assertEquals("CREATE_IN_PROGRESS", stack.resourcesSnapshot().get("First").getStatus());
+        assertEquals("CREATE_IN_PROGRESS", stack.resourcesSnapshot().get("Function").getStatus());
         release.countDown();
         create.get(10, TimeUnit.SECONDS);
         assertEquals("CREATE_COMPLETE", stack.getStatus());
-        List<String> events = events(stack);
-        assertTrue(events.indexOf("First:CREATE_COMPLETE") < events.indexOf("Second:CREATE_IN_PROGRESS"), events::toString);
-        assertTrue(events.indexOf("Second:CREATE_COMPLETE") < events.indexOf("Wait:CREATE_IN_PROGRESS"), events::toString);
-        assertTrue(events.indexOf("Function:CREATE_COMPLETE") < events.indexOf("Wait:CREATE_IN_PROGRESS"), events::toString);
     }
 
     @Test
@@ -199,7 +196,7 @@ class CloudFormationParallelCreateServiceTest {
         create.get(10, TimeUnit.SECONDS);
         delete.get(10, TimeUnit.SECONDS);
         assertEquals("DELETE_COMPLETE", stack.getStatus());
-        verify(lambda, times(4)).createFunction(eq(REGION), anyMap());
+        verify(lambda, times(4)).createFunction(eq(REGION), anyMap(), any());
         assertEquals(4, deleted.size());
     }
 
@@ -300,7 +297,7 @@ class CloudFormationParallelCreateServiceTest {
     private Future<?> start(String template, int held, CountDownLatch last) throws Exception {
         CountDownLatch entered = new CountDownLatch(held);
         CountDownLatch failures = new CountDownLatch(template.contains("failAgain") ? 2 : 1);
-        when(lambda.createFunction(eq(REGION), anyMap())).thenAnswer(call -> {
+        when(lambda.createFunction(eq(REGION), anyMap(), any())).thenAnswer(call -> {
             Map<String, Object> request = call.getArgument(1);
             if ("fail".equals(request.get("Description"))) {
                 failures.countDown();

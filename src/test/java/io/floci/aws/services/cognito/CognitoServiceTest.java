@@ -1787,8 +1787,9 @@ class CognitoServiceTest {
                 "https://example.com", List.of("ALLOW_USER_AUTH"), 15, 20, List.of("https://example.com/logout"),
                 "ENABLED", List.of("email"), 7, List.of("COGNITO", "Google"),
                 Map.of("AccessToken", "minutes", "IdToken", "minutes", "RefreshToken", "days"),
-                List.of("family_name"), Map.of("Feature", "ENABLED"), false, 10);
+                List.of("family_name"), Map.of("Feature", "ENABLED"), false, 10, true);
         String secret = client.getClientSecret();
+        assertTrue(client.isEnablePropagateAdditionalUserContextData());
 
         UserPoolClient updated = service.updateUserPoolClient(pool.getId(), client.getClientId(), null, null,
                 null, null, null, null, null, null, 2, null, null, null, null, null, null, null, null, null, null);
@@ -1806,6 +1807,7 @@ class CognitoServiceTest {
         assertEquals(List.of(), updated.getExplicitAuthFlows());
         assertNull(updated.getIdTokenValidity());
         assertEquals(3, updated.getAuthSessionValidity());
+        assertFalse(updated.isEnablePropagateAdditionalUserContextData());
         assertEquals(List.of(), updated.getLogoutURLs());
         assertNull(updated.getPreventUserExistenceErrors());
         assertEquals(List.of(), updated.getReadAttributes());
@@ -1815,6 +1817,36 @@ class CognitoServiceTest {
         assertEquals(List.of(), updated.getWriteAttributes());
         assertNull(updated.getRefreshTokenRotation());
         assertTrue(updated.getEnableTokenRevocation());
+    }
+
+    /**
+     * AWS: "You can only activate EnablePropagateAdditionalUserContextData in an app client that has a client
+     * secret." The setting is refused on create and on update for a client without one, and kept for one with.
+     */
+    @Test
+    void propagatingAdditionalUserContextDataNeedsAClientSecret() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1");
+
+        AwsException onCreate = assertThrows(AwsException.class, () -> service.createUserPoolClient(
+                pool.getId(), "no-secret", false, false, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, true));
+        assertEquals("InvalidParameterException", onCreate.getErrorCode());
+
+        UserPoolClient withoutSecret = service.createUserPoolClient(pool.getId(), "no-secret", false, false, null,
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                false);
+        AwsException onUpdate = assertThrows(AwsException.class, () -> service.updateUserPoolClient(
+                pool.getId(), withoutSecret.getClientId(), null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null, true));
+        assertEquals("InvalidParameterException", onUpdate.getErrorCode());
+        assertFalse(service.describeUserPoolClient(pool.getId(), withoutSecret.getClientId())
+                .isEnablePropagateAdditionalUserContextData());
+
+        UserPoolClient withSecret = service.createUserPoolClient(pool.getId(), "secret", true, false, null,
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                true);
+        assertTrue(service.describeUserPoolClient(pool.getId(), withSecret.getClientId())
+                .isEnablePropagateAdditionalUserContextData());
     }
 
     /**
@@ -7406,6 +7438,11 @@ class CognitoServiceTest {
     private static final String AWS_CERTIFICATE_MESSAGE = "The specified SSL certificate doesn't exist, "
             + "isn't in us-east-1 region, isn't valid, or doesn't include a valid certificate chain.";
 
+    /** What ACM answers for a certificate it cannot find. */
+    private static AwsException certificateNotFound(String arn) {
+        return new AwsException("ResourceNotFoundException", "Could not find certificate " + arn + ".", 400);
+    }
+
     /** The ARN a domain registers on its certificate: the CloudFront distribution serving it. */
     private String consumerArn(String domain) {
         String distribution = service.describeUserPoolDomain(domain).getCloudFrontDistribution();
@@ -7416,8 +7453,8 @@ class CognitoServiceTest {
     @Test
     void createUserPoolDomainRejectsACertificateAcmDoesNotKnow() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "DomainPool"), "us-east-1");
-        when(acmService.describeCertificate(CERTIFICATE_ARN, "us-east-1")).thenThrow(
-                new AwsException("ResourceNotFoundException", "The certificate " + CERTIFICATE_ARN + " does not exist.", 404));
+        when(acmService.describeCertificate(CERTIFICATE_ARN, "us-east-1"))
+                .thenThrow(certificateNotFound(CERTIFICATE_ARN));
 
         AwsException failure = assertThrows(AwsException.class, () -> service.createUserPoolDomain(
                 "auth.example.com", pool.getId(), Map.of("CertificateArn", CERTIFICATE_ARN), null));
@@ -7482,7 +7519,7 @@ class CognitoServiceTest {
     @Test
     void createUserPoolDomainStoresNothingWhenTheCertificateVanishesBeforeRegistration() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "DomainPool"), "us-east-1");
-        doThrow(new AwsException("ResourceNotFoundException", "gone", 404))
+        doThrow(certificateNotFound(CERTIFICATE_ARN))
                 .when(acmService).addInUseBy(eq(CERTIFICATE_ARN), any(), eq("us-east-1"));
 
         AwsException failure = assertThrows(AwsException.class, () -> service.createUserPoolDomain(
@@ -7496,7 +7533,7 @@ class CognitoServiceTest {
     @Test
     void updateUserPoolDomainKeepsTheCurrentCertificateWhenTheNewOneVanishesBeforeRegistration() {
         UserPool pool = createPoolWithCustomDomain("auth.example.com");
-        doThrow(new AwsException("ResourceNotFoundException", "gone", 404))
+        doThrow(certificateNotFound(RENEWED_CERTIFICATE_ARN))
                 .when(acmService).addInUseBy(eq(RENEWED_CERTIFICATE_ARN), any(), eq("us-east-1"));
 
         AwsException failure = assertThrows(AwsException.class, () -> service.updateUserPoolDomain(
@@ -7542,8 +7579,8 @@ class CognitoServiceTest {
     @Test
     void updateUserPoolDomainRejectsAnUnknownCertificateAndKeepsTheCurrentOne() {
         UserPool pool = createPoolWithCustomDomain("auth.example.com");
-        when(acmService.describeCertificate(RENEWED_CERTIFICATE_ARN, "us-east-1")).thenThrow(
-                new AwsException("ResourceNotFoundException", "does not exist", 404));
+        when(acmService.describeCertificate(RENEWED_CERTIFICATE_ARN, "us-east-1"))
+                .thenThrow(certificateNotFound(RENEWED_CERTIFICATE_ARN));
 
         AwsException failure = assertThrows(AwsException.class, () -> service.updateUserPoolDomain(
                 "auth.example.com", pool.getId(), Map.of("CertificateArn", RENEWED_CERTIFICATE_ARN), null));
@@ -8064,6 +8101,26 @@ class CognitoServiceTest {
             assertEquals("CodeDeliveryFailureException", failure.getErrorCode());
             AwsException lookup = assertThrows(AwsException.class, () -> svc.adminGetUser(pool.getId(), "alice"));
             assertEquals("UserNotFoundException", lookup.getErrorCode());
+        }
+        @Test
+        void duplicateUsernameIsRefusedBeforeInvitationAndPreservesItsHolder() {
+            UserPool pool = svc.createUserPool(Map.of("PoolName", "AliasInvitePool",
+                    "UsernameAttributes", List.of("email")), "us-east-1");
+            CognitoUser holder = create(pool, "alice@example.com", Map.of("email_verified", "true"),
+                    "Temp1234!", "SUPPRESS", List.of("EMAIL"));
+            failDelivery();
+
+            AwsException failure = assertThrows(AwsException.class, () -> svc.adminCreateUser(pool.getId(),
+                    "alice@example.com", Map.of("email_verified", "true"), null, null, true, List.of("EMAIL"),
+                    Map.of(), Map.of()));
+
+            assertEquals("UsernameExistsException", failure.getErrorCode());
+            verify(messageDispatcher, never()).dispatchInvitation(any(), any(), any(), any(), any());
+            CognitoUser after = svc.adminGetUser(pool.getId(), holder.getUsername());
+            assertEquals("alice@example.com", after.getAttributes().get("email"));
+            assertEquals("true", after.getAttributes().get("email_verified"));
+            assertEquals(holder.getUsername(), svc.adminGetUser(pool.getId(), "alice@example.com").getUsername());
+            assertEquals(1, svc.listUsers(pool.getId(), null).size());
         }
     }
 

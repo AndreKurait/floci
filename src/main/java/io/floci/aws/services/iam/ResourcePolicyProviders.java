@@ -97,15 +97,27 @@ public final class ResourcePolicyProviders {
      */
     public static List<ResourcePolicyProvider.ResourcePolicy> policiesFor(
             Instance<ResourcePolicyProvider> providers, String credentialScope, String action, String resourceArn) {
+        return policiesFor(providers, credentialScope, action, action, resourceArn);
+    }
+
+    /** Policies for a permission checked as part of the original request operation. */
+    public static List<ResourcePolicyProvider.ResourcePolicy> policiesFor(
+            Instance<ResourcePolicyProvider> providers, String credentialScope, String action,
+            String operationAction, String resourceArn) {
         if (providers == null || providers.isUnsatisfied()) {
             return List.of();
         }
         boolean effective = ResourcePolicyRequirements.effectiveIn(action, resourceArn);
         List<ResourcePolicyProvider.ResourcePolicy> policies = new ArrayList<>();
         for (ResourcePolicyProvider provider : providers) {
-            List<ResourcePolicyProvider.ResourcePolicy> supplied =
-                    action == null ? provider.getResourcePolicies(credentialScope, resourceArn)
-                            : provider.getResourcePolicies(credentialScope, action, resourceArn);
+            List<ResourcePolicyProvider.ResourcePolicy> supplied;
+            if (action == null) {
+                supplied = provider.getResourcePolicies(credentialScope, resourceArn);
+            } else if (action.equals(operationAction)) {
+                supplied = provider.getResourcePolicies(credentialScope, action, resourceArn);
+            } else {
+                supplied = provider.getResourcePolicies(credentialScope, action, operationAction, resourceArn);
+            }
             if (supplied == null) {
                 continue;
             }
@@ -137,12 +149,27 @@ public final class ResourcePolicyProviders {
                                                     RequestPrincipal principal, String action, String resourceArn,
                                                     Map<String, List<String>> context,
                                                     Supplier<JsonNode> request) {
+        return withGrants(providers, evaluator, decision, principal, action, action, resourceArn, context, request);
+    }
+
+    /**
+     * As {@link #withGrants(Instance, IamPolicyEvaluator, ResourcePolicyDecision, RequestPrincipal, String, String,
+     * Map, Supplier)}, for an {@code action} a request of {@code operationAction} needs besides its own: a resource
+     * whose setting does not refuse the operation, as an existing bucket does not refuse the creation of one of its
+     * name, does not refuse what the operation needs either.
+     */
+    public static ResourcePolicyDecision withGrants(Instance<ResourcePolicyProvider> providers,
+                                                    IamPolicyEvaluator evaluator, ResourcePolicyDecision decision,
+                                                    RequestPrincipal principal, String action,
+                                                    String operationAction, String resourceArn,
+                                                    Map<String, List<String>> context,
+                                                    Supplier<JsonNode> request) {
         if (decision == ResourcePolicyDecision.EXPLICIT_DENY || providers == null || providers.isUnsatisfied()) {
             return decision;
         }
         String account = IamConditionContextResolver.principalAccount(context);
         for (ResourcePolicyProvider provider : providers) {
-            if (account != null && provider.refuses(resourceArn, action, account)) {
+            if (account != null && provider.refuses(resourceArn, operationAction, account)) {
                 return ResourcePolicyDecision.EXPLICIT_DENY;
             }
         }

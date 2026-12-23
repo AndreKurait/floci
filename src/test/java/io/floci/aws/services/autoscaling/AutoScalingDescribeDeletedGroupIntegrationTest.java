@@ -15,7 +15,6 @@ import software.amazon.awssdk.services.autoscaling.model.WarmPoolState;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -61,8 +60,8 @@ class AutoScalingDescribeDeletedGroupIntegrationTest {
 
             List<AutoScalingGroup> listed = client.describeAutoScalingGroups().autoScalingGroups();
 
-            assertEquals(List.of(DELETED, KEPT), names(listed));
-            assertNull(listed.getFirst().warmPoolConfiguration());
+            // The group deleted since the page was read is left out, and the rest of the page is still answered.
+            assertEquals(List.of(KEPT), names(listed));
             assertEquals(2, listed.getLast().warmPoolConfiguration().minSize());
             assertEquals(List.of(KEPT), names(client.describeAutoScalingGroups().autoScalingGroups()));
         } finally {

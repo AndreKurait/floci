@@ -2,16 +2,28 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.CreateFunctionResponse;
+import software.amazon.awssdk.services.lambda.model.ResourceConflictException;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -50,6 +62,51 @@ class CloudFormationFunctionOwnershipIntegrationTest {
             } finally {
                 CfnStackWaits.deleteStack(cfn, name);
             }
+        }
+    }
+
+    /** Whichever create comes first makes the function; the other fails, and deleting its stack leaves it alone. */
+    @RepeatedTest(5)
+    void aStackRacingADirectCreateHasOneWinner() {
+        String name = "raced-" + UUID.randomUUID();
+        String template = "Resources:\n" + FUNCTION.formatted("Worker", name) + "      Description: stack\n";
+        SdkBytes code = SdkBytes.fromByteArray(Base64.getDecoder().decode(
+                LambdaCodeFixtures.nodeJsZipBase64("exports.handler = async () => ({});")));
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, REGION);
+             LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, REGION);
+             ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<CreateFunctionResponse> direct = workers.submit(() -> lambda.createFunction(r -> r.functionName(name)
+                    .runtime("nodejs22.x").handler("index.handler").role("arn:aws:iam::123456789012:role/worker")
+                    .description("direct").code(c -> c.zipFile(code))));
+            cfn.createStack(r -> r.stackName(name).templateBody(template));
+            String revision;
+            try {
+                revision = createdRevision(direct);
+                CfnStackWaits.awaitStatus(cfn, name, revision == null ? "CREATE_COMPLETE" : "ROLLBACK_COMPLETE");
+                assertEquals(revision == null ? "stack" : "direct",
+                        lambda.getFunctionConfiguration(r -> r.functionName(name)).description());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+            if (revision == null) {
+                assertThrows(ResourceNotFoundException.class,
+                        () -> lambda.getFunctionConfiguration(r -> r.functionName(name)));
+            } else {
+                assertEquals(revision, lambda.getFunctionConfiguration(r -> r.functionName(name)).revisionId());
+                lambda.deleteFunction(r -> r.functionName(name));
+            }
+        }
+    }
+
+    /** The revision a direct create made, or null when it lost to the stack's. */
+    private static String createdRevision(Future<CreateFunctionResponse> direct) {
+        try {
+            return direct.get(10, TimeUnit.SECONDS).revisionId();
+        } catch (ExecutionException lost) {
+            assertInstanceOf(ResourceConflictException.class, lost.getCause());
+            return null;
+        } catch (InterruptedException | TimeoutException e) {
+            return fail(e);
         }
     }
 

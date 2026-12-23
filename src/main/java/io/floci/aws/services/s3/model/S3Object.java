@@ -19,6 +19,9 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class S3Object {
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private S3KmsEnvelope kmsEnvelope;
+
     private String bucketName;
     private String key;
     @JsonIgnore
@@ -56,7 +59,7 @@ public class S3Object {
     private boolean deleteMarker;
     private boolean isLatest = true;
 
-    private Map<String, String> tags;
+    private volatile Map<String, String> tags;
     private String objectLockMode;       // "GOVERNANCE" | "COMPLIANCE" | null
     private Instant retainUntilDate;     // null if no retention
     private String legalHoldStatus;      // "ON" | "OFF" | null
@@ -88,6 +91,13 @@ public class S3Object {
     // bucket lock so concurrent writes to one key get values in the order they were stored. Unlike
     // dataGeneration, this is persisted because version promotion needs the order after restart.
     private String eventSequencer;
+
+    /**
+     * {@code PENDING}, {@code COMPLETED} or {@code FAILED} for a version a replication rule of its bucket matched when
+     * it was written, {@code REPLICA} for one S3 replication wrote, null for any other.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String replicationStatus;
 
     public S3Object() {
         this.metadata = new HashMap<>();
@@ -134,6 +144,7 @@ public class S3Object {
         this.websiteRedirectLocation = source.websiteRedirectLocation;
         this.serverSideEncryption = source.serverSideEncryption;
         this.sseKmsKeyId = source.sseKmsKeyId;
+        this.kmsEnvelope = source.kmsEnvelope;
         this.bucketKeyEnabled = source.bucketKeyEnabled;
         this.sseKmsEncryptionContext = source.sseKmsEncryptionContext == null ? null
                 : new LinkedHashMap<>(source.sseKmsEncryptionContext);
@@ -162,6 +173,7 @@ public class S3Object {
         this.uploadingAccountId = source.uploadingAccountId;
         this.dataGeneration = source.dataGeneration;
         this.eventSequencer = source.eventSequencer;
+        this.replicationStatus = source.replicationStatus;
     }
 
     public String getBucketName() { return bucketName; }
@@ -280,7 +292,13 @@ public class S3Object {
     public String getEventSequencer() { return eventSequencer; }
     public void setEventSequencer(String eventSequencer) { this.eventSequencer = eventSequencer; }
 
+    public String getReplicationStatus() { return replicationStatus; }
+    public void setReplicationStatus(String replicationStatus) { this.replicationStatus = replicationStatus; }
+
     public static String computeETag(byte[] data) {
         return "\"" + Digests.md5Hex(data) + "\"";
     }
+    public S3KmsEnvelope getKmsEnvelope() { return kmsEnvelope; }
+    public void setKmsEnvelope(S3KmsEnvelope envelope) { this.kmsEnvelope = envelope; }
+
 }
