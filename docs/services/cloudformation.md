@@ -1935,7 +1935,8 @@ so a persisted handle keeps receiving signals after a restart. An HTTP wait
 condition waits again when an update gives it a new handle; rollback restores its
 previous handle and data.
 
-Floci creates a stack's resources one at a time. A wait condition starts only once
+Unless [creation order](#creation-order) is set to create several at once, Floci
+creates a stack's resources one at a time. A wait condition starts only once
 no other resource is ready, allowing a resource that sends its signal to start
 first even without an explicit dependency. Ordering also accounts for signallers
 that depend on another wait condition. A waiting stack releases execution capacity
@@ -1945,6 +1946,22 @@ for other stacks. Deleting the stack, or its parent stack, cancels the wait with
 A wait condition without a `Handle` uses its `CreationPolicy` and waits for the
 CloudFormation `SignalResource` operation. It does not complete by bypassing the
 signal collector.
+
+## Creation order
+
+AWS starts each resource of a new stack once every resource it depends on is created,
+through `Ref`, `Fn::GetAtt`, `Fn::Sub` or `DependsOn`, so resources that are independent
+of each other are created at the same time. Set
+`floci.services.cloudformation.max-concurrent-resources` to the number of one stack's
+resources Floci may create at once; the default, `1`, creates them one after another. A
+resource that waits for a signal, a wait condition or one with a `CreationPolicy`, does
+not count while it waits.
+
+When a resource fails, no other starts, and those still being created are cancelled:
+each ends `CREATE_FAILED` with `Resource creation cancelled`, and the reason for the
+rollback names them after the one that failed. The rollback deletes them with the rest,
+dependents first. A create with rollback disabled keeps what completes meanwhile as
+`CREATE_COMPLETE`. An update provisions its changed resources one after another.
 
 ## Nested stack tags
 
