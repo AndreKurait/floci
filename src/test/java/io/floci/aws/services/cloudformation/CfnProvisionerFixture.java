@@ -131,6 +131,7 @@ import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisi
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyTargetGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsEventSubscriptionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsGlobalClusterCfnProvisioner;
@@ -695,6 +696,7 @@ final class CfnProvisionerFixture {
             if (rdsService != null) {
                 discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences, rdsOperationCaller));
                 discovered.add(new RdsDbProxyCfnProvisioner(rdsService));
+                discovered.add(new RdsDbProxyEndpointCfnProvisioner(rdsService));
                 discovered.add(new RdsDbProxyTargetGroupCfnProvisioner(rdsService));
                 discovered.add(new RdsOptionGroupCfnProvisioner(rdsService));
                 discovered.add(new RdsEventSubscriptionCfnProvisioner(rdsService));

@@ -1054,6 +1054,12 @@
     "TargetConnectionNetworkType",
     "VpcSubnetIds"
   ],
+  "AWS::RDS::DBProxyEndpoint": [
+    "DBProxyName",
+    "DBProxyEndpointName",
+    "EndpointNetworkType",
+    "VpcSubnetIds"
+  ],
   "AWS::RDS::DBProxyTargetGroup": [
     "DBProxyName",
     "TargetGroupName"

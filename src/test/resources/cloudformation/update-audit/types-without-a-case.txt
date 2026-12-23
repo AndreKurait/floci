@@ -125,6 +125,7 @@ AWS::RDS::DBCluster
 AWS::RDS::DBClusterParameterGroup
 AWS::RDS::DBParameterGroup
 AWS::RDS::DBProxy
+AWS::RDS::DBProxyEndpoint
 AWS::RDS::DBProxyTargetGroup
 AWS::RDS::DBSubnetGroup
 AWS::RDS::EventSubscription

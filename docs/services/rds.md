@@ -595,6 +595,10 @@ services:
     An `AWS::RDS::DBProxyTargetGroup` follows its proxy: when `DBProxyName` names another one, the
     targets, pool settings and tags go on that proxy's `default` group and the old group is emptied. A failed
     update puts the old group back as it was.
+    An `AWS::RDS::DBProxyEndpoint` changes its security groups and tags in place and keeps its groups
+    when the template names none. Another `DBProxyName`, `VpcSubnetIds` or `EndpointNetworkType` needs
+    another `DBProxyEndpointName` too, which makes a new endpoint. `ModifyDBProxyEndpoint` takes no
+    `TargetRole`, so an update that changes it is refused, as AWS refuses it.
 
 ## Aurora Serverless v2 scaling
 

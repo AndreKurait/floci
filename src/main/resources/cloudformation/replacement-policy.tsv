@@ -208,6 +208,7 @@ AWS::RDS::DBClusterParameterGroup	inline:Provision deletes the previous cluster 
 AWS::RDS::DBInstance	inline:Provision deletes the previous instance on rename. A change of the storage encryption, KMS key, Availability Zone or data source has a separate replacement record.
 AWS::RDS::DBParameterGroup	inline:Provision deletes the previous parameter group on rename.
 AWS::RDS::DBProxy	engine
+AWS::RDS::DBProxyEndpoint	engine
 AWS::RDS::DBProxyTargetGroup	engine
 AWS::RDS::DBSubnetGroup	inline:Provision deletes the previous subnet group on rename.
 AWS::RDS::EventSubscription	engine
