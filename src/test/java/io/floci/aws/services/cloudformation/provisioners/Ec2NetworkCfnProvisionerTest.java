@@ -341,11 +341,11 @@ class Ec2NetworkCfnProvisionerTest {
         verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
         verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableDns64", "true");
         verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "privateDnsHostnameTypeOnLaunch", "resource-name");
-        // The service object is a mock result, so the settings read as before; undo what changed only.
         assertTrue(provisioner.rollbackUpdate(r));
         verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableDns64", "false");
         verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "privateDnsHostnameTypeOnLaunch", "ip-name");
-        verify(ec2, times(1)).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsAAAARecordOnLaunch", "false");
+        // The subnet held this value before, so neither the update nor its undo sets it.
+        verify(ec2, never()).modifySubnetAttribute(any(), any(), eq("enableResourceNameDnsAAAARecordOnLaunch"), any());
     }
 
     @Test

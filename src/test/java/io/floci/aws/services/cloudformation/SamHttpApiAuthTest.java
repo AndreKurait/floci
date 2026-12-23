@@ -162,7 +162,7 @@ class SamHttpApiAuthTest {
             assertEquals("[{\"Jwt\":[\"read\"]}]", paths.at(form + "/security").toString(), form);
             assertEquals("aws_proxy", paths.at(form + "/x-amazon-apigateway-integration/type").asString(), form);
         }
-        assertEquals("[\"Fn::If\"]", paths.at("/~1operation/get").propertyNames().toString());
+        assertEquals(List.of("Fn::If"), List.copyOf(paths.at("/~1operation/get").propertyNames()));
         assertEquals("AWS::NoValue", paths.at("/~1absent/get/Fn::If/2/Ref").asString());
         resources.forEach(resource -> assertNotEquals("AWS::ApiGatewayV2::Route", resource.path("Type").asString()));
     }
