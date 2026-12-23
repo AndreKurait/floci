@@ -13,6 +13,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
@@ -167,6 +168,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /** Null in a service that is assembled without CDI. */
     @Inject
     CloudWatchLogsService cloudWatchLogsService;
+    /** Null in a service that is assembled without CDI, which then reads a role's name as the one the name gives. */
+    @Inject
+    ServiceRoleCallAuthorizer roleAuthorizer;
     private final Clock clock;
     private final WaitTimer waitTimer;
     private final boolean dockerMode;
@@ -7294,11 +7298,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The ARN of a role a task definition gives by "The short name or full Amazon Resource Name (ARN)". A name is one in
-     * the caller's account, with the role's path in front of it when it has one.
+     * the caller's account: the ARN IAM holds it under, path included, or else the one the name gives, with the role's
+     * path in front of it when it has one.
      */
     private String roleArn(String role) {
         if (role == null || role.isBlank() || AwsArnUtils.looksLikeArn(role)) {
             return role;
+        }
+        if (roleAuthorizer != null) {
+            Optional<String> held = roleAuthorizer.heldRoleArn(regionResolver.getAccountId(), role);
+            if (held.isPresent()) {
+                return held.get();
+            }
         }
         return regionResolver.buildGlobalArn("iam",
                 IamResourceType.ROLE.prefix() + (role.startsWith("/") ? role.substring(1) : role));

@@ -1413,8 +1413,8 @@ them: Floci
 writes `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` into every container in the task, pointing at one
 `/v2/credentials/{id}` path per task, and the AWS SDKs pick it up with no code change. A
 `taskRoleArn` in RunTask's `overrides` takes the place of the definition's. The definition can give
-a role by its name, as a template does with `Ref`; it is then kept as the ARN of that role in the
-account.
+a role by its name, as a template does with `Ref`; it is then kept as the ARN IAM holds that role
+under in the account, its path included, or as the ARN the name gives when IAM holds no such role.
 
 With IAM enforcement on, a task gets AWS credentials from Floci only this way, or from the instance
 profile of the EC2 container instance it runs on: a task without a task role and without such a
