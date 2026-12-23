@@ -377,7 +377,9 @@ metadata says the qualifier names nothing of its own (`unqualified`): the refere
 `statemachinealias` and `statemachineversion` formats as the state machine's and one more `:${...}`, and no action
 acts on them, and botocore documents Parameter Store's `Name` as `"name:version"` or `"name:label"`, a selector the
 reference gives no type; and the Lambda guide says a request names a version or alias by its ARN in `FunctionName` or by
-`Qualifier`, so a `Qualifier` past a name giving one names nothing more.
+`Qualifier`, so a `Qualifier` past a name giving one names nothing more. A function named to an operation documented as
+acting on the function alone (UpdateFunctionCode's "The name or ARN of the Lambda function") is checked without the
+version or alias its name or ARN ends in (`unqualified` on its resource).
 A value filling a variable named `...WithoutLeadingSlash` is read as a Parameter Store
 name, without the whitespace around it and one leading `/`: a parameter's ARN is `parameter/<name>`, whether or not
 its name starts with a slash. A type whose botocore ARN shape (`<Type>Arn`) takes one more path segment past its
@@ -9016,6 +9018,42 @@ def function_member() -> str:
     return load_permission_source("lambda")["qualifiedBy"]["named"]
 
 
+def acts_on_the_function_alone(models: dict[str, dict], operation: str, formats: dict[str, str]) -> bool:
+    """Whether botocore documents the operation's member naming the function (`function_member`) as naming the function
+    and none of its versions or aliases, UpdateFunctionCode's "The name or ARN of the Lambda function" against
+    DeleteFunction's "The name or ARN of the Lambda function or version", in a request with no other member naming one
+    (`qualifier_members`: Lambda's `Qualifier`)."""
+    words = {word for qualified in qualified_kinds(formats).values() for word in qualified}
+    if not words or qualifier_members(models, operation, words):
+        return False
+    leads = []
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
+            continue
+        member = model["shapes"][spec["input"]["shape"]].get("members", {}).get(function_member())
+        if member is not None:
+            leads.append(_lead(member.get("documentation")))
+    return bool(leads) and all(re.search(r"\bfunction\b", lead) and not re.search(
+        rf"\b(?:{'|'.join(sorted(map(re.escape, words)))})\b", lead) for lead in leads)
+
+
+def with_the_function_alone(entry: dict | None, models: dict[str, dict], operation: str,
+                            formats: dict[str, str]) -> dict | None:
+    """The operation's entry, the function its request names checked without the version or alias the name or ARN given
+    may end in (`unqualified`), for an operation acting on the function alone (`acts_on_the_function_alone`):
+    UpdateFunctionCode of `my-function:1` changes the function, so a grant on version 1 does not give it and a deny on
+    the function refuses it, "If there is a mismatch, Lambda denies the request"
+    (https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html)."""
+    if not entry or namespace_of(operation) != "lambda" \
+            or not acts_on_the_function_alone(models, operation.split(":", 1)[1], formats):
+        return entry
+    member = function_member()
+    return {**entry, "resources": [
+        _with_before(resource, "unqualified", True, "apis") if member in (resource.get("fill") or {}).values()
+        else resource for resource in entry.get("resources") or []]}
+
+
 def with_in_its_account(entry: dict | None, granted: frozenset[str]) -> dict | None:
     """The operation's entry, the function it acts on read in the account its ARN names (`inItsAccount`) where the
     operation's action is one the Lambda guide says another account can be granted (`granted_actions`): the
@@ -9665,9 +9703,10 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                 or member_named_actions(models, operation, authorized.get(operation, set())):
             value = {**value, "actions": permission_actions.get(namespace_of(operation), {}),
                      "authorized": sorted(authorized.get(operation, set()))}
-        operations[operation] = with_read_apis(entry_for(
+        operations[operation] = with_the_function_alone(with_read_apis(entry_for(
             operation, value, {**formats.get(namespace_of(operation), {}), **path_formats.get(namespace_of(operation), {})},
-            models, prefixes.get(namespace_of(operation)), forwarded, routed.get(operation)), operation, models)
+            models, prefixes.get(namespace_of(operation)), forwarded, routed.get(operation)), operation, models),
+            models, operation, formats.get(namespace_of(operation), {}))
     operations = dict(sorted({**operations, **{action: with_routed(operations.get(action), entry)
                                                for action, entry in routed_operations(formats, {
         f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
@@ -10400,7 +10439,7 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                                                                        "default", "whenDefault", "unlessDefault",
                                                                                        "defaults", "partialArn", "path",
                                                                                        "renames", "catalog", "used",
-                                                                                       "inItsAccount"}):
+                                                                                       "inItsAccount", "unqualified"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
     if "accountOnly" in resource and (resource["accountOnly"] is not True or not resource.get("account")
                                        or not resource.get("fill") or resource.get("find")):
@@ -10408,6 +10447,8 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if "inItsAccount" in resource and (resource["inItsAccount"] is not True
                                        or not (resource.get("fill") or resource.get("arn"))):
         return [f"{operation} names {resource!r} with inItsAccount, not true for a type its members fill or name"]
+    if "unqualified" in resource and (resource["unqualified"] is not True or not resource.get("fill")):
+        return [f"{operation} names {resource!r} unqualified, not true for a type its members fill"]
     for key in ("whenDefault", "unlessDefault"):
         pair = resource.get(key)
         if key in resource and (not isinstance(pair, dict) or len(pair) != 1
@@ -10686,11 +10727,12 @@ def derive(document: dict, data: Path) -> list[str]:
                 problems.append(f"{operation}: the file gives {json.dumps(entry)}, the vendored routes of its "
                                 f"endpoint give {json.dumps(routed_entry)}")
             continue
-        expected = with_read_apis(entry_for(
+        expected = with_the_function_alone(with_read_apis(entry_for(
             operation, {"action": entry["action"], "types": entry["types"],
                         **({"actions": entry["actions"]} if "actions" in entry else {})},
             {**document["arnFormats"].get(namespace, {}), **path_formats.get(namespace, {})}, models,
-            prefixes.get(namespace), document["forwardedActions"], routed.get(operation)), operation, models)
+            prefixes.get(namespace), document["forwardedActions"], routed.get(operation)), operation, models),
+            models, operation, document["arnFormats"].get(namespace, {}))
         if operation in routes_read:
             try:
                 expected = with_routed(expected, routes_read[operation])

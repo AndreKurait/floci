@@ -2604,7 +2604,8 @@ class ResourceArnBuilderTest {
     }
 
     /**
-     * A version or alias written into the function's name is part of the name it is checked on. The Qualifier member
+     * A version or alias written into the function's name is part of the name it is checked on, for an operation
+     * documented as taking one there. The Qualifier member
      * names the version or alias an invoke is checked on, as measured on AWS (#11687), and nothing for another action
      * the Service Reference gives the function alone.
      */
@@ -2620,6 +2621,23 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(FUNCTION), lambda("GET", "/2015-03-31/functions/my-function", "GetFunction"));
         assertEquals(List.of(FUNCTION + ":1"), lambda("POST",
                 "/2021-11-15/functions/my-function/response-streaming-invocations", "InvokeWithResponseStream"));
+    }
+
+    /**
+     * An operation whose {@code FunctionName} botocore documents as "The name or ARN of the Lambda function" acts on
+     * the function whatever version or alias the name ends in, and is checked on it.
+     */
+    @Test
+    void anOperationOnTheFunctionAloneIsCheckedOnItWithoutAQualifierInTheName() {
+        for (String name : List.of("my-function:1", FUNCTION + ":live", "000000000000:function:my-function:$LATEST")) {
+            String path = "/2015-03-31/functions/" + name;
+            assertEquals(List.of(FUNCTION), lambda("PUT", path + "/code", "UpdateFunctionCode"), name);
+            assertEquals(List.of(FUNCTION), lambda("DELETE",
+                    path.replace("2015-03-31", "2017-10-31") + "/concurrency", "DeleteFunctionConcurrency"), name);
+            assertEquals(List.of(FUNCTION), lambda("GET", path + "/aliases/live", "GetAlias"), name);
+        }
+        assertEquals(List.of(OTHER_FUNCTION), lambda("PUT",
+                "/2015-03-31/functions/" + OTHER_FUNCTION + ":1/code", "UpdateFunctionCode"));
     }
 
     /**

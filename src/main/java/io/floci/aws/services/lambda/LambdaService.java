@@ -1195,6 +1195,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return explicit;
     }
 
+    /** The version or alias a request names by its {@code FunctionName} or its {@code Qualifier}, null for neither. */
+    private static String namedQualifier(String functionName, String qualifier) {
+        return resolveQualifier(LambdaArnUtils.resolve(functionName).qualifier(), qualifier);
+    }
+
     /**
      * Resolves a {@code FunctionName} path parameter (bare name, partial ARN,
      * or full ARN, with optional {@code :qualifier}) to its canonical short
@@ -1729,17 +1734,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * DeleteFunction. A Qualifier names a single published version to remove, leaving the
-     * function and its other versions in place; without one the whole function goes.
+     * DeleteFunction. A Qualifier, or a version on the name itself ({@code fn:1}, a version's ARN), names a
+     * single published version to remove, leaving the function and its other versions in place; without either the
+     * whole function goes. The two must agree, as for any other operation taking both.
      * AWS answers 202 for a durable function and keeps it Deleting for about a minute.
      *
      * @return true when a durable function or an existing version of it was deleted
      */
     public boolean deleteFunction(String region, String functionName, String qualifier) {
-        if (qualifier != null && !qualifier.isEmpty()) {
-            return deleteFunctionVersion(region, functionName, qualifier);
+        String onName = LambdaArnUtils.resolve(functionName).qualifier();
+        String version = qualifier == null || qualifier.isEmpty() ? onName : qualifier;
+        if (version == null) {
+            return deleteWholeFunction(region, functionName);
         }
-        return deleteWholeFunction(region, functionName);
+        resolveQualifier(onName, qualifier);
+        return deleteFunctionVersion(region, functionName, version);
     }
 
     /**
@@ -4182,23 +4191,26 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LOG.infov("Deleted alias {0} for function {1}", aliasName, canonical);
     }
 
-    /** PutProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    /**
+     * PutProvisionedConcurrencyConfig for a version or alias in the caller's account. A name ending in one that is not
+     * the {@code qualifier}'s is refused, since the request was authorized for the one its name gives.
+     */
     public ProvisionedConcurrencyPool.Status putProvisionedConcurrency(String region, String functionName,
                                                                        String qualifier, int executions) {
-        return warmPool.putProvisioned(region, canonicalFunctionName(region, functionName), qualifier, executions,
+        return warmPool.putProvisioned(region, functionName, qualifier, executions,
                 regionResolver.getAccountId());
     }
 
     /** GetProvisionedConcurrencyConfig for a version or alias in the caller's account. */
     public ProvisionedConcurrencyPool.Status getProvisionedConcurrency(String region, String functionName,
                                                                        String qualifier) {
-        return warmPool.getProvisioned(region, canonicalFunctionName(region, functionName), qualifier,
+        return warmPool.getProvisioned(region, functionName, qualifier,
                 regionResolver.getAccountId());
     }
 
     /** DeleteProvisionedConcurrencyConfig for a version or alias in the caller's account. */
     public void deleteProvisionedConcurrency(String region, String functionName, String qualifier) {
-        warmPool.deleteProvisioned(region, canonicalFunctionName(region, functionName), qualifier,
+        warmPool.deleteProvisioned(region, functionName, qualifier,
                 regionResolver.getAccountId());
     }
 
@@ -5732,13 +5744,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public FunctionEventInvokeConfig putEventInvokeConfig(String region, String functionName,
                                                           String qualifier, Map<String, Object> request) {
         LambdaFunction fn = getFunction(region, functionName);
+        String named = namedQualifier(functionName, qualifier);
         // Under the lock DeleteFunction holds, and re-checked there: a write that read the function
         // before a delete must not store settings the delete has already swept.
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             fn = getFunction(region, functionName);
-            String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+            String key = eventInvokeKey(region, fn.getFunctionArn(), named);
             FunctionEventInvokeConfig cfg = new FunctionEventInvokeConfig();
-            cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), qualifier));
+            cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), named));
             cfg.setLastModified(System.currentTimeMillis());
             applyEventInvokeRequest(cfg, request, true);
             eventInvokeConfigs.put(key, cfg);
@@ -5749,9 +5762,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public FunctionEventInvokeConfig updateEventInvokeConfig(String region, String functionName,
                                                              String qualifier, Map<String, Object> request) {
         LambdaFunction fn = getFunction(region, functionName);
+        String named = namedQualifier(functionName, qualifier);
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             fn = getFunction(region, functionName);
-            String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+            String key = eventInvokeKey(region, fn.getFunctionArn(), named);
             FunctionEventInvokeConfig existing = eventInvokeConfigs.get(key);
             if (existing == null) {
                 throw new AwsException("ResourceNotFoundException",
@@ -5767,7 +5781,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public FunctionEventInvokeConfig getEventInvokeConfig(String region, String functionName, String qualifier) {
         LambdaFunction fn = getFunction(region, functionName);
-        String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+        String named = namedQualifier(functionName, qualifier);
+        String key = eventInvokeKey(region, fn.getFunctionArn(), named);
         FunctionEventInvokeConfig cfg = eventInvokeConfigs.get(key);
         if (cfg == null) {
             throw new AwsException("ResourceNotFoundException",
@@ -5778,7 +5793,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public void deleteEventInvokeConfig(String region, String functionName, String qualifier) {
         LambdaFunction fn = getFunction(region, functionName);
-        String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+        String named = namedQualifier(functionName, qualifier);
+        String key = eventInvokeKey(region, fn.getFunctionArn(), named);
         if (eventInvokeConfigs.remove(key) == null) {
             throw new AwsException("ResourceNotFoundException",
                     "The function " + fn.getFunctionArn() + " doesn't have an EventInvokeConfig", 404);

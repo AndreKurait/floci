@@ -207,11 +207,13 @@ part in authorizing calls to the function:
   <topic-arn>` grants; see [SNS to SQS fan-out](sns.md#sns-sqs-fan-out).
 - Each operation the guide lists under
   ["Supported API actions"](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html)
-  of a resource-based policy, given a full or partial ARN of another account's function, acts on that
-  function and is checked on it alone: its function policy has to allow the caller beside the
+  of a resource-based policy, given a full or partial ARN of another account's function, acts on
+  that function and is checked on it alone: its function policy has to allow the caller beside the
   caller's own policy, and the caller's function of that name counts for nothing. A function missing
-  in the ARN's account is not found. They are `Invoke` (and `InvokeWithResponseStream`, authorized as
-  the same `lambda:InvokeFunction`), `GetFunction`, `GetFunctionConfiguration`, `UpdateFunctionCode`,
+  in the ARN's account is not found. A statement on a version or alias gives none of the operations
+  acting on the function itself, whichever version the ARN ends in: `DeleteFunction` of a version's
+  ARN deletes that version. They are `Invoke` (and `InvokeWithResponseStream`, authorized as the
+  same `lambda:InvokeFunction`), `GetFunction`, `GetFunctionConfiguration`, `UpdateFunctionCode`,
   `DeleteFunction`, `GetPolicy`, `PublishVersion`, `ListVersionsByFunction`, the alias operations,
   and those on reserved concurrency, provisioned concurrency and event-invoke configurations.
   `ListTags`, `TagResource` and `UntagResource`, which name their resource by a full ARN alone, do

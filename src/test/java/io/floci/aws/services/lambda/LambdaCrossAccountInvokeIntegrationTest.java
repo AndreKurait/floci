@@ -321,6 +321,26 @@ class LambdaCrossAccountInvokeIntegrationTest {
         }
     }
 
+    /** A Deny on a function refuses a change of it whatever version or alias the request's name ends in. */
+    @Test
+    void aVersionInTheNameDoesNotGetPastADenyOnTheFunction() {
+        String name = "denied-" + suffix();
+        String functionArn = createFunction(CALLER, name);
+        publishVersionAndAlias(CALLER, name, "live");
+        String user = createUser(CALLER, "updater-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"lambda:UpdateFunctionConfiguration","Resource":"%s"}]}"""
+                .formatted(functionArn));
+
+        for (String named : List.of(name, name + ":1", functionArn + ":live", functionArn + ":$LATEST")) {
+            lambda(user).body("{\"Description\":\"changed\"}")
+                    .put("/2015-03-31/functions/{name}/configuration", named).then().statusCode(403);
+        }
+        lambda(CALLER).get("/2015-03-31/functions/{name}/configuration", name)
+                .then().statusCode(200).body("Description", not(equalTo("changed")));
+    }
+
     /**
      * {@code GetFunction} reads a function named by a qualified ARN in the account the ARN names, so
      * that account's function policy has to allow the caller, as for an invoke.

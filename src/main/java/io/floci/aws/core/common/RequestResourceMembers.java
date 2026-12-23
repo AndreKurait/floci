@@ -127,7 +127,7 @@ final class RequestResourceMembers {
     /** The keys of a resource whose format's variables members fill, or its service finds by them. */
     private static final Set<String> FILL_KEYS = Set.of("type", "fill", "when", "unless", "arnOf", "account", "accountOnly", "fixed",
             "made", "find", "endpoint", "default", "whenDefault", "unlessDefault", "defaults", "partialArn", "path",
-            "renames", "catalog", "used", "inItsAccount");
+            "renames", "catalog", "used", "inItsAccount", "unqualified");
     /** The keys of a resource's {@code catalog}. */
     private static final Set<String> CATALOG_KEYS = Set.of("member", "variable");
     /** The keys of a resource a catalog member does not read with: each reads it otherwise. */
@@ -202,10 +202,12 @@ final class RequestResourceMembers {
 
         /** Normalize modeled integer variables and drop a qualifier only for an unqualified type. */
         String checked(String arn) {
+            return unqualified ? withoutQualifier(arn) : normalizeIntegers(arn);
+        }
+
+        /** {@link #checked} for a request acting on the type's own resource, whatever qualifier its ARN ends in. */
+        String withoutQualifier(String arn) {
             arn = normalizeIntegers(arn);
-            if (!unqualified) {
-                return arn;
-            }
             int end = formatEnd(arn);
             return end < 0 ? arn : arn.substring(0, end);
         }
@@ -384,7 +386,10 @@ final class RequestResourceMembers {
      * of nested catalogs is in the one its member names ({@link Catalog}). A resource {@code used} is each of its
      * type the operation's service uses for the request, as it applies it, which the service gives: a type the
      * Service Authorization Reference requires in a scenario of the action, which the request's shape decides
-     * (RunInstances' security group, the VPC's default for a launch naming none), read no other way.
+     * (RunInstances' security group, the VPC's default for a launch naming none), read no other way. An
+     * {@code unqualified} resource is checked without the version or alias its member names it by, for an operation
+     * acting on the type's own resource whichever of them the request names (UpdateFunctionCode of
+     * {@code my-function:1} changes {@code my-function}).
      */
     record Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                     Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
@@ -392,7 +397,8 @@ final class RequestResourceMembers {
                     boolean byDefault, Map<String, String> whenDefault, Map<String, String> unlessDefault,
                     Map<String, String> defaults, boolean partialArn, Member statement, String verb,
                     Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
-                    boolean accountOnly, Catalog catalog, boolean used, String described, boolean inItsAccount) {
+                    boolean accountOnly, Catalog catalog, boolean used, String described, boolean inItsAccount,
+                    boolean unqualified) {
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                  Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
                  Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
@@ -402,7 +408,7 @@ final class RequestResourceMembers {
                  boolean accountOnly, Catalog catalog, boolean used) {
             this(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through, byDefault,
                     whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames, signer,
-                    apis, accountOnly, catalog, used, null, false);
+                    apis, accountOnly, catalog, used, null, false, false);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -455,28 +461,29 @@ final class RequestResourceMembers {
         Resource withAccountOnly(boolean only) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, only, catalog, used, described, inItsAccount);
+                    signer, apis, only, catalog, used, described, inItsAccount, unqualified);
         }
 
         /** This resource as one of the types given, read as it is otherwise. */
         Resource withTypes(List<String> kinds) {
             return new Resource(List.copyOf(kinds), arn, fill, when, unless, arnOf, account, fixed, made, find,
                     endpoint, through, byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb,
-                    names, path, renames, signer, apis, accountOnly, catalog, used, described, inItsAccount);
+                    names, path, renames, signer, apis, accountOnly, catalog, used, described, inItsAccount,
+                    unqualified);
         }
 
         /** This resource, read for those APIs alone. */
         Resource withApis(List<String> read) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, List.copyOf(read), accountOnly, catalog, used, described, inItsAccount);
+                    signer, List.copyOf(read), accountOnly, catalog, used, described, inItsAccount, unqualified);
         }
 
         /** This resource, in the catalog that one names. */
         Resource withCatalog(Catalog in) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, in, used, described, inItsAccount);
+                    signer, apis, accountOnly, in, used, described, inItsAccount, unqualified);
         }
 
         /**
@@ -486,21 +493,36 @@ final class RequestResourceMembers {
         Resource withInItsAccount(boolean itsOwn) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, itsOwn);
+                    signer, apis, accountOnly, catalog, used, described, itsOwn, unqualified);
+        }
+
+        /**
+         * This resource, checked without the qualifier the member naming it may end in, for an operation acting on the
+         * thing itself whichever version or alias the request names, or as it is named.
+         */
+        Resource withUnqualified(boolean alone) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, accountOnly, catalog, used, described, inItsAccount, alone);
+        }
+
+        /** The ARN a check on this resource names for {@code arn}, one of {@code format}, its type's. */
+        String checked(ArnFormat format, String arn) {
+            return unqualified ? format.withoutQualifier(arn) : format.checked(arn);
         }
 
         /** This resource, as each of its type the service uses for the request, or not. */
         Resource withUsed(boolean usedByService) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, usedByService, described, inItsAccount);
+                    signer, apis, accountOnly, catalog, usedByService, described, inItsAccount, unqualified);
         }
 
         /** This resource, read from what the thing its {@code through} member names records in that member. */
         Resource withDescribed(String member) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, member, inItsAccount);
+                    signer, apis, accountOnly, catalog, used, member, inItsAccount, unqualified);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -1901,12 +1923,18 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + type + " for " + operation
                     + " with inItsAccount, not true for a type its members fill");
         }
+        boolean unqualified = resource.has("unqualified");
+        if (unqualified && (!resource.path("unqualified").isBoolean()
+                || !resource.path("unqualified").booleanValue() || fill.isEmpty())) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + type + " for " + operation
+                    + " unqualified, not true for a type its members fill");
+        }
         return new Resource(List.of(type), null, Map.copyOf(fill), when, unless, Map.copyOf(arnOf), account,
                 Map.copyOf(fixed), made, List.copyOf(find), endpoint, null, byDefault, whenDefault, unlessDefault,
                 defaults(operation, type, resource.path("defaults"), fill, formats), partialArn, null, null, Map.of(),
                 path, renames, false).withAccountOnly(accountOnly)
                 .withCatalog(catalog(operation, type, resource, fill, format)).withUsed(used)
-                .withInItsAccount(inItsAccount);
+                .withInItsAccount(inItsAccount).withUnqualified(unqualified);
     }
 
     /**

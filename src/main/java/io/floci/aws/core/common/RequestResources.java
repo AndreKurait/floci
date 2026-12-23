@@ -2233,8 +2233,8 @@ public final class RequestResources {
             given = true;
             List<String> asArns = fromRequest != null ? List.of() : values.stream()
                     .filter(value -> !isArnOf(named, value) && format.pattern().matcher(value).matches()).toList();
-            asArns.forEach(value -> addNamed(arns, format.checked(value), format.awsOwned(), resource.inItsAccount(),
-                    partition, region, accountId, stored));
+            asArns.forEach(value -> addNamed(arns, resource.checked(format, value), format.awsOwned(),
+                    resource.inItsAccount(), partition, region, accountId, stored));
             if (resource.fill().size() == 1) {
                 values = values.stream().filter(value -> !asArns.contains(value)).toList();
                 if (values.isEmpty()) {
@@ -2267,19 +2267,20 @@ public final class RequestResources {
         for (Filling filling : fillings) {
             AwsArnUtils.Arn from = filling.from();
             if (from == null && (account.equals(accountId) || resource.accountOnly())) {
-                arns.add(withId(operation, format.named(render(format.format(), filling.variables(), partition, region,
-                        account)), format, resource.types().getFirst(), filling.variables(),
-                        account.equals(accountId) ? stored : null, region));
+                arns.add(withId(operation, resource.checked(format, format.named(render(format.format(),
+                        filling.variables(), partition, region, account))), format, resource.types().getFirst(),
+                        filling.variables(), account.equals(accountId) ? stored : null, region));
             } else if (from == null) {
                 // Another account's resource the account member names is named as an ARN the request gives is: in
                 // that account and as the caller's of that name, whichever its handler acts on.
-                addNamed(arns, withId(operation, format.named(render(format.format(), filling.variables(), partition, region,
-                        account)), format, resource.types().getFirst(), filling.variables(), null, region),
-                        format.awsOwned(), resource.inItsAccount(), partition, region, accountId, stored);
+                addNamed(arns, withId(operation, resource.checked(format, format.named(render(format.format(),
+                        filling.variables(), partition, region, account))), format, resource.types().getFirst(),
+                        filling.variables(), null, region), format.awsOwned(), resource.inItsAccount(), partition,
+                        region, accountId, stored);
             } else {
-                addNamed(arns, withId(operation, format.named(render(format.format(), filling.variables(), from.partition(),
-                        from.region().isEmpty() ? region : from.region(),
-                        from.accountId().isEmpty() ? accountId : from.accountId())), format,
+                addNamed(arns, withId(operation, resource.checked(format, format.named(render(format.format(),
+                        filling.variables(), from.partition(), from.region().isEmpty() ? region : from.region(),
+                        from.accountId().isEmpty() ? accountId : from.accountId()))), format,
                         resource.types().getFirst(), filling.variables(), null, region), format.awsOwned(),
                         resource.inItsAccount(), partition, region, accountId, stored);
             }

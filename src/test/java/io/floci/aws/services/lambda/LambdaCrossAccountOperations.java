@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -24,9 +25,9 @@ import static io.floci.aws.services.lambda.LambdaRestFixtures.lambda;
  */
 final class LambdaCrossAccountOperations {
 
-    private static final String FUNCTION = "/2015-03-31/functions/{f}";
+    static final String FUNCTION = "/2015-03-31/functions/{f}";
     private static final String CONCURRENCY = "/2017-10-31/functions/{f}/concurrency";
-    private static final String EVENT_INVOKE = "/2019-09-25/functions/{f}/event-invoke-config";
+    static final String EVENT_INVOKE = "/2019-09-25/functions/{f}/event-invoke-config";
     private static final String PROVISIONED = "/2019-09-30/functions/{f}/provisioned-concurrency";
     private static final String TAGS = "/2017-03-31/tags/{f}";
     private static final Map<String, String> VERSION = Map.of("Qualifier", "1");
@@ -36,6 +37,16 @@ final class LambdaCrossAccountOperations {
 
     /** An operation: its request on a function, and the version its action is checked on, or null for the function. */
     record Operation(String name, String method, String path, Map<String, String> query, String body) {
+
+        /** The operations whose {@code FunctionName} botocore documents as naming a version or an alias too. */
+        private static final Set<String> OF_A_VERSION = Set.of("DeleteFunction", "DeleteFunctionEventInvokeConfig",
+                "GetFunctionConfiguration", "GetFunctionEventInvokeConfig", "GetPolicy",
+                "PutFunctionEventInvokeConfig", "UpdateFunctionEventInvokeConfig");
+
+        /** Whether its request names a function and none of its versions or aliases, by any member. */
+        boolean namesTheFunctionAlone() {
+            return query.get("Qualifier") == null && !path.equals(TAGS) && !OF_A_VERSION.contains(name);
+        }
 
         boolean reads() {
             return "GET".equals(method);
@@ -90,6 +101,10 @@ final class LambdaCrossAccountOperations {
                         "{\"ZipFile\":\"" + zip() + "\"}"),
                 new Operation("UpdateFunctionEventInvokeConfig", "POST", EVENT_INVOKE, Map.of(),
                         "{\"MaximumRetryAttempts\":0}"));
+    }
+
+    static List<Operation> operationsNamingTheFunctionAlone() {
+        return operations().stream().filter(Operation::namesTheFunctionAlone).toList();
     }
 
     /**

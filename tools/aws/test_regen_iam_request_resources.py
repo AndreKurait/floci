@@ -2426,16 +2426,19 @@ def test_the_vendored_file_is_well_formed():
            "inItsAccount": True}
           for kind, variable in (("function alias", "Alias"), ("function version", "Version")))]
     assert without_apis(operations["lambda:PublishVersion"]["resources"]) == [
-        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True, "inItsAccount": True}]
+        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True, "unqualified": True,
+         "inItsAccount": True}]
     assert without_apis(operations["lambda:GetProvisionedConcurrencyConfig"]["resources"]) == [
         {"type": kind, "fill": {"FunctionName": "FunctionName", variable: "Qualifier"},
          "arnOf": {"FunctionName": "function"}, "partialArn": True, "inItsAccount": True}
         for kind, variable in (("function alias", "Alias"), ("function version", "Version"))]
     assert not any("account" in resource for resource in operations["lambda:AddPermission"]["resources"])
     # Every operation of the guide's list is read in the account the ARN names alone; the others are not.
-    for operation in ("lambda:GetFunction", "lambda:ListAliases"):
+    # One documented as naming the function alone is checked without the version or alias its name ends in.
+    for operation, alone in (("lambda:GetFunction", {}), ("lambda:DeleteFunction", {}),
+                             ("lambda:ListAliases", {"unqualified": True})):
         assert without_apis(operations[operation]["resources"]) == [
-            {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True,
+            {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True, **alone,
              "inItsAccount": True}], operation
     assert not any("inItsAccount" in resource for resource in operations["lambda:AddPermission"]["resources"])
     assert without_apis(operations["lambda:InvokeWithResponseStream"]["resources"]) == without_apis(
@@ -8858,6 +8861,38 @@ def test_the_operations_the_lambda_guide_restricts_to_a_version_or_alias_are_che
                          "lambda:GetFunctionUrlConfig", "lambda:Invoke", "lambda:InvokeWithResponseStream",
                          "lambda:ListDurableExecutionsByFunction", "lambda:RemovePermission",
                          "lambda:StopDurableExecutionsByFunction", "lambda:UpdateFunctionUrlConfig"]
+
+
+def function_model(documentation, qualifier=None):
+    """A model of UpdateFunctionCode, its `FunctionName` documented so, and its `Qualifier` where one is given."""
+    members = {"FunctionName": {"shape": "String", "location": "uri", "locationName": "FunctionName",
+                                "documentation": documentation}}
+    if qualifier is not None:
+        members["Qualifier"] = {"shape": "String", "location": "querystring", "locationName": "Qualifier",
+                                "documentation": qualifier}
+    return {"lambda": {"metadata": {"protocol": "rest-json"},
+                       "operations": {"UpdateFunctionCode": {"input": {"shape": "Request"}}},
+                       "shapes": {"Request": {"type": "structure", "members": members}, "String": {"type": "string"}}}}
+
+
+@pytest.mark.parametrize("documentation, qualifier, alone", [
+    ("<p>The name or ARN of the Lambda function.</p> <p>You can append a version number or alias.</p>", None, True),
+    ("The name or ARN of the Lambda function or version.", None, False),
+    ("The name or ARN of the Lambda function, version, or alias.", None, False),
+    ("The name or ARN of the Lambda function.", "The version number or alias name.", False),
+    ("", None, False)])
+def test_a_function_named_alone_is_checked_without_the_version_its_name_ends_in(documentation, qualifier, alone):
+    function = "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"
+    formats = {"function": function, "function alias": function + ":${Alias}",
+               "function version": function + ":${Version}"}
+    key = {"types": ["function"], "arn": "SourceKMSKeyArn"}
+    entry = {"action": "lambda:UpdateFunctionCode", "types": ["function"], "resources": [
+        key, {"type": "function", "fill": {"FunctionName": "FunctionName"}, "apis": ["rest"]}]}
+    read = r.with_the_function_alone(entry, function_model(documentation, qualifier), "lambda:UpdateFunctionCode",
+                                     formats)
+    assert read["resources"] == [key, {"type": "function", "fill": {"FunctionName": "FunctionName"},
+                                       **({"unqualified": True} if alone else {}), "apis": ["rest"]}]
+    assert r.with_the_function_alone(None, {}, "lambda:UpdateFunctionCode", formats) is None
 
 
 def test_the_operations_granted_in_other_accounts_are_the_lambda_guide_s_list_as_it_stands(tmp_path):

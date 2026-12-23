@@ -11,15 +11,21 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.lambda.LambdaCrossAccountOperations.EVENT_INVOKE;
+import static io.floci.aws.services.lambda.LambdaCrossAccountOperations.FUNCTION;
 import static io.floci.aws.services.lambda.LambdaCrossAccountOperations.answer;
 import static io.floci.aws.services.lambda.LambdaCrossAccountOperations.state;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -64,9 +70,7 @@ class LambdaCrossAccountOperationsIntegrationTest {
         String theirs = LambdaCrossAccountOperations.createFunction(cleanup, OWNER, name, 1);
         String own = LambdaCrossAccountOperations.createFunction(cleanup, CALLER, name, 2);
         String action = "lambda:" + operation.name();
-        String user = LambdaRestFixtures.createUser(cleanup, CALLER, "user-" + suffix, """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"%s","Resource":["%s","%s:*"]}]}""".formatted(action, theirs, theirs));
+        String user = userAllowed(suffix, action, theirs);
         String callersBefore = state(CALLER, own);
         String ownersBefore = state(OWNER, theirs);
 
@@ -87,5 +91,91 @@ class LambdaCrossAccountOperationsIntegrationTest {
             assertNotEquals(ownersBefore, state(OWNER, theirs));
         }
         assertEquals(callersBefore, state(CALLER, own));
+    }
+
+    /** An operation on the function itself is not given by a grant on version 1, named in its {@code FunctionName}. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("io.floci.aws.services.lambda.LambdaCrossAccountOperations#operationsNamingTheFunctionAlone")
+    void aGrantOnAVersionDoesNotGiveAnOperationOnTheFunction(Operation operation) {
+        String suffix = suffix();
+        String theirs = LambdaCrossAccountOperations.createFunction(cleanup, OWNER, "shared-" + suffix, 1);
+        String action = "lambda:" + operation.name();
+        String user = userAllowed(suffix, action, theirs);
+        LambdaRestFixtures.addPermission(OWNER, theirs, "1", Map.of("Principal", CALLER, "Action", action));
+        String before = state(OWNER, theirs);
+
+        assertEquals(403, operation.call(user, theirs + ":1").statusCode());
+        assertEquals(before, state(OWNER, theirs));
+    }
+
+    @Test
+    void aGrantOnAVersionDeletesThatVersionAlone() {
+        String suffix = suffix();
+        String theirs = LambdaCrossAccountOperations.createFunction(cleanup, OWNER, "shared-" + suffix, 1);
+        LambdaRestFixtures.lambda(OWNER).body("{}").post(FUNCTION + "/versions", theirs).then().statusCode(201);
+        String user = userAllowed(suffix, "lambda:DeleteFunction", theirs);
+        LambdaRestFixtures.addPermission(OWNER, theirs, "2",
+                Map.of("Principal", CALLER, "Action", "lambda:DeleteFunction"));
+
+        LambdaRestFixtures.lambda(user).delete(FUNCTION, theirs).then().statusCode(403);
+        LambdaRestFixtures.lambda(user).queryParam("Qualifier", "1").delete(FUNCTION, theirs + ":2")
+                .then().statusCode(400);
+        LambdaRestFixtures.lambda(user).delete(FUNCTION, theirs + ":2").then().statusCode(204);
+
+        LambdaRestFixtures.lambda(OWNER).get(FUNCTION + "/versions", theirs).then().statusCode(200)
+                .body("Versions.Version", contains("$LATEST", "1"));
+    }
+
+    /** The event-invoke configuration a version's ARN names is that version's, the function's own left as it was. */
+    @Test
+    void aGrantOnAVersionReachesThatVersionsEventInvokeConfigurationAlone() {
+        String suffix = suffix();
+        String theirs = LambdaCrossAccountOperations.createFunction(cleanup, OWNER, "shared-" + suffix, 1);
+        String version = theirs + ":1";
+        String user = userAllowed(suffix, "lambda:*", theirs);
+        for (String action : List.of("Put", "Update", "Get", "Delete")) {
+            LambdaRestFixtures.addPermission(OWNER, theirs, "1",
+                    Map.of("Principal", CALLER, "Action", "lambda:" + action + "FunctionEventInvokeConfig"));
+        }
+        String functions = LambdaRestFixtures.lambda(OWNER).get(EVENT_INVOKE, theirs).asString();
+
+        LambdaRestFixtures.lambda(user).body("{\"MaximumRetryAttempts\":0}").put(EVENT_INVOKE, version)
+                .then().statusCode(200).body("FunctionArn", equalTo(version));
+        LambdaRestFixtures.lambda(user).body("{\"MaximumRetryAttempts\":2}").post(EVENT_INVOKE, version)
+                .then().statusCode(200).body("FunctionArn", equalTo(version));
+        LambdaRestFixtures.lambda(user).get(EVENT_INVOKE, version)
+                .then().statusCode(200).body("MaximumRetryAttempts", equalTo(2));
+        LambdaRestFixtures.lambda(user).queryParam("Qualifier", "live").get(EVENT_INVOKE, version)
+                .then().statusCode(400);
+        assertEquals(functions, LambdaRestFixtures.lambda(OWNER).get(EVENT_INVOKE, theirs).asString());
+        LambdaRestFixtures.lambda(user).delete(EVENT_INVOKE, version).then().statusCode(204);
+        LambdaRestFixtures.lambda(user).get(EVENT_INVOKE, version).then().statusCode(404);
+        assertEquals(functions, LambdaRestFixtures.lambda(OWNER).get(EVENT_INVOKE, theirs).asString());
+    }
+
+    /** A provisioned configuration is the {@code Qualifier}'s: a name giving another version is refused. */
+    @Test
+    void aGrantOnAVersionDoesNotGiveTheProvisionedConcurrencyOfAnother() {
+        String suffix = suffix();
+        String theirs = LambdaCrossAccountOperations.createFunction(cleanup, OWNER, "shared-" + suffix, 1);
+        LambdaRestFixtures.lambda(OWNER).body("{}").post(FUNCTION + "/versions", theirs).then().statusCode(201);
+        String user = userAllowed(suffix, "lambda:*", theirs);
+        for (String action : List.of("Put", "Get", "Delete")) {
+            LambdaRestFixtures.addPermission(OWNER, theirs, "2", Map.of("Principal", CALLER,
+                    "Action", "lambda:" + action + "ProvisionedConcurrencyConfig"));
+        }
+        String before = state(OWNER, theirs);
+
+        LambdaCrossAccountOperations.operations().stream()
+                .filter(operation -> operation.name().endsWith("ProvisionedConcurrencyConfig"))
+                .forEach(operation -> assertEquals(400, operation.call(user, theirs + ":2").statusCode(),
+                        operation.name()));
+        assertEquals(before, state(OWNER, theirs));
+    }
+
+    private String userAllowed(String suffix, String action, String function) {
+        return LambdaRestFixtures.createUser(cleanup, CALLER, "user-" + suffix, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"%s","Resource":["%s","%s:*"]}]}""".formatted(action, function, function));
     }
 }
