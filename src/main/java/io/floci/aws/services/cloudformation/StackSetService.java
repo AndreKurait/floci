@@ -6,6 +6,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
@@ -22,6 +24,7 @@ import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
 import io.floci.aws.services.organizations.model.OrganizationalUnit;
 import io.floci.core.storage.StorageBackend;
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -84,6 +87,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private final CloudFormationService cfnService;
     private final RegionScopedStorage<StackSet> stackSets;
     private final StorageBackend<String, StackInstance> instances;
+    /** The operations of every account and Region, which {@link #operations} is the request's view of. */
+    private final AccountAwareStorageBackend<StackSetOperation> storedOperations;
     private final StorageBackend<String, StackSetOperation> operations;
     private final StorageBackend<String, String> organizationsAccess;
     private final StorageBackend<String, StackSetAutoDeploymentTarget> autoDeploymentTargets;
@@ -127,8 +132,9 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 "cloudformation-stacksets.json", new TypeReference<Map<String, StackSet>>() {});
         this.instances = new RegionScopedStorage<>(storageFactory, regionResolver, "cloudformation",
                 "cloudformation-stackset-instances.json", new TypeReference<Map<String, StackInstance>>() {});
-        this.operations = new RegionScopedStorage<>(storageFactory, regionResolver, "cloudformation",
-                "cloudformation-stackset-operations.json", new TypeReference<Map<String, StackSetOperation>>() {});
+        this.storedOperations = storageFactory.create("cloudformation", "cloudformation-stackset-operations.json",
+                new TypeReference<Map<String, StackSetOperation>>() {});
+        this.operations = new RegionScopedStorage<>(storedOperations, regionResolver);
         this.organizationsAccess = storageFactory.create("cloudformation", "cloudformation-organizations-access.json",
                 new TypeReference<Map<String, String>>() {});
         this.autoDeploymentTargets = new RegionScopedStorage<>(storageFactory, regionResolver, "cloudformation",
@@ -136,6 +142,25 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 new TypeReference<Map<String, StackSetAutoDeploymentTarget>>() {});
         this.organizationsService = organizationsService;
         this.regionResolver = regionResolver;
+    }
+
+    /**
+     * Fails the operations stored as RUNNING. An operation runs while its request, or the automatic deployment that
+     * started it, does, so one stored that way before this service was made is one a stopped Floci left, and nothing
+     * else would end it: every later operation of its stack set would be refused.
+     */
+    @PostConstruct
+    void endInterruptedOperations() {
+        for (AccountEntry<StackSetOperation> entry : storedOperations.scanAllAccountEntries(key -> true)) {
+            StackSetOperation operation = entry.value();
+            if ("RUNNING".equals(operation.getStatus())) {
+                operation.setStatus("FAILED");
+                operation.setEndTimestamp(clock.instant());
+                storedOperations.putForAccount(entry.accountId(), entry.key(), operation);
+                LOG.warnv("Operation {0} of StackSet {1} was running when Floci stopped, so it failed",
+                        operation.getOperationId(), operation.getStackSetName());
+            }
+        }
     }
 
     // ── StackSet lifecycle ─────────────────────────────────────────────────────
