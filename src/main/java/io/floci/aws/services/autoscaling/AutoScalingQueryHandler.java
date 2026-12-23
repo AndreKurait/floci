@@ -21,6 +21,7 @@ import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
+import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
@@ -157,7 +158,15 @@ public class AutoScalingQueryHandler {
                 p.getFirst("IamInstanceProfile"),
                 nullableBoolParam(p, "AssociatePublicIpAddress"),
                 nullableBoolParam(p, "InstanceMonitoring.Enabled"),
-                parseLaunchConfigurationBlockDeviceMappings(p), parseMetadataOptions(p));
+                parseLaunchConfigurationBlockDeviceMappings(p), parseMetadataOptions(p),
+                new LaunchConfigurationOptions(
+                        p.getFirst("ClassicLinkVPCId"),
+                        memberList(p, "ClassicLinkVPCSecurityGroups"),
+                        nullableBoolParam(p, "EbsOptimized"),
+                        p.getFirst("KernelId"),
+                        p.getFirst("RamdiskId"),
+                        p.getFirst("PlacementTenancy"),
+                        p.getFirst("SpotPrice")));
         String xml = new XmlBuilder()
                 .start("CreateLaunchConfigurationResponse", NS)
                   .raw(AwsQueryResponse.responseMetadata())
@@ -206,6 +215,17 @@ public class AutoScalingQueryHandler {
             if (lc.getKeyName() != null) { xml.elem("KeyName", lc.getKeyName()); }
             if (lc.getUserData() != null) { xml.elem("UserData", lc.getUserData()); }
             if (lc.getIamInstanceProfile() != null) { xml.elem("IamInstanceProfile", lc.getIamInstanceProfile()); }
+            if (lc.getKernelId() != null) { xml.elem("KernelId", lc.getKernelId()); }
+            if (lc.getRamDiskId() != null) { xml.elem("RamdiskId", lc.getRamDiskId()); }
+            if (lc.getEbsOptimized() != null) { xml.elem("EbsOptimized", String.valueOf(lc.getEbsOptimized())); }
+            if (lc.getPlacementTenancy() != null) { xml.elem("PlacementTenancy", lc.getPlacementTenancy()); }
+            if (lc.getSpotPrice() != null) { xml.elem("SpotPrice", lc.getSpotPrice()); }
+            if (lc.getClassicLinkVpcId() != null) { xml.elem("ClassicLinkVPCId", lc.getClassicLinkVpcId()); }
+            if (!lc.getClassicLinkVpcSecurityGroups().isEmpty()) {
+                xml.start("ClassicLinkVPCSecurityGroups");
+                for (String sg : lc.getClassicLinkVpcSecurityGroups()) { xml.elem("member", sg); }
+                xml.end("ClassicLinkVPCSecurityGroups");
+            }
             xml.start("SecurityGroups");
             for (String sg : lc.getSecurityGroups()) { xml.elem("member", sg); }
             xml.end("SecurityGroups");

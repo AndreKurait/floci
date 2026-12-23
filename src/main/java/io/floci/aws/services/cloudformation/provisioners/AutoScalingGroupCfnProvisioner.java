@@ -15,6 +15,7 @@ import io.floci.aws.services.autoscaling.model.InstanceLifecyclePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
+import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -329,11 +330,32 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "IamInstanceProfile"),
                 associatePublicIp == null || associatePublicIp.isBlank() ? null
                         : Boolean.parseBoolean(associatePublicIp),
-                ctx.resolveOptionalBoolean(props, "InstanceMonitoring"), mappings, metadata);
+                ctx.resolveOptionalBoolean(props, "InstanceMonitoring"), mappings, metadata,
+                launchConfigurationOptions(props, ctx));
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", lc.getLaunchConfigurationArn());
         r.getAttributes().put(LC_PROPERTIES, resolved.toString());
         ReplacementCleanup.record(r, ctx, before);
+    }
+
+    /**
+     * The launch configuration members Auto Scaling stores and describes without acting on:
+     * ClassicLinkVPCId and its security groups, EbsOptimized, KernelId, RamDiskId, PlacementTenancy
+     * and SpotPrice. Nothing here names a role, a key or another account's resource.
+     */
+    private LaunchConfigurationOptions launchConfigurationOptions(JsonNode props, ProvisionContext ctx) {
+        return new LaunchConfigurationOptions(
+                ctx.resolveOptional(props, "ClassicLinkVPCId"),
+                ctx.resolveStringList(props, "ClassicLinkVPCSecurityGroups"),
+                optionalBoolean(ctx.resolveOptional(props, "EbsOptimized")),
+                ctx.resolveOptional(props, "KernelId"),
+                ctx.resolveOptional(props, "RamDiskId"),
+                ctx.resolveOptional(props, "PlacementTenancy"),
+                ctx.resolveOptional(props, "SpotPrice"));
+    }
+
+    private static Boolean optionalBoolean(String value) {
+        return value == null || value.isBlank() ? null : Boolean.valueOf(value.trim());
     }
 
     private JsonNode readLaunchConfigurationProperties(String stored) {
@@ -358,7 +380,15 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         }
         String publicIp = ctx.resolveOptional(props, "AssociatePublicIpAddress");
         Boolean associatePublicIp = publicIp == null || publicIp.isBlank() ? null : Boolean.parseBoolean(publicIp);
+        LaunchConfigurationOptions options = launchConfigurationOptions(props, ctx);
         return Objects.equals(prior.getImageId(), ctx.resolveOptional(props, "ImageId"))
+                && Objects.equals(prior.getClassicLinkVpcId(), options.classicLinkVpcId())
+                && Objects.equals(prior.getClassicLinkVpcSecurityGroups(), options.classicLinkVpcSecurityGroups())
+                && Objects.equals(prior.getEbsOptimized(), options.ebsOptimized())
+                && Objects.equals(prior.getKernelId(), options.kernelId())
+                && Objects.equals(prior.getRamDiskId(), options.ramDiskId())
+                && Objects.equals(prior.getPlacementTenancy(), options.placementTenancy())
+                && Objects.equals(prior.getSpotPrice(), options.spotPrice())
                 && Objects.equals(prior.getInstanceType(), ctx.resolveOptional(props, "InstanceType"))
                 && Objects.equals(prior.getKeyName(), ctx.resolveOptional(props, "KeyName"))
                 && Objects.equals(prior.getSecurityGroups(), ctx.resolveStringList(props, "SecurityGroups"))

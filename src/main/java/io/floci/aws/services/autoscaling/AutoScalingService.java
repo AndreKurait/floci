@@ -24,6 +24,7 @@ import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.InstanceRefreshReplacement;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
+import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LaunchLifecycleAction;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
@@ -199,6 +200,11 @@ public class AutoScalingService implements PassedRoleLookup {
     static final String INVALID_LAUNCH_CONFIGURATION_PARAMETERS_MESSAGE =
             "Valid requests must contain either the InstanceID parameter "
                     + "or both the ImageId and InstanceType parameters.";
+    static final Set<String> PLACEMENT_TENANCIES = Set.of("default", "dedicated");
+    static final String INVALID_PLACEMENT_TENANCY_MESSAGE =
+            "The specified value for PlacementTenancy is not valid. Valid values are: default, dedicated.";
+    static final String CLASSIC_LINK_SECURITY_GROUPS_REQUIRED_MESSAGE =
+            "ClassicLinkVPCSecurityGroups must be specified when ClassicLinkVPCId is specified.";
     static final Set<String> DESIRED_CAPACITY_TYPES = Set.of("units", "vcpu", "memory-mib");
     static final int MIN_MAX_INSTANCE_LIFETIME_SECONDS = 86400;
     static final String INVALID_DESIRED_CAPACITY_TYPE_MESSAGE =
@@ -379,7 +385,23 @@ public class AutoScalingService implements PassedRoleLookup {
                                                           Boolean instanceMonitoringEnabled,
                                                           List<LaunchConfigurationBlockDeviceMapping> blockDeviceMappings,
                                                           LaunchTemplateData.MetadataOptions metadataOptions) {
+        return createLaunchConfiguration(region, name, instanceId, imageId, instanceType, keyName,
+                securityGroups, userData, iamInstanceProfile, associatePublicIpAddress,
+                instanceMonitoringEnabled, blockDeviceMappings, metadataOptions,
+                LaunchConfigurationOptions.none());
+    }
+
+    public LaunchConfiguration createLaunchConfiguration(String region, String name, String instanceId,
+                                                          String imageId, String instanceType, String keyName,
+                                                          List<String> securityGroups, String userData,
+                                                          String iamInstanceProfile, Boolean associatePublicIpAddress,
+                                                          Boolean instanceMonitoringEnabled,
+                                                          List<LaunchConfigurationBlockDeviceMapping> blockDeviceMappings,
+                                                          LaunchTemplateData.MetadataOptions metadataOptions,
+                                                          LaunchConfigurationOptions options) {
         validateMetadataOptions(metadataOptions);
+        LaunchConfigurationOptions stored = options != null ? options : LaunchConfigurationOptions.none();
+        validateLaunchConfigurationOptions(stored);
         String key = lcKey(region, name);
         if (launchConfigs.containsKey(key)) {
             throw new AwsException("AlreadyExists",
@@ -444,10 +466,53 @@ public class AutoScalingService implements PassedRoleLookup {
         // structure from Describe, unlike AssociatePublicIpAddress whose absence is meaningful.
         lc.setInstanceMonitoringEnabled(instanceMonitoringEnabled != null ? instanceMonitoringEnabled : Boolean.TRUE);
         lc.setBlockDeviceMappings(blockDeviceMappings != null ? new ArrayList<>(blockDeviceMappings) : new ArrayList<>());
+        lc.setClassicLinkVpcId(stored.classicLinkVpcId());
+        lc.setClassicLinkVpcSecurityGroups(stored.classicLinkVpcSecurityGroups() != null
+                ? new ArrayList<>(stored.classicLinkVpcSecurityGroups()) : new ArrayList<>());
+        lc.setEbsOptimized(stored.ebsOptimized());
+        lc.setKernelId(stored.kernelId());
+        lc.setRamDiskId(stored.ramDiskId());
+        lc.setPlacementTenancy(stored.placementTenancy());
+        lc.setSpotPrice(stored.spotPrice());
         lc.setCreatedTime(clock.instant());
         lc.setRegion(region);
         launchConfigs.put(key, lc);
         return lc;
+    }
+
+    /**
+     * Refuses launch configuration settings outside the Auto Scaling model before anything is stored:
+     * a string member of 1 to 255 characters (64 for the tenancy), a tenancy of {@code default} or
+     * {@code dedicated}, and ClassicLink security groups whenever a ClassicLink VPC is named.
+     */
+    private static void validateLaunchConfigurationOptions(LaunchConfigurationOptions options) {
+        List<String> violations = new ArrayList<>();
+        addLengthViolation(violations, "classicLinkVPCId", options.classicLinkVpcId(), 255);
+        addLengthViolation(violations, "kernelId", options.kernelId(), 255);
+        addLengthViolation(violations, "ramdiskId", options.ramDiskId(), 255);
+        addLengthViolation(violations, "spotPrice", options.spotPrice(), 255);
+        addLengthViolation(violations, "placementTenancy", options.placementTenancy(), 64);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationError(violations);
+        }
+        if (options.placementTenancy() != null && !PLACEMENT_TENANCIES.contains(options.placementTenancy())) {
+            throw new AwsException("ValidationError", INVALID_PLACEMENT_TENANCY_MESSAGE, 400);
+        }
+        boolean hasGroups = options.classicLinkVpcSecurityGroups() != null
+                && !options.classicLinkVpcSecurityGroups().isEmpty();
+        if (notBlank(options.classicLinkVpcId()) && !hasGroups) {
+            throw new AwsException("ValidationError", CLASSIC_LINK_SECURITY_GROUPS_REQUIRED_MESSAGE, 400);
+        }
+    }
+
+    private static void addLengthViolation(List<String> violations, String member, String value, int max) {
+        if (value == null) {
+            return;
+        }
+        String violation = SmithyValidationErrors.lengthOutOfRange(member, value, 1, max);
+        if (violation != null) {
+            violations.add(violation);
+        }
     }
 
     /**

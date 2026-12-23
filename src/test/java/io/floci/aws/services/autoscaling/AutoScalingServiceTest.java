@@ -14,6 +14,7 @@ import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
+import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
@@ -1246,6 +1247,89 @@ class AutoScalingServiceTest {
         assertEquals(Boolean.FALSE,
                 service.describeLaunchConfigurations(REGION, List.of("lc-monitoring-off"))
                         .getFirst().getInstanceMonitoringEnabled());
+    }
+
+    @Test
+    void createLaunchConfigurationStoresAndDescribesTheClassicLinkAndPlacementSettings() {
+        LaunchConfigurationOptions options = new LaunchConfigurationOptions("vpc-0abc",
+                List.of("sg-0abc", "sg-0def"), Boolean.TRUE, "aki-1", "ari-1", "dedicated", "0.05");
+
+        service.createLaunchConfiguration(REGION, "lc-settings", null, "ami-12345678", "t3.micro", null,
+                List.of(), null, null, null, null, List.of(), null, options);
+
+        LaunchConfiguration stored = service.describeLaunchConfigurations(REGION, List.of("lc-settings")).getFirst();
+        assertEquals("vpc-0abc", stored.getClassicLinkVpcId());
+        assertEquals(List.of("sg-0abc", "sg-0def"), stored.getClassicLinkVpcSecurityGroups());
+        assertEquals(Boolean.TRUE, stored.getEbsOptimized());
+        assertEquals("aki-1", stored.getKernelId());
+        assertEquals("ari-1", stored.getRamDiskId());
+        assertEquals("dedicated", stored.getPlacementTenancy());
+        assertEquals("0.05", stored.getSpotPrice());
+    }
+
+    @Test
+    void createLaunchConfigurationWithoutSettingsStoresNone() {
+        LaunchConfiguration lc = service.createLaunchConfiguration(REGION, "lc-no-settings", null,
+                "ami-12345678", "t3.micro", null, List.of(), null, null, null, null, List.of(), null, null);
+
+        assertNull(lc.getClassicLinkVpcId());
+        assertEquals(List.of(), lc.getClassicLinkVpcSecurityGroups());
+        assertNull(lc.getEbsOptimized());
+        assertNull(lc.getKernelId());
+        assertNull(lc.getRamDiskId());
+        assertNull(lc.getPlacementTenancy());
+        assertNull(lc.getSpotPrice());
+    }
+
+    @Test
+    void createLaunchConfigurationRejectsAnUnknownPlacementTenancy() {
+        LaunchConfigurationOptions options = new LaunchConfigurationOptions(null, List.of(), null, null, null,
+                "host", null);
+
+        AwsException error = assertThrows(AwsException.class, () -> service.createLaunchConfiguration(REGION,
+                "lc-bad-tenancy", null, "ami-12345678", "t3.micro", null, List.of(), null, null, null, null,
+                List.of(), null, options));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals(AutoScalingService.INVALID_PLACEMENT_TENANCY_MESSAGE, error.getMessage());
+        assertEquals(400, error.getHttpStatus());
+        assertTrue(service.describeLaunchConfigurations(REGION, List.of("lc-bad-tenancy")).isEmpty());
+    }
+
+    @Test
+    void createLaunchConfigurationRejectsClassicLinkWithoutSecurityGroups() {
+        LaunchConfigurationOptions options = new LaunchConfigurationOptions("vpc-0abc", List.of(), null, null,
+                null, null, null);
+
+        AwsException error = assertThrows(AwsException.class, () -> service.createLaunchConfiguration(REGION,
+                "lc-no-link-groups", null, "ami-12345678", "t3.micro", null, List.of(), null, null, null, null,
+                List.of(), null, options));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals(AutoScalingService.CLASSIC_LINK_SECURITY_GROUPS_REQUIRED_MESSAGE, error.getMessage());
+        assertTrue(service.describeLaunchConfigurations(REGION, List.of("lc-no-link-groups")).isEmpty());
+    }
+
+    @Test
+    void createLaunchConfigurationRejectsAnEmptyOrOversizedSetting() {
+        LaunchConfigurationOptions empty = new LaunchConfigurationOptions(null, List.of(), null, "", null, null,
+                null);
+        LaunchConfigurationOptions oversized = new LaunchConfigurationOptions(null, List.of(), null, null, null,
+                null, "x".repeat(256));
+
+        AwsException emptyKernel = assertThrows(AwsException.class, () -> service.createLaunchConfiguration(REGION,
+                "lc-empty-kernel", null, "ami-12345678", "t3.micro", null, List.of(), null, null, null, null,
+                List.of(), null, empty));
+        AwsException longPrice = assertThrows(AwsException.class, () -> service.createLaunchConfiguration(REGION,
+                "lc-long-price", null, "ami-12345678", "t3.micro", null, List.of(), null, null, null, null,
+                List.of(), null, oversized));
+
+        assertEquals("ValidationError", emptyKernel.getErrorCode());
+        assertTrue(emptyKernel.getMessage().contains("kernelId"));
+        assertEquals("ValidationError", longPrice.getErrorCode());
+        assertTrue(longPrice.getMessage().contains("spotPrice"));
+        assertTrue(service.describeLaunchConfigurations(REGION, List.of("lc-empty-kernel", "lc-long-price"))
+                .isEmpty());
     }
 
     @Test

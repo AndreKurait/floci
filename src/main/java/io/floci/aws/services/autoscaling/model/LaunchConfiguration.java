@@ -32,6 +32,16 @@ public class LaunchConfiguration {
     // rather than as monitored.
     private Boolean instanceMonitoringEnabled;
     private List<LaunchConfigurationBlockDeviceMapping> blockDeviceMappings = new ArrayList<>();
+    // Stored and described as given. Nothing reads them when an instance launches: the settings
+    // that name hardware or a market (kernel, RAM disk, tenancy, spot price, EBS optimisation)
+    // and the retired ClassicLink link are kept so a template's values round-trip.
+    private String classicLinkVpcId;
+    private List<String> classicLinkVpcSecurityGroups = new ArrayList<>();
+    private Boolean ebsOptimized;
+    private String kernelId;
+    private String ramDiskId;
+    private String placementTenancy;
+    private String spotPrice;
     private Instant createdTime;
     private String region;
 
@@ -75,6 +85,29 @@ public class LaunchConfiguration {
 
     public List<LaunchConfigurationBlockDeviceMapping> getBlockDeviceMappings() { return blockDeviceMappings; }
     public void setBlockDeviceMappings(List<LaunchConfigurationBlockDeviceMapping> v) { this.blockDeviceMappings = v; }
+
+    public String getClassicLinkVpcId() { return classicLinkVpcId; }
+    public void setClassicLinkVpcId(String v) { this.classicLinkVpcId = v; }
+
+    public List<String> getClassicLinkVpcSecurityGroups() { return classicLinkVpcSecurityGroups; }
+    public void setClassicLinkVpcSecurityGroups(List<String> v) {
+        this.classicLinkVpcSecurityGroups = v != null ? v : new ArrayList<>();
+    }
+
+    public Boolean getEbsOptimized() { return ebsOptimized; }
+    public void setEbsOptimized(Boolean v) { this.ebsOptimized = v; }
+
+    public String getKernelId() { return kernelId; }
+    public void setKernelId(String v) { this.kernelId = v; }
+
+    public String getRamDiskId() { return ramDiskId; }
+    public void setRamDiskId(String v) { this.ramDiskId = v; }
+
+    public String getPlacementTenancy() { return placementTenancy; }
+    public void setPlacementTenancy(String v) { this.placementTenancy = v; }
+
+    public String getSpotPrice() { return spotPrice; }
+    public void setSpotPrice(String v) { this.spotPrice = v; }
 
     public Instant getCreatedTime() { return createdTime; }
     public void setCreatedTime(Instant v) { this.createdTime = v; }

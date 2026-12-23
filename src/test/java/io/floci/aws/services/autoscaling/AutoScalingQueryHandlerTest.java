@@ -533,6 +533,85 @@ class AutoScalingQueryHandlerTest {
     }
 
     @Test
+    void launchConfigurationSettingsRoundTripThroughCreateAndDescribe() throws Exception {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
+        MultivaluedHashMap<String, String> create = new MultivaluedHashMap<>();
+        create.add("LaunchConfigurationName", "query-lc");
+        create.add("ImageId", "ami-12345678");
+        create.add("InstanceType", "m5.large");
+        create.add("ClassicLinkVPCId", "vpc-0abc");
+        create.add("ClassicLinkVPCSecurityGroups.member.1", "sg-0abc");
+        create.add("ClassicLinkVPCSecurityGroups.member.2", "sg-0def");
+        create.add("EbsOptimized", "true");
+        create.add("KernelId", "aki-1");
+        create.add("RamdiskId", "ari-1");
+        create.add("PlacementTenancy", "dedicated");
+        create.add("SpotPrice", "0.05");
+
+        assertEquals(200, handler.handle("CreateLaunchConfiguration", create, REGION).getStatus());
+
+        MultivaluedHashMap<String, String> describe = new MultivaluedHashMap<>();
+        describe.add("LaunchConfigurationNames.member.1", "query-lc");
+        Response response = handler.handle("DescribeLaunchConfigurations", describe, REGION);
+        assertEquals(200, response.getStatus());
+        String xml = (String) response.getEntity();
+        assertTrue(xml.contains("<ClassicLinkVPCId>vpc-0abc</ClassicLinkVPCId>"));
+        assertTrue(xml.contains("<ClassicLinkVPCSecurityGroups><member>sg-0abc</member><member>sg-0def</member>"
+                + "</ClassicLinkVPCSecurityGroups>"));
+        assertTrue(xml.contains("<EbsOptimized>true</EbsOptimized>"));
+        assertTrue(xml.contains("<KernelId>aki-1</KernelId>"));
+        assertTrue(xml.contains("<RamdiskId>ari-1</RamdiskId>"));
+        assertTrue(xml.contains("<PlacementTenancy>dedicated</PlacementTenancy>"));
+        assertTrue(xml.contains("<SpotPrice>0.05</SpotPrice>"));
+        assertModeledNamespace(xml);
+    }
+
+    @Test
+    void describeLaunchConfigurationsOmitsSettingsThatWereNotSet() throws Exception {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
+        MultivaluedHashMap<String, String> create = new MultivaluedHashMap<>();
+        create.add("LaunchConfigurationName", "plain-lc");
+        create.add("ImageId", "ami-12345678");
+        create.add("InstanceType", "t3.micro");
+        handler.handle("CreateLaunchConfiguration", create, REGION);
+
+        MultivaluedHashMap<String, String> describe = new MultivaluedHashMap<>();
+        describe.add("LaunchConfigurationNames.member.1", "plain-lc");
+        String xml = (String) handler.handle("DescribeLaunchConfigurations", describe, REGION).getEntity();
+
+        assertFalse(xml.contains("<ClassicLinkVPCId>"));
+        assertFalse(xml.contains("<ClassicLinkVPCSecurityGroups>"));
+        assertFalse(xml.contains("<EbsOptimized>"));
+        assertFalse(xml.contains("<KernelId>"));
+        assertFalse(xml.contains("<RamdiskId>"));
+        assertFalse(xml.contains("<PlacementTenancy>"));
+        assertFalse(xml.contains("<SpotPrice>"));
+    }
+
+    @Test
+    void createLaunchConfigurationRefusesAnUnknownPlacementTenancy() throws Exception {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
+        MultivaluedHashMap<String, String> create = new MultivaluedHashMap<>();
+        create.add("LaunchConfigurationName", "host-lc");
+        create.add("ImageId", "ami-12345678");
+        create.add("InstanceType", "t3.micro");
+        create.add("PlacementTenancy", "host");
+
+        Response response = handler.handle("CreateLaunchConfiguration", create, REGION);
+
+        assertEquals(400, response.getStatus());
+        String xml = (String) response.getEntity();
+        assertTrue(xml.contains("<Code>ValidationError</Code>"));
+        assertTrue(xml.contains(AutoScalingService.INVALID_PLACEMENT_TENANCY_MESSAGE));
+    }
+
+    @Test
     void setInstanceProtectionMutatesInstanceAndReturnsAwsQueryShape() {
         AutoScalingService service = new AutoScalingService();
         service.regionResolver = new RegionResolver(REGION, "000000000000");

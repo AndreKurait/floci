@@ -13,6 +13,7 @@ import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
 import io.floci.aws.services.autoscaling.model.InstanceLifecyclePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
+import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -548,7 +549,7 @@ class AutoScalingGroupCfnProvisionerTest {
         lc.setLaunchConfigurationName("my-lc");
         lc.setLaunchConfigurationArn("arn:aws:autoscaling:us-east-1:000000000000:launchConfiguration:my-lc");
         when(autoScaling.createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), eq("ami-1"),
-                eq("t3.micro"), any(), anyList(), any(), any(), any(), any(), anyList(), any()))
+                eq("t3.micro"), any(), anyList(), any(), any(), any(), any(), anyList(), any(), any()))
                 .thenReturn(lc);
         StackResource r = resource(LAUNCH_CONFIGURATION, "Lc", null);
         ObjectNode props = mapper.createObjectNode()
@@ -561,6 +562,118 @@ class AutoScalingGroupCfnProvisionerTest {
         assertEquals("my-lc", r.getPhysicalId());
         assertEquals("arn:aws:autoscaling:us-east-1:000000000000:launchConfiguration:my-lc",
                 r.getAttributes().get("Arn"));
+    }
+
+    @Test
+    void launchConfigurationPassesTheSettingsToTheService() {
+        LaunchConfiguration lc = new LaunchConfiguration();
+        lc.setLaunchConfigurationName("my-lc");
+        lc.setLaunchConfigurationArn("arn:aws:autoscaling:us-east-1:000000000000:launchConfiguration:my-lc");
+        when(autoScaling.createLaunchConfiguration(anyString(), anyString(), any(), any(), any(), any(),
+                anyList(), any(), any(), any(), any(), anyList(), any(), any())).thenReturn(lc);
+        ObjectNode props = launchConfigurationSettings();
+
+        provisioner.provision(resource(LAUNCH_CONFIGURATION, "Lc", null), props, ctx());
+
+        ArgumentCaptor<Boolean> monitoring = ArgumentCaptor.forClass(Boolean.class);
+        ArgumentCaptor<LaunchConfigurationOptions> options = ArgumentCaptor.forClass(LaunchConfigurationOptions.class);
+        verify(autoScaling).createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), eq("ami-1"), eq("m5.large"),
+                any(), anyList(), any(), any(), any(), monitoring.capture(), anyList(), any(), options.capture());
+        assertEquals(false, monitoring.getValue());
+        assertEquals("vpc-0abc", options.getValue().classicLinkVpcId());
+        assertEquals(List.of("sg-0abc", "sg-0def"), options.getValue().classicLinkVpcSecurityGroups());
+        assertEquals(true, options.getValue().ebsOptimized());
+        assertEquals("aki-1", options.getValue().kernelId());
+        assertEquals("ari-1", options.getValue().ramDiskId());
+        assertEquals("dedicated", options.getValue().placementTenancy());
+        assertEquals("0.05", options.getValue().spotPrice());
+    }
+
+    @Test
+    void launchConfigurationWithoutSettingsLeavesMonitoringToTheServiceDefault() {
+        LaunchConfiguration lc = new LaunchConfiguration();
+        lc.setLaunchConfigurationName("my-lc");
+        lc.setLaunchConfigurationArn("arn:aws:autoscaling:us-east-1:000000000000:launchConfiguration:my-lc");
+        when(autoScaling.createLaunchConfiguration(anyString(), anyString(), any(), any(), any(), any(),
+                anyList(), any(), any(), any(), any(), anyList(), any(), any())).thenReturn(lc);
+        ObjectNode props = mapper.createObjectNode()
+                .put("LaunchConfigurationName", "my-lc").put("ImageId", "ami-1").put("InstanceType", "t3.micro");
+
+        provisioner.provision(resource(LAUNCH_CONFIGURATION, "Lc", null), props, ctx());
+
+        ArgumentCaptor<Boolean> monitoring = ArgumentCaptor.forClass(Boolean.class);
+        ArgumentCaptor<LaunchConfigurationOptions> options = ArgumentCaptor.forClass(LaunchConfigurationOptions.class);
+        verify(autoScaling).createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), any(), any(), any(),
+                anyList(), any(), any(), any(), monitoring.capture(), anyList(), any(), options.capture());
+        assertNull(monitoring.getValue());
+        assertNull(options.getValue().classicLinkVpcId());
+        assertEquals(List.of(), options.getValue().classicLinkVpcSecurityGroups());
+        assertNull(options.getValue().ebsOptimized());
+        assertNull(options.getValue().spotPrice());
+    }
+
+    @Test
+    void launchConfigurationSettingChangeReplacesTheConfiguration() {
+        ObjectNode before = launchConfigurationSettings();
+        before.remove("LaunchConfigurationName");
+        ObjectNode after = before.deepCopy().put("SpotPrice", "0.10");
+
+        StackResource resource = launchConfigurationUpdate("old-lc", before, after);
+
+        assertNotEquals("old-lc", resource.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(resource));
+        assertEquals("old-lc", provisioner.updateCleanupPhysicalId(resource));
+        ArgumentCaptor<LaunchConfigurationOptions> options = ArgumentCaptor.forClass(LaunchConfigurationOptions.class);
+        verify(autoScaling).createLaunchConfiguration(eq(REGION), anyString(), any(), any(), any(), any(),
+                anyList(), any(), any(), any(), any(), anyList(), any(), options.capture());
+        assertEquals("0.10", options.getValue().spotPrice());
+    }
+
+    @Test
+    void launchConfigurationLegacyMatchComparesTheNewSettings() {
+        LaunchConfiguration prior = new LaunchConfiguration();
+        prior.setLaunchConfigurationName("my-lc");
+        prior.setImageId("ami-1");
+        prior.setInstanceType("m5.large");
+        prior.setClassicLinkVpcId("vpc-0abc");
+        prior.setClassicLinkVpcSecurityGroups(List.of("sg-0abc", "sg-0def"));
+        prior.setEbsOptimized(true);
+        prior.setKernelId("aki-1");
+        prior.setRamDiskId("ari-1");
+        prior.setPlacementTenancy("dedicated");
+        prior.setSpotPrice("0.05");
+        prior.setInstanceMonitoringEnabled(false);
+        when(autoScaling.describeLaunchConfigurations(REGION, List.of("my-lc"))).thenReturn(List.of(prior));
+        StackResource unchanged = resource(LAUNCH_CONFIGURATION, "Lc", "my-lc");
+
+        provisioner.provision(unchanged, launchConfigurationSettings(), ctx("my-lc"));
+
+        assertEquals("my-lc", unchanged.getPhysicalId());
+        verify(autoScaling, never()).createLaunchConfiguration(anyString(), anyString(), any(), any(),
+                any(), any(), anyList(), any(), any(), any(), any(), anyList(), any(), any());
+
+        prior.setSpotPrice("0.01");
+        StackResource changed = resource(LAUNCH_CONFIGURATION, "Lc", "my-lc");
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(changed, launchConfigurationSettings(), ctx("my-lc")));
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertTrue(failure.getMessage().contains("Rename my-lc"));
+    }
+
+    private ObjectNode launchConfigurationSettings() {
+        ObjectNode props = mapper.createObjectNode()
+                .put("LaunchConfigurationName", "my-lc")
+                .put("ImageId", "ami-1")
+                .put("InstanceType", "m5.large")
+                .put("ClassicLinkVPCId", "vpc-0abc")
+                .put("EbsOptimized", true)
+                .put("InstanceMonitoring", "false")
+                .put("KernelId", "aki-1")
+                .put("RamDiskId", "ari-1")
+                .put("PlacementTenancy", "dedicated")
+                .put("SpotPrice", "0.05");
+        props.putArray("ClassicLinkVPCSecurityGroups").add("sg-0abc").add("sg-0def");
+        return props;
     }
 
     @Test
@@ -613,7 +726,7 @@ class AutoScalingGroupCfnProvisionerTest {
         assertEquals("ValidationError", failure.getErrorCode());
         assertTrue(failure.getMessage().contains("Rename old-lc"));
         verify(autoScaling, never()).createLaunchConfiguration(anyString(), anyString(), any(), any(),
-                any(), any(), anyList(), any(), any(), any(), any(), anyList(), any());
+                any(), any(), anyList(), any(), any(), any(), any(), anyList(), any(), any());
         verify(autoScaling, never()).deleteLaunchConfiguration(anyString(), anyString());
     }
 
@@ -622,14 +735,17 @@ class AutoScalingGroupCfnProvisionerTest {
         if (explicit) {
             before.put("LaunchConfigurationName", oldName);
         }
-        ObjectNode after = before.deepCopy().put("InstanceType", "t3.small");
+        return launchConfigurationUpdate(oldName, before, before.deepCopy().put("InstanceType", "t3.small"));
+    }
+
+    private StackResource launchConfigurationUpdate(String oldName, ObjectNode before, ObjectNode after) {
         StackResource resource = resource(LAUNCH_CONFIGURATION, "Lc", oldName);
         resource.getAttributes().put(CfnRollback.USES_ATTR_PREFIX + "LaunchConfigurationProperties", before.toString());
         LaunchConfiguration old = new LaunchConfiguration();
         old.setLaunchConfigurationName(oldName);
         when(autoScaling.describeLaunchConfigurations(REGION, List.of(oldName))).thenReturn(List.of(old));
         when(autoScaling.createLaunchConfiguration(anyString(), anyString(), any(), any(), any(), any(),
-                anyList(), any(), any(), any(), any(), anyList(), any())).thenAnswer(invocation -> {
+                anyList(), any(), any(), any(), any(), anyList(), any(), any())).thenAnswer(invocation -> {
                     LaunchConfiguration created = new LaunchConfiguration();
                     created.setLaunchConfigurationName(invocation.getArgument(1));
                     created.setLaunchConfigurationArn("arn:aws:autoscaling:us-east-1:000000000000:launchConfiguration:new");
@@ -714,7 +830,7 @@ class AutoScalingGroupCfnProvisionerTest {
             provisioner.provision(resource, current, context);
         }
         verify(autoScaling, never()).createLaunchConfiguration(anyString(), anyString(), any(), any(),
-                any(), any(), anyList(), any(), any(), any(), any(), anyList(), any());
+                any(), any(), anyList(), any(), any(), any(), any(), anyList(), any(), any());
         verify(autoScaling, never()).deleteLaunchConfiguration(anyString(), anyString());
         return resource;
     }
@@ -735,7 +851,7 @@ class AutoScalingGroupCfnProvisionerTest {
         provisioner.provision(r, props, ctx("my-lc"));
 
         verify(autoScaling, never()).createLaunchConfiguration(anyString(), anyString(), any(), any(),
-                any(), any(), anyList(), any(), any(), any(), any(), anyList(), any());
+                any(), any(), anyList(), any(), any(), any(), any(), anyList(), any(), any());
         assertEquals("my-lc", r.getPhysicalId());
     }
 
@@ -1103,7 +1219,7 @@ class AutoScalingGroupCfnProvisionerTest {
         lc.setLaunchConfigurationName("my-lc");
         lc.setLaunchConfigurationArn("arn:aws:autoscaling:us-east-1:000000000000:launchConfiguration:my-lc");
         when(autoScaling.createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), eq("ami-1"),
-                eq("t3.micro"), any(), anyList(), any(), any(), any(), eq(monitored), anyList(), any()))
+                eq("t3.micro"), any(), anyList(), any(), any(), any(), eq(monitored), anyList(), any(), any()))
                 .thenReturn(lc);
         ObjectNode props = mapper.createObjectNode()
                 .put("LaunchConfigurationName", "my-lc")
@@ -1114,7 +1230,7 @@ class AutoScalingGroupCfnProvisionerTest {
         provisioner.provision(resource(LAUNCH_CONFIGURATION, "Lc", null), props, ctx());
 
         verify(autoScaling).createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), eq("ami-1"),
-                eq("t3.micro"), any(), anyList(), any(), any(), any(), eq(monitored), anyList(), any());
+                eq("t3.micro"), any(), anyList(), any(), any(), any(), eq(monitored), anyList(), any(), any());
     }
 
     @Test
@@ -1122,7 +1238,7 @@ class AutoScalingGroupCfnProvisionerTest {
         LaunchConfiguration lc = new LaunchConfiguration();
         lc.setLaunchConfigurationName("my-lc");
         when(autoScaling.createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), eq("ami-1"),
-                eq("t3.micro"), any(), anyList(), any(), any(), any(), isNull(), anyList(), any()))
+                eq("t3.micro"), any(), anyList(), any(), any(), any(), isNull(), anyList(), any(), any()))
                 .thenReturn(lc);
         ObjectNode props = mapper.createObjectNode()
                 .put("LaunchConfigurationName", "my-lc")
@@ -1132,7 +1248,7 @@ class AutoScalingGroupCfnProvisionerTest {
         provisioner.provision(resource(LAUNCH_CONFIGURATION, "Lc", null), props, ctx());
 
         verify(autoScaling).createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), eq("ami-1"),
-                eq("t3.micro"), any(), anyList(), any(), any(), any(), isNull(), anyList(), any());
+                eq("t3.micro"), any(), anyList(), any(), any(), any(), isNull(), anyList(), any(), any());
     }
 
     @Test
@@ -1222,7 +1338,7 @@ private StackResource provisionLegacyInstance(ObjectNode current, JsonNode previ
             provisioner.provision(resource, current, context);
         }
         verify(autoScaling, never()).createLaunchConfiguration(anyString(), anyString(), any(), any(),
-                any(), any(), anyList(), any(), any(), any(), any(), anyList(), any());
+                any(), any(), anyList(), any(), any(), any(), any(), anyList(), any(), any());
         verify(autoScaling, never()).deleteLaunchConfiguration(anyString(), anyString());
         return resource;
     }
