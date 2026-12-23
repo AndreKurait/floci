@@ -21,18 +21,19 @@ final class CloudWatchLegacyProtocol {
 
     /**
      * The operations served through the legacy protocol, each with the request members accepted
-     * there: some of the ones the handlers honour. ListMetrics honours {@code NextToken};
-     * DescribeAlarms' {@code MaxRecords} and {@code NextToken} still change nothing because every
-     * alarm comes back at once. DescribeAlarms' {@code StateValue}, {@code ActionPrefix},
-     * {@code ChildrenOfAlarmName} and {@code ParentsOfAlarmName} stay refused here until the
-     * console's API is known to give them the same shapes.
+     * there: some of the ones the handlers honour. ListMetrics and DescribeAlarms page with
+     * {@code NextToken}, DescribeAlarms with {@code MaxRecords} too. GetMetricStatistics takes
+     * {@code Statistics} and {@code ExtendedStatistics} in one request, unlike the current API.
+     * DescribeAlarms' {@code StateValue}, {@code ActionPrefix}, {@code ChildrenOfAlarmName} and
+     * {@code ParentsOfAlarmName} stay refused here until the console's API is known to give them
+     * the same shapes.
      */
     private static final Map<String, Set<String>> MEMBERS = Map.of(
             "PutMetricData", Set.of("Namespace", "MetricData"),
             "ListMetrics", Set.of("Namespace", "MetricName", "Dimensions", "NextToken"),
             "DescribeAlarms", Set.of("AlarmNames", "AlarmNamePrefix", "MaxRecords", "NextToken"),
             "GetMetricStatistics", Set.of("Namespace", "MetricName", "Dimensions", "StartTime", "EndTime",
-                    "Period", "Statistics", "Unit"),
+                    "Period", "Statistics", "ExtendedStatistics", "Unit"),
             "DeleteAlarms", Set.of("AlarmNames"));
 
     private static final Set<String> QUERY_PROTOCOL_MEMBERS = Set.of(

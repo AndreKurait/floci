@@ -77,6 +77,44 @@ class CloudWatchJsonTargetIntegrationTest {
         assertEquals(5.0, statistics.jsonPath().getDouble("Datapoints[0].Sum"));
     }
 
+    @Test
+    void theConsoleTargetTakesBothKindsOfStatisticsInOneRequest() {
+        String namespace = "json-target-" + UUID.randomUUID();
+        long now = Instant.now().getEpochSecond();
+        json(CURRENT_TARGET, "PutMetricData", """
+                {"Namespace":"%s","MetricData":[{"MetricName":"Latency","Timestamp":%d,
+                 "Values":[1,2,3,4,5,6,7,8,9,10]}]}
+                """.formatted(namespace, now)).then().statusCode(200);
+        String request = """
+                {"Namespace":"%s","MetricName":"Latency","StartTime":%d,"EndTime":%d,"Period":60,
+                 "Statistics":["Maximum","SampleCount"],"ExtendedStatistics":["p50","p90"]}
+                """.formatted(namespace, now - 300, now + 300);
+
+        json(CONSOLE_TARGET, "GetMetricStatistics", request).then().statusCode(200)
+                .body("Datapoints.size()", equalTo(1))
+                .body("Datapoints[0].Maximum", equalTo(10.0f))
+                .body("Datapoints[0].SampleCount", equalTo(10.0f))
+                .body("Datapoints[0].Average", nullValue())
+                .body("Datapoints[0].ExtendedStatistics", equalTo(Map.of("p50", 5.0f, "p90", 9.0f)));
+        json(CURRENT_TARGET, "GetMetricStatistics", request).then().statusCode(400)
+                .body("__type", containsString("InvalidParameterCombination"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            ["Sum"]     | ["Average"]
+            ["Sum"]     | ["p101"]
+            ["p90"]     | ["p90"]
+            ["Unknown"] | ["p90"]
+            """)
+    void theConsoleTargetChecksEachKindOfStatistics(String statistics, String extended) {
+        json(CONSOLE_TARGET, "GetMetricStatistics", """
+                {"Namespace":"json-target-none","MetricName":"Latency","StartTime":1761091200,
+                 "EndTime":1761094800,"Period":60,"Statistics":%s,"ExtendedStatistics":%s}
+                """.formatted(statistics, extended)).then().statusCode(400)
+                .body("__type", containsString("InvalidParameterValue"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {CURRENT_TARGET, CONSOLE_TARGET})
     void describeAlarmsThroughEitherTargetSeesTheSameAlarm(String prefix) {
@@ -217,7 +255,6 @@ class CloudWatchJsonTargetIntegrationTest {
             DescribeAlarms      | {"AlarmNames":["json-target-none"],"ActionPrefix":"arn:"}
             DescribeAlarms      | {"ChildrenOfAlarmName":"json-target-none"}
             DescribeAlarms      | {"ParentsOfAlarmName":"json-target-none"}
-            GetMetricStatistics | {"Namespace":"Example/JsonTarget","MetricName":"Requests","Period":60,"ExtendedStatistics":["p99"]}
             GetMetricStatistics | {"Namespace":"Example/JsonTarget","MetricName":"Requests","Period":60,"Unexpected":"x"}
             DeleteAlarms        | {"AlarmNames":["json-target-none"],"Unexpected":"x"}
             """)
@@ -232,6 +269,7 @@ class CloudWatchJsonTargetIntegrationTest {
             DescribeAlarms      | {"AlarmNames":["json-target-none"],"MaxRecords":10,"NextToken":"t"}
             DescribeAlarms      | {"AlarmNamePrefix":"json-target-none-","MaxRecords":10}
             GetMetricStatistics | {"Namespace":"json-target-none","MetricName":"Requests","Dimensions":[{"Name":"Host","Value":"a"}],"StartTime":1761091200,"EndTime":1761094800,"Period":60,"Statistics":["Sum"],"Unit":"Count"}
+            GetMetricStatistics | {"Namespace":"json-target-none","MetricName":"Requests","StartTime":1761091200,"EndTime":1761094800,"Period":60,"ExtendedStatistics":["p99"]}
             DeleteAlarms        | {"AlarmNames":["json-target-none"]}
             """)
     void everyServedMemberIsAccepted(String operation, String body) {

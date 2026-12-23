@@ -4,6 +4,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 
 import java.math.BigDecimal;
 import java.math.MathContext;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -74,6 +75,19 @@ final class MetricPercentiles {
         }
         extended.forEach(MetricPercentiles::percentile);
         return statistics.isEmpty() ? extended : statistics;
+    }
+
+    /**
+     * The statistics of a request to the console's API, which may name both kinds at once: each list
+     * is held to the same rules as when it comes alone.
+     */
+    static List<String> consoleSelection(List<String> statistics, List<String> extended) {
+        if (statistics.isEmpty() || extended.isEmpty()) {
+            return selection(statistics, extended);
+        }
+        List<String> selected = new ArrayList<>(selection(statistics, List.of()));
+        selected.addAll(selection(List.of(), extended));
+        return selected;
     }
 
     static Map<String, Double> calculate(List<MetricDatum> samples, List<String> percentiles) {
