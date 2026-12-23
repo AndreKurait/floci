@@ -1082,6 +1082,25 @@
     "a": {"NotificationType": "ACTUAL", "ActionThreshold": {"Value": 80, "Type": "PERCENTAGE"}, "ApprovalModel": "MANUAL", "ExecutionRoleArn": "@{RoleAArn}", "Definition": {"SsmActionDefinition": {"Subtype": "STOP_EC2_INSTANCES", "Region": "us-east-1", "InstanceIds": ["i-01234567"]}}, "Subscribers": [{"Type": "EMAIL", "Address": "one@example.com"}], "ResourceTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"NotificationType": "FORECASTED", "ActionThreshold": {"Value": 5, "Type": "ABSOLUTE_VALUE"}, "ApprovalModel": "AUTOMATIC", "ExecutionRoleArn": "@{RoleBArn}", "Definition": {"SsmActionDefinition": {"Subtype": "STOP_RDS_INSTANCES", "Region": "us-east-1", "InstanceIds": ["mydb"]}}, "Subscribers": [{"Type": "EMAIL", "Address": "two@example.com"}], "ResourceTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "BackupPlan": {
+    "type": "AWS::Backup::BackupPlan",
+    "extra": {"V1": {"Type": "AWS::Backup::BackupVault", "Properties": {"BackupVaultName": "v1-{S}"}}, "V2": {"Type": "AWS::Backup::BackupVault", "Properties": {"BackupVaultName": "v2-{S}"}}},
+    "fixed": {},
+    "a": {"BackupPlan": {"BackupPlanName": "one-{S}", "BackupPlanRule": [{"RuleName": "daily", "TargetBackupVault": {"Ref": "V1"}, "ScheduleExpression": "cron(0 5 ? * * *)", "StartWindowMinutes": 60, "CompletionWindowMinutes": 180, "Lifecycle": {"DeleteAfterDays": 30}, "RecoveryPointTags": {"from": "plan"}}], "AdvancedBackupSettings": [{"ResourceType": "EC2", "BackupOptions": {"WindowsVSS": "enabled"}}]}, "BackupPlanTags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"BackupPlan": {"BackupPlanName": "two-{S}", "BackupPlanRule": [{"RuleName": "weekly", "TargetBackupVault": {"Ref": "V2"}, "ScheduleExpression": "cron(0 5 ? * SUN *)", "EnableContinuousBackup": true, "CopyActions": [{"DestinationBackupVaultArn": {"Fn::GetAtt": ["V1", "BackupVaultArn"]}, "Lifecycle": {"DeleteAfterDays": 90}}]}]}, "BackupPlanTags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
+  "BackupFramework": {
+    "type": "AWS::Backup::Framework",
+    "fixed": {"FrameworkName": "n_{S}"},
+    "a": {"FrameworkDescription": "one", "FrameworkControls": [{"ControlName": "BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN", "ControlScope": {"ComplianceResourceTypes": ["RDS", "S3"], "Tags": [{"Key": "owner", "Value": "{S}"}]}}], "FrameworkTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"FrameworkDescription": "two", "FrameworkControls": [{"ControlName": "BACKUP_RECOVERY_POINT_MINIMUM_RETENTION_CHECK", "ControlInputParameters": [{"ParameterName": "requiredRetentionDays", "ParameterValue": "35"}], "ControlScope": {"ComplianceResourceTypes": ["RDS", "S3"], "Tags": [{"Key": "owner", "Value": "{S}"}]}}], "FrameworkTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "BackupReportPlan": {
+    "type": "AWS::Backup::ReportPlan",
+    "fixed": {"ReportPlanName": "n_{S}"},
+    "a": {"ReportPlanDescription": "one", "ReportDeliveryChannel": {"S3BucketName": "@{BucketA}", "S3KeyPrefix": "one", "Formats": ["JSON"]}, "ReportSetting": {"ReportTemplate": "BACKUP_JOB_REPORT", "Regions": ["us-east-1"]}, "ReportPlanTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ReportPlanDescription": "two", "ReportDeliveryChannel": {"S3BucketName": "@{BucketB}"}, "ReportSetting": {"ReportTemplate": "BACKUP_JOB_REPORT", "Accounts": ["000000000000"]}, "ReportPlanTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

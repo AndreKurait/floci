@@ -69,6 +69,8 @@ final class CfnRoleRequests {
             entry("AWS::AutoScaling::LaunchConfiguration",
                     same("autoscaling:CreateLaunchConfiguration", "IamInstanceProfile", "InstanceId")),
             entry("AWS::AutoScaling::LifecycleHook", same("autoscaling:PutLifecycleHook", "RoleARN")),
+            entry("AWS::Backup::BackupPlan", same("backup:CreateBackupPlan", "BackupPlan")),
+            entry("AWS::Backup::BackupSelection", same("backup:CreateBackupSelection", "BackupSelection")),
             entry("AWS::Batch::ComputeEnvironment",
                     lower("batch:CreateComputeEnvironment", "ServiceRole", "ComputeResources")),
             entry("AWS::Batch::JobDefinition",

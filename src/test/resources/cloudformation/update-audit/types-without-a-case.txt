@@ -24,6 +24,7 @@ AWS::AppSync::GraphQLSchema
 AWS::AppSync::Resolver
 AWS::Athena::NamedQuery
 AWS::AutoScaling::LaunchConfiguration
+AWS::Backup::BackupSelection
 AWS::Backup::BackupVault
 AWS::Batch::ComputeEnvironment
 AWS::Batch::JobDefinition

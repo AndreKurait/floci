@@ -221,9 +221,20 @@
   "AWS::AutoScaling::WarmPool": [
     "AutoScalingGroupName"
   ],
+  "AWS::Backup::BackupPlan": [],
+  "AWS::Backup::BackupSelection": [
+    "BackupPlanId",
+    "BackupSelection"
+  ],
   "AWS::Backup::BackupVault": [
     "BackupVaultName",
     "EncryptionKeyArn"
+  ],
+  "AWS::Backup::Framework": [
+    "FrameworkName"
+  ],
+  "AWS::Backup::ReportPlan": [
+    "ReportPlanName"
   ],
   "AWS::Batch::ComputeEnvironment": [
     "ComputeResources/SpotIamFleetRole",

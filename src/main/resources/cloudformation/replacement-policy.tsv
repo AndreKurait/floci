@@ -50,7 +50,11 @@ AWS::AutoScaling::LifecycleHook	unchecked:not read yet
 AWS::AutoScaling::ScalingPolicy	unchecked:not read yet
 AWS::AutoScaling::ScheduledAction	engine
 AWS::AutoScaling::WarmPool	engine
+AWS::Backup::BackupPlan	engine
+AWS::Backup::BackupSelection	engine
 AWS::Backup::BackupVault	unchecked:not read yet
+AWS::Backup::Framework	engine
+AWS::Backup::ReportPlan	engine
 AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
 AWS::Batch::JobQueue	provisioner

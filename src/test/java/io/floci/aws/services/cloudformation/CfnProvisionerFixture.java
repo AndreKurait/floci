@@ -16,6 +16,7 @@ import io.floci.aws.services.athena.AthenaJsonHandler;
 import io.floci.aws.services.athena.AthenaPreparedStatementService;
 import io.floci.aws.services.athena.AthenaService;
 import io.floci.aws.services.autoscaling.AutoScalingService;
+import io.floci.aws.services.backup.BackupAuditService;
 import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.bedrock.BedrockService;
@@ -47,6 +48,7 @@ import io.floci.aws.services.cloudformation.provisioners.AutoScalingLifecycleHoo
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingScalingPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingScheduledActionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingWarmPoolCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.BackupPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BackupVaultCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BatchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProvisioner;
@@ -848,6 +850,7 @@ final class CfnProvisionerFixture {
             }
             if (backupService != null) {
                 discovered.add(new BackupVaultCfnProvisioner(backupService));
+                discovered.add(new BackupPlanCfnProvisioner(backupService, mock(BackupAuditService.class)));
             }
             if (eventBridgeService != null) {
                 discovered.add(new EventsCfnProvisioner(eventBridgeService, AllowingAuthorizers.allowBusKeys(),

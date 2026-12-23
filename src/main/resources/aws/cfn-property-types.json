@@ -11,6 +11,10 @@
     "AWS::Athena::PreparedStatement": "AWS::Athena::PreparedStatement",
     "AWS::Athena::WorkGroup": "AWS::Athena::WorkGroup",
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
+    "AWS::Backup::BackupPlan": "AWS::Backup::BackupPlan",
+    "AWS::Backup::BackupSelection": "AWS::Backup::BackupSelection",
+    "AWS::Backup::Framework": "AWS::Backup::Framework",
+    "AWS::Backup::ReportPlan": "AWS::Backup::ReportPlan",
     "AWS::Budgets::Budget": "AWS::Budgets::Budget",
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
@@ -587,6 +591,445 @@
         "HttpTokens": "String",
         "HttpEndpoint": "String"
       }
+    },
+    "AWS::Backup::BackupPlan": {
+      "type": "structure",
+      "members": {
+        "BackupPlan": "AWS::Backup::BackupPlan/BackupPlanResourceType",
+        "BackupPlanTags": "AWS::Backup::BackupPlan.BackupPlanTags",
+        "BackupPlanArn": "String",
+        "BackupPlanId": "String",
+        "VersionId": "String"
+      },
+      "required": [
+        "BackupPlan"
+      ]
+    },
+    "AWS::Backup::BackupPlan.BackupPlanTags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Backup::BackupPlan/AdvancedBackupSettingResourceType": {
+      "type": "structure",
+      "members": {
+        "BackupOptions": "Json",
+        "ResourceType": "String"
+      },
+      "required": [
+        "BackupOptions",
+        "ResourceType"
+      ]
+    },
+    "AWS::Backup::BackupPlan/BackupPlanResourceType": {
+      "type": "structure",
+      "members": {
+        "BackupPlanName": "String",
+        "AdvancedBackupSettings": "AWS::Backup::BackupPlan/BackupPlanResourceType.AdvancedBackupSettings",
+        "BackupPlanRule": "AWS::Backup::BackupPlan/BackupPlanResourceType.BackupPlanRule",
+        "ScanSettings": "AWS::Backup::BackupPlan/BackupPlanResourceType.ScanSettings"
+      },
+      "required": [
+        "BackupPlanName",
+        "BackupPlanRule"
+      ]
+    },
+    "AWS::Backup::BackupPlan/BackupPlanResourceType.AdvancedBackupSettings": {
+      "type": "list",
+      "member": "AWS::Backup::BackupPlan/AdvancedBackupSettingResourceType",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupPlan/BackupPlanResourceType.BackupPlanRule": {
+      "type": "list",
+      "member": "AWS::Backup::BackupPlan/BackupRuleResourceType",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupPlan/BackupPlanResourceType.ScanSettings": {
+      "type": "list",
+      "member": "AWS::Backup::BackupPlan/ScanSettingResourceType",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupPlan/BackupRuleResourceType": {
+      "type": "structure",
+      "members": {
+        "RuleName": "String",
+        "TargetBackupVault": "String",
+        "TargetLogicallyAirGappedBackupVaultArn": "String",
+        "StartWindowMinutes": "Double",
+        "CompletionWindowMinutes": "Double",
+        "ScheduleExpression": "String",
+        "ScheduleExpressionTimezone": "String",
+        "IndexActions": "AWS::Backup::BackupPlan/BackupRuleResourceType.IndexActions",
+        "ScanActions": "AWS::Backup::BackupPlan/BackupRuleResourceType.ScanActions",
+        "RecoveryPointTags": "AWS::Backup::BackupPlan/BackupRuleResourceType.RecoveryPointTags",
+        "CopyActions": "AWS::Backup::BackupPlan/BackupRuleResourceType.CopyActions",
+        "Lifecycle": "AWS::Backup::BackupPlan/LifecycleResourceType",
+        "EnableContinuousBackup": "Boolean"
+      },
+      "required": [
+        "TargetBackupVault",
+        "RuleName"
+      ]
+    },
+    "AWS::Backup::BackupPlan/BackupRuleResourceType.CopyActions": {
+      "type": "list",
+      "member": "AWS::Backup::BackupPlan/CopyActionResourceType",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupPlan/BackupRuleResourceType.IndexActions": {
+      "type": "list",
+      "member": "AWS::Backup::BackupPlan/IndexActionsResourceType",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupPlan/BackupRuleResourceType.RecoveryPointTags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Backup::BackupPlan/BackupRuleResourceType.ScanActions": {
+      "type": "list",
+      "member": "AWS::Backup::BackupPlan/ScanActionResourceType",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupPlan/CopyActionResourceType": {
+      "type": "structure",
+      "members": {
+        "Lifecycle": "AWS::Backup::BackupPlan/LifecycleResourceType",
+        "DestinationBackupVaultArn": "String"
+      },
+      "required": [
+        "DestinationBackupVaultArn"
+      ]
+    },
+    "AWS::Backup::BackupPlan/IndexActionsResourceType": {
+      "type": "structure",
+      "members": {
+        "ResourceTypes": "AWS::Backup::BackupPlan/ResourceTypes"
+      }
+    },
+    "AWS::Backup::BackupPlan/LifecycleResourceType": {
+      "type": "structure",
+      "members": {
+        "MoveToColdStorageAfterDays": "Double",
+        "DeleteAfterDays": "Double",
+        "OptInToArchiveForSupportedResources": "Boolean"
+      }
+    },
+    "AWS::Backup::BackupPlan/MalwareScanner": {
+      "type": "string"
+    },
+    "AWS::Backup::BackupPlan/ResourceType": {
+      "type": "string"
+    },
+    "AWS::Backup::BackupPlan/ResourceTypes": {
+      "type": "list",
+      "member": "AWS::Backup::BackupPlan/ResourceType",
+      "uniqueItems": true
+    },
+    "AWS::Backup::BackupPlan/ScanActionResourceType": {
+      "type": "structure",
+      "members": {
+        "MalwareScanner": "AWS::Backup::BackupPlan/MalwareScanner",
+        "ScanMode": "AWS::Backup::BackupPlan/ScanMode"
+      }
+    },
+    "AWS::Backup::BackupPlan/ScanMode": {
+      "type": "string"
+    },
+    "AWS::Backup::BackupPlan/ScanSettingResourceType": {
+      "type": "structure",
+      "members": {
+        "MalwareScanner": "AWS::Backup::BackupPlan/MalwareScanner",
+        "ResourceTypes": "AWS::Backup::BackupPlan/ResourceTypes",
+        "ScannerRoleArn": "String"
+      }
+    },
+    "AWS::Backup::BackupSelection": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "BackupPlanId": "String",
+        "BackupSelection": "AWS::Backup::BackupSelection/BackupSelectionResourceType",
+        "SelectionId": "String"
+      },
+      "required": [
+        "BackupSelection",
+        "BackupPlanId"
+      ]
+    },
+    "AWS::Backup::BackupSelection/BackupSelectionResourceType": {
+      "type": "structure",
+      "members": {
+        "IamRoleArn": "String",
+        "ListOfTags": "AWS::Backup::BackupSelection/BackupSelectionResourceType.ListOfTags",
+        "Resources": "AWS::Backup::BackupSelection/BackupSelectionResourceType.Resources",
+        "SelectionName": "String",
+        "NotResources": "AWS::Backup::BackupSelection/BackupSelectionResourceType.NotResources",
+        "Conditions": "AWS::Backup::BackupSelection/BackupSelectionResourceType.Conditions"
+      },
+      "required": [
+        "SelectionName",
+        "IamRoleArn"
+      ]
+    },
+    "AWS::Backup::BackupSelection/BackupSelectionResourceType.Conditions": {
+      "type": "structure",
+      "members": {
+        "StringEquals": "AWS::Backup::BackupSelection/BackupSelectionResourceType.Conditions.StringEquals",
+        "StringNotEquals": "AWS::Backup::BackupSelection/BackupSelectionResourceType.Conditions.StringNotEquals",
+        "StringLike": "AWS::Backup::BackupSelection/BackupSelectionResourceType.Conditions.StringLike",
+        "StringNotLike": "AWS::Backup::BackupSelection/BackupSelectionResourceType.Conditions.StringNotLike"
+      }
+    },
+    "AWS::Backup::BackupSelection/BackupSelectionResourceType.Conditions.StringEquals": {
+      "type": "list",
+      "member": "AWS::Backup::BackupSelection/ConditionParameter",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupSelection/BackupSelectionResourceType.Conditions.StringLike": {
+      "type": "list",
+      "member": "AWS::Backup::BackupSelection/ConditionParameter",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupSelection/BackupSelectionResourceType.Conditions.StringNotEquals": {
+      "type": "list",
+      "member": "AWS::Backup::BackupSelection/ConditionParameter",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupSelection/BackupSelectionResourceType.Conditions.StringNotLike": {
+      "type": "list",
+      "member": "AWS::Backup::BackupSelection/ConditionParameter",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupSelection/BackupSelectionResourceType.ListOfTags": {
+      "type": "list",
+      "member": "AWS::Backup::BackupSelection/ConditionResourceType",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupSelection/BackupSelectionResourceType.NotResources": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupSelection/BackupSelectionResourceType.Resources": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Backup::BackupSelection/ConditionParameter": {
+      "type": "structure",
+      "members": {
+        "ConditionKey": "String",
+        "ConditionValue": "String"
+      }
+    },
+    "AWS::Backup::BackupSelection/ConditionResourceType": {
+      "type": "structure",
+      "members": {
+        "ConditionKey": "String",
+        "ConditionValue": "String",
+        "ConditionType": "String"
+      },
+      "required": [
+        "ConditionValue",
+        "ConditionKey",
+        "ConditionType"
+      ]
+    },
+    "AWS::Backup::Framework": {
+      "type": "structure",
+      "members": {
+        "FrameworkName": "AWS::Backup::Framework.FrameworkName",
+        "FrameworkDescription": "AWS::Backup::Framework.FrameworkDescription",
+        "FrameworkArn": "String",
+        "DeploymentStatus": "String",
+        "CreationTime": "String",
+        "FrameworkControls": "AWS::Backup::Framework.FrameworkControls",
+        "FrameworkStatus": "String",
+        "FrameworkTags": "AWS::Backup::Framework.FrameworkTags"
+      },
+      "required": [
+        "FrameworkControls"
+      ]
+    },
+    "AWS::Backup::Framework.FrameworkControls": {
+      "type": "list",
+      "member": "AWS::Backup::Framework/FrameworkControl",
+      "uniqueItems": true
+    },
+    "AWS::Backup::Framework.FrameworkDescription": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "AWS::Backup::Framework.FrameworkName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "[a-zA-Z][_a-zA-Z0-9]*"
+    },
+    "AWS::Backup::Framework.FrameworkTags": {
+      "type": "list",
+      "member": "AWS::Backup::Framework/Tag"
+    },
+    "AWS::Backup::Framework/ControlInputParameter": {
+      "type": "structure",
+      "members": {
+        "ParameterName": "String",
+        "ParameterValue": "String"
+      },
+      "required": [
+        "ParameterName",
+        "ParameterValue"
+      ]
+    },
+    "AWS::Backup::Framework/FrameworkControl": {
+      "type": "structure",
+      "members": {
+        "ControlName": "String",
+        "ControlInputParameters": "AWS::Backup::Framework/FrameworkControl.ControlInputParameters",
+        "ControlScope": "AWS::Backup::Framework/FrameworkControl.ControlScope"
+      },
+      "required": [
+        "ControlName"
+      ]
+    },
+    "AWS::Backup::Framework/FrameworkControl.ControlInputParameters": {
+      "type": "list",
+      "member": "AWS::Backup::Framework/ControlInputParameter",
+      "uniqueItems": true
+    },
+    "AWS::Backup::Framework/FrameworkControl.ControlScope": {
+      "type": "structure",
+      "members": {
+        "ComplianceResourceIds": "AWS::Backup::Framework/FrameworkControl.ControlScope.ComplianceResourceIds",
+        "ComplianceResourceTypes": "AWS::Backup::Framework/FrameworkControl.ControlScope.ComplianceResourceTypes",
+        "Tags": "AWS::Backup::Framework/FrameworkControl.ControlScope.Tags"
+      }
+    },
+    "AWS::Backup::Framework/FrameworkControl.ControlScope.ComplianceResourceIds": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Backup::Framework/FrameworkControl.ControlScope.ComplianceResourceTypes": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Backup::Framework/FrameworkControl.ControlScope.Tags": {
+      "type": "list",
+      "member": "AWS::Backup::Framework/Tag"
+    },
+    "AWS::Backup::Framework/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Backup::Framework/Tag.Key",
+        "Value": "AWS::Backup::Framework/Tag.Value"
+      }
+    },
+    "AWS::Backup::Framework/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Backup::Framework/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Backup::ReportPlan": {
+      "type": "structure",
+      "members": {
+        "ReportPlanName": "AWS::Backup::ReportPlan.ReportPlanName",
+        "ReportPlanArn": "String",
+        "ReportPlanDescription": "AWS::Backup::ReportPlan.ReportPlanDescription",
+        "ReportPlanTags": "AWS::Backup::ReportPlan.ReportPlanTags",
+        "ReportDeliveryChannel": "AWS::Backup::ReportPlan.ReportDeliveryChannel",
+        "ReportSetting": "AWS::Backup::ReportPlan.ReportSetting"
+      },
+      "required": [
+        "ReportDeliveryChannel",
+        "ReportSetting"
+      ]
+    },
+    "AWS::Backup::ReportPlan.ReportDeliveryChannel": {
+      "type": "structure",
+      "members": {
+        "Formats": "AWS::Backup::ReportPlan.ReportDeliveryChannel.Formats",
+        "S3BucketName": "String",
+        "S3KeyPrefix": "String"
+      },
+      "required": [
+        "S3BucketName"
+      ]
+    },
+    "AWS::Backup::ReportPlan.ReportDeliveryChannel.Formats": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Backup::ReportPlan.ReportPlanDescription": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": ".*\\S.*"
+    },
+    "AWS::Backup::ReportPlan.ReportPlanName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "[a-zA-Z][_a-zA-Z0-9]*"
+    },
+    "AWS::Backup::ReportPlan.ReportPlanTags": {
+      "type": "list",
+      "member": "AWS::Backup::ReportPlan/Tag"
+    },
+    "AWS::Backup::ReportPlan.ReportSetting": {
+      "type": "structure",
+      "members": {
+        "ReportTemplate": "String",
+        "FrameworkArns": "AWS::Backup::ReportPlan.ReportSetting.FrameworkArns",
+        "Accounts": "AWS::Backup::ReportPlan.ReportSetting.Accounts",
+        "OrganizationUnits": "AWS::Backup::ReportPlan.ReportSetting.OrganizationUnits",
+        "Regions": "AWS::Backup::ReportPlan.ReportSetting.Regions"
+      },
+      "required": [
+        "ReportTemplate"
+      ]
+    },
+    "AWS::Backup::ReportPlan.ReportSetting.Accounts": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Backup::ReportPlan.ReportSetting.FrameworkArns": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Backup::ReportPlan.ReportSetting.OrganizationUnits": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Backup::ReportPlan.ReportSetting.Regions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Backup::ReportPlan/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Backup::ReportPlan/Tag.Key",
+        "Value": "AWS::Backup::ReportPlan/Tag.Value"
+      }
+    },
+    "AWS::Backup::ReportPlan/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Backup::ReportPlan/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::Budgets::Budget": {
       "type": "structure",

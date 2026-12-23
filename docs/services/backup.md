@@ -203,6 +203,13 @@ publish failures do not undo the job or recovery point.
 
 Actual backup is simulated — no data is read from or written to the referenced resources.
 
+## CloudFormation
+
+A stack makes `AWS::Backup::BackupPlan`, `BackupSelection`, `Framework` and `ReportPlan` besides `BackupVault`. A
+framework or report plan without a name gets a generated one, with underscores where other types have hyphens. An
+update replaces a plan's rules and settings, a framework's controls and a report plan's delivery channel and setting;
+a description that the template drops stays. Every change of a selection replaces it.
+
 ## Constraints
 
 - **DeleteBackupVault** returns `InvalidRequestException` (400) if the vault contains recovery points.

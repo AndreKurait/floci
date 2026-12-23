@@ -50,7 +50,11 @@ AWS::AutoScaling::LifecycleHook	none:the update cannot clear every property
 AWS::AutoScaling::ScalingPolicy	replay
 AWS::AutoScaling::ScheduledAction	own
 AWS::AutoScaling::WarmPool	own
+AWS::Backup::BackupPlan	own
+AWS::Backup::BackupSelection	own
 AWS::Backup::BackupVault	own
+AWS::Backup::Framework	own
+AWS::Backup::ReportPlan	own
 AWS::Batch::ComputeEnvironment	own
 AWS::Batch::JobDefinition	own
 AWS::Batch::JobQueue	own

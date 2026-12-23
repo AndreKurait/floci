@@ -700,6 +700,9 @@ public class CloudControlService {
             case "AWS::Config::ConformancePack" -> "ConformancePackName";
             case "AWS::Config::ConfigurationRecorder", "AWS::Config::DeliveryChannel" -> "Name";
             case "AWS::Budgets::BudgetsAction" -> "ActionId";
+            case "AWS::Backup::BackupPlan" -> "BackupPlanId";
+            case "AWS::Backup::Framework" -> "FrameworkArn";
+            case "AWS::Backup::ReportPlan" -> "ReportPlanArn";
             default -> "Id";
         };
     }

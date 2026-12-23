@@ -76,6 +76,8 @@ class CfnRoleRequestsTest {
             AWS::AutoScaling::AutoScalingGroup | {"LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"},"LifecycleHookSpecificationList":[{"RoleARN":"@a"}],"ServiceLinkedRoleARN":"@b"} | a>autoscaling b>autoscaling launched>ec2
             AWS::AutoScaling::LaunchConfiguration | {"IamInstanceProfile":"profile"} | launched>ec2
             AWS::AutoScaling::LifecycleHook | {"RoleARN":"@a"} | a>autoscaling
+            AWS::Backup::BackupPlan | {"BackupPlan":{"ScanSettings":[{"ScannerRoleArn":"@a"}]}} | a>malware-protection.guardduty
+            AWS::Backup::BackupSelection | {"BackupSelection":{"IamRoleArn":"@a"}} | a>backup
             AWS::Batch::ComputeEnvironment | {"ServiceRole":"@a","ComputeResources":{"InstanceRole":"%1$s","SpotIamFleetRole":"@b"}} | a>batch b>spotfleet launched>ec2
             AWS::Batch::JobDefinition | {"ContainerProperties":{"JobRoleArn":"@a","ExecutionRoleArn":"@b"},"EcsProperties":{"TaskProperties":[{"TaskRoleArn":"@c"}]},"NodeProperties":{"NodeRangeProperties":[{"Container":{"JobRoleArn":"@d"}}]}} | a>ecs-tasks b>ecs-tasks c>ecs-tasks d>ecs-tasks
             AWS::BedrockAgentCore::Memory | {"MemoryExecutionRoleArn":"@a"} | a>bedrock-agentcore

@@ -153,6 +153,21 @@ public class BackupAuditService {
         }
     }
 
+    /** The framework {@code arn} names. */
+    public Framework frameworkOf(String arn) {
+        return findFramework(arn).orElseThrow(BackupAuditException::cannotFindResource);
+    }
+
+    /** Puts back the settings {@code earlier} had, a missing description too, which UpdateFramework cannot do. */
+    public void restoreSettings(Framework earlier) {
+        synchronized (lock) {
+            Framework framework = frameworkOf(earlier.getFrameworkArn());
+            framework.setFrameworkDescription(earlier.getFrameworkDescription());
+            framework.setFrameworkControls(earlier.getFrameworkControls());
+            store(earlier.getFrameworkArn());
+        }
+    }
+
     public void deleteFramework(String name, String region) {
         synchronized (lock) {
             describeFramework(name, region);
@@ -276,6 +291,22 @@ public class BackupAuditService {
             }
             reportPlanStore.put(key(region, name), plan);
             return plan;
+        }
+    }
+
+    /** The report plan {@code arn} names. */
+    public ReportPlan reportPlanOf(String arn) {
+        return findReportPlan(arn).orElseThrow(BackupAuditException::cannotFindResource);
+    }
+
+    /** As {@link #restoreSettings(Framework)} for a report plan. */
+    public void restoreSettings(ReportPlan earlier) {
+        synchronized (lock) {
+            ReportPlan plan = reportPlanOf(earlier.getReportPlanArn());
+            plan.setReportPlanDescription(earlier.getReportPlanDescription());
+            plan.setReportDeliveryChannel(earlier.getReportDeliveryChannel());
+            plan.setReportSetting(earlier.getReportSetting());
+            store(earlier.getReportPlanArn());
         }
     }
 
