@@ -849,7 +849,9 @@ returns the management account id, while `Fn::GetAtt Org.Id` returns the organiz
   straight to an account, `Ref`/`Fn::GetAtt AccountId` yields an id you can immediately use as a
   caller identity against other services. `State` mirrors `Status`, the parameter AWS is retiring
   it in favour of; Floci does not model the `PENDING_ACTIVATION` or `CLOSED` phases that only
-  `State` can express.
+  `State` can express. `RoleName` names the role the new account gets for the management account,
+  `OrganizationAccountAccessRole` when it is left out. As on AWS, an update that changes `RoleName`,
+  `AccountName` or `Email` fails.
 - `Policy` — `TargetIds` is reconciled on update: targets the template adds are attached and ones
   it drops are detached. Deleting the resource detaches its remaining targets first, since
   `DeletePolicy` refuses while a policy is still attached.

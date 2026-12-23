@@ -158,11 +158,12 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
         OrganizationAccount account;
         if (r.getPhysicalId() != null) {
+            refuseFixedAccountSettings(ctx.changes(ACCOUNT, props), ctx.priorProperties() != null);
             account = organizationsService.describeAccount(ctx.accountId(), r.getPhysicalId());
             replaceTags(ctx.accountId(), account.getId(), tags);
         } else {
-            CreateAccountStatus status =
-                    organizationsService.createAccount(ctx.accountId(), email, accountName, tags, false);
+            CreateAccountStatus status = organizationsService.createAccount(ctx.accountId(), email, accountName,
+                    tags, ctx.resolveOptionalWritten(props, "RoleName"), false);
             if (!"SUCCEEDED".equals(status.getState())) {
                 throw new AwsException("ConstraintViolationException",
                         "CreateAccount for " + accountName + " failed: " + status.getFailureReason(), 400);
@@ -198,6 +199,29 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         // move above: the path has to name the parent the account actually ended up in.
         r.getAttributes().put("Paths",
                 organizationsService.organizationPath(ctx.accountId(), account.getId()));
+    }
+
+    /**
+     * No Organizations call changes an account's access role, name or email, so AWS's handler fails an update
+     * that changes one. Without the previous template there is nothing to compare with.
+     */
+    private static void refuseFixedAccountSettings(PropertyChanges changes, boolean priorKnown) {
+        if (!priorKnown) {
+            return;
+        }
+        if (changed(changes, "RoleName")) {
+            throw new AwsException("ValidationError", "You cannot update IAM role name.", 400);
+        }
+        if (changed(changes, "AccountName") || changed(changes, "Email")) {
+            throw new AwsException("ValidationError", "To modify the account name or account email attributes, you must "
+                    + "sign in as the root user and modify the values on the account settings page in the AWS "
+                    + "Management Console.", 400);
+        }
+    }
+
+    private static boolean changed(PropertyChanges changes, String name) {
+        PropertyChanges.Kind kind = changes.kindOf(name);
+        return kind != null && kind != PropertyChanges.Kind.UNCHANGED;
     }
 
     // ──────────────────────────── Policy ────────────────────────────

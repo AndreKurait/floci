@@ -13,6 +13,8 @@ import io.floci.aws.services.organizations.model.OrganizationPolicy;
 import io.floci.aws.services.organizations.model.OrganizationalUnit;
 import io.floci.aws.services.organizations.model.Root;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
@@ -29,6 +31,7 @@ import static io.floci.aws.services.cloudformation.provisioners.ProvisionContext
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -37,6 +40,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -224,7 +228,7 @@ class OrganizationsCfnProvisionerTest {
         status.setId("car-abcd1234");
         status.setState("SUCCEEDED");
         status.setAccountId("123456789012");
-        when(organizations.createAccount(eq(ACCOUNT), eq("dev@example.com"), eq("Dev"), any(), eq(false)))
+        when(organizations.createAccount(eq(ACCOUNT), eq("dev@example.com"), eq("Dev"), any(), isNull(), eq(false)))
                 .thenReturn(status);
         when(organizations.describeAccount(ACCOUNT, "123456789012")).thenReturn(account(ROOT_ID));
         when(organizations.organizationPath(ACCOUNT, "123456789012")).thenReturn(ACCOUNT_PATH);
@@ -247,11 +251,61 @@ class OrganizationsCfnProvisionerTest {
     }
 
     @Test
+    void theAccountsAccessRoleGetsTheNameTheTemplateGives() {
+        CreateAccountStatus status = new CreateAccountStatus();
+        status.setState("SUCCEEDED");
+        status.setAccountId("123456789012");
+        when(organizations.createAccount(ACCOUNT, "dev@example.com", "Dev", null, "StackAdmin", false))
+                .thenReturn(status);
+        when(organizations.describeAccount(ACCOUNT, "123456789012")).thenReturn(account(ROOT_ID));
+
+        StackResource r = resource("AWS::Organizations::Account", "Dev");
+        provisioner.provision(r, mapper.createObjectNode().put("AccountName", "Dev").put("Email", "dev@example.com")
+                .put("RoleName", "StackAdmin"), ctx());
+
+        assertEquals("123456789012", r.getPhysicalId());
+    }
+
+    /** Organizations has no call that changes them, and AWS's handler refuses each before it changes anything. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{'AccountName':'Dev','Email':'dev@example.com','RoleName':'Other','ParentIds':['ou-ab12-abcd1234']}",
+            "{'AccountName':'Dev','Email':'dev@example.com'}",
+            "{'AccountName':'Renamed','Email':'dev@example.com','RoleName':'StackAdmin'}",
+            "{'AccountName':'Dev','Email':'other@example.com','RoleName':'StackAdmin'}"})
+    void anUpdateThatChangesTheRoleNameNameOrEmailIsRefused(String changed) throws Exception {
+        StackResource r = resource("AWS::Organizations::Account", "Dev");
+        r.setPhysicalId("123456789012");
+        ProvisionContext update = ProvisionContexts.update("us-east-1", ACCOUNT, "my-stack", "123456789012",
+                "{\"AccountName\":\"Dev\",\"Email\":\"dev@example.com\",\"RoleName\":\"StackAdmin\"}");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, ProvisionContexts.props(changed.replace('\'', '"')), update));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verifyNoInteractions(organizations);
+    }
+
+    @Test
+    void anUpdateThatKeepsTheRoleNameLeavesTheAccountInPlace() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, "123456789012")).thenReturn(account(ROOT_ID));
+        StackResource r = resource("AWS::Organizations::Account", "Dev");
+        r.setPhysicalId("123456789012");
+        String same = "{\"AccountName\":\"Dev\",\"Email\":\"dev@example.com\",\"RoleName\":\"StackAdmin\"}";
+
+        provisioner.provision(r, ProvisionContexts.props(same),
+                ProvisionContexts.update("us-east-1", ACCOUNT, "my-stack", "123456789012", same));
+
+        assertEquals("123456789012", r.getPhysicalId());
+        verify(organizations, never()).createAccount(any(), any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
     void aClosedAccountsStateGetAttIsClosed() {
         CreateAccountStatus status = new CreateAccountStatus();
         status.setState("SUCCEEDED");
         status.setAccountId("123456789012");
-        when(organizations.createAccount(eq(ACCOUNT), eq("dev@example.com"), eq("Dev"), any(), eq(false)))
+        when(organizations.createAccount(eq(ACCOUNT), eq("dev@example.com"), eq("Dev"), any(), isNull(), eq(false)))
                 .thenReturn(status);
         OrganizationAccount closed = account(ROOT_ID);
         closed.setStatus("SUSPENDED");
@@ -270,7 +324,7 @@ class OrganizationsCfnProvisionerTest {
         CreateAccountStatus status = new CreateAccountStatus();
         status.setState("SUCCEEDED");
         status.setAccountId("123456789012");
-        when(organizations.createAccount(eq(ACCOUNT), anyString(), anyString(), any(), eq(false)))
+        when(organizations.createAccount(eq(ACCOUNT), anyString(), anyString(), any(), isNull(), eq(false)))
                 .thenReturn(status);
         when(organizations.describeAccount(ACCOUNT, "123456789012"))
                 .thenReturn(account(ROOT_ID), account("ou-ab12-abcd1234"));
@@ -296,7 +350,7 @@ class OrganizationsCfnProvisionerTest {
         CreateAccountStatus status = new CreateAccountStatus();
         status.setState("SUCCEEDED");
         status.setAccountId("123456789012");
-        when(organizations.createAccount(eq(ACCOUNT), anyString(), anyString(), any(), eq(false)))
+        when(organizations.createAccount(eq(ACCOUNT), anyString(), anyString(), any(), isNull(), eq(false)))
                 .thenReturn(status);
         when(organizations.describeAccount(ACCOUNT, "123456789012"))
                 .thenReturn(account(ROOT_ID), account("ou-ab12-abcd1234"));
@@ -316,7 +370,7 @@ class OrganizationsCfnProvisionerTest {
         CreateAccountStatus status = new CreateAccountStatus();
         status.setState("SUCCEEDED");
         status.setAccountId("123456789012");
-        when(organizations.createAccount(eq(ACCOUNT), anyString(), anyString(), any(), eq(false)))
+        when(organizations.createAccount(eq(ACCOUNT), anyString(), anyString(), any(), isNull(), eq(false)))
                 .thenReturn(status);
         when(organizations.describeAccount(ACCOUNT, "123456789012")).thenReturn(account("ou-ab12-abcd1234"));
 
@@ -335,7 +389,7 @@ class OrganizationsCfnProvisionerTest {
         CreateAccountStatus status = new CreateAccountStatus();
         status.setState("SUCCEEDED");
         status.setAccountId("123456789012");
-        when(organizations.createAccount(eq(ACCOUNT), anyString(), anyString(), any(), eq(false)))
+        when(organizations.createAccount(eq(ACCOUNT), anyString(), anyString(), any(), isNull(), eq(false)))
                 .thenReturn(status);
         when(organizations.describeAccount(ACCOUNT, "123456789012")).thenReturn(account(ROOT_ID));
         // A ParentIds entry pointing at an OU that isn't there — a broken Ref or a stale literal.
@@ -377,7 +431,7 @@ class OrganizationsCfnProvisionerTest {
         CreateAccountStatus status = new CreateAccountStatus();
         status.setState("FAILED");
         status.setFailureReason("EMAIL_ALREADY_EXISTS");
-        when(organizations.createAccount(eq(ACCOUNT), anyString(), anyString(), any(), eq(false)))
+        when(organizations.createAccount(eq(ACCOUNT), anyString(), anyString(), any(), isNull(), eq(false)))
                 .thenReturn(status);
 
         StackResource r = resource("AWS::Organizations::Account", "Dev");

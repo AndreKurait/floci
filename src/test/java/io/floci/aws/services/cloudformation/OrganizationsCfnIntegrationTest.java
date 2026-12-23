@@ -72,6 +72,7 @@ class OrganizationsCfnIntegrationTest {
               "Properties": {
                 "AccountName": "CfnDev",
                 "Email": "cfn-dev@example.com",
+                "RoleName": "StackAdmin",
                 "ParentIds": [ { "Ref": "Workloads" } ]
               }
             },
@@ -165,6 +166,16 @@ class OrganizationsCfnIntegrationTest {
                 .header("X-Amz-Target", ORGANIZATIONS_TARGET + action)
                 .contentType(JSON_1_1)
                 .body(body)
+                .when().post("/");
+    }
+
+    /** {@code GetRole} as the member account the stack created. */
+    private Response accessRole(String name) {
+        return given()
+                .header("Authorization", EnforcementFixtures.auth(memberAccountId, "iam"))
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "GetRole")
+                .formParam("RoleName", name)
                 .when().post("/");
     }
 
@@ -303,6 +314,12 @@ class OrganizationsCfnIntegrationTest {
                 .then().statusCode(200)
                 .body("Accounts.Id", hasItem(memberAccountId));
 
+        // RoleName named the role that lets the management account into the new one.
+        accessRole("StackAdmin").then().statusCode(200)
+                .body("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument",
+                        Matchers.containsString("arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":root"));
+        accessRole("OrganizationAccountAccessRole").then().statusCode(404);
+
         // TargetIds attached the SCP to the OU.
         organizations("ListPoliciesForTarget",
                 "{\"TargetId\":\"" + ouId + "\",\"Filter\":\"SERVICE_CONTROL_POLICY\"}")
@@ -361,6 +378,23 @@ class OrganizationsCfnIntegrationTest {
 
     @Test
     @Order(9)
+    void anUpdateThatRenamesTheAccessRoleIsRefusedAndTheAccountStays() {
+        String renamed = TEMPLATE.replace("\"Key\": \"team\", \"Value\": \"security\"",
+                "\"Key\": \"owner\", \"Value\": \"platform\"").replace("StackAdmin", "OtherAdmin");
+
+        cloudFormation("UpdateStack", "StackName", STACK_NAME, "TemplateBody", renamed)
+                .then().statusCode(200);
+        awaitStackStatus("UPDATE_ROLLBACK_COMPLETE");
+
+        cloudFormation("DescribeStackEvents", "StackName", STACK_NAME)
+                .then().body(Matchers.containsString("You cannot update IAM role name."));
+        assertEquals(memberAccountId, output(describeStacks(), "AccountId"));
+        accessRole("StackAdmin").then().statusCode(200);
+        accessRole("OtherAdmin").then().statusCode(404);
+    }
+
+    @Test
+    @Order(10)
     void deleteStackTearsTheOrganizationDown() {
         CfnStackWaits.deleteStack(STACK_NAME, authorization("cloudformation"), Duration.ofSeconds(30));
         await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO).pollInterval(200, TimeUnit.MILLISECONDS)
@@ -373,7 +407,7 @@ class OrganizationsCfnIntegrationTest {
     }
 
     @Test
-    @Order(10)
+    @Order(11)
     void theManagementAccountIsFreeToStartOver() {
         // The teardown must leave no organization behind for this account, otherwise a second
         // stack — or a re-run of this test class — would hit AlreadyInOrganizationException.
