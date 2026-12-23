@@ -618,9 +618,17 @@ its place; a raw send's `FromArn` and its `X-SES-FROM-ARN` header cover the `Fro
 `Source` is checked on the `Source`'s identity whatever identity its `FromArn` names. An ARN that names no SES
 identity names none, so such a send is checked on its From address's identity too. A v2 `SendEmail` that names
 no `FromEmailAddressIdentityArn` is checked on the identity of the address its `FromEmailAddress` sends from, as a
-measurement on AWS, published as the file its probe wrote, refused one on `identity/<FromEmailAddress>`; a v2 raw send
-giving no `FromEmailAddress`, and a v2 `SendBulkEmail` naming no identity ARN, are checked on `*`, as no AWS source
-gives the identity they are checked on. A v1 send carries the developer guide's sending condition keys, each read
+measurement on AWS, published as the file its probe wrote, refused one on `identity/<FromEmailAddress>`. Two v2 sends
+are checked on `*` still, so a statement scoped to one identity does not reach them, because no AWS page or Service
+Reference entry gives the identity they are checked on. A v2 raw `SendEmail` giving no `FromEmailAddress`: the
+measurement is of a simple send, the API reference gives `FromEmailAddress` as "the "From" address for the email" and
+`RawMessage` asks only that "all of the required header fields" be present, and the developer guide's raw send through
+v2 gives `FromEmailAddress` beside the raw message, so no source says the message's `From` header names the identity
+the send is checked on. A v2 `SendBulkEmail` naming no identity ARN: the Service Reference gives it only
+`ses:ApiVersion`, `ses:MultiRegionEndpointId` and `ses:TenantName`, none of the address keys, and the guide's table of
+those keys lists `SendEmail`, `SendRawEmail` and `SendBounce` for `ses:FromAddress`, so no source gives its
+`FromEmailAddress` as the address it is checked on, though a `FromEmailAddressIdentityArn` naming an identity is read
+and judged as for `SendEmail`. A v1 send carries the developer guide's sending condition keys, each read
 from its request as the AWS emulator reads it: `ses:FromAddress`, the bare address of its `Source`, read as
 the send reads the address it sends from, so an address in a comment after the mailbox is not it;
 `ses:FromDisplayName`, the display name in front of it; `ses:Recipients`, every address its destinations name
