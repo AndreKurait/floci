@@ -154,7 +154,7 @@ class StreamOnFailureBucketPermissionsIntegrationTest {
 
     private String createRole(String statements) {
         return EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", name, LAMBDA_TRUST,
-                policyOf(statements));
+                policyOf(statement("Allow", "kinesis:*", "*") + "," + statements));
     }
 
     /**

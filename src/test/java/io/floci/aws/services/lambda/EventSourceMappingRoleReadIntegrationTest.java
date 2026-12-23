@@ -31,6 +31,7 @@ import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.dynamodb.model.StreamViewType;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.EventSourcePosition;
 import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
@@ -40,6 +41,7 @@ import software.amazon.awssdk.utils.SdkAutoCloseable;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -79,6 +81,9 @@ class EventSourceMappingRoleReadIntegrationTest {
     /** Each source a mapping polls, with the actions its function's role needs to read it. */
     enum Source {
         QUEUE("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"),
+        STREAM("kinesis:DescribeStream", "kinesis:GetRecords", "kinesis:GetShardIterator", "kinesis:ListShards"),
+        STREAM_CONSUMER("kinesis:SubscribeToShard", "kinesis:DescribeStream", "kinesis:GetRecords",
+                "kinesis:GetShardIterator", "kinesis:ListShards"),
         TABLE_STREAM("dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator");
 
         private final List<String> actions;
@@ -96,6 +101,9 @@ class EventSourceMappingRoleReadIntegrationTest {
 
     @Inject
     SqsEventSourcePoller queues;
+
+    @Inject
+    KinesisEventSourcePoller streams;
 
     @Inject
     DynamoDbStreamsEventSourcePoller tableStreams;
@@ -131,6 +139,8 @@ class EventSourceMappingRoleReadIntegrationTest {
     @EnumSource(value = Source.class, names = "QUEUE", mode = EnumSource.Mode.EXCLUDE)
     void aStreamIsMappedOnlyToARoleThatMayReadIt(Source source) {
         String arn = sourceIn(ACCOUNT, source, "own");
+        String named = source == Source.TABLE_STREAM ? "and ListStreams Actions on your stream in IAM."
+                : "DescribeStreamSummary, ListShards, and ListStreams Actions on your stream.";
 
         for (String missing : source.actions) {
             allow(arn, source.actions.stream().filter(action -> !action.equals(missing)));
@@ -139,8 +149,7 @@ class EventSourceMappingRoleReadIntegrationTest {
                     () -> map(arn), missing);
             assertEquals(400, refused.statusCode());
             assertEquals("Cannot access stream " + arn + ". Please ensure the role can perform the GetRecords, "
-                    + "GetShardIterator, DescribeStream, and ListStreams Actions on your stream in IAM.",
-                    refused.awsErrorDetails().errorMessage());
+                    + "GetShardIterator, DescribeStream, " + named, refused.awsErrorDetails().errorMessage());
         }
 
         allow(arn, source.actions.stream());
@@ -180,7 +189,7 @@ class EventSourceMappingRoleReadIntegrationTest {
         trust(IamTestPolicies.LAMBDA_TRUST_POLICY);
         poll(source, mapping);
         assertEquals(1, delivered().size());
-        assertTrue(delivered().getFirst().contains("\"own\""), delivered().getFirst());
+        assertTrue(delivered().getFirst().contains(carried(source, "own")), delivered().getFirst());
     }
 
     /** A check that cannot be made for a moment skips that poll alone. */
@@ -218,7 +227,7 @@ class EventSourceMappingRoleReadIntegrationTest {
         allow(arn, source.actions.stream());
         poll(source, mapping);
         assertEquals(1, delivered().size());
-        assertTrue(delivered().getFirst().contains("\"theirs\""), delivered().getFirst());
+        assertTrue(delivered().getFirst().contains(carried(source, "theirs")), delivered().getFirst());
     }
 
     @ParameterizedTest
@@ -252,6 +261,10 @@ class EventSourceMappingRoleReadIntegrationTest {
     private void poll(Source source, EventSourceMapping mapping) throws Exception {
         switch (source) {
             case QUEUE -> queues.pollAndInvoke(mapping).get(30, TimeUnit.SECONDS);
+            case STREAM, STREAM_CONSUMER -> {
+                streams.pollAndInvoke(mapping);
+                await().until(() -> !ClientProxy.unwrap(streams).activePolls.containsKey(mapping.getUuid()));
+            }
             case TABLE_STREAM -> {
                 tableStreams.pollAndInvoke(mapping);
                 await().until(() -> !ClientProxy.unwrap(tableStreams).activePolls.containsKey(mapping.getUuid()));
@@ -266,9 +279,24 @@ class EventSourceMappingRoleReadIntegrationTest {
         return events.getAllValues().stream().map(event -> new String(event, StandardCharsets.UTF_8)).toList();
     }
 
-    /** Allows the role {@code actions} on {@code arn} alone. */
+    /** What the event of a record carrying {@code text} holds of it. */
+    private static String carried(Source source, String text) {
+        return switch (source) {
+            case QUEUE, TABLE_STREAM -> "\"" + text + "\"";
+            case STREAM, STREAM_CONSUMER ->
+                    Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
+        };
+    }
+
+    /** Allows the role {@code actions} on {@code arn} alone, those of a stream on the stream of a consumer. */
     private void allow(String arn, Stream<String> actions) {
-        putPolicy(actions.map(action -> statement("Allow", action, arn)).collect(Collectors.joining(",")));
+        putPolicy(actions.map(action -> statement("Allow", action,
+                        action.equals("kinesis:SubscribeToShard") ? arn : streamOf(arn)))
+                .collect(Collectors.joining(",")));
+    }
+
+    private static String streamOf(String arn) {
+        return arn.replaceFirst("/consumer/.*", "");
     }
 
     private void putPolicy(String statements) {
@@ -286,6 +314,15 @@ class EventSourceMappingRoleReadIntegrationTest {
                 SqsClient sqs = client(SqsClient.builder(), OTHER_ACCOUNT);
                 sqs.setQueueAttributes(r -> r.queueUrl(sqs.getQueueUrl(q -> q.queueName(name)).queueUrl())
                         .attributes(Map.of(QueueAttributeName.POLICY, sharing(source.actions, arn))));
+            }
+            case STREAM, STREAM_CONSUMER -> {
+                KinesisClient kinesis = client(KinesisClient.builder(), OTHER_ACCOUNT);
+                String stream = streamOf(arn);
+                kinesis.putResourcePolicy(r -> r.resourceARN(stream).policy(sharing(Source.STREAM.actions, stream)));
+                if (source == Source.STREAM_CONSUMER) {
+                    kinesis.putResourcePolicy(r -> r.resourceARN(arn)
+                            .policy(sharing(List.of("kinesis:SubscribeToShard"), arn)));
+                }
             }
             case TABLE_STREAM -> client(DynamoDbClient.builder(), OTHER_ACCOUNT).putResourcePolicy(
                     r -> r.resourceArn(arn).policy(sharing(source.actions, arn)));
@@ -306,6 +343,15 @@ class EventSourceMappingRoleReadIntegrationTest {
                 String url = EnforcementFixtures.createQueue(cleanup, endpoint.getPort(), auth(account, "sqs"), name);
                 client(SqsClient.builder(), account).sendMessage(r -> r.queueUrl(url).messageBody(text));
                 yield "arn:aws:sqs:" + REGION.id() + ":" + account + ":" + name;
+            }
+            case STREAM, STREAM_CONSUMER -> {
+                KinesisClient kinesis = client(KinesisClient.builder(), account);
+                kinesis.createStream(r -> r.streamName(name).shardCount(1));
+                cleanup.register(() -> kinesis.deleteStream(r -> r.streamName(name).enforceConsumerDeletion(true)));
+                kinesis.putRecord(r -> r.streamName(name).partitionKey("k").data(SdkBytes.fromUtf8String(text)));
+                String stream = "arn:aws:kinesis:" + REGION.id() + ":" + account + ":stream/" + name;
+                yield source == Source.STREAM ? stream : kinesis.registerStreamConsumer(
+                        r -> r.streamARN(stream).consumerName("reader")).consumer().consumerARN();
             }
             case TABLE_STREAM -> {
                 DynamoDbClient tables = client(DynamoDbClient.builder(), account);

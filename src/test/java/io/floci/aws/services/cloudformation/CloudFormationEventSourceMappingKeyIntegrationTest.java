@@ -5,6 +5,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -55,7 +56,9 @@ class CloudFormationEventSourceMappingKeyIntegrationTest {
     @BeforeEach
     void prepare() {
         stack = "cfn-filter-key-" + suffix();
-        role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        role = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", stack,
+                IamTestPolicies.LAMBDA_TRUST_POLICY,
+                policy("{\"Effect\":\"Allow\",\"Action\":\"kinesis:*\",\"Resource\":\"*\"}"));
         try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, REGION, endpoint)) {
             key = kms.createKey(r -> r.description("filter criteria")).keyMetadata().arn();
         }

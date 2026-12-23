@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -66,6 +67,7 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
     private final PipesFilterMatcher filterMatcher;
     private final StreamBatchFailures batchFailures;
     private final KinesisKeyAuthorizer keyAuthorizer;
+    private final EventSourceReadAccess readAccess;
     private final LongSupplier clock;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
     final ConcurrentHashMap<String, Boolean> activePolls = new ConcurrentHashMap<>();
@@ -91,9 +93,11 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
                                      PipesFilterMatcher filterMatcher,
                                      StreamBatchFailures batchFailures,
                                      KinesisKeyAuthorizer keyAuthorizer,
+                                     EventSourceReadAccess readAccess,
                                      EventSourceMappingActivity activity) {
         this(vertx, kinesisService, executorService, targetResolver, esmStore, config, objectMapper,
-                filterMatcher, batchFailures, keyAuthorizer, System::currentTimeMillis, newPollExecutor(), activity);
+                filterMatcher, batchFailures, keyAuthorizer, readAccess, System::currentTimeMillis, newPollExecutor(),
+                activity);
     }
 
     KinesisEventSourcePoller(Vertx vertx, KinesisService kinesisService,
@@ -104,9 +108,10 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
                              PipesFilterMatcher filterMatcher,
                              StreamBatchFailures batchFailures,
                              KinesisKeyAuthorizer keyAuthorizer,
+                             EventSourceReadAccess readAccess,
                              LongSupplier clock) {
         this(vertx, kinesisService, executorService, targetResolver, esmStore, config, objectMapper,
-                filterMatcher, batchFailures, keyAuthorizer, clock, newPollExecutor());
+                filterMatcher, batchFailures, keyAuthorizer, readAccess, clock, newPollExecutor());
     }
 
     /** Test seam: {@code pollExecutor} runs the polls, so a test can wait for them or run them inline. */
@@ -118,10 +123,12 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
                              PipesFilterMatcher filterMatcher,
                              StreamBatchFailures batchFailures,
                              KinesisKeyAuthorizer keyAuthorizer,
+                             EventSourceReadAccess readAccess,
                              LongSupplier clock,
                              ExecutorService pollExecutor) {
         this(vertx, kinesisService, executorService, targetResolver, esmStore, config, objectMapper,
-                filterMatcher, batchFailures, keyAuthorizer, clock, pollExecutor, new EventSourceMappingActivity());
+                filterMatcher, batchFailures, keyAuthorizer, readAccess, clock, pollExecutor,
+                new EventSourceMappingActivity());
     }
 
     /** Test seam: {@code activity} counts the events of each mapping for the event source mapping metrics. */
@@ -133,6 +140,7 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
                              PipesFilterMatcher filterMatcher,
                              StreamBatchFailures batchFailures,
                              KinesisKeyAuthorizer keyAuthorizer,
+                             EventSourceReadAccess readAccess,
                              LongSupplier clock,
                              ExecutorService pollExecutor,
                              EventSourceMappingActivity activity) {
@@ -146,6 +154,7 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
         this.filterMatcher = filterMatcher;
         this.batchFailures = batchFailures;
         this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer, "keyAuthorizer");
+        this.readAccess = Objects.requireNonNull(readAccess, "readAccess");
         this.clock = clock;
         this.pollExecutor = pollExecutor;
         this.activity = activity;
@@ -246,9 +255,15 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
                 LambdaFunction fn = targetResolver.resolveMappingTarget(esm).orElse(null);
                 if (fn == null) return;
 
+                Optional<String> refusal = readAccess.readRefusal(fn, esm.getEventSourceArn());
+                if (refusal.isPresent()) {
+                    logUnreadable(esm, fn, refusal.get());
+                    return;
+                }
+
                 String streamName = streamNameFromArn(esm.getEventSourceArn());
                 KinesisStream stream = kinesisService.describeStreamForAccount(
-                        esm.getAccountId(), streamName, esm.getRegion());
+                        streamAccount(esm), streamName, esm.getRegion());
 
                 // The execution role decrypts what the stream's key encrypted, as the Kinesis developer guide asks of
                 // a consumer of a stream that uses a customer managed key: kms:Decrypt on its role. A role that may
@@ -256,8 +271,7 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
                 try {
                     keyAuthorizer.require(Caller.role(fn.getRole()), "GetRecords", stream.getStreamArn());
                 } catch (AwsException e) {
-                    LOG.warnv("Kinesis ESM {0}: the role of function {1} may not read stream {2}: {3}",
-                            esm.getUuid(), fn.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
+                    logUnreadable(esm, fn, e.getMessage());
                     return;
                 }
 
@@ -270,6 +284,11 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
                 activePolls.remove(esm.getUuid());
             }
         });
+    }
+
+    private static void logUnreadable(EventSourceMapping esm, LambdaFunction fn, String reason) {
+        LOG.warnv("Kinesis ESM {0}: the role of function {1} may not read stream {2}: {3}",
+                esm.getUuid(), fn.getFunctionName(), esm.getEventSourceArn(), reason);
     }
 
     private void pollShard(EventSourceMapping esm, LambdaFunction fn, String streamName, String shardId,
@@ -448,18 +467,18 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
         String iterator;
         if (lastSeq == null && "AT_TIMESTAMP".equals(esm.getStartingPosition())
                 && esm.getStartingPositionTimestamp() != null) {
-            iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
+            iterator = kinesisService.getShardIteratorForAccount(streamAccount(esm),
                     streamName, shardId, "AT_TIMESTAMP", null, esm.getStartingPositionTimestamp(), esm.getRegion());
         } else if (lastSeq == null) {
-            iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
+            iterator = kinesisService.getShardIteratorForAccount(streamAccount(esm),
                     streamName, shardId, "TRIM_HORIZON", null, esm.getRegion());
         } else {
-            iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
+            iterator = kinesisService.getShardIteratorForAccount(streamAccount(esm),
                     streamName, shardId, "AFTER_SEQUENCE_NUMBER", lastSeq, esm.getRegion());
         }
 
         Map<String, Object> result = kinesisService.getRecordsForAccount(
-                esm.getAccountId(), iterator, limit, esm.getRegion());
+                streamAccount(esm), iterator, limit, esm.getRegion());
         return (List<KinesisRecord>) result.get("Records");
     }
 
@@ -753,6 +772,18 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
             return;
         }
         esmStore.saveForAccount(esm.getAccountId(), esm);
+    }
+
+    /** The account whose stream the mapping reads, the one its source's ARN names. */
+    private static String streamAccount(EventSourceMapping esm) {
+        return AwsArnUtils.accountOrDefault(esm.getEventSourceArn(), esm.getAccountId());
+    }
+
+    /** What a mapping of {@code sourceArn} reads: the stream, and the consumer an enhanced fan-out mapping names. */
+    static Set<String> readArns(String sourceArn) {
+        Set<String> read = new LinkedHashSet<>(List.of(sourceArn));
+        read.add(streamArnFromArn(sourceArn));
+        return read;
     }
 
     /** The stream ARN of a stream or stream-consumer ARN: an enhanced fan-out mapping reads its stream. */

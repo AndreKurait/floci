@@ -54,7 +54,9 @@ public class EventSourceReadAccess {
         String action = refusal.get().action();
         if (LambdaService.isStreamSource(sourceArn)) {
             throw refused("Cannot access stream " + sourceArn + ". Please ensure the role can perform the GetRecords, "
-                    + "GetShardIterator, DescribeStream, and ListStreams Actions on your stream in IAM.");
+                    + "GetShardIterator, DescribeStream, " + (AwsArnUtils.isArnFor(sourceArn, "kinesis")
+                            ? "DescribeStreamSummary, ListShards, and ListStreams Actions on your stream."
+                            : "and ListStreams Actions on your stream in IAM."));
         }
         throw refused(action == null ? refusal.get().reason()
                 : "The function execution role does not have permissions to call "
@@ -77,7 +79,9 @@ public class EventSourceReadAccess {
     }
 
     private Optional<Refusal> refusal(String roleArn, String sourceArn) {
-        return sources.refusal(roleArn, sourceArn, Set.of(sourceArn),
+        Set<String> read = AwsArnUtils.isArnFor(sourceArn, "kinesis")
+                ? KinesisEventSourcePoller.readArns(sourceArn) : Set.of(sourceArn);
+        return sources.refusal(roleArn, sourceArn, read,
                 IamAuthorizedActions.eventSourceMappingRoleActions(AwsArnUtils.parse(sourceArn).service()));
     }
 

@@ -112,6 +112,7 @@ class KinesisEventSourcePollerTest {
     private SnsService snsService;
     private S3Service s3Service;
     private KinesisKeyAuthorizer keyAuthorizer;
+    private EventSourceReadAccess readAccess;
     private EmulatorConfig config;
     private final PollExecutor polls = PollExecutor.onThreads();
     private FailedBatchBucketAccess bucketAccess;
@@ -141,13 +142,14 @@ class KinesisEventSourcePollerTest {
         snsService = mock(SnsService.class);
         s3Service = mock(S3Service.class);
         keyAuthorizer = mock(KinesisKeyAuthorizer.class);
+        readAccess = mock(EventSourceReadAccess.class);
         bucketAccess = mock(FailedBatchBucketAccess.class);
 
         poller = new KinesisEventSourcePoller(mock(Vertx.class), kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
                 new PipesFilterMatcher(MAPPER),
                 UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, bucketAccess, MAPPER, config),
-                keyAuthorizer, clock::get, polls);
+                keyAuthorizer, readAccess, clock::get, polls);
     }
 
     @AfterEach
@@ -225,13 +227,34 @@ class KinesisEventSourcePollerTest {
     }
 
     private void stubStreamWith(List<KinesisRecord> records) {
-        KinesisStream stream = new KinesisStream("s", STREAM_ARN);
+        stubStreamWith(ACCOUNT, records);
+    }
+
+    private void stubStreamWith(String account, List<KinesisRecord> records) {
+        KinesisStream stream = new KinesisStream("s", STREAM_ARN.replace(ACCOUNT, account));
         stream.setShards(List.of(new KinesisShard(SHARD, "0", "1", "0")));
-        when(kinesisService.describeStreamForAccount(eq(ACCOUNT), anyString(), eq(REGION))).thenReturn(stream);
-        when(kinesisService.getShardIteratorForAccount(eq(ACCOUNT), anyString(), eq(SHARD), anyString(), any(), eq(REGION)))
-                .thenReturn("iter-0");
-        when(kinesisService.getRecordsForAccount(eq(ACCOUNT), eq("iter-0"), anyInt(), eq(REGION)))
+        when(kinesisService.describeStreamForAccount(eq(account), anyString(), eq(REGION))).thenReturn(stream);
+        when(kinesisService.getShardIteratorForAccount(eq(account), anyString(), eq(SHARD), anyString(), any(),
+                eq(REGION))).thenReturn("iter-0");
+        when(kinesisService.getRecordsForAccount(eq(account), eq("iter-0"), anyInt(), eq(REGION)))
                 .thenReturn(Map.of("Records", records));
+    }
+
+    @Test
+    void theStreamIsReadInTheAccountItsArnNamesNotInTheMappingsOwn() throws Exception {
+        String owner = "111122223333";
+        stubFunction();
+        stubStreamWith(List.of(record("own", "pk", "{}")));
+        stubStreamWith(owner, List.of(record("theirs", "pk", "{}")));
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult());
+        EventSourceMapping mapping = esm();
+        mapping.setEventSourceArn(STREAM_ARN.replace(ACCOUNT, owner));
+
+        pollOnce(mapping);
+
+        assertEquals("theirs", mapping.getShardSequenceNumbers().get(SHARD));
+        verify(executorService).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
     @Test
@@ -583,7 +606,8 @@ class KinesisEventSourcePollerTest {
         fn.setFunctionName("fn");
         when(functionStore.getForAccount(esmAccount, REGION, "fn")).thenReturn(Optional.of(fn));
 
-        KinesisStream stream = new KinesisStream("s", STREAM_ARN);
+        String streamArn = STREAM_ARN.replace(ACCOUNT, esmAccount);
+        KinesisStream stream = new KinesisStream("s", streamArn);
         stream.setShards(List.of(new KinesisShard(SHARD, "0", "1", "0")));
         when(kinesisService.describeStreamForAccount(eq(esmAccount), anyString(), eq(REGION))).thenReturn(stream);
         when(kinesisService.getShardIteratorForAccount(eq(esmAccount), anyString(), eq(SHARD), anyString(), any(), eq(REGION)))
@@ -594,6 +618,7 @@ class KinesisEventSourcePollerTest {
 
         EventSourceMapping esm = esm();
         esm.setAccountId(esmAccount);
+        esm.setEventSourceArn(streamArn);
 
         poller.pollAndInvoke(esm);
 
@@ -1139,7 +1164,7 @@ class KinesisEventSourcePollerTest {
         KinesisEventSourcePoller persisted = new KinesisEventSourcePoller(vertx, kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
                 new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
-                keyAuthorizer, clock::get, polls);
+                keyAuthorizer, readAccess, clock::get, polls);
 
         persisted.startPersistedPollers();
 
@@ -1516,7 +1541,7 @@ class KinesisEventSourcePollerTest {
         return new KinesisEventSourcePoller(TimelineVertx.timersOn(time), kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
                 new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
-                keyAuthorizer, time::currentTimeMillis, PollExecutor.inline());
+                keyAuthorizer, readAccess, time::currentTimeMillis, PollExecutor.inline());
     }
 
     private int fetches() {
@@ -1696,7 +1721,7 @@ class KinesisEventSourcePollerTest {
         KinesisEventSourcePoller real = new KinesisEventSourcePoller(vertx, kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
                 new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
-                keyAuthorizer, new EventSourceMappingActivity());
+                keyAuthorizer, readAccess, new EventSourceMappingActivity());
         try {
             real.startPolling(esm);
 

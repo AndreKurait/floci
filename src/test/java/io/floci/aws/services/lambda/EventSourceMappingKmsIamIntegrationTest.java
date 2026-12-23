@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -249,7 +250,9 @@ class EventSourceMappingKmsIamIntegrationTest {
 
     private String function() {
         String name = "kms-filters-" + suffix();
-        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        String role = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", name,
+                IamTestPolicies.LAMBDA_TRUST_POLICY,
+                policy("{\"Effect\":\"Allow\",\"Action\":\"kinesis:*\",\"Resource\":\"*\"}"));
         admin(lambda -> lambda.createFunction(r -> r.functionName(name).runtime("nodejs22.x").handler("index.handler")
                 .role(role).code(code -> code.zipFile(SdkBytes.fromByteArray(
                         LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'ok';"))))));

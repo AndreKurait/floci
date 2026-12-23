@@ -361,7 +361,7 @@ For a caller of the same account, a Deny in the policy refuses the request and a
 names the caller is enough. For a caller of another account, both sides must allow: the
 policy on the stream (or consumer) and the caller's own identity-based policies, and a Deny
 on either side refuses the request. A stream or consumer that does not exist has no policy,
-so a request of another account on it is refused. Floci serves the streams of the caller's
+so a request of another account on it is refused. Floci's API serves the streams of the caller's
 own account only: a `StreamARN` naming a stream of another account, which its policy may have
 let past IAM, answers `ResourceNotFoundException` and never acts on the stream of the same
 name in the caller's account. A `GetRecords` is checked on the stream its `ShardIterator`
