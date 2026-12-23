@@ -55,18 +55,52 @@
 characters. Empty or overlong tokens return `ValidationException`; unrecognized
 cursors within those bounds return `InvalidToken`.
 
-`ListRules` for an `EventBusName`, given by name or ARN, that names no event bus in the caller's
-account and Region answers `ResourceNotFoundException` (`Event bus <name> does not exist.`), as
-`ListRuleNamesByTarget` does. Omitting `EventBusName` lists the default bus.
+`ListRules` for an `EventBusName`, given by name or ARN, that names no event bus answers
+`ResourceNotFoundException` (`Event bus <name> does not exist.`), as `ListRuleNamesByTarget` does.
+Omitting `EventBusName` lists the default bus.
+
+## Event Buses by ARN, in Another Account or Region
+
+A name is an event bus of the caller's account and Region. An ARN is the bus it names: the request acts in the ARN's
+account and Region, and the caller's own bus of the same name is not touched. The
+[EventBridge User Guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-perms.html) says the
+operations that take a bus's name "also accept the event bus ARN. Use these parameters to reference cross-account or
+cross-Region event buses through the APIs."
+
+| Operation | Another account's bus |
+|-----------|-----------------------|
+| `PutEvents`, `PutRule`, `PutTargets`, `DeleteRule`, `RemoveTargets`, `DisableRule`, `EnableRule`, `DescribeRule`, `ListTargetsByRule`, `DescribeEventBus` | Acts on that bus when its resource policy and the caller's identity policies both allow it |
+| `ListRules`, `ListRuleNamesByTarget` | `AccessDeniedException` |
+| `CreateEventBus`, `UpdateEventBus`, `DeleteEventBus`, `PutPermission`, `RemovePermission` | The API takes a name alone, so the ARN is a `ValidationException` |
+
+- The guide's page on
+  [managing event bus permissions](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-permissions-manage.html)
+  has a policy that lets another account manage the rules it created, with these rule operations and the condition key
+  `events:creatorAccount`. A rule operation is checked on the rule's ARN, `rule/<bus>/<rule>` in the bus's account, and
+  the bus's policy decides it.
+- The [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoneventbridge.html)
+  gives `ListRules` and `ListRuleNamesByTarget` no resource type, so no bus policy can allow them. Floci refuses them
+  for another account's bus, with IAM enforcement off too.
+- A rule another account puts belongs to the bus's account. `DescribeRule` answers the account that created it as
+  `CreatedBy`, and the event another account puts carries that account as `account`.
+- With IAM enforcement off, no policy is asked and the request acts on the bus its ARN names.
+- An ARN of another partition is a bus that does not exist.
+- `TagResource`, `UntagResource` and `ListTagsForResource` take a resource's ARN and not a bus: a rule or a bus of
+  another account or Region answers `ResourceNotFoundException`, where the guide's policy names them too.
+- An `AWS::Events::Rule` in a CloudFormation template whose `EventBusName` is the ARN of a bus of another account or
+  Region fails.
+
+`StartReplay` takes the caller's own archive and, as `Destination.Arn`, the event bus the archive was made on: "You can
+replay events only to the event bus specified to create the archive"
+([API reference](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_ReplayDestination.html)). Any other is
+a `ValidationException`.
 
 ## Find rules by target
 
 `ListRuleNamesByTarget` returns each matching rule name once when a target has the
 exact supplied `TargetArn`. Select an event bus by name or ARN; omitting
-`EventBusName` selects the default bus. The bus and rules belong to the caller's
-account, Region and partition. As with `ListRules`, Floci resolves a supplied bus
-ARN to its name in the caller's account and Region. A target ARN is a filter and can name a resource
-in another account or Region.
+`EventBusName` selects the default bus. The bus belongs to the caller's account and
+partition. A target ARN is a filter and can name a resource in another account or Region.
 
 `Limit` accepts 1 to 100 names and defaults to 100. Keep every other request
 argument unchanged when sending a returned `NextToken`. Floci sorts matching
@@ -235,6 +269,15 @@ aws events create-event-bus \
 
 A rule can target another event bus by ARN: the event is republished there, and that bus's own rules evaluate it and fan out normally. `Source`, `DetailType`, `Resources` and the originating `account`/`region` carry over, and each hop gets a new event id. With IAM enforcement on, a bus of another account needs a target role that
 both the role's policies and the bus's policy allow `events:PutEvents` (see [Target Roles](#target-roles)).
+
+An event that came from another account is not sent on to a third one: "If a receiver account sets up a rule that sends
+events received from a sender account on to a third account, these events are not sent to the third account"
+([EventBridge User Guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html)). Floci logs
+the drop as a `WARN`. A `PutTargets` request of another account than the bus's may name an event bus or a resource of
+the bus's account. Another target in a different account is a `ValidationException`, since
+[the guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-service-cross-account.html) says that "calling
+PutTarget from a different account than the event bus, even if supplying an execution role from the calling account, is
+not supported" for it. The guide gives no error for this, so its code and message are Floci's.
 
 ```bash
 aws events put-targets \
@@ -632,7 +675,7 @@ What the guide leaves open is not checked, and Floci leaves it as it was:
 - `PutRule` validates schedule expressions before creating or updating a rule, including disabled rules and rules with an event pattern. Rate values must be positive integers, with singular `minute`, `hour` or `day` for 1 and plural units for larger values. Invalid expressions return `ValidationException` without changing an existing rule or its timer.
 - An event pattern's `wildcard` filter matches a string value, each `*` covering any run of characters, an empty one included, with `\*` and `\\` standing for a literal `*` and `\`, as EventBridge's comparison operators page describes it. Inside `anything-but`, `prefix`, `suffix`, `equals-ignore-case` and `wildcard` each take one string or a list of strings, and exclude a value that any of them matches. A field that is absent or not a string never matches an `anything-but` object. A `prefix` or `suffix` given as `{"equals-ignore-case": "..."}` matches its string in any case; any other object there matches nothing.
 - `PutEvents` reports success once the source bus accepts an event. Target delivery failures are retried and dead-lettered as described above, and otherwise surface only as a `WARN` in the Floci logs.
-- A `PutEvents` entry for an event bus that does not exist is answered as AWS answers it: with an event id, not counted in `FailedEntryCount`, and dropped, as no rule matches it. Floci logs the drop at `INFO`. Floci's own deliveries to a bus, for a rule, a pipe or a schedule, are unchanged: an entry for a bus that does not exist fails there.
+- A `PutEvents` entry for an event bus that does not exist is answered as AWS answers it: with an event id, not counted in `FailedEntryCount`, and dropped, as no rule matches it. Floci logs the drop at `INFO`. Floci's own deliveries to a bus are different: an entry for a bus that does not exist fails for a rule or a pipe, and is logged as a `WARN` for a schedule.
 - A `Detail` forwarded to an event bus must be a JSON object, as in AWS; anything else is dropped, including an `InputPath` selecting a scalar such as `$.detail.orderId` or an envelope carrying `"detail": null`.
 - A bus ARN naming another account is forwarded under that account, so the target bus and its rules resolve there.
 - Onward delivery from that bus follows each target type: SQS, Lambda and Step Functions resolve cross-account, while SNS, Batch and Firehose resolve in the caller's account.

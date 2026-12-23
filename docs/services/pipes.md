@@ -120,7 +120,9 @@ source: the failed records, except on a DynamoDB stream source (see
 - Lambda functions
 - SQS queues
 - SNS topics
-- EventBridge event buses
+- EventBridge event buses in the pipe's account and Region, the only ones
+  [AWS supports](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-event-target.html). A delivery to a
+  bus whose ARN is of another account or Region fails
 - Kinesis streams
 - Step Functions state machines
 - Amazon Redshift clusters and Redshift Serverless workgroups, through the Data API (see below)

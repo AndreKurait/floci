@@ -61,7 +61,11 @@ account, region, and ARN (in `resources`), the occurrence time, and `detail`
 set to the string `"{}"`. The event `id` is stable per occurrence, so retries
 and the dead-letter body carry the same event. An EventBridge target without
 `Input` gets the detail `{}` instead, and an ECS target runs its task without
-overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
+overrides. An EventBridge target's event goes to the bus its ARN names, in another account too when the
+schedule's role and that bus's policy allow it. A bus of another Region fails the delivery, since
+Scheduler reaches a bus of another account "only if the event bus is in the same AWS Region as the
+schedule" ([user guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html)).
+An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
 camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
 to its first 36 characters, in the configured `Group`. With IAM enforcement on, every target is called as the
 schedule's `RoleArn`, which must be allowed the target's request as a direct call would be: `sqs:SendMessage`,
