@@ -16,6 +16,8 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eks.model.Addon;
 import software.amazon.awssdk.services.eks.model.FargateProfile;
+import software.amazon.awssdk.services.eks.model.IdentityProviderConfig;
+import software.amazon.awssdk.services.eks.model.OidcIdentityProviderConfig;
 import software.amazon.awssdk.services.eks.model.PodIdentityAssociation;
 import software.amazon.awssdk.services.eks.model.PodIdentityAssociationSummary;
 
@@ -52,7 +54,8 @@ class EksMembersCfnIntegrationTest {
         eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, Region.US_EAST_1);
         cloudFormation = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
         role = EnforcementFixtures.createLambdaRole(cleanup, RestAssured.port, ACCOUNT);
-        eks.createCluster(request -> request.name(name).roleArn(role));
+        // The last version whose clusters take a single identity provider.
+        eks.createCluster(request -> request.name(name).roleArn(role).version("1.31"));
     }
 
     @AfterEach
@@ -156,6 +159,37 @@ class EksMembersCfnIntegrationTest {
         assertEquals(List.of(), profiles());
     }
 
+    @Test
+    void anIdentityProviderOfAClusterThatTakesOne() {
+        // Catches: a replacement refused because the cluster still has the provider it replaces, or a rollback that
+        // leaves the cluster without one.
+        Stack created = create(provider("first", "a", "v1", ""), "IdentityProviderConfigArn");
+        OidcIdentityProviderConfig first = provider("first");
+        assertEquals(name + "/oidc/first", output(created, "Ref"));
+        assertEquals(first.identityProviderConfigArn(), output(created, "Arn"));
+        assertEquals("https://a.example.com", first.issuerUrl());
+        assertEquals(Map.of("team", "core"), first.requiredClaims());
+
+        update(provider("second", "b", "v2", failingResourceAfter("Member")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of("first"), providers());
+        assertEquals(first, provider("first"));
+
+        update(provider("first", "b", "v2", failingResourceAfter("Member")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(first, provider("first"));
+
+        update(provider("second", "http://not-an-issuer", "v2", ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(first, provider("first"));
+
+        update(provider("first", "a", "v2", ""), "UPDATE_COMPLETE");
+        assertEquals(first.identityProviderConfigArn(), provider("first").identityProviderConfigArn());
+        assertEquals(Map.of("stage", "v2"), provider("first").tags());
+
+        update(provider("second", "b", "v2", ""), "UPDATE_COMPLETE");
+        assertEquals(List.of("second"), providers());
+        deleteStack();
+        assertEquals(List.of(), providers());
+    }
+
     private Stack create(String member, String arnAttribute) {
         String outputs = """
                 "Outputs": {"Ref": {"Value": {"Ref": "Member"}},
@@ -203,6 +237,15 @@ class EksMembersCfnIntegrationTest {
                 """.formatted(role, namespace), stage, later);
     }
 
+    private String provider(String named, String issuer, String stage, String later) {
+        return member("IdentityProviderConfig", """
+                "Type": "oidc", "IdentityProviderConfigName": "%s",
+                "Oidc": {"ClientId": "kubernetes", "IssuerUrl": "%s",
+                         "RequiredClaims": [{"Key": "team", "Value": "core"}]}
+                """.formatted(named, issuer.contains(":") ? issuer : "https://" + issuer + ".example.com"), stage,
+                later);
+    }
+
     private Addon addon(String addonName) {
         return eks.describeAddon(request -> request.clusterName(name).addonName(addonName)).addon();
     }
@@ -231,5 +274,16 @@ class EksMembersCfnIntegrationTest {
     private FargateProfile profile() {
         return eks.describeFargateProfile(request -> request.clusterName(name)
                 .fargateProfileName(profiles().getFirst())).fargateProfile();
+    }
+
+    private List<String> providers() {
+        return eks.listIdentityProviderConfigs(request -> request.clusterName(name)).identityProviderConfigs()
+                .stream().map(IdentityProviderConfig::name).toList();
+    }
+
+    private OidcIdentityProviderConfig provider(String providerName) {
+        return eks.describeIdentityProviderConfig(request -> request.clusterName(name)
+                .identityProviderConfig(config -> config.type("oidc").name(providerName)))
+                .identityProviderConfig().oidc();
     }
 }

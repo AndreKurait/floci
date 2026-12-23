@@ -132,6 +132,7 @@ AWS::EKS::AccessEntry	own
 AWS::EKS::Addon	own
 AWS::EKS::Cluster	own
 AWS::EKS::FargateProfile	own
+AWS::EKS::IdentityProviderConfig	own
 AWS::EKS::Nodegroup	own
 AWS::EKS::PodIdentityAssociation	own
 AWS::EMR::Cluster	own

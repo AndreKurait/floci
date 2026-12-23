@@ -58,9 +58,9 @@ final class EksIdentityProviders {
         }
     }
 
-    /** Refuses a provider that {@code cluster}, with those it has, does not take besides them. */
-    static void requireRoom(Cluster cluster, OidcIdentityProviderConfig requested) {
-        List<OidcIdentityProviderConfig> present = of(cluster);
+    /** Refuses a provider that {@code cluster} does not take besides {@code present}. */
+    static void requireRoom(List<OidcIdentityProviderConfig> present, Cluster cluster,
+                            OidcIdentityProviderConfig requested) {
         for (OidcIdentityProviderConfig config : present) {
             if (config.identityProviderConfigName().equals(requested.identityProviderConfigName())
                     || config.issuerUrl().equals(requested.issuerUrl())) {

@@ -640,6 +640,12 @@
     "Subnets",
     "Selectors"
   ],
+  "AWS::EKS::IdentityProviderConfig": [
+    "Oidc",
+    "Type",
+    "IdentityProviderConfigName",
+    "ClusterName"
+  ],
   "AWS::EKS::Nodegroup": [
     "CapacityType",
     "NodegroupName",

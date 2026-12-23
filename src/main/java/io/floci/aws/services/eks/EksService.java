@@ -1502,7 +1502,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         return changeIdentityProviders(name, "AssociateIdentityProviderConfig", request.clientRequestToken(), request,
                 requested.identityProviderConfigName(), cluster -> {
-                    EksIdentityProviders.requireRoom(cluster, requested);
+                    EksIdentityProviders.requireRoom(EksIdentityProviders.of(cluster), cluster, requested);
                     AwsArnUtils.Arn owner = AwsArnUtils.parse(cluster.getArn());
                     String arn = AwsArnUtils.Arn.of("eks", owner.region(), owner.accountId(),
                             EksResourceType.IDENTITY_PROVIDER_CONFIG.prefix() + name + "/" + IdentityProviderConfig.OIDC
@@ -1537,6 +1537,20 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     OidcIdentityProviderConfig gone = EksIdentityProviders.require(cluster, request);
                     return EksIdentityProviders.of(cluster).stream().filter(config -> config != gone).toList();
                 });
+    }
+
+    /**
+     * Gives the cluster {@code provider} again as it was, its ARN and tags among it, in the place of one that took its
+     * name: what undoes a stack's replacement of it.
+     */
+    public void restoreIdentityProviderConfig(String name, OidcIdentityProviderConfig provider) {
+        String restored = provider.identityProviderConfigName();
+        changeIdentityProviders(name, "AssociateIdentityProviderConfig", null, provider, restored, cluster -> {
+            List<OidcIdentityProviderConfig> others = EksIdentityProviders.of(cluster).stream()
+                    .filter(config -> !restored.equals(config.identityProviderConfigName())).toList();
+            EksIdentityProviders.requireRoom(others, cluster, provider);
+            return Stream.concat(others.stream(), Stream.of(provider)).toList();
+        });
     }
 
     /** Gives the cluster the providers {@code change} makes of it, and records the {@code operation} that did. */

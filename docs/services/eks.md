@@ -1780,6 +1780,8 @@ the Kubernetes API server with it. Users sign in to a cluster with IAM, as descr
   providers on Kubernetes 1.32 or later, and one on an earlier version.
 - With IAM enforcement on, the associate call is checked on the cluster, and the describe and disassociate calls on the
   provider's own ARN. The condition keys `eks:clientId` and `eks:issuerUrl` hold what an associate request names.
+- In CloudFormation, `AWS::EKS::IdentityProviderConfig` associates the provider. A replacement takes the old provider off
+  the cluster first, and a failed update gives it back with its ARN.
 
 This provider has nothing to do with the one below, which every cluster has for its service accounts.
 

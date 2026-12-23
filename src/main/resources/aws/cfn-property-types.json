@@ -19,6 +19,7 @@
     "AWS::EKS::Addon": "AWS::EKS::Addon",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
     "AWS::EKS::FargateProfile": "AWS::EKS::FargateProfile",
+    "AWS::EKS::IdentityProviderConfig": "AWS::EKS::IdentityProviderConfig",
     "AWS::EKS::Nodegroup": "AWS::EKS::Nodegroup",
     "AWS::EKS::PodIdentityAssociation": "AWS::EKS::PodIdentityAssociation",
     "AWS::EMR::Cluster": "AWS::EMR::Cluster",
@@ -2859,6 +2860,89 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 255
+    },
+    "AWS::EKS::IdentityProviderConfig": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "String",
+        "Type": "String",
+        "IdentityProviderConfigName": "String",
+        "Oidc": "AWS::EKS::IdentityProviderConfig/OidcIdentityProviderConfig",
+        "Tags": "AWS::EKS::IdentityProviderConfig.Tags",
+        "IdentityProviderConfigArn": "String"
+      },
+      "required": [
+        "Type",
+        "ClusterName"
+      ]
+    },
+    "AWS::EKS::IdentityProviderConfig.Tags": {
+      "type": "list",
+      "member": "AWS::EKS::IdentityProviderConfig/Tag",
+      "uniqueItems": true
+    },
+    "AWS::EKS::IdentityProviderConfig/OidcIdentityProviderConfig": {
+      "type": "structure",
+      "members": {
+        "ClientId": "String",
+        "GroupsClaim": "String",
+        "GroupsPrefix": "String",
+        "IssuerUrl": "String",
+        "RequiredClaims": "AWS::EKS::IdentityProviderConfig/OidcIdentityProviderConfig.RequiredClaims",
+        "UsernameClaim": "String",
+        "UsernamePrefix": "String"
+      },
+      "required": [
+        "ClientId",
+        "IssuerUrl"
+      ]
+    },
+    "AWS::EKS::IdentityProviderConfig/OidcIdentityProviderConfig.RequiredClaims": {
+      "type": "list",
+      "member": "AWS::EKS::IdentityProviderConfig/RequiredClaim",
+      "uniqueItems": true
+    },
+    "AWS::EKS::IdentityProviderConfig/RequiredClaim": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EKS::IdentityProviderConfig/RequiredClaim.Key",
+        "Value": "AWS::EKS::IdentityProviderConfig/RequiredClaim.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EKS::IdentityProviderConfig/RequiredClaim.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::EKS::IdentityProviderConfig/RequiredClaim.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253
+    },
+    "AWS::EKS::IdentityProviderConfig/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EKS::IdentityProviderConfig/Tag.Key",
+        "Value": "AWS::EKS::IdentityProviderConfig/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EKS::IdentityProviderConfig/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::EKS::IdentityProviderConfig/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::EKS::Nodegroup": {
       "type": "structure",
