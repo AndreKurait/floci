@@ -11,6 +11,9 @@ import java.util.function.Predicate;
  * Admits connections from certain containers alone ({@link HostListenerAddresses#forContainers}). Docker tells which
  * container holds the peer's address, by a read that starts after the connection was made, so an address that passed
  * from a container to another tells the other one. A container is known by its id: its labels are for anyone to set.
+ *
+ * <p>A peer on a network whose subnet Docker does not tell is refused, since the listener then cannot tell which of
+ * its clients are on that network ({@link HostListenerAddresses#onOneNetwork}).
  */
 final class ContainerListenerAudience implements ConnectionAdmission {
 
@@ -38,14 +41,15 @@ final class ContainerListenerAudience implements ConnectionAdmission {
         }
         Set<String> holders = addresses.containersAt(peer);
         // Two containers hold one address only on networks with address spaces of their own; either may be the peer.
-        if (!holders.isEmpty() && holders.stream().allMatch(container)) {
+        boolean accepted = !holders.isEmpty() && holders.stream().allMatch(container);
+        if (accepted && addresses.tellsNetworkOf(peer)) {
             return true;
         }
         RepeatedWarnings.Decision decision = refusals.record(peer);
         if (decision.warn()) {
             LOG.warnv("Refused a connection from {0} to {1}: only certain containers of Floci''s own may connect there, "
-                    + "and Docker does not tell that it is one of them{2}", peer.getHostAddress(),
-                    local.getHostAddress(), decision.more());
+                    + "and Docker does not tell {2}{3}", peer.getHostAddress(), local.getHostAddress(),
+                    accepted ? "the subnet of the network it is on" : "that it is one of them", decision.more());
         }
         return false;
     }

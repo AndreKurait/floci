@@ -582,7 +582,8 @@ public class HostListenerAddresses implements ConnectionAdmission {
 
     /**
      * For a listener that only containers of Floci's own call, and that believes what they say of their clients: admits
-     * a connection only from a running container whose id {@code container} accepts, at every address it listens on.
+     * a connection only from a running container whose id {@code container} accepts, at every address it listens on,
+     * and only while the subnet of the network it comes from is known, so that {@link #onOneNetwork} can be asked.
      * Give it the connection's own peer, never the one a PROXY preface names.
      */
     public ConnectionAdmission forContainers(Predicate<String> container) {
@@ -659,6 +660,13 @@ public class HostListenerAddresses implements ConnectionAdmission {
     /** The containers at {@code peer} ({@link WorkloadVpcs#containersAt}); none past {@link #MAX_WAITING_FOR_VPC} callers. */
     Set<String> containersAt(InetAddress peer) {
         return whileFewWait(() -> workloads.containersAt(peer), Set.of());
+    }
+
+    /** Whether the subnet of the Docker network {@code peer} is on is known, if need be after a read; may block. */
+    boolean tellsNetworkOf(InetAddress peer) {
+        String address = peer.getHostAddress();
+        return onOneNetwork(address, address)
+                || whileFewWait(networkReads::fresh, false) && onOneNetwork(address, address);
     }
 
     private boolean freshNetworkOwners() {

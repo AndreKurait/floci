@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.stream.Stream;
 
 /**
  * The subnets of the Docker networks Floci knows of, which {@link HostListenerAddresses} admits on the bridge side of
@@ -41,6 +42,8 @@ public final class DockerNetworkSubnets {
     static final long NO_VPC_NANOS = TimeUnit.SECONDS.toNanos(5);
 
     private final Set<String> subnets = ConcurrentHashMap.newKeySet();
+    /** The subnets of every network at the last read, whatever its driver: they tell a network, and admit no one. */
+    private volatile Set<String> listedSubnets = Set.of();
     /** The networks containers were placed on that were read; each is read once. */
     private final Set<String> placementsRegistered = ConcurrentHashMap.newKeySet();
     /** The VPC each subnet of a VPC's network belongs to, by the subnet and the network's name. */
@@ -191,11 +194,18 @@ public final class DockerNetworkSubnets {
      * {@code readStartedAt} on {@link System#nanoTime}, that {@link #ownerReader} tells. A network it no longer lists is
      * gone, whichever way it went, so its owners go too, unless they were registered after the read started: a network
      * made meanwhile is not in the list yet. What Floci recorded as it made or adopted a network stands: it knows a
-     * range Docker does not report, and the account an older label leaves out.
+     * range Docker does not report, and the account an older label leaves out. The subnets of all of them are kept for
+     * {@link #holdsBoth}, also while nothing tells a VPC.
      */
     public void registerOwners(List<Network> networks, long readStartedAt) {
+        if (networks == null) {
+            return;
+        }
+        Set<String> all = new HashSet<>();
+        networks.forEach(network -> all.addAll(BridgeGatewayRelay.subnetsOfCreated(network)));
+        listedSubnets = all;
         Function<Network, Optional<VpcNetworkOwner>> reader = ownerReader;
-        if (networks == null || reader == null) {
+        if (reader == null) {
             return;
         }
         Set<String> listed = new HashSet<>();
@@ -273,10 +283,13 @@ public final class DockerNetworkSubnets {
         this.ownerClock = clock;
     }
 
-    /** Whether one of the subnets holds both {@code address} and {@code other}, IP literals. */
+    /**
+     * Whether one Docker network's subnet holds both {@code address} and {@code other}, IP literals. Every network at
+     * the last read counts here, also one with a driver whose subnets {@link #contains} leaves out, as an overlay's.
+     */
     boolean holdsBoth(String address, String other) {
-        return subnets.stream().anyMatch(subnet -> BridgeGatewayRelay.inSubnet(address, subnet)
-                && BridgeGatewayRelay.inSubnet(other, subnet));
+        return Stream.concat(subnets.stream(), listedSubnets.stream()).anyMatch(subnet ->
+                BridgeGatewayRelay.inSubnet(address, subnet) && BridgeGatewayRelay.inSubnet(other, subnet));
     }
 
     /** Whether {@code address}, an IP literal, lies in one of the subnets. */

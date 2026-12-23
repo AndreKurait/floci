@@ -740,8 +740,8 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   container holds the peer's address, and closes it when that is any other container, so nothing
   else can name a client. Containers of other VPCs may be on Floci's Docker network too, so the socket
   also closes the connection of a client whose address is on that network, or that dialled the relay
-  at another address than the node's in the VPC. Relays that an earlier version left are replaced
-  when Floci starts.
+  at another address than the node's in the VPC. It closes every connection while Docker tells no
+  subnet for that network. Relays that an earlier version left are replaced when Floci starts.
 - When Floci runs natively on a Docker Desktop host, every container and every process of the host
   reaches the socket from the same loopback address, so a relay can't be told from the others. There
   the relay sends no preface, and Floci sees the relay as the client. A container of another VPC that

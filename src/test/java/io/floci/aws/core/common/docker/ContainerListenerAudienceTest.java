@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ConnectionAdmission.Verdict;
 import org.junit.jupiter.api.Test;
@@ -14,11 +15,13 @@ import java.util.Optional;
 import static io.floci.aws.core.common.docker.WorkloadVpcsTest.container;
 import static io.floci.aws.core.common.docker.WorkloadVpcsTest.ip;
 import static io.floci.aws.core.common.docker.WorkloadVpcsTest.joined;
+import static io.floci.aws.core.common.docker.WorkloadVpcsTest.network;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** {@link HostListenerAddresses#forContainers}: a listener that only certain containers of Floci's own may call. */
 @Timeout(30)
@@ -32,9 +35,16 @@ class ContainerListenerAudienceTest {
     private List<Container> running = new ArrayList<>(List.of(
             container("relay", Map.of("shared", RELAY_ADDRESS, "vpc", "10.0.1.20"), RELAY_LABELS),
             container("workload", Map.of("shared", "172.18.0.8", "vpc", "10.0.1.21"), RELAY_LABELS)));
+    /** The networks Docker lists. */
+    private final List<Network> listed = new ArrayList<>(List.of(
+            network("shared", "172.18.0.0/16"), network("vpc", "10.0.1.0/24")));
+    private final DockerNetworkSubnets subnets = new DockerNetworkSubnets();
     private final ConnectionAdmission admission = new HostListenerAddresses(
             mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), () -> "127.0.0.1", null, null, address -> true, Map::of,
-            List::of, new DockerNetworkSubnets(), () -> {
+            () -> {
+                subnets.registerOwners(List.copyOf(listed), System.nanoTime());
+                return BridgeGatewayRelay.subnetsOf(listed);
+            }, subnets, () -> {
                 if (running == null) {
                     throw new IllegalStateException("daemon down");
                 }
@@ -82,6 +92,20 @@ class ContainerListenerAudienceTest {
         running.add(joined("helper", "relay", Map.of()));
 
         assertTrue(admission.admits(ip(FLOCI), ip(RELAY_ADDRESS)));
+    }
+
+    // Catches: a relay whose network is not known admitted, with a client on that network then taken for one off it.
+    @Test
+    void aRelayOnANetworkWithoutAKnownSubnetIsNotAdmitted() {
+        running.set(0, container("relay", Map.of("overlay", "10.0.9.7"), RELAY_LABELS));
+        assertFalse(admission.admits(ip(FLOCI), ip("10.0.9.7")));
+
+        Network overlay = network("overlay", "10.0.9.0/24");
+        when(overlay.getDriver()).thenReturn("overlay");
+        listed.add(overlay);
+        assertTrue(admission.admits(ip(FLOCI), ip("10.0.9.7")), "one more read finds it");
+        assertTrue(subnets.holdsBoth("10.0.9.7", "10.0.9.8"));
+        assertFalse(subnets.contains("10.0.9.7"), "its subnet admits no one");
     }
 
     @Test
