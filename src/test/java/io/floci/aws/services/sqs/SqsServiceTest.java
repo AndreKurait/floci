@@ -2592,6 +2592,129 @@ class SqsServiceTest {
     }
 
     @Test
+    void startMessageMoveTask_endsFailedWhenTheCheckRefusesTheFirstMessage() {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("check-first-dlq", null, region);
+        String dlqArn = queueArn("check-first-dlq");
+        sqsService.createQueue("check-first-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("check-first-destination", null, region);
+        sqsService.sendMessage(dlq.getQueueUrl(), "refused", 0, null, null, region);
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("check-first-destination"), 0, region,
+                message -> {
+                    throw new AwsException("KMS.AccessDeniedException", "not allowed to decrypt", 400);
+                });
+
+        assertEquals("FAILED", moveTaskStatus(dlqArn, taskHandle));
+        assertEquals("KMS.AccessDeniedException: not allowed to decrypt",
+                sqsService.moveTask(taskHandle).orElseThrow().failureReason());
+        assertEquals(0, sqsService.moveTask(taskHandle).orElseThrow().approximateNumberOfMessagesMoved());
+        assertEquals(List.of("refused"), bodies(sqsService.peekMessages(dlq.getQueueUrl(), region)));
+        assertEquals(List.of(), sqsService.peekMessages(destination.getQueueUrl(), region));
+    }
+
+    @Test
+    void startMessageMoveTask_endsFailedWhenTheCheckCannotDecideAMessage() {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("check-broken-dlq", null, region);
+        String dlqArn = queueArn("check-broken-dlq");
+        sqsService.createQueue("check-broken-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("check-broken-destination", null, region);
+        sqsService.sendMessage(dlq.getQueueUrl(), "undecided", 0, null, null, region);
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("check-broken-destination"), 0, region,
+                message -> {
+                    throw new IllegalStateException("no request scope");
+                });
+
+        assertEquals("FAILED", moveTaskStatus(dlqArn, taskHandle));
+        assertEquals("InternalFailure: The message could not be checked before it was moved.",
+                sqsService.moveTask(taskHandle).orElseThrow().failureReason());
+        assertEquals(List.of("undecided"), bodies(sqsService.peekMessages(dlq.getQueueUrl(), region)));
+        assertEquals(List.of(), sqsService.peekMessages(destination.getQueueUrl(), region));
+    }
+
+    @Test
+    void startMessageMoveTask_endsFailedWhenTheCheckRefusesAMessageTheThrottledWorkerReaches() {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("check-later-dlq", null, region);
+        String dlqArn = queueArn("check-later-dlq");
+        sqsService.createQueue("check-later-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("check-later-destination", null, region);
+        for (String body : List.of("first", "second", "third")) {
+            sqsService.sendMessage(dlq.getQueueUrl(), body, 0, null, null, region);
+        }
+        List<String> asked = new ArrayList<>();
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("check-later-destination"), 1, region,
+                message -> {
+                    asked.add(message.getBody());
+                    if ("second".equals(message.getBody())) {
+                        throw new AwsException("KMS.AccessDeniedException", "not allowed to decrypt", 400);
+                    }
+                });
+        assertEquals(Duration.ofSeconds(1), timing.awaitPark(), "the worker waits a second before its next move");
+        time.advance(Duration.ofSeconds(1));
+        moveTasks.join();
+
+        SqsService.MoveTask task = sqsService.moveTask(taskHandle).orElseThrow();
+        assertEquals("FAILED", task.status());
+        assertEquals("KMS.AccessDeniedException: not allowed to decrypt", task.failureReason());
+        assertEquals(1, task.approximateNumberOfMessagesMoved());
+        assertEquals(List.of("first", "second"), asked, "nothing is asked after a refusal ends the task");
+        assertEquals(List.of("first"), bodies(sqsService.peekMessages(destination.getQueueUrl(), region)));
+        assertEquals(List.of("second", "third"), bodies(sqsService.peekMessages(dlq.getQueueUrl(), region)));
+    }
+
+    @Test
+    void startMessageMoveTask_completesWhenTheCheckAllowsEveryMessage() throws Exception {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("check-allowed-dlq", null, region);
+        String dlqArn = queueArn("check-allowed-dlq");
+        sqsService.createQueue("check-allowed-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("check-allowed-destination", null, region);
+        for (String body : List.of("one", "two")) {
+            sqsService.sendMessage(dlq.getQueueUrl(), body, 0, null, null, region);
+        }
+        List<String> asked = new ArrayList<>();
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("check-allowed-destination"), 0, region,
+                message -> asked.add(message.getBody()));
+
+        awaitMoveTaskStatus(dlqArn, taskHandle, "COMPLETED");
+        assertEquals(List.of("one", "two"), asked);
+        assertNull(sqsService.moveTask(taskHandle).orElseThrow().failureReason());
+        assertEquals(List.of("one", "two"), bodies(sqsService.peekMessages(destination.getQueueUrl(), region)));
+    }
+
+    @Test
+    void startMessageMoveTask_aCancelAcceptedBeforeARefusalIsNotOverwrittenByFailed() {
+        // The worker is held until the test runs it, so the task is still CANCELLING when the stale write lands.
+        ScheduledExecutorService heldWorker = time.newScheduler();
+        SqsService service = new SqsService(new InMemoryStorage<>(), 30, 1048576, BASE_URL, clock, timing, heldWorker);
+        String region = "us-east-1";
+        Queue dlq = service.createQueue("check-cancel-dlq", null, region);
+        String dlqArn = queueArn("check-cancel-dlq");
+        service.createQueue("check-cancel-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        service.createQueue("check-cancel-destination", null, region);
+        for (String body : List.of("one", "two")) {
+            service.sendMessage(dlq.getQueueUrl(), body, 0, null, null, region);
+        }
+        String taskHandle = service.startMessageMoveTask(dlqArn, queueArn("check-cancel-destination"), 1, region,
+                SqsService.MoveCheck.NONE);
+        service.cancelMessageMoveTask(taskHandle, region);
+        assertEquals("CANCELLING", moveTaskStatus(service, dlqArn, taskHandle));
+
+        // The worker met a refusal before it saw the cancel, and its terminal write lands after the cancel.
+        service.finishMoveTask(taskHandle, 1, false, "KMS.AccessDeniedException: not allowed to decrypt");
+
+        assertEquals("CANCELLED", moveTaskStatus(service, dlqArn, taskHandle));
+        assertNull(service.moveTask(taskHandle).orElseThrow().failureReason());
+        time.runDue();
+        service.stop();
+    }
+
+    @Test
     void receiveMessage_redrivePolicyChangedAfterFirstReceive_usesNewMaxReceiveCount() {
         Queue dlq = sqsService.createQueue("chg-dlq", null, "us-east-1");
         String dlqArn = queueArn("chg-dlq");

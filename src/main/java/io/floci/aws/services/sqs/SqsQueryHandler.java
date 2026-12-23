@@ -555,7 +555,8 @@ public class SqsQueryHandler {
         String destinationArn = getParam(params, "DestinationArn");
         int maxRate = getIntParam(params, "MaxNumberOfMessagesPerSecond", 0);
         keyAuthorizer.requireMessageMove(caller, sourceArn, destinationArn, region);
-        String taskHandle = sqsService.startMessageMoveTask(sourceArn, destinationArn, maxRate, region);
+        String taskHandle = sqsService.startMessageMoveTask(sourceArn, destinationArn, maxRate, region,
+                keyAuthorizer.moveCheck(caller, sourceArn, destinationArn, region));
         XmlBuilder xml = new XmlBuilder().elem("TaskHandle", taskHandle);
         return Response.ok(AwsQueryResponse.envelope("StartMessageMoveTask", null, xml.build())).build();
     }

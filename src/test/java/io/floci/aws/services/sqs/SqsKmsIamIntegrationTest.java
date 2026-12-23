@@ -464,6 +464,47 @@ class SqsKmsIamIntegrationTest {
                 .awsErrorDetails().errorCode()));
     }
 
+    /**
+     * A throttled move task keeps asking for each message it moves: one that reached the source after the task
+     * started, under a key the caller may not decrypt, is left in the source and the task ends FAILED.
+     */
+    @Test
+    void aThrottledMessageMoveStopsAtAMessageUnderAKeyTheCallerMayNotDecrypt() throws Exception {
+        String earlierKey = key();
+        String lateKey = key();
+        String deadLetter = queue(earlierKey);
+        String destination = queue(Map.of());
+        redrivingInto(deadLetter);
+        String deadLetterArn = queueArn(deadLetter);
+        String destinationArn = queueArn(destination);
+        asAdmin(sqs -> sqs.sendMessage(r -> r.queueUrl(deadLetter).messageBody("first")));
+        asAdmin(sqs -> sqs.sendMessage(r -> r.queueUrl(deadLetter).messageBody("second")));
+        asAdmin(sqs -> sqs.sendMessage(r -> r.queueUrl(deadLetter).messageBody("third")));
+
+        asUser(denied("kms:Decrypt", lateKey), sqs -> {
+            sqs.startMessageMoveTask(r -> r.sourceArn(deadLetterArn).destinationArn(destinationArn)
+                    .maxNumberOfMessagesPerSecond(1));
+            asAdmin(admin -> admin.setQueueAttributes(r -> r.queueUrl(deadLetter)
+                    .attributes(Map.of(QueueAttributeName.KMS_MASTER_KEY_ID, lateKey))));
+            asAdmin(admin -> admin.sendMessage(r -> r.queueUrl(deadLetter).messageBody("late")));
+
+            await().atMost(Duration.ofSeconds(15)).pollInterval(Duration.ofMillis(100)).until(() ->
+                    !"RUNNING".equals(sqs.listMessageMoveTasks(r -> r.sourceArn(deadLetterArn))
+                            .results().getFirst().status()));
+            assertEquals("FAILED", sqs.listMessageMoveTasks(r -> r.sourceArn(deadLetterArn)).results().getFirst()
+                    .status());
+            String reason = sqs.listMessageMoveTasks(r -> r.sourceArn(deadLetterArn)).results().getFirst()
+                    .failureReason();
+            assertThat(reason, containsString("KMS.AccessDeniedException"));
+            assertThat(reason, containsString("kms:Decrypt"));
+        });
+
+        assertEquals(List.of("late"), bodies(asAdmin(sqs -> sqs.receiveMessage(r -> r.queueUrl(deadLetter)
+                .visibilityTimeout(0)))));
+        assertEquals(List.of("first", "second", "third"), bodies(asAdmin(sqs -> sqs.receiveMessage(r ->
+                r.queueUrl(destination).maxNumberOfMessages(10)))));
+    }
+
     private static SendMessageBatchRequestEntry entry(String id, String body) {
         return SendMessageBatchRequestEntry.builder().id(id).messageBody(body).build();
     }

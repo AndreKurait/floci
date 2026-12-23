@@ -585,7 +585,8 @@ public class SqsJsonHandler {
         String destinationArn = JsonNodes.asText(request.path("DestinationArn"), null);
         int maxRate = JsonNodes.asInt(request.path("MaxNumberOfMessagesPerSecond"), 0);
         keyAuthorizer.requireMessageMove(caller, sourceArn, destinationArn, region);
-        String taskHandle = sqsService.startMessageMoveTask(sourceArn, destinationArn, maxRate, region);
+        String taskHandle = sqsService.startMessageMoveTask(sourceArn, destinationArn, maxRate, region,
+                keyAuthorizer.moveCheck(caller, sourceArn, destinationArn, region));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("TaskHandle", taskHandle);
         return Response.ok(response).build();

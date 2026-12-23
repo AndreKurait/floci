@@ -151,6 +151,22 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     /**
+     * What a message move asks of its caller before it moves each message, which covers a message that reached the
+     * source, or whose queue changed its key, after the caller was checked for the messages the source held when
+     * the task started: {@link #require} throws the refusal, an {@link AwsException}, when the caller may not have
+     * that message moved, and the task then ends FAILED with it as the reason, the message left in the source.
+     * The check runs with the source queue locked and must not wait for another queue.
+     */
+    @FunctionalInterface
+    public interface MoveCheck {
+
+        /** A move nobody is asked about, for a caller that checks the source's messages once, when it starts. */
+        MoveCheck NONE = message -> { };
+
+        void require(Message message);
+    }
+
+    /**
      * A cancel request the worker can wait on. {@link #awaitRequested} is the worker's throttle
      * sleep: it returns early, and true, as soon as the task is cancelled.
      */
@@ -286,18 +302,22 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
          * CANCELLING, so it ends CANCELLED whatever the worker concluded from its own signal;
          * otherwise the worker's view (COMPLETED, or CANCELLED when it saw the cancel) stands.
          * Reading the status and writing the outcome happen under one lock, so the two writers
-         * cannot interleave between them.
+         * cannot interleave between them. A worker that stopped on a refusal passes it as
+         * {@code failureReason}: the task ends FAILED with it, unless a cancel was accepted first.
          */
-        private synchronized void finish(String taskHandle, long moved, boolean cancellationRequested) {
+        private synchronized void finish(String taskHandle, long moved, boolean cancellationRequested,
+                                         String failureReason) {
             Entry entry = entries.get(taskHandle);
             if (entry == null) {
                 return;
             }
             MoveTask cur = entry.task();
-            String status = "CANCELLING".equals(cur.status()) || cancellationRequested ? "CANCELLED" : "COMPLETED";
+            boolean cancelled = "CANCELLING".equals(cur.status()) || cancellationRequested;
+            String status = cancelled ? "CANCELLED" : failureReason != null ? "FAILED" : "COMPLETED";
             put(taskHandle, new MoveTask(cur.taskHandle(), cur.sourceArn(), cur.destinationArn(),
                     cur.maxNumberOfMessagesPerSecond(), status, moved,
-                    cur.approximateNumberOfMessagesToMove(), cur.startedTimestampMillis(), cur.failureReason()));
+                    cur.approximateNumberOfMessagesToMove(), cur.startedTimestampMillis(),
+                    cancelled ? null : failureReason));
         }
 
         /** Moves a task from one status to another only if it still holds the expected one. */
@@ -2279,6 +2299,17 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public String startMessageMoveTask(String sourceArn, String destinationArn,
                                        int maxNumberOfMessagesPerSecond, String region) {
+        return startMessageMoveTask(sourceArn, destinationArn, maxNumberOfMessagesPerSecond, region, MoveCheck.NONE);
+    }
+
+    /**
+     * As {@link #startMessageMoveTask(String, String, int, String)}, asking {@code check} before each message is
+     * moved: the caller has been checked for the messages the source holds at the start, and this is for the ones
+     * that reach it while a throttled task runs. A message the check refuses stays in the source, and the task ends
+     * FAILED with the refusal as its reason.
+     */
+    public String startMessageMoveTask(String sourceArn, String destinationArn,
+                                       int maxNumberOfMessagesPerSecond, String region, MoveCheck check) {
         try (Operation operation = resetAdmission.enter()) {
             if (sourceArn == null) {
                 throw new AwsException("InvalidParameterValue", "SourceArn is required.", 400);
@@ -2351,16 +2382,24 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             // one message at a time so the source queue stays observably populated.
             long initialMoved = 0;
             final String destUrlFinal = destUrl;
-            if (cancelled.unlessRequested(() -> moveOneMessage(srcQueueInitial, srcKey, destUrlFinal, region))) {
-                initialMoved = 1;
-                updateMoveTaskCounter(taskHandle, initialMoved);
+            try {
+                if (cancelled.unlessRequested(
+                        () -> moveOneMessage(srcQueueInitial, srcKey, destUrlFinal, region, check))) {
+                    initialMoved = 1;
+                    updateMoveTaskCounter(taskHandle, initialMoved);
+                }
+            } catch (AwsException refused) {
+                finishMoveTask(taskHandle, 0, false, failureReasonOf(refused));
+                moveTaskCancellation.remove(taskHandle, cancelled);
+                LOG.warnv("Move task {0} failed: {1}", taskHandle, failureReasonOf(refused));
+                return taskHandle;
             }
 
             final long initialMovedFinal = initialMoved;
             long generation = queueResetGeneration;
             moveTaskExecutor.submit(() -> runMoveTask(taskHandle, srcQueueInitial, srcKey,
                     destUrlFinal, maxNumberOfMessagesPerSecond, region, sourceArn,
-                    destinationArn, cancelled, initialMovedFinal, generation));
+                    destinationArn, cancelled, initialMovedFinal, generation, check));
 
             return taskHandle;
         }
@@ -2405,11 +2444,35 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         return targetUrl != null && getQueueByUrl(regionKey(region, targetUrl), targetUrl).isPresent();
     }
 
+    /**
+     * Asks {@code check} of {@code message}. A check that fails any other way than by refusing is a refusal too: a
+     * message the caller's right to move was not decided is not moved.
+     */
+    private void requireMoveCheck(MoveCheck check, Message message) {
+        try {
+            check.require(message);
+        } catch (AwsException refused) {
+            throw refused;
+        } catch (RuntimeException unexpected) {
+            LOG.warnv(unexpected, "Could not check whether message {0} may be moved", message.getMessageId());
+            throw new AwsException("InternalFailure", "The message could not be checked before it was moved.", 500);
+        }
+    }
+
     /** Move the head message of {@code sourceQueue}. Returns {@code false} when there is
      *  nothing to move, the target queue is missing, or delivery failed; in the latter case
-     *  the message is put back at the head so the source keeps its order. */
-    private boolean moveOneMessage(GuardedMessageQueue sourceQueue, String sourceKey, String destUrl, String region) {
-        Message message = sourceQueue.drainFirstIf(msg -> canDeliverMovedMessage(msg, destUrl, region));
+     *  the message is put back at the head so the source keeps its order. Throws the refusal
+     *  of {@code check}, with the message left at the head. */
+    private boolean moveOneMessage(GuardedMessageQueue sourceQueue, String sourceKey, String destUrl, String region,
+                                   MoveCheck check) {
+        Message message = sourceQueue.drainFirstIf(msg -> {
+            if (!canDeliverMovedMessage(msg, destUrl, region)) {
+                return false;
+            }
+            // Throws when the caller may not have this message moved, with the message still at the head.
+            requireMoveCheck(check, msg);
+            return true;
+        });
         if (message == null) {
             return false;
         }
@@ -2434,9 +2497,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                              int maxRate, String region, String sourceArn,
                              String destinationArn,
                              MoveTaskCancellation cancelled,
-                             long initialMoved, long generation) {
+                             long initialMoved, long generation, MoveCheck check) {
         long intervalMillis = maxRate > 0 ? Math.max(1L, 1000L / maxRate) : 0L;
         long moved = initialMoved;
+        String failure = null;
         try (Operation operation = resetAdmission.tryEnter()) {
             if (operation == null || generation != queueResetGeneration) {
                 cancelled.request();
@@ -2454,18 +2518,24 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     }
                 }
                 removeExpiredMessages(srcKey);
-                if (!cancelled.unlessRequested(() -> moveOneMessage(srcQueue, srcKey, destUrl, region))) {
+                try {
+                    if (!cancelled.unlessRequested(() -> moveOneMessage(srcQueue, srcKey, destUrl, region, check))) {
+                        break;
+                    }
+                } catch (AwsException refused) {
+                    failure = failureReasonOf(refused);
                     break;
                 }
                 moved++;
                 updateMoveTaskCounter(taskHandle, moved);
             }
         } finally {
-            finishMoveTask(taskHandle, moved, cancelled.isRequested());
+            finishMoveTask(taskHandle, moved, cancelled.isRequested(), failure);
             moveTaskCancellation.remove(taskHandle, cancelled);
-            LOG.infov("Move task {0} {1}: moved {2} messages from {3} to {4}", taskHandle,
-                    cancelled.isRequested() ? "cancelled" : "completed", moved, sourceArn,
-                    destinationArn != null ? destinationArn : "original source");
+            LOG.infov("Move task {0} {1}: moved {2} messages from {3} to {4}{5}", taskHandle,
+                    cancelled.isRequested() ? "cancelled" : failure != null ? "failed" : "completed", moved,
+                    sourceArn, destinationArn != null ? destinationArn : "original source",
+                    failure != null ? ": " + failure : "");
         }
     }
 
@@ -2480,7 +2550,17 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      * decision after a cancel has been accepted.
      */
     void finishMoveTask(String taskHandle, long moved, boolean cancellationRequested) {
-        moveTasksByHandle.finish(taskHandle, moved, cancellationRequested);
+        finishMoveTask(taskHandle, moved, cancellationRequested, null);
+    }
+
+    /** As above, ending the task FAILED with {@code failureReason} unless a cancel was requested or accepted first. */
+    void finishMoveTask(String taskHandle, long moved, boolean cancellationRequested, String failureReason) {
+        moveTasksByHandle.finish(taskHandle, moved, cancellationRequested, failureReason);
+    }
+
+    /** What ListMessageMoveTasks gives as the reason of a task a refusal stopped: the error code and its message. */
+    private static String failureReasonOf(AwsException refused) {
+        return refused.getErrorCode() + ": " + refused.getMessage();
     }
 
     public List<MoveTask> listMessageMoveTasks(String sourceArn, String region) {
@@ -2941,6 +3021,16 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      * @param originalQueueUrls the queues the messages came from; empty when none records one
      */
     public record MoveSource(ReceiveKeys keys, Set<String> originalQueueUrls) {
+    }
+
+    /**
+     * The queue and reuse period a message move reads its source under, as {@link #receiveContext} gives them for a
+     * queue the ARN names, without reading the queue's messages; a queue that does not exist names none.
+     */
+    public ReceiveKeys moveContext(String sourceArn, String region) {
+        String sourceUrl = sourceArn == null ? null : queueUrlFromArn(sourceArn, region);
+        return sourceUrl == null ? new ReceiveKeys(null, DEFAULT_DATA_KEY_REUSE_PERIOD_SECONDS, Set.of())
+                : receiveContext(sourceUrl, region);
     }
 
     public MoveSource moveSource(String sourceArn, String region) {

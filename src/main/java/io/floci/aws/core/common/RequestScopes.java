@@ -5,6 +5,7 @@ import io.quarkus.arc.ArcContainer;
 import io.quarkus.arc.ManagedContext;
 
 import java.util.concurrent.Callable;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -129,6 +130,29 @@ public final class RequestScopes {
                 ctx.setAccessKeyId(previousAccessKeyId);
                 ctx.setSessionToken(previousSessionToken);
             }
+        });
+    }
+
+    /**
+     * {@code body}, to be run later on another thread as the caller of the request now being served: a check of what
+     * that caller may do, asked after the request was answered, reads the credentials, account and Region of the
+     * request scope, which a background worker does not have. The values are read now ({@link #callAsCaller}), so the
+     * body keeps them whatever the request does next. {@code body} itself when no request scope is active, as such a
+     * caller's work has no scope to carry.
+     */
+    public static <T> Consumer<T> carryingCaller(Consumer<T> body) {
+        ArcContainer container = Arc.container();
+        if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
+            return body;
+        }
+        RequestContext ctx = container.instance(RequestContext.class).get();
+        String accountId = ctx.getAccountId();
+        String region = ctx.getRegion();
+        String accessKeyId = ctx.getAccessKeyId();
+        String sessionToken = ctx.getSessionToken();
+        return value -> callAsCaller(accountId, region, accessKeyId, sessionToken, () -> {
+            body.accept(value);
+            return null;
         });
     }
 

@@ -4,12 +4,14 @@ import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.sqs.SqsKeyUseCache.Use;
+import io.floci.aws.services.sqs.SqsService.MoveCheck;
 import io.floci.aws.services.sqs.SqsService.MoveSource;
 import io.floci.aws.services.sqs.SqsService.QueueKey;
 import io.floci.aws.services.sqs.SqsService.ReceiveKeys;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Checks the AWS KMS requests SQS makes for a queue encrypted with a KMS key, as the Amazon SQS Developer Guide gives
@@ -188,6 +191,45 @@ public class SqsKeyAuthorizer {
         for (String originalQueueUrl : source.originalQueueUrls()) {
             sqsService.queueKey(originalQueueUrl, region).ifPresent(key -> requireWritable(caller, key));
         }
+    }
+
+    /**
+     * Checks {@code caller} for one message a move task is about to move, as {@link #requireMessageMove} checked the
+     * messages the source held when the task started: a message that reached the source since, or whose key the
+     * source's has become, is moved only if the caller may decrypt it with the key it was encrypted with and may
+     * write to the key of the queue it goes to. A message sent without a key needs no check of the source's key.
+     *
+     * <p>The AWS page "Configuring queue permissions for dead-letter queue redrive" asks for {@code kms:Decrypt} "for
+     * any KMS key that has been used to encrypt the messages" and, for an encrypted destination, {@code
+     * kms:GenerateDataKey} and {@code kms:Decrypt}. It does not say how a refusal in the middle of a task ends it: that
+     * the task is FAILED and the refusal its reason is Floci's reading of the {@code FAILED} status and the
+     * {@code FailureReason} member of ListMessageMoveTasks.
+     *
+     * @throws AwsException {@code KMS.AccessDeniedException} when the caller's policies or the key's refuse it,
+     *         {@code KMS.DisabledException} or {@code KMS.KMSInvalidStateException} when KMS holds the key and
+     *         cannot use it
+     */
+    public void requireMovable(Caller caller, String sourceArn, String destinationArn, String region, Message message) {
+        if (message.getKmsKey() != null) {
+            requireDecryptable(caller, sqsService.moveContext(sourceArn, region), List.of(message.getKmsKey()));
+        }
+        if (destinationArn != null) {
+            sqsService.queueKeyByArn(destinationArn, region).ifPresent(key -> requireWritable(caller, key));
+        } else if (message.getOriginalSourceQueueUrl() != null) {
+            sqsService.queueKey(message.getOriginalSourceQueueUrl(), region)
+                    .ifPresent(key -> requireWritable(caller, key));
+        }
+    }
+
+    /**
+     * {@link #requireMovable} as the check a move task asks of each message it moves, to be asked on the task's own
+     * thread after the request was answered: the credentials, account and Region of the request being served go with it
+     * ({@link RequestScopes#carryingCaller}), which that thread has none of.
+     */
+    public MoveCheck moveCheck(Caller caller, String sourceArn, String destinationArn, String region) {
+        Consumer<Message> check = RequestScopes.carryingCaller(
+                message -> requireMovable(caller, sourceArn, destinationArn, region, message));
+        return check::accept;
     }
 
     private void requireWritable(Caller caller, QueueKey key) {
