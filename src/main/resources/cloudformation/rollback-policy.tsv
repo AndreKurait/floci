@@ -59,7 +59,7 @@ AWS::BedrockAgentCore::ResourcePolicy	own
 AWS::BedrockAgentCore::Runtime	own
 AWS::BedrockAgentCore::RuntimeEndpoint	own
 AWS::CDK::Metadata	none:an update changes nothing
-AWS::CertificateManager::Certificate	unchecked:replaying the previous properties is not checked yet
+AWS::CertificateManager::Certificate	replay
 AWS::CloudFormation::CustomResource	own
 AWS::CloudFormation::StackSet	own
 AWS::CloudFormation::WaitCondition	own
