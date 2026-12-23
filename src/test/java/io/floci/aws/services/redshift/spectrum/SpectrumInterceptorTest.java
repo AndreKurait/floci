@@ -13,7 +13,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -22,7 +21,12 @@ import static org.mockito.Mockito.when;
 
 class SpectrumInterceptorTest {
 
+    private static final SpectrumSession SESSION = new SpectrumSession("000000000000", "000000000000:c", "dev",
+            List.of("arn:aws:iam::000000000000:role/associated"), false);
+
+    private final Socket backend = mock(Socket.class);
     private SpectrumCatalog catalog;
+    private SpectrumS3Reader reader;
     private SpectrumMaterializer materializer;
     private SpectrumInterceptor interceptor;
 
@@ -30,18 +34,19 @@ class SpectrumInterceptorTest {
     void setUp() {
         catalog = mock(SpectrumCatalog.class);
         materializer = inlineMock(SpectrumMaterializer.class);
+        reader = inlineMock(SpectrumS3Reader.class);
         interceptor = new SpectrumInterceptor(catalog, new SpectrumStatementParser(), new SpectrumQueryClassifier(),
-                null, inlineMock(SpectrumS3Reader.class), materializer);
+                null, reader, materializer);
     }
 
     @Test
     void storesExternalSchemaAndTableDdl() {
         SpectrumInterceptor.Decision schema = interceptor.intercept(
                 "CREATE EXTERNAL SCHEMA analytics FROM DATA CATALOG DATABASE 'dev' IAM_ROLE 'role'",
-                "000000000000", "dev", null);
+                SESSION, backend);
         SpectrumInterceptor.Decision table = interceptor.intercept(
                 "CREATE EXTERNAL TABLE analytics.events (id INTEGER) STORED AS TEXTFILE LOCATION 's3://b/events/'",
-                "000000000000", "dev", null);
+                SESSION, backend);
 
         assertInstanceOf(SpectrumInterceptor.Decision.Handled.class, schema);
         assertInstanceOf(SpectrumInterceptor.Decision.Handled.class, table);
@@ -58,12 +63,13 @@ class SpectrumInterceptorTest {
         when(catalog.table("000000000000", "dev", "analytics", "events")).thenReturn(Optional.of(table));
         when(catalog.schema("000000000000", "dev", "analytics")).thenReturn(Optional.of(schema));
         when(materializer.nextIdentifier()).thenReturn("spectrum_tmp_x");
-        when(materializer.materialize(any(), any(), any(), any(), eq("spectrum_tmp_x"))).thenReturn(materialization);
+        when(materializer.materialize(backend, SESSION, schema, table, reader, "spectrum_tmp_x"))
+                .thenReturn(materialization);
 
         assertInstanceOf(SpectrumInterceptor.Decision.Forward.class,
-                interceptor.intercept("SELECT * FROM local.events", "000000000000", "dev", null));
+                interceptor.intercept("SELECT * FROM local.events", SESSION, backend));
         SpectrumInterceptor.Decision decision = interceptor.intercept(
-                "SELECT * FROM analytics.events", "000000000000", "dev", null);
+                "SELECT * FROM analytics.events", SESSION, backend);
         SpectrumInterceptor.Decision.Rewritten rewritten = assertInstanceOf(
                 SpectrumInterceptor.Decision.Rewritten.class, decision);
         assertEquals("SELECT * FROM \"spectrum_tmp_x\"", rewritten.sql());
@@ -71,7 +77,6 @@ class SpectrumInterceptorTest {
 
     @Test
     void delegatesCleanupToMaterializer() {
-        Socket backend = mock(Socket.class);
         SpectrumMaterializer.Materialization materialization = new SpectrumMaterializer.Materialization(
                 "spectrum_tmp_x", List.of());
         interceptor.cleanup(backend, materialization);
@@ -93,9 +98,9 @@ class SpectrumInterceptorTest {
         when(materializer.nextIdentifier()).thenReturn("spectrum_tmp_x");
 
         SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
-                () -> enforcing.intercept("SELECT * FROM analytics.events", "000000000000", "dev", null));
+                () -> enforcing.intercept("SELECT * FROM analytics.events", SESSION, backend));
 
         assertEquals("42501", refused.sqlState());
-        verify(materializer, never()).materialize(any(), any(), any(), any(), any());
+        verify(materializer, never()).materialize(any(Socket.class), any(), any(), any(), any(), any());
     }
 }

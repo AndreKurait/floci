@@ -919,7 +919,8 @@ with the streaming backend-to-client pump. Each query materializes its own table
 long-lived or pooled connection holds one copy per query until it closes.
 
 `IAM_ROLE` is retained in the external schema metadata, and each query reads S3 as that role, which has to
-exist in the cluster's account and trust `redshift.amazonaws.com`. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` or
+be associated with the cluster, exist in the cluster's account and trust `redshift.amazonaws.com`, or the query
+fails with SQLSTATE `42501`. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` or
 `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the role's policies and the bucket policy are evaluated for each
 listing and object. Under IAM enforcement, creating the schema also needs the role's `glue:GetDatabase` on the
 database, whether or not it exists. Parquet, JSON, Avro, ORC, partition discovery, `ALTER`, and `DROP` lifecycle

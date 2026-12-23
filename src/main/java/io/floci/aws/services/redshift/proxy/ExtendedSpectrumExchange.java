@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift.proxy;
 import io.floci.aws.services.redshift.spectrum.SpectrumInterceptor;
 import io.floci.aws.services.redshift.spectrum.SpectrumMaterializer;
 import io.floci.aws.services.redshift.spectrum.SpectrumReadException;
+import io.floci.aws.services.redshift.spectrum.SpectrumSession;
 import io.floci.aws.services.redshift.spectrum.SpectrumSqlException;
 import org.jboss.logging.Logger;
 
@@ -40,14 +41,14 @@ final class ExtendedSpectrumExchange {
     }
 
     static void execute(Socket client, Socket backend, SpectrumInterceptor.Plan plan,
-            SpectrumInterceptor interceptor, String accountId, String database,
+            SpectrumInterceptor interceptor, SpectrumSession session,
             BackendResponseCoordinator coordinator, BackendResponseCoordinator.Ticket ticket,
             String portalName, int maxRows, Map<String, PortalCursor> cursors) throws IOException {
         boolean failed = true;
         try {
             PortalCursor cursor = cursors.get(portalName);
             if (cursor == null) {
-                SpectrumInterceptor.Decision decision = interceptor.execute(plan, accountId, database, backend);
+                SpectrumInterceptor.Decision decision = interceptor.execute(plan, session, backend);
                 if (decision instanceof SpectrumInterceptor.Decision.Handled handled) {
                     forward(client, commandComplete(handled.commandTag()));
                     failed = false;
