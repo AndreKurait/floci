@@ -3096,8 +3096,12 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     public WarmPoolConfiguration describeWarmPool(String region, String asgName) {
-        requireGroup(region, asgName);
-        return warmPools.get(warmPoolKey(region, asgName));
+        return warmPoolOf(requireGroup(region, asgName));
+    }
+
+    // For a caller that already holds the group: a listing still describes a group deleted since it was read.
+    WarmPoolConfiguration warmPoolOf(AutoScalingGroup asg) {
+        return warmPools.get(warmPoolKey(asg.getRegion(), asg.getAutoScalingGroupName()));
     }
 
     /** A group's warm pool, or null; unlike {@link #describeWarmPool} never fails for a group deleted meanwhile. */

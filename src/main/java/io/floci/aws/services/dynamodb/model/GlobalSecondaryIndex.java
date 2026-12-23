@@ -32,6 +32,7 @@ public class GlobalSecondaryIndex {
     // Null means ACTIVE.
     private String indexStatus;
     private Boolean backfilling;
+    private Boolean throughputGiven;
 
     public GlobalSecondaryIndex() {
         this.provisionedThroughput = new ProvisionedThroughput(0, 0);
@@ -70,6 +71,10 @@ public class GlobalSecondaryIndex {
 
     public ProvisionedThroughput getProvisionedThroughput() { return provisionedThroughput; }
     public void setProvisionedThroughput(ProvisionedThroughput provisionedThroughput) { this.provisionedThroughput = provisionedThroughput; }
+
+    @JsonIgnore
+    public Boolean getThroughputGiven() { return throughputGiven; }
+    public void setThroughputGiven(Boolean throughputGiven) { this.throughputGiven = throughputGiven; }
 
     public long getItemCount() { return itemCount; }
     public void setItemCount(long itemCount) { this.itemCount = itemCount; }

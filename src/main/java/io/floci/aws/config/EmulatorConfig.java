@@ -4200,7 +4200,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface BedrockGuardrailsConfig {
-        /** Applies a Converse or ConverseStream request's {@code guardrailConfig}. */
+        /** Applies a Converse request's {@code guardrailConfig} and an InvokeModel request's guardrail headers. */
         @WithDefault("false")
         boolean enabled();
     }
@@ -5473,8 +5473,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean volumeBlockDevices();
 
-        /** Image used for the helper container that manages volume loop devices and storage. */
-        @WithDefault("debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3")
+        /**
+         * Image used for the helper container that manages volume loop devices and storage. Floci builds its own,
+         * {@code floci/ec2-volume-helper:local}, from alpine with zstd; an image without zstd keeps EBS snapshots
+         * without data.
+         */
+        @WithDefault("floci/ec2-volume-helper:local")
         String volumeHelperImage();
 
         /** When true, instances go straight to RUNNING without launching Docker containers. */

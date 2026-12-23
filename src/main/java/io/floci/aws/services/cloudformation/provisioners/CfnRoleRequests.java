@@ -115,6 +115,7 @@ final class CfnRoleRequests {
             entry("AWS::Lambda::NetworkConnector", same("lambda:CreateNetworkConnector", "OperatorRole")),
             entry("AWS::Lambda::WebFunctionRevision", lower("lambda:CreateWebFunctionRevision", "ServiceConfig")),
             entry("AWS::Logs::SubscriptionFilter", lower("logs:PutSubscriptionFilter", "RoleArn")),
+            entry("AWS::MWAA::Environment", same("airflow:CreateEnvironment", "ExecutionRoleArn")),
             entry("AWS::Pipes::Pipe", same("pipes:CreatePipe", "RoleArn")),
             entry("AWS::RDS::DBCluster", same("rds:CreateDBCluster", "MonitoringRoleArn",
                     "DomainIAMRoleName", "AssociatedRoles")),

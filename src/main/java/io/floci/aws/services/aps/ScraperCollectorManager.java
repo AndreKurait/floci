@@ -33,6 +33,9 @@ import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.RedpandaManager;
@@ -65,6 +68,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -204,6 +208,8 @@ public class ScraperCollectorManager
     private final MskService msk;
     private final RedpandaManager redpanda;
     private final OpenSearchService openSearch;
+    private final ServiceRoleAuthorizer serviceRoles;
+    private final RoleAssumptionAuthorizer roleAssumptions;
     private final VpcContainerLeases vpcLeases;
     /** Removes the collectors an earlier Floci left, warning once about a failure that repeats. */
     private final ContainerReconciler leftovers;
@@ -237,9 +243,10 @@ public class ScraperCollectorManager
                                    Ec2Service ec2, ApsService aps, EcsTaskRoleCredentials sessions,
                                    ContainerCredentialsEndpoint endpoint, ContainerReachableEndpoint floci,
                                    BackendNetworks networks, ScraperLogShipper logShipper, MskService msk,
-                                   RedpandaManager redpanda, OpenSearchService openSearch) {
+                                   RedpandaManager redpanda, OpenSearchService openSearch,
+                                   ServiceRoleAuthorizer serviceRoles, RoleAssumptionAuthorizer roleAssumptions) {
         this(containerBuilder, lifecycleManager, config, regionResolver, eks, ec2, aps, sessions, endpoint, floci,
-                networks, logShipper, msk, redpanda, openSearch, Clock.systemUTC());
+                networks, logShipper, msk, redpanda, openSearch, serviceRoles, roleAssumptions, Clock.systemUTC());
     }
 
     /** {@link #ScraperCollectorManager} on {@code clock}, for tests that renew a collector's session. */
@@ -247,7 +254,9 @@ public class ScraperCollectorManager
                             EmulatorConfig config, RegionResolver regionResolver, EksService eks, Ec2Service ec2,
                             ApsService aps, EcsTaskRoleCredentials sessions, ContainerCredentialsEndpoint endpoint,
                             ContainerReachableEndpoint floci, BackendNetworks networks, ScraperLogShipper logShipper,
-                            MskService msk, RedpandaManager redpanda, OpenSearchService openSearch, Clock clock) {
+                            MskService msk, RedpandaManager redpanda, OpenSearchService openSearch,
+                            ServiceRoleAuthorizer serviceRoles, RoleAssumptionAuthorizer roleAssumptions,
+                            Clock clock) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
@@ -263,6 +272,8 @@ public class ScraperCollectorManager
         this.msk = msk;
         this.redpanda = redpanda;
         this.openSearch = openSearch;
+        this.serviceRoles = serviceRoles;
+        this.roleAssumptions = roleAssumptions;
         this.vpcLeases = new VpcContainerLeases(ec2, "AMP scraper", lifecycleManager::getDockerClient);
         this.leftovers = new ContainerReconciler(lifecycleManager, LOG);
         this.clock = clock;
@@ -292,7 +303,7 @@ public class ScraperCollectorManager
         Cluster cluster = null;
         if (network.isObject()) {
             String clusterArn = network.path("clusterArn").asString();
-            cluster = cluster(accountId, region, clusterArn).orElse(null);
+            cluster = cluster(eks, accountId, region, clusterArn).orElse(null);
             if (cluster == null) {
                 return Optional.of("The Amazon EKS cluster " + clusterArn + " does not exist.");
             }
@@ -309,13 +320,12 @@ public class ScraperCollectorManager
         String datasetArn = destination.path("cloudWatchConfiguration").path("datasetArn").asString(null);
         boolean cloudWatch = datasetArn != null;
         String workspaceArn = destination.path("ampConfiguration").path("workspaceArn").asString();
-        JsonNode roles = scraper.getRoleConfiguration() == null
-                ? JSON.createObjectNode() : JSON.readTree(scraper.getRoleConfiguration());
-        String targetRoleArn = roles.path("targetRoleArn").asString(null);
-        String sourceRoleArn = roles.path("sourceRoleArn").asString(null);
-        Optional<String> foreign = cloudWatch
-                ? otherAccount(accountId, "dataset", datasetArn, targetRoleArn, sourceRoleArn)
-                : otherAccount(accountId, "workspace", workspaceArn, targetRoleArn, sourceRoleArn);
+        String targetRoleArn = configuredRole(scraper, "targetRoleArn");
+        String destinationArn = cloudWatch ? datasetArn : workspaceArn;
+        Role writer = writerRole(scraper, targetRoleArn, cloudWatch, destinationArn);
+        Role source = role(scraper, configuredRole(scraper, "sourceRoleArn"), "source", null);
+        Optional<String> foreign = crossAccountRefusal(accountId, cloudWatch ? "dataset" : "workspace",
+                destinationArn, writer.roleArn(), source.roleArn());
         if (foreign.isPresent()) {
             return foreign;
         }
@@ -366,15 +376,16 @@ public class ScraperCollectorManager
             }
         }
 
-        String destinationArn = cloudWatch ? datasetArn : workspaceArn;
-        Role writer = writerRole(scraper, targetRoleArn, cloudWatch, destinationArn);
-        Role source = role(scraper, sourceRoleArn, "source", null);
+        Optional<String> refused = roleRefusal(accountId, region, scraper, source.roleArn(), targetRoleArn);
+        if (refused.isPresent()) {
+            return refused;
+        }
         Instant now = clock.instant();
-        Optional<SessionCredential> writerSession = writer.current(sessions, accountId, now);
+        Optional<SessionCredential> writerSession = writer.current(sessions, now);
         if (writerSession.isEmpty()) {
             return Optional.of("The role " + writer.roleArn() + " does not exist.");
         }
-        Optional<SessionCredential> sourceSession = source.current(sessions, accountId, now);
+        Optional<SessionCredential> sourceSession = source.current(sessions, now);
         if (sourceSession.isEmpty()) {
             writer.revoke(sessions);
             return Optional.of("The role " + source.roleArn() + " does not exist.");
@@ -1102,8 +1113,9 @@ public class ScraperCollectorManager
     }
 
     /**
-     * Registers a collector of {@code scraper} running in {@code containerId}, acting as the scraper's own role with a
-     * session issued now; package-private for tests that renew one.
+     * Registers a collector of {@code scraper} running in {@code containerId}, acting as the roles its role
+     * configuration names, or the scraper's own role, with sessions issued now; package-private for tests that renew
+     * one.
      *
      * @param keysHanded whether a CloudWatch collector was handed its session as keys
      */
@@ -1125,8 +1137,8 @@ public class ScraperCollectorManager
                 ? destination.path("cloudWatchConfiguration").path("datasetArn").asString()
                 : destination.path("ampConfiguration").path("workspaceArn").asString();
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
-                writerRole(scraper, null, cloudWatch, destinationArn),
-                role(scraper, null, "source", null), cloudWatch,
+                writerRole(scraper, configuredRole(scraper, "targetRoleArn"), cloudWatch, destinationArn),
+                role(scraper, configuredRole(scraper, "sourceRoleArn"), "source", null), cloudWatch,
                 ManagedExporter.of(scraper.getExporters()), scraper.getOpenSearchDomainCreatedAt());
         Instant now = clock.instant();
         collector.containerId = containerId;
@@ -1134,7 +1146,7 @@ public class ScraperCollectorManager
         collector.exporterRun = run;
         collector.keysHanded = keysHanded;
         collector.tokenMintedAt = now;
-        collector.writerKeyId = collector.writer.current(sessions, accountId, now)
+        collector.writerKeyId = collector.writer.current(sessions, now)
                 .map(SessionCredential::getAccessKeyId).orElse(null);
         running.put(scraper.getArn(), collector);
     }
@@ -1174,7 +1186,8 @@ public class ScraperCollectorManager
             return lifecycleManager.isDockerReachable();
         }
         String clusterArn = eksSource.path("clusterArn").asString();
-        return cluster(accountId, region, clusterArn).map(cluster -> cluster.getContainerId() != null).orElse(false);
+        return cluster(eks, accountId, region, clusterArn).map(cluster -> cluster.getContainerId() != null)
+                .orElse(false);
     }
 
     @Override
@@ -1283,7 +1296,7 @@ public class ScraperCollectorManager
             }
         }
         if (!collector.cloudWatch || collector.keysHanded) {
-            Optional<SessionCredential> writerSession = collector.writer.current(sessions, collector.accountId, now);
+            Optional<SessionCredential> writerSession = collector.writer.current(sessions, now);
             if (writerSession.isPresent() && !writerSession.get().getAccessKeyId().equals(collector.writerKeyId)) {
                 if (collector.cloudWatch) {
                     if (running.remove(collector.scraperArn, collector)) {
@@ -1300,7 +1313,7 @@ public class ScraperCollectorManager
         if (collector.cluster == null || Duration.between(collector.tokenMintedAt, now).compareTo(TOKEN_RENEWAL) < 0) {
             return;
         }
-        Optional<SessionCredential> sourceSession = collector.source.current(sessions, collector.accountId, now);
+        Optional<SessionCredential> sourceSession = collector.source.current(sessions, now);
         if (sourceSession.isPresent()) {
             copy(collector.containerId, SERVICE_ACCOUNT + "/token",
                     token(collector.cluster, collector.region, sourceSession.get(), now)
@@ -1341,8 +1354,8 @@ public class ScraperCollectorManager
 
     // ── Helpers ──
 
-    /** The cluster {@code clusterArn} names, when it is the scraper's account's in the scraper's Region. */
-    private Optional<Cluster> cluster(String accountId, String region, String clusterArn) {
+    /** The cluster of {@code eks} that {@code clusterArn} names, when it is {@code accountId}'s in {@code region}. */
+    static Optional<Cluster> cluster(EksService eks, String accountId, String region, String clusterArn) {
         AwsArnUtils.Arn arn;
         try {
             arn = AwsArnUtils.parse(clusterArn);
@@ -1883,21 +1896,38 @@ public class ScraperCollectorManager
     }
 
     /**
-     * Why a collector of {@code accountId} cannot act on its destination, the {@code kind} named
-     * {@code destinationArn}, or the roles: one of them is another account's. AWS runs such a scraper when the other
-     * account's role trusts it; Floci does not read trust policies for it yet, so it runs no collector across
-     * accounts. Empty when all of them are the account's.
+     * Why a scraper of {@code accountId} cannot write to its destination, the {@code kind} named
+     * {@code destinationArn}, as the roles it writes and scrapes as, {@code writerRoleArn} and {@code sourceRoleArn}:
+     * its role configuration's target and source roles, or its own service-linked role for one it does not name. The
+     * user guide's cross-account setup has the source role in the scraper's account and the target role in the
+     * destination's. A source role of another account is not one a scraper can be given: IAM's guide has a role passed
+     * only "to a service that shares the same AWS account". A destination of another account than the role writing to
+     * it would be written to across accounts, which Floci's data plane does not do yet. Empty when both hold.
      */
-    static Optional<String> otherAccount(String accountId, String kind, String destinationArn, String... roleArns) {
-        if (!accountId.equals(accountOf(destinationArn))) {
-            return Optional.of("The " + kind + " " + destinationArn + " is not in account " + accountId
-                    + ": Floci does not run cross-account scrapers yet.");
+    static Optional<String> crossAccountRefusal(String accountId, String kind, String destinationArn,
+                                                String writerRoleArn, String sourceRoleArn) {
+        if (sourceRoleArn != null && !accountId.equals(accountOf(sourceRoleArn))) {
+            return Optional.of("The role " + sourceRoleArn + " is not in account " + accountId
+                    + ": a role can only be passed to a service of its own account.");
         }
-        for (String roleArn : roleArns) {
-            if (roleArn != null && !accountId.equals(accountOf(roleArn))) {
-                return Optional.of("The role " + roleArn + " is not in account " + accountId
-                        + ": Floci does not run cross-account scrapers yet.");
-            }
+        String writerAccount = writerRoleArn == null ? accountId : accountOf(writerRoleArn);
+        if (writerAccount == null || !writerAccount.equals(accountOf(destinationArn))) {
+            return Optional.of("The " + kind + " " + destinationArn + " is not in the account of the role "
+                    + writerRoleArn + " the scraper writes as: Floci does not write to another account's " + kind
+                    + " yet.");
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Why the scraper cannot collect from the {@code kind} named {@code arn}: it is not in {@code accountId}, the
+     * scraper's. The user guide's cross-account setups keep what a scraper collects from in its own account, with only
+     * the workspace in another.
+     */
+    static Optional<String> otherAccount(String accountId, String kind, String arn) {
+        if (!accountId.equals(accountOf(arn))) {
+            return Optional.of("The " + kind + " " + arn + " is not in account " + accountId
+                    + ": Floci collects only from the scraper's own account.");
         }
         return Optional.empty();
     }
@@ -1916,10 +1946,44 @@ public class ScraperCollectorManager
     }
 
     /**
-     * The role a collector acts as: {@code roleArn}, from the scraper's role configuration, or the scraper's own
-     * service-linked role when it gives none.
+     * Why the scraper may not act as its roles, as AMP takes them: the role it scrapes as, {@code sourceRoleArn}, has
+     * to trust AMP's scraper principal for the scraper ({@link ServiceRoleAuthorizer}), and the role it writes as, when
+     * its role configuration names one, has to let the role it scrapes as assume it with the request a scraper makes
+     * for it ({@link IamAuthorizedActions#requestFor}), its trust and the scraping role's own policies deciding as
+     * for any role a service has assume another ({@link RoleAssumptionAuthorizer}). Empty when IAM is not enforced,
+     * or when both hold.
      */
-    private static Role role(Scraper scraper, String roleArn, String use, String sessionPolicy) {
+    Optional<String> roleRefusal(String accountId, String region, Scraper scraper, String sourceRoleArn,
+                                 String targetRoleArn) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Optional.empty();
+        }
+        Optional<String> untrusted = serviceRoles.refusal(sourceRoleArn, accountId, ApsScraperService.SCRAPER_SERVICE,
+                scraper.getArn(), List.of());
+        if (untrusted.isPresent() || targetRoleArn == null) {
+            return untrusted;
+        }
+        Optional<IamAuthorizedActions.ResourceRequest> request = IamAuthorizedActions.requestFor(scraper.getArn());
+        if (request.isEmpty()) {
+            return Optional.of("The role " + targetRoleArn + " cannot be assumed: no AWS guide gives the request a"
+                    + " scraper makes for it.");
+        }
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        request.get().keys().keySet().forEach(key -> keys.put(key, List.of(scraper.getArn())));
+        return roleAssumptions.refusal(sourceRoleArn, request.get().action(), targetRoleArn, region, keys);
+    }
+
+    /** The role the scraper's role configuration names as {@code member}, or null for none. */
+    static String configuredRole(Scraper scraper, String member) {
+        return scraper.getRoleConfiguration() == null ? null
+                : JSON.readTree(scraper.getRoleConfiguration()).path(member).asString(null);
+    }
+
+    /**
+     * The role a collector acts as: {@code roleArn}, from the scraper's role configuration, or the scraper's own
+     * service-linked role when it gives none. Package-private for tests that take its sessions.
+     */
+    static Role role(Scraper scraper, String roleArn, String use, String sessionPolicy) {
         String arn = roleArn == null ? scraper.getRoleArn() : roleArn;
         return new Role(scraper.getArn() + "#" + use + "#" + arn, arn, scraper.getScraperId(), sessionPolicy);
     }
@@ -1952,7 +2016,7 @@ public class ScraperCollectorManager
     public static Optional<SessionCredential> writerSession(EcsTaskRoleCredentials sessions, Scraper scraper,
                                                             String targetRoleArn, boolean cloudWatch,
                                                             String destinationArn, String accountId, Instant now) {
-        return writerRole(scraper, targetRoleArn, cloudWatch, destinationArn).current(sessions, accountId, now);
+        return writerRole(scraper, targetRoleArn, cloudWatch, destinationArn).current(sessions, now);
     }
 
     /**
@@ -2045,23 +2109,24 @@ public class ScraperCollectorManager
      * A role a collector acts as, with the workload its session is issued under: one per scraper and use, so the
      * writer's and the source's sessions rotate and end on their own. The session is named after the scraper.
      */
-    private record Role(String workload, String roleArn, String sessionName, String sessionPolicy) {
+    record Role(String workload, String roleArn, String sessionName, String sessionPolicy) {
 
         /**
-         * The role's current session, a new one when there is none or it nears its end; empty for no such role of
-         * {@code accountId}, the scraper's account, as an ECS task's role is one of the task's account. A session
-         * policy, where the role has one, limits the session to what it allows.
+         * The role's current session, a new one when there is none or it nears its end; empty for no such role. The
+         * session is one of the role's own account, which for the target role of a cross-account scraper is its
+         * destination's, not the scraper's. A session policy, where the role has one, limits the session to what it
+         * allows.
          */
-        Optional<SessionCredential> current(EcsTaskRoleCredentials sessions, String accountId, Instant now) {
-            return issue(sessions, accountId, now).flatMap(path -> sessions.resolveByPath(path, now));
+        Optional<SessionCredential> current(EcsTaskRoleCredentials sessions, Instant now) {
+            return issue(sessions, now).flatMap(path -> sessions.resolveByPath(path, now));
         }
 
         /**
          * The container credentials endpoint's path to the role's session, the same across its rotations, each limited
          * by the role's session policy where it has one.
          */
-        Optional<String> issue(EcsTaskRoleCredentials sessions, String accountId, Instant now) {
-            return sessions.issue(workload, roleArn, accountId, sessionName, sessionPolicy, now);
+        Optional<String> issue(EcsTaskRoleCredentials sessions, Instant now) {
+            return sessions.issue(workload, roleArn, accountOf(roleArn), sessionName, sessionPolicy, now);
         }
 
         void revoke(EcsTaskRoleCredentials sessions) {
