@@ -84,7 +84,10 @@ class RdsOptionGroupCfnProvisionerTest {
             "{\"EngineName\":\"mysql\",\"MajorEngineVersion\":\"8.0\",\"OptionGroupDescription\":\"d\","
                     + "\"OptionConfigurations\":[{\"Port\":1}]}",
             "{\"EngineName\":\"mysql\",\"MajorEngineVersion\":\"8.0\",\"OptionGroupDescription\":\"d\","
-                    + "\"OptionConfigurations\":[{\"OptionName\":\"A\",\"Port\":\"x\"}]}"})
+                    + "\"OptionConfigurations\":[{\"OptionName\":\"A\",\"Port\":\"x\"}]}",
+            "{\"EngineName\":\"mysql\",\"MajorEngineVersion\":\"8.0\",\"OptionGroupDescription\":\"d\","
+                    + "\"OptionConfigurations\":[{\"OptionName\":\"A\",\"OptionSettings\":"
+                    + "{\"first\":{\"Name\":\"IAM_ROLE_ARN\",\"Value\":\"role\"}}}]}"})
     void aTemplateThatCannotBeReadCreatesNothing(String properties) {
         assertThrows(AwsException.class, () -> provision(properties, null));
 

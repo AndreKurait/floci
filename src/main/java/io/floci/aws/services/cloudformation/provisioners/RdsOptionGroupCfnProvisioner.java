@@ -131,8 +131,14 @@ public class RdsOptionGroupCfnProvisioner extends RdsCfnLifecycle implements Cfn
             OptionGroupOption option = new OptionGroupOption(optionName);
             option.setOptionVersion(text(configuration, "OptionVersion"));
             option.setPort(port(configuration, optionName));
+            JsonNode declaredSettings = configuration.path("OptionSettings");
+            // Only a list's settings are read for the roles they name, so none may be given in another form.
+            if (!declaredSettings.isArray() && !declaredSettings.isMissingNode() && !declaredSettings.isNull()) {
+                throw CfnPropertyTypes.modelValidation(
+                        "#/OptionConfigurations/" + options.size() + "/OptionSettings: expected type: JSONArray)");
+            }
             Map<String, String> settings = new LinkedHashMap<>();
-            configuration.path("OptionSettings").forEach(setting -> {
+            declaredSettings.forEach(setting -> {
                 String settingName = text(setting, "Name");
                 if (settingName != null) {
                     settings.put(settingName, text(setting, "Value"));
