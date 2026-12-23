@@ -6496,6 +6496,9 @@
     },
     "newObjectsOnly": [
       "s3:PutObject"
+    ],
+    "ownersOnly": [
+      "s3:DeleteObject"
     ]
   },
   "serviceGrants": {
