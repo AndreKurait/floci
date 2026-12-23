@@ -83,7 +83,7 @@ class CfnSchemaCoverageTest {
     // against its provisioner).
     private static final int PROVISIONER_ROWS = 63;
     private static final int INLINE_ROWS = 21;
-    private static final int UNCHECKED_ROWS = 68;
+    private static final int UNCHECKED_ROWS = 67;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final String PASSES_ROLE = "iam:PassRole";
