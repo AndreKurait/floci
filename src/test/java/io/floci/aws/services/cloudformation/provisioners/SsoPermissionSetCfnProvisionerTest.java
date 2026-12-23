@@ -16,8 +16,13 @@ import static io.floci.aws.services.cloudformation.provisioners.ProvisionContext
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.provisionUpdate;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.standalone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -60,6 +65,78 @@ class SsoPermissionSetCfnProvisionerTest {
         order.verify(sso).updatePermissionSet(any());
         order.verify(sso).deletePermissionsBoundary(INSTANCE, ARN);
         verify(sso, never()).deleteInlinePolicy(any(), any());
+    }
+
+    /**
+     * An update that stops halfway, and whose undo stops too, leaves the permission set between the two. A rollback
+     * that skips it never runs the permission set's own rollback, so the digest of the earlier values must not stay
+     * recorded: an update to those values would find nothing to write.
+     */
+    @Test
+    void anUpdateToTheEarlierValuesWritesWhenTheUndoOfAFailedUpdateFailedAndWasSkipped() {
+        JsonNode earlierValues = json(inlinePolicy("old"));
+        StackResource settled = provisionUpdate(provisioner, permissionSet(), earlierValues,
+                standalone(ARN + "|" + INSTANCE, BEFORE));
+        assertEquals("CREATE_COMPLETE", settled.getStatus(), settled.getStatusReason());
+        when(sso.getPermissionSet(INSTANCE, ARN)).thenReturn(held("old"), held("old"), held("halfway"));
+        doThrow(new IllegalStateException("refused")).when(sso).putInlinePolicy(eq(INSTANCE), eq(ARN), any());
+
+        StackResource failed = provisionUpdate(provisioner, settled, json(inlinePolicy("new")),
+                standalone(ARN + "|" + INSTANCE, earlierValues));
+        assertEquals("refused", failed.getStatusReason());
+        assertTrue(failed.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR),
+                "the undo of the update failed too");
+        provisioner.mergeFailedUpdateResourceTracking(settled, failed);
+
+        doNothing().when(sso).putInlinePolicy(eq(INSTANCE), eq(ARN), any());
+        clearInvocations(sso);
+        StackResource again = provisionUpdate(provisioner, settled, earlierValues,
+                standalone(ARN + "|" + INSTANCE, earlierValues));
+
+        assertEquals("CREATE_COMPLETE", again.getStatus(), again.getStatusReason());
+        verify(sso).putInlinePolicy(INSTANCE, ARN, "{\"Version\":\"old\"}");
+    }
+
+    /** An undo that completed leaves the permission set as it was, so what is recorded for it still holds. */
+    @Test
+    void anUpdateToTheEarlierValuesWritesNothingWhenTheUndoOfAFailedUpdateCompleted() {
+        JsonNode earlierValues = json(inlinePolicy("old"));
+        StackResource settled = provisionUpdate(provisioner, permissionSet(), earlierValues,
+                standalone(ARN + "|" + INSTANCE, BEFORE));
+        when(sso.getPermissionSet(INSTANCE, ARN)).thenReturn(held("old"), held("old"), held("halfway"));
+        doThrow(new IllegalStateException("refused")).doNothing().when(sso)
+                .putInlinePolicy(eq(INSTANCE), eq(ARN), any());
+
+        StackResource failed = provisionUpdate(provisioner, settled, json(inlinePolicy("new")),
+                standalone(ARN + "|" + INSTANCE, earlierValues));
+        assertEquals("refused", failed.getStatusReason());
+        assertFalse(failed.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR),
+                "the undo of the update completed");
+        provisioner.mergeFailedUpdateResourceTracking(settled, failed);
+        clearInvocations(sso);
+        StackResource again = provisionUpdate(provisioner, settled, earlierValues,
+                standalone(ARN + "|" + INSTANCE, earlierValues));
+
+        assertEquals("CREATE_COMPLETE", again.getStatus(), again.getStatusReason());
+        verify(sso, never()).putInlinePolicy(INSTANCE, ARN, "{\"Version\":\"old\"}");
+    }
+
+    private static String inlinePolicy(String version) {
+        return "{\"InstanceArn\":\"" + INSTANCE + "\",\"Name\":\"set\",\"InlinePolicy\":{\"Version\":\""
+                + version + "\"}}";
+    }
+
+    private static PermissionSet held(String version) {
+        return new PermissionSet(ARN, "set", null, "PT1H", null, Map.of(), Map.of(),
+                "{\"Version\":\"" + version + "\"}", null, Map.of(), 0L);
+    }
+
+    private StackResource permissionSet() {
+        when(sso.getPermissionSet(INSTANCE, ARN)).thenReturn(held("old"));
+        StackResource resource = ProvisionContexts.resource("AWS::SSO::PermissionSet", "Set");
+        resource.setPhysicalId(ARN + "|" + INSTANCE);
+        resource.getAttributes().put("PermissionSetArn", ARN);
+        return resource;
     }
 
     /** Replaces the managed and inline policies, drops the customer managed one and changes the description. */

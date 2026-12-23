@@ -32,4 +32,17 @@ final class SettledValues {
     static void forget(StackResource resource) {
         resource.getAttributes().remove(ATTR);
     }
+
+    /**
+     * For {@code mergeFailedUpdateResourceTracking}: carries the update snapshot of a failed update whose own undo did
+     * not complete onto the previous resource, which the engine restores. The resource then has some of the new values
+     * and the previous record still holds the digest of the earlier ones, so a rollback that skips the resource, and
+     * with it {@code rollbackUpdate}, would leave an update to the earlier values nothing to write.
+     */
+    static void carryFailedUndo(StackResource previous, StackResource attempted, String snapshotAttr) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, snapshotAttr);
+        if (attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
+            forget(previous);
+        }
+    }
 }
