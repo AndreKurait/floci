@@ -2635,7 +2635,8 @@ final class CognitoAuthFlowHandler {
     /**
      * Ends a successful first factor with tokens, or with the MFA challenge the pool and user call for:
      * the user's preferred factor, the only one, or SELECT_MFA_TYPE between several. A pool that requires
-     * MFA sets up an authenticator for a user with no factor it can use, when it offers software-token MFA.
+     * MFA sets up an authenticator for a user with no factor it can use, when it offers software-token MFA,
+     * and lets nobody else without a factor sign in.
      */
     private Map<String, Object> completePrimaryAuth(UserPool pool, UserPoolClient client, CognitoUser user,
                                                      String triggerSource, Map<String, String> clientMetadata) {
@@ -2656,7 +2657,8 @@ final class CognitoAuthFlowHandler {
             if ("ON".equals(mode) && Boolean.TRUE.equals(pool.getSoftwareTokenMfaEnabled())) {
                 return totpChallenge(pool, client, user, TotpPhase.SETUP, triggerSource, metadata, authEventId);
             }
-            if ("ON".equals(mode) && MANAGED_LOGIN.equals(triggerSource)) {
+            if ("ON".equals(mode)) {
+                // AWS refuses this user too. Its guide names neither the error code nor the message.
                 throw new AwsException("NotAuthorizedException", "No usable second factor", 400);
             }
             return authenticationResult(pool, client, user, triggerSource, clientMetadata, authEventId, false);
@@ -2684,9 +2686,8 @@ final class CognitoAuthFlowHandler {
      */
     private List<String> mfaFactors(UserPool pool, CognitoUser user) {
         List<String> factors = mfaFactors(pool, user, true);
-        // Leaving the recovery attribute out must never leave a pool that requires MFA with no factor at
-        // all: completePrimaryAuth would then issue tokens without a code. When software-token setup is not
-        // available as the alternative, offer the factors the filter dropped.
+        // AWS refuses a user whose only factor goes to the recovery attribute in a pool that requires MFA and
+        // offers no software-token setup. Floci asks for that factor instead.
         if (factors.isEmpty() && "ON".equals(pool.getMfaConfiguration())
                 && !Boolean.TRUE.equals(pool.getSoftwareTokenMfaEnabled())) {
             return mfaFactors(pool, user, false);

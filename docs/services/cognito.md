@@ -555,7 +555,9 @@ factor:
   `ON`, every factor the pool offers and the user can receive counts (a phone number for SMS, an
   email address for email, a registered authenticator for software tokens), since AWS lets users
   of such a pool choose only the preferred one. A user with no such factor gets `MFA_SETUP` when
-  the pool offers software-token MFA.
+  the pool offers software-token MFA. Otherwise the user can't sign in, as on AWS, until they have
+  one: the sign-in fails with `NotAuthorizedException` (`No usable second factor`). AWS's guide
+  doesn't name its error.
 - The preferred factor's challenge follows; with one factor, that one's; with several and no
   preference, `SELECT_MFA_TYPE`, whose `MFAS_CAN_CHOOSE` lists them (for example
   `["SMS_MFA","SOFTWARE_TOKEN_MFA","EMAIL_OTP"]`). Answer it with `ANSWER` set to one of them.
@@ -573,9 +575,8 @@ factor:
 - Signing in again while the last code is still unused and under 30 seconds old answers the new
   challenge with that code instead of sending another.
 
-Not emulated: the rule that an attribute used for account recovery cannot also receive MFA codes,
-`MFA_SETUP` for SMS or email in a pool that requires MFA without offering software tokens (the
-API user signs in without a challenge there). Managed login refuses that sign-in.
+Not emulated: `MFA_SETUP` for SMS or email. AWS also refuses a user whose only factor goes to the
+attribute that receives their account-recovery codes, where Floci asks for that factor.
 
 ### Passkeys
 
