@@ -36,6 +36,7 @@ class ApiGatewayV2SettingsTest {
     private static final String API = "AWS::ApiGatewayV2::Api";
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function:handler";
     private static final String ROLE = "arn:aws:iam::000000000000:role/gateway";
+    private static final String INTEGRATION = "AWS::ApiGatewayV2::Integration";
     private static final String ROUTE = "AWS::ApiGatewayV2::Route";
     private static final String STAGE = "AWS::ApiGatewayV2::Stage";
     private static final String API_SETTINGS = """
@@ -321,6 +322,40 @@ class ApiGatewayV2SettingsTest {
         assertTrue(provisioner.rollbackUpdate(updated));
         assertRouteSettings(created);
         assertEquals("integrations/int-1", service.getRoute(REGION, apiId, created.getPhysicalId()).getTarget());
+    }
+
+    @Test
+    void anIntegrationsTlsConfigFollowsTheTemplateAndComesBackWithARollback() throws Exception {
+        StackResource created = create(INTEGRATION, integration(""));
+        assertNull(service.getIntegration(REGION, apiId, created.getPhysicalId()).getTlsConfig());
+
+        StackResource added = update(created, integration(""), integration(tlsConfig("a.example")));
+        assertEquals("a.example", serverName(created));
+        assertTrue(provisioner.rollbackUpdate(added));
+        assertNull(service.getIntegration(REGION, apiId, created.getPhysicalId()).getTlsConfig());
+
+        update(created, integration(""), integration(tlsConfig("a.example")));
+        StackResource changed = update(created, integration(tlsConfig("a.example")),
+                integration(tlsConfig("b.example")));
+        assertEquals("b.example", serverName(created));
+        assertTrue(provisioner.rollbackUpdate(changed));
+        assertEquals("a.example", serverName(created));
+
+        update(created, integration(tlsConfig("a.example")), integration(""));
+        assertEquals("a.example", serverName(created));
+    }
+
+    private String serverName(StackResource resource) {
+        return service.getIntegration(REGION, apiId, resource.getPhysicalId()).getTlsConfig().getServerNameToVerify();
+    }
+
+    private static String tlsConfig(String serverName) {
+        return ",\"TlsConfig\":{\"ServerNameToVerify\":\"" + serverName + "\"}";
+    }
+
+    private String integration(String settings) {
+        return "{\"ApiId\":\"" + apiId + "\",\"IntegrationType\":\"HTTP_PROXY\",\"IntegrationMethod\":\"GET\","
+                + "\"IntegrationUri\":\"https://a.example\"" + settings + "}";
     }
 
     private void assertRouteSettings(StackResource resource) {

@@ -76,6 +76,39 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
         get(stack, "/stages/$default").body("apiGatewayManaged", equalTo(true));
     }
 
+    @Test
+    void childSettingsFollowTheTemplateAndComeBackAfterAFailedUpdate() {
+        String stackName = "v2-child-settings-stack";
+        stackAction("CreateStack", stackName, childTemplate("first", ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+
+        Stack created = stack(cloudFormationService, stackName);
+        assertChildren(created, "first");
+
+        stackAction("UpdateStack", stackName, childTemplate("second", failingResourceAfter("Integration")));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertChildren(created, "first");
+
+        stackAction("UpdateStack", stackName, childTemplate("second", ""));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+        assertChildren(created, "second");
+    }
+
+    private void assertChildren(Stack stack, String value) {
+        get(stack, "/integrations/" + stack.getResources().get("Integration").getPhysicalId())
+                .body("tlsConfig.serverNameToVerify", equalTo(value + ".example"));
+    }
+
+    private static String childTemplate(String value, String extraResources) {
+        return """
+                {"Resources":{
+                  "Api":{"Type":"AWS::ApiGatewayV2::Api","Properties":{"Name":"child-api","ProtocolType":"HTTP"}},
+                  "Integration":{"Type":"AWS::ApiGatewayV2::Integration","Properties":{"ApiId":{"Ref":"Api"},
+                    "IntegrationType":"HTTP_PROXY","IntegrationMethod":"GET","PayloadFormatVersion":"1.0",
+                    "IntegrationUri":"https://a.example","TlsConfig":{"ServerNameToVerify":"%s.example"}}}%s}}
+                """.formatted(value, extraResources);
+    }
+
     /** An HTTP API; {@code settings} adds properties, starting with a comma. */
     private static String apiTemplate(String settings, String extraResources) {
         return """

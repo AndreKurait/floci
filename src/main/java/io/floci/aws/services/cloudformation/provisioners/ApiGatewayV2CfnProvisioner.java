@@ -1376,6 +1376,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         String connectionId = ctx.resolveOptional(props, "ConnectionId");
         req.put("connectionType", connectionType);
         req.put("connectionId", connectionId);
+        JsonNode tlsConfig = objectOrNull(props, "TlsConfig", ctx.engine());
+        if (tlsConfig != null) {
+            Map<String, Object> tls = new HashMap<>();
+            tls.put("serverNameToVerify", ctx.resolveOptionalWritten(tlsConfig, "ServerNameToVerify"));
+            req.put("tlsConfig", tls);
+        }
         req.put("description", ctx.resolveOptional(props, "Description"));
         req.put("passthroughBehavior", ctx.resolveOptional(props, "PassthroughBehavior"));
         req.put("contentHandlingStrategy", ctx.resolveOptional(props, "ContentHandlingStrategy"));
@@ -1494,6 +1500,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         snapshot.set("requestTemplates", objectMapper.valueToTree(prior.getRequestTemplates()));
         snapshot.put("integrationSubtype", prior.getIntegrationSubtype());
         snapshot.put("credentialsArn", prior.getCredentialsArn());
+        snapshot.set("tlsConfig", objectMapper.valueToTree(prior.getTlsConfig()));
         snapshot.put("otherFieldChanged", otherFieldChanged);
         return snapshot.toString();
     }
@@ -1547,6 +1554,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             apiGatewayV2Service.replaceIntegrationCredentials(JsonNodes.asText(snapshot.path("region")),
                     JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
                     textOrNull(snapshot, "credentialsArn"));
+        }
+        if (snapshot.has("tlsConfig")) {
+            apiGatewayV2Service.replaceIntegrationTlsConfig(JsonNodes.asText(snapshot.path("region")),
+                    JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
+                    objectMapper.convertValue(snapshot.get("tlsConfig"), Integration.TlsConfig.class));
         }
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);

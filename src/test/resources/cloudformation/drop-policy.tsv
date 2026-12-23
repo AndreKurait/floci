@@ -40,6 +40,7 @@ AWS::ApiGatewayV2::Integration	RequestTemplates	clear
 AWS::ApiGatewayV2::Integration	ResponseParameters	clear
 AWS::ApiGatewayV2::Integration	TemplateSelectionExpression	clear
 AWS::ApiGatewayV2::Integration	TimeoutInMillis	default:0
+AWS::ApiGatewayV2::Integration	TlsConfig	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Route	ApiId	create-only	a drop fails: the route is not found
 AWS::ApiGatewayV2::Route	ApiKeyRequired	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Route	AuthorizationScopes	clear	an update also clears it when the stack never declared it, so a value set outside the stack is lost
