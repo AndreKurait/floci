@@ -43,6 +43,7 @@ class OrganizationsServiceTest {
     private static final String MANAGEMENT_ACCOUNT = "100000000001";
     private static final RegionResolver REGION_RESOLVER = new RegionResolver("us-east-1", MANAGEMENT_ACCOUNT);
     private static final String OUTSIDER_ACCOUNT = "100000000009";
+    private static final String OTHER_OUTSIDER_ACCOUNT = "100000000008";
 
     private OrganizationsService service;
     private AccountAwareStorageBackend<Handshake> handshakes;
@@ -943,6 +944,35 @@ class OrganizationsServiceTest {
         assertTrue(service.handshakeSentTo(handshake.getArn(), member));
         assertEquals(Optional.empty(), service.findHandshakeArn(OUTSIDER_ACCOUNT, handshake.getId()));
         assertFalse(service.handshakeSentTo(handshake.getArn(), OUTSIDER_ACCOUNT));
+    }
+
+    /**
+     * The account an invitation names is its invitee, and no other account is a party to it besides the management
+     * account that sent it: not a member of the organization, not an account outside it, not the claimant of an
+     * invitation by email naming no account, and not a handshake enabling all features, which invites no account.
+     */
+    @Test
+    void aHandshakeIsAddressedToTheAccountItInvitesAndToNoOtherAccount() {
+        Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "CONSOLIDATED_BILLING");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        Handshake invitation = service.inviteAccountToOrganization(
+                MANAGEMENT_ACCOUNT, OUTSIDER_ACCOUNT, "ACCOUNT", null, null);
+        Handshake byEmail = service.inviteAccountToOrganization(
+                MANAGEMENT_ACCOUNT, "claim@example.com", "EMAIL", null, null);
+        Handshake enableAll = service.enableAllFeatures(MANAGEMENT_ACCOUNT);
+
+        assertTrue(service.handshakeAddressedTo(invitation.getArn(), OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeAddressedTo(invitation.getArn(), member));
+        assertFalse(service.handshakeAddressedTo(invitation.getArn(), MANAGEMENT_ACCOUNT));
+        assertFalse(service.handshakeAddressedTo(invitation.getArn(), OTHER_OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeAddressedTo(invitation.getArn(), null));
+        assertFalse(service.handshakeAddressedTo(byEmail.getArn(), OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeAddressedTo(enableAll.getArn(), member));
+        assertFalse(service.handshakeAddressedTo(
+                invitation.getArn().replace(organization.getId(), "o-zzzzzzzzzz"), OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeAddressedTo(
+                service.describeAccount(MANAGEMENT_ACCOUNT, member).getArn(), OUTSIDER_ACCOUNT));
     }
 
     /**

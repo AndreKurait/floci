@@ -79,9 +79,13 @@ import static org.mockito.Mockito.when;
 class IamRequestResourceEnforcementIntegrationTest {
 
     private static final String ADMIN = "test";
-    /** The management account of the organization a test of Organizations makes, and the account it invites. */
+    /**
+     * The management account of the organization a test of Organizations makes, the account it invites, and an
+     * account that is no party to the invitation.
+     */
     private static final String ORGANIZATION_OWNER = "868686868686";
     private static final String INVITEE = "868686868699";
+    private static final String BYSTANDER = "868686868697";
     /** The visibility a web ACL a test of WAF v2 makes is created and updated with: no samples, no metrics. */
     private static final String WAF_VISIBILITY = "\"VisibilityConfig\":{\"SampledRequestsEnabled\":false,"
             + "\"CloudWatchMetricsEnabled\":false,\"MetricName\":\"res\"}";
@@ -5410,9 +5414,9 @@ class IamRequestResourceEnforcementIntegrationTest {
      * ({@code account/o-<organization>/<account>}): a grant on one account's ARN reads it and refuses another, and an
      * {@code aws:ResourceTag} condition reads the tags Organizations keeps on an OU. A member's request on an OU is
      * judged across accounts, refused on the member's own grant alone and allowed where the organization's resource
-     * policy grants it too. The handshake inviting an account is the management account's: describing it is one of
-     * the actions the delegation policy gives, so the invitee's own grant alone does not read it, while declining it is
-     * none of them, so the invitee's own grant declines it whatever the organization's resource policy says.
+     * policy grants it too. The handshake inviting an account is the management account's, and the invitee is a party
+     * to it: its own grant on the handshake reads it and declines it, whatever the organization's resource policy
+     * says, and a grant of one of the two does not give the other.
      */
     @Test
     void anOrganizationsRequestIsCheckedOnTheResourceItsIdNames() {
@@ -5466,11 +5470,42 @@ class IamRequestResourceEnforcementIntegrationTest {
         String decline = "organizations:DeclineHandshake";
         String handshakeArn = invitation.getString("Handshake.Arn");
         invitee.policy(allowOn(read, handshakeArn) + "," + allowOn(decline, handshakeArn + "0"));
-        refusedJson(organizations(invitee, "DescribeHandshake", handshake), read);
+        organizations(invitee, "DescribeHandshake", handshake).statusCode(200);
         refusedJson(organizations(invitee, "DeclineHandshake", handshake), decline);
         invitee.policy(allowOn(decline, handshakeArn));
+        refusedJson(organizations(invitee, "DescribeHandshake", handshake), read);
         organizations(invitee, "DeclineHandshake", handshake).statusCode(200)
                 .body("Handshake.State", equalTo("DECLINED"));
+    }
+
+    /**
+     * The handshake inviting an account is read by that account's root and by no other account: it is the management
+     * account's, the invitee being a party to it, so the invitee's own policies decide, which the root of its account
+     * passes. An account the invitation does not name finds no handshake by its id, so Organizations itself refuses
+     * its root, and a user of that account allowed everything, as it refuses any caller that is no party to one.
+     */
+    @Test
+    void aHandshakeIsReadByTheRootOfTheAccountItInvitesAndByNoOtherAccount() {
+        OrganizationsFixture organizations = new OrganizationsFixture();
+        organizations.request(ORGANIZATION_OWNER, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}").post("/").then()
+                .statusCode(200);
+        cleanup.register(organizations::cleanup);
+        String invitation = organizations.request(ORGANIZATION_OWNER, "InviteAccountToOrganization",
+                "{\"Target\":{\"Id\":\"" + INVITEE + "\",\"Type\":\"ACCOUNT\"}}").post("/").then().statusCode(200)
+                .extract().path("Handshake.Id");
+        String handshake = "{\"HandshakeId\":\"" + invitation + "\"}";
+        cleanup.register(() -> organizations.request(ORGANIZATION_OWNER, "CancelHandshake", handshake).post("/"));
+
+        organizations.request(ORGANIZATION_OWNER, "DescribeHandshake", handshake).post("/").then().statusCode(200);
+        organizations.request(INVITEE, "DescribeHandshake", handshake).post("/").then().statusCode(200)
+                .body("Handshake.Id", equalTo(invitation));
+        String notAParty = "You don't have permission to view this handshake.";
+        organizations.request(BYSTANDER, "DescribeHandshake", handshake).post("/").then().statusCode(400)
+                .body("__type", equalTo("AccessDeniedException")).body("message", equalTo(notAParty));
+        User bystander = userIn(BYSTANDER, "res-bystander");
+        bystander.policy(allowOn("organizations:*", "*"));
+        organizations(bystander, "DescribeHandshake", handshake).statusCode(400)
+                .body("__type", equalTo("AccessDeniedException")).body("message", equalTo(notAParty));
     }
 
     /** PutResourcePolicy's body: a delegation policy letting the account run the action on the resource. */
