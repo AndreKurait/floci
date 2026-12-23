@@ -1,0 +1,147 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-batching-concurrency.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/pipes-reference/API_PipeTargetParameters.html"
+    ],
+    "fetcher": "tools/aws/fetch_pipes_role_permissions.py",
+    "retrieved": "2026-12-23",
+    "note": "Each heading of the permissions page that lists what a pipe's execution role needs to read a source, with its sentence and the actions listed; the batching page's sentence saying a pipe uses the batch API of a target, with the targets of its table; and for each kind of target's parameters in the API reference, the paragraphs of their page that link an API operation."
+  },
+  "sources": [
+    {
+      "title": "DynamoDB execution role permissions",
+      "sentence": "For DynamoDB Streams, EventBridge Pipes requires the following permissions to manage resources that are related to your DynamoDB data stream.",
+      "actions": [
+        "dynamodb:DescribeStream",
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator",
+        "dynamodb:ListStreams"
+      ]
+    },
+    {
+      "title": "Kinesis execution role permissions",
+      "sentence": "For Kinesis, EventBridge Pipes requires the following permissions to manage resources that are related to your Kinesis data stream.",
+      "actions": [
+        "kinesis:DescribeStream",
+        "kinesis:DescribeStreamSummary",
+        "kinesis:GetRecords",
+        "kinesis:GetShardIterator",
+        "kinesis:ListShards",
+        "kinesis:ListStreams",
+        "kinesis:SubscribeToShard"
+      ]
+    },
+    {
+      "title": "Amazon MQ execution role permissions",
+      "sentence": "For Amazon MQ, EventBridge Pipes requires the following permissions to manage resources that are related to your Amazon MQ message broker.",
+      "actions": [
+        "mq:DescribeBroker",
+        "secretsmanager:GetSecretValue",
+        "ec2:CreateNetworkInterface",
+        "ec2:DeleteNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs",
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ]
+    },
+    {
+      "title": "Amazon MSK execution role permissions",
+      "sentence": "For Amazon MSK, EventBridge requires the following permissions to manage resources that are related to your Amazon MSK topic.",
+      "actions": [
+        "kafka:DescribeClusterV2",
+        "kafka:GetBootstrapBrokers",
+        "ec2:CreateNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeVpcs",
+        "ec2:DeleteNetworkInterface",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups",
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ]
+    },
+    {
+      "title": "Amazon SQS execution role permissions",
+      "sentence": "For Amazon SQS, EventBridge requires the following permissions to manage resources that are related to your Amazon SQS queue.",
+      "actions": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes"
+      ]
+    }
+  ],
+  "batch": {
+    "sentence": "Pipes will use the batch API for the supported enrichment or target even if the batch size is 1.",
+    "targets": [
+      "CloudWatch Logs",
+      "EventBridge event bus",
+      "Firehose stream",
+      "Kinesis stream",
+      "Lambda function",
+      "Step Functions state machine",
+      "Amazon SNS topic",
+      "Amazon SQS queue"
+    ]
+  },
+  "calls": [
+    {
+      "parameters": "EcsTaskParameters",
+      "calls": [
+        {
+          "operation": "RunTask",
+          "sentence": "The metadata that you apply to the task to help you categorize and organize them. Each tag consists of a key and an optional value, both of which you define. To learn more, see RunTask in the Amazon ECS API Reference."
+        }
+      ]
+    },
+    {
+      "parameters": "EventBridgeEventBusParameters",
+      "calls": [
+        {
+          "operation": "PutEvents",
+          "sentence": "The time stamp of the event, per RFC3339. If no time stamp is provided, the time stamp of the PutEvents call is used."
+        }
+      ]
+    },
+    {
+      "parameters": "LambdaFunctionParameters",
+      "calls": [
+        {
+          "operation": "Invoke",
+          "invocationType": "REQUEST_RESPONSE",
+          "default": true,
+          "sentence": "REQUEST_RESPONSE (default) - Invoke synchronously. This corresponds to the RequestResponse option in the InvocationType parameter for the Lambda Invoke API."
+        },
+        {
+          "operation": "Invoke",
+          "invocationType": "FIRE_AND_FORGET",
+          "default": false,
+          "sentence": "FIRE_AND_FORGET - Invoke asynchronously. This corresponds to the Event option in the InvocationType parameter for the Lambda Invoke API."
+        }
+      ]
+    },
+    {
+      "parameters": "StepFunctionStateMachineParameters",
+      "calls": [
+        {
+          "operation": "StartSyncExecution",
+          "invocationType": "REQUEST_RESPONSE",
+          "default": true,
+          "sentence": "REQUEST_RESPONSE (default) - Invoke synchronously. For more information, see StartSyncExecution in the AWS Step Functions API Reference."
+        },
+        {
+          "operation": "StartExecution",
+          "invocationType": "FIRE_AND_FORGET",
+          "default": false,
+          "sentence": "FIRE_AND_FORGET - Invoke asynchronously. For more information, see StartExecution in the AWS Step Functions API Reference."
+        }
+      ]
+    }
+  ]
+}

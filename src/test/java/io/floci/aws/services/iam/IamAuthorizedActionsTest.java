@@ -827,6 +827,20 @@ class IamAuthorizedActionsTest {
         assertEquals("sqs:SendMessage", delivery.deadLetter());
     }
 
+    /** The lists of the guide's permissions page and the calls its batching page and the API reference give. */
+    @Test
+    void theFileGivesWhatThePipesRoleNeedsOnEachSourceAndTheCallOfEachTarget() {
+        IamAuthorizedActions.PipeRole role = IamAuthorizedActions.pipeRole();
+        assertEquals(Map.of("queue", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
+                role.sourceActions("sqs"));
+        assertEquals(Set.of("stream", "consumer"), role.sourceActions("kinesis").keySet());
+        assertEquals(Map.of(), role.sourceActions("sns"));
+        assertEquals(Optional.of("kinesis:PutRecords"), role.call("kinesis", null));
+        assertEquals(Optional.of("states:StartSyncExecution"), role.call("states", null));
+        assertEquals(Optional.of("states:StartExecution"), role.call("states", "FIRE_AND_FORGET"));
+        assertEquals(Optional.empty(), role.call("firehose", null));
+    }
+
     /**
      * The governance bypass the S3 user guide's rows and botocore's requests give: "Required if you want to delete an
      * object that's protected by governance mode for Object Lock retention."

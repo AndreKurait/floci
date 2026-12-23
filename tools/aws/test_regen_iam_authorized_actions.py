@@ -170,6 +170,8 @@ def acting_on(document: dict, actions: list[str], kind: str) -> dict:
 
 # The reads of a queue an SQS event source mapping's execution role needs, as the reference lists them on a queue.
 QUEUE_READS = ["ReceiveMessage", "DeleteMessage", "GetQueueAttributes"]
+# The reads of a DynamoDB stream a pipe's execution role needs, as the reference lists them on a stream.
+STREAM_READS = ["DescribeStream", "GetRecords", "GetShardIterator"]
 
 
 # The Data API's statement operation, on the cluster a request names, and the read of the secret it names, which the
@@ -199,7 +201,8 @@ ANCHOR_SERVICES = [
               QUEUE_READS, "queue"),
     with_resource(service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish", "GetTopicAttributes"]),
                   "Publish", "topic", "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"),
-    service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem"]),
+    acting_on(service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem", "ListStreams", *STREAM_READS]),
+              STREAM_READS, "stream"),
     service("budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"],
                         "DescribeBudgets": ["aws-portal:ViewBilling", "budgets:ViewBudget"]},
             ["ModifyBudget", "TagResource", "ViewBudget"]),
@@ -1123,9 +1126,10 @@ def test_a_required_permission_needed_when_the_request_does_something_is_a_compa
 
 
 def test_a_dynamodb_create_table_with_a_resource_policy_needs_put_resource_policy():
-    dynamodb = service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"],
-                                    "CreateTable": ["dynamodb:CreateTable", "dynamodb:PutResourcePolicy"]},
-                       ["GetItem", "CreateTable", "PutResourcePolicy"])
+    dynamodb = acting_on(service("dynamodb", {
+        "TransactGetItems": ["dynamodb:GetItem"],
+        "CreateTable": ["dynamodb:CreateTable", "dynamodb:PutResourcePolicy"]},
+        ["GetItem", "CreateTable", "PutResourcePolicy", "ListStreams", *STREAM_READS]), STREAM_READS, "stream")
     others = [each for each in ANCHOR_SERVICES if each["Name"] != "dynamodb"]
     requests = {"dynamodb": {"CreateTable": {"TableName", "ResourcePolicy"}}}
     document = r.build([dynamodb, *others], "a test", [], requests=requests)
@@ -3715,6 +3719,84 @@ def test_two_pages_giving_a_call_for_targets_of_one_service_are_refused():
     twice = {**TARGET_SOURCE, "targets": [TARGET_SOURCE["targets"][0], TARGET_SOURCE["targets"][0]]}
     with pytest.raises(ValueError, match="give a call for sqs targets"):
         r.subscriber_delivery(TARGET_DOCUMENTS, twice, TARGET_RENAMED)
+
+
+def linked(operation: str, invocation_type: str | None = None, default: bool = False) -> dict:
+    """A paragraph of the parameters of a pipe's target that links `operation`, for one InvocationType if given."""
+    about = {"invocationType": invocation_type, "default": default} if invocation_type else {}
+    return {"operation": operation, **about, "sentence": "..."}
+
+
+PIPE_SOURCE = {
+    "sources": [
+        {"title": "Amazon SQS execution role permissions", "sentence": "...",
+         "actions": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ListQueues", "logs:PutLogEvents"]},
+        {"title": "Amazon MQ execution role permissions", "sentence": "...", "actions": ["mq:DescribeBroker"]}],
+    "batch": {"sentence": "...", "targets": ["Amazon SQS queue", "Lambda function", "EventBridge event bus"]},
+    "calls": [
+        {"parameters": "LambdaFunctionParameters", "calls": [linked("Invoke", "REQUEST_RESPONSE", True)]},
+        {"parameters": "StepFunctionStateMachineParameters", "calls": [
+            linked("StartSyncExecution", "REQUEST_RESPONSE", True), linked("StartExecution", "FIRE_AND_FORGET")]},
+        {"parameters": "EventBridgeEventBusParameters", "calls": [linked("PutEvents")]},
+        {"parameters": "EcsTaskParameters", "calls": [linked("RunTask")]}]}
+PIPE_DOCUMENTS = [
+    {**TARGET_DOCUMENTS[0], "Actions": [
+        *TARGET_DOCUMENTS[0]["Actions"], {"Name": "ListQueues", "Resources": []},
+        *({"Name": name, "Resources": [{"Name": "queue"}]} for name in ("ReceiveMessage", "DeleteMessage"))]},
+    TARGET_DOCUMENTS[1],
+    {"Name": "states", "Operations": [{"Name": "StartExecution"}, {"Name": "StartSyncExecution"}],
+     "Actions": [{"Name": name, "Resources": [{"Name": "statemachine"}]}
+                 for name in ("StartExecution", "StartSyncExecution")],
+     "Resources": [{"Name": "statemachine",
+                    "ARNFormats": ["arn:${Partition}:states:${Region}:${Account}:stateMachine:${StateMachineName}"]}]},
+    *({"Name": namespace, "Operations": [{"Name": "PutEvents"}],
+       "Actions": [{"Name": "PutEvents", "Resources": [{"Name": kind}]}],
+       "Resources": [{"Name": kind, "ARNFormats": ["arn:${Partition}:" + namespace + ":${Region}:${Account}:x/${X}"]}]}
+      for namespace, kind in (("events", "event-bus"), ("personalize", "eventTracker")))]
+
+
+def pipe_calls(*calls: dict) -> dict:
+    return {**PIPE_SOURCE, "calls": [{"parameters": "StepFunctionStateMachineParameters", "calls": list(calls)}]}
+
+
+def test_a_pipes_role_is_checked_for_its_sources_own_actions_and_the_call_its_target_gets():
+    role = r.pipe_role(PIPE_DOCUMENTS, PIPE_SOURCE, TARGET_SOURCE, TARGET_RENAMED)
+    assert role == {
+        # An action on no resource, another service's and a source whose reference is not read are left out.
+        "sources": {"sqs": {"queue": ["sqs:ReceiveMessage", "sqs:DeleteMessage"]}},
+        "targets": {"events": {"default": "events:PutEvents"},
+                    "lambda": {"REQUEST_RESPONSE": "lambda:Invoke", "default": "lambda:Invoke"},
+                    "sqs": {"default": "sqs:SendMessageBatch"},
+                    "states": {"FIRE_AND_FORGET": "states:StartExecution",
+                               "REQUEST_RESPONSE": "states:StartSyncExecution",
+                               "default": "states:StartSyncExecution"}}}
+    document = anchored()
+    document["pipeRole"] = role
+    assert r.validate(document, []) == []
+    for broken in ({**role, "sources": {"sqs": {"queue": ["logs:PutLogEvents"]}}},
+                   {**role, "targets": {"states": {"FIRE_AND_FORGET": "states:StartExecution"}}}):
+        document["pipeRole"] = broken
+        assert any("pipeRole" in problem for problem in r.validate(document, []))
+
+
+def test_a_target_the_batching_page_does_not_list_gets_no_call_of_the_other_guide_page():
+    unlisted = {**PIPE_SOURCE, "batch": {"sentence": "...", "targets": ["Lambda function"]}}
+    assert "sqs" not in r.pipe_role(PIPE_DOCUMENTS, unlisted, TARGET_SOURCE, TARGET_RENAMED)["targets"]
+
+
+@pytest.mark.parametrize("source, problem", [
+    ({**PIPE_SOURCE, "sources": [PIPE_SOURCE["sources"][0]] * 2}, "gives two sources of sqs"),
+    ({**PIPE_SOURCE, "sources": [{"title": "SQS", "sentence": "...", "actions": ["sqs:ReadMessage"]}]},
+     "needs sqs:ReadMessage, which the Service Reference"),
+    ({**PIPE_SOURCE, "sources": [{"title": "SQS", "sentence": "...", "actions": ["sqs:ListQueues"]}]},
+     "list for SQS has no action on a resource"),
+    (pipe_calls(linked("StartSyncExecution"), linked("StartExecution")), "links two calls for default"),
+    (pipe_calls(linked("StartExecution", "FIRE_AND_FORGET")), "links no default call"),
+    ({**PIPE_SOURCE, "calls": [{"parameters": "SqsQueueParameters", "calls": [linked("SendMessage")]}]},
+     "links sqs:SendMessage for sqs targets, and the EventBridge user guide gives sqs:SendMessageBatch")])
+def test_a_pipes_source_or_target_the_pages_no_longer_say_one_thing_of_is_refused(source, problem):
+    with pytest.raises(ValueError, match=problem):
+        r.pipe_role(PIPE_DOCUMENTS, source, TARGET_SOURCE, TARGET_RENAMED)
 
 
 KMS_CONTEXT_KEYS = ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"]

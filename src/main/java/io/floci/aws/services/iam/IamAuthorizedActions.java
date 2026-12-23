@@ -163,7 +163,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<Forwarded>> volumeKeys, Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
-                 SubscriberDelivery subscriberDelivery, Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
+                 SubscriberDelivery subscriberDelivery, PipeRole pipeRole, Set<String> withoutPermissions,
+                 Map<String, Map<String, List<String>>> neededOn,
                  List<String> postObject, String postObjectFields, String postObjectTaggingField,
                  String postObjectTaggingHeader, AclGrants aclGrants,
                  Map<String, Map<String, List<String>>> serviceGrants,
@@ -306,6 +307,42 @@ public final class IamAuthorizedActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives no subscriber delivery");
         }
         return delivery;
+    }
+
+    /**
+     * What the execution role of a pipe is checked for, as the EventBridge user guide and the EventBridge Pipes API
+     * reference give it: the actions it needs on its source ("For Amazon SQS, EventBridge requires the following
+     * permissions to manage resources that are related to your Amazon SQS queue"), by the service of the source's ARN
+     * and the resource type each acts on, and the call a pipe makes to a target, as {@code <namespace>:<Operation>}, by
+     * the service of the target's ARN and its {@code InvocationType}.
+     */
+    public record PipeRole(Map<String, Map<String, List<String>>> sources, Map<String, Map<String, String>> targets) {
+
+        /** The actions a role needs on a source whose ARN names {@code service}, by resource type; none if not given. */
+        public Map<String, List<String>> sourceActions(String service) {
+            return sources.getOrDefault(service, Map.of());
+        }
+
+        /**
+         * The call a pipe makes to a target whose ARN names {@code service}, for its {@code InvocationType}, null when
+         * the pipe gives none; empty where the pages name no call.
+         */
+        public Optional<String> call(String service, String invocationType) {
+            return Optional.ofNullable(targets.getOrDefault(service, Map.of())
+                    .get(invocationType == null ? DEFAULT_INVOCATION : invocationType));
+        }
+    }
+
+    /** The key of a pipe target's call when the target gives no {@code InvocationType}. */
+    private static final String DEFAULT_INVOCATION = "default";
+
+    /** What the execution role of a pipe is checked for. */
+    public static PipeRole pipeRole() {
+        PipeRole role = Holder.TABLE.pipeRole();
+        if (role == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no role of a pipe");
+        }
+        return role;
     }
 
     /**
@@ -1884,7 +1921,7 @@ public final class IamAuthorizedActions {
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
                 cognitoSesSenders(document.path("cognitoSesSenders")),
-                subscriberDelivery(document.path("subscriberDelivery")),
+                subscriberDelivery(document.path("subscriberDelivery")), pipeRole(document.path("pipeRole")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
                 postObjectTaggingField(document.path("postObjectTaggingField")),
@@ -2119,6 +2156,36 @@ public final class IamAuthorizedActions {
                     + " that is not a call by the service of a target's ARN and a dead-letter action");
         }
         return new SubscriberDelivery(Map.copyOf(targets), deadLetter);
+    }
+
+    /** What the execution role of a pipe is checked for; null where the file gives none. */
+    private static PipeRole pipeRole(JsonNode role) {
+        if (role.isMissingNode()) {
+            return null;
+        }
+        Map<String, Map<String, List<String>>> sources = new LinkedHashMap<>();
+        role.path("sources").properties().forEach(service -> {
+            Map<String, List<String>> kinds = new LinkedHashMap<>();
+            service.getValue().properties().forEach(kind -> kinds.put(kind.getKey(), texts(kind.getValue())));
+            sources.put(service.getKey(), Map.copyOf(kinds));
+        });
+        Map<String, Map<String, String>> targets = new LinkedHashMap<>();
+        role.path("targets").properties().forEach(service -> {
+            Map<String, String> calls = new LinkedHashMap<>();
+            service.getValue().properties()
+                    .forEach(call -> calls.put(call.getKey(), JsonNodes.asText(call.getValue(), "")));
+            targets.put(service.getKey(), Map.copyOf(calls));
+        });
+        boolean noActions = sources.entrySet().stream().anyMatch(source -> source.getValue().isEmpty()
+                || source.getValue().values().stream().anyMatch(actions -> actions.isEmpty()
+                        || actions.stream().anyMatch(action -> !action.startsWith(source.getKey() + ":"))));
+        boolean noCall = targets.values().stream().anyMatch(calls -> !calls.containsKey(DEFAULT_INVOCATION)
+                || calls.values().stream().anyMatch(call -> call.indexOf(':') <= 0));
+        if (noActions || noCall) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a role of a pipe " + role
+                    + " that is not the actions on each source and the call of each target");
+        }
+        return new PipeRole(Map.copyOf(sources), Map.copyOf(targets));
     }
 
     /** What a bucket policy grants Elastic Load Balancing for access logs; null where the file gives none. */

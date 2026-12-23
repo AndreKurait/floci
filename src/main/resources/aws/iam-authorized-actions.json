@@ -7640,6 +7640,70 @@
     },
     "deadLetter": "sqs:SendMessage"
   },
+  "pipeRole": {
+    "sources": {
+      "dynamodb": {
+        "stream": [
+          "dynamodb:DescribeStream",
+          "dynamodb:GetRecords",
+          "dynamodb:GetShardIterator"
+        ]
+      },
+      "kafka": {
+        "cluster": [
+          "kafka:DescribeClusterV2"
+        ]
+      },
+      "kinesis": {
+        "consumer": [
+          "kinesis:SubscribeToShard"
+        ],
+        "stream": [
+          "kinesis:DescribeStream",
+          "kinesis:DescribeStreamSummary",
+          "kinesis:GetRecords",
+          "kinesis:GetShardIterator",
+          "kinesis:ListShards"
+        ]
+      },
+      "mq": {
+        "brokers": [
+          "mq:DescribeBroker"
+        ]
+      },
+      "sqs": {
+        "queue": [
+          "sqs:ReceiveMessage",
+          "sqs:DeleteMessage",
+          "sqs:GetQueueAttributes"
+        ]
+      }
+    },
+    "targets": {
+      "events": {
+        "default": "events:PutEvents"
+      },
+      "kinesis": {
+        "default": "kinesis:PutRecords"
+      },
+      "lambda": {
+        "FIRE_AND_FORGET": "lambda:Invoke",
+        "REQUEST_RESPONSE": "lambda:Invoke",
+        "default": "lambda:Invoke"
+      },
+      "sns": {
+        "default": "sns:PublishBatch"
+      },
+      "sqs": {
+        "default": "sqs:SendMessageBatch"
+      },
+      "states": {
+        "FIRE_AND_FORGET": "states:StartExecution",
+        "REQUEST_RESPONSE": "states:StartSyncExecution",
+        "default": "states:StartSyncExecution"
+      }
+    }
+  },
   "executionRole": {
     "states": {
       "Activity Task": [

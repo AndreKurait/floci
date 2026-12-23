@@ -184,6 +184,13 @@ tools/aws/fetch_lambda_sqs_mapping_permissions.py (`eventSourceMappingRoleAction
 document in the managed policy catalog that the reference lists on the resource type the sentence reads, in the
 document's order.
 
+A pipe of EventBridge Pipes reads its source and calls its target as its execution role, which no operation of
+botocore's says either. The EventBridge user guide lists what the role needs for each source ("For Amazon SQS,
+EventBridge requires the following permissions to manage resources that are related to your Amazon SQS queue") and says
+that a pipe uses a target's batch API, and the API reference links the call of the other targets, copied unchanged into
+tools/aws/sources/pipes-role-permissions.json by tools/aws/fetch_pipes_role_permissions.py (`pipeRole`): the source's
+own actions by the resource type the Service Reference gives each, and the call each target gets.
+
 An ElastiCache, MemoryDB, RDS or Aurora DSQL user whose authentication mode is IAM signs in with an IAM authentication
 token, a presigned request its client hands over as the password, and the connection is no operation of botocore's
 either. Each guide's page on IAM authentication names the action the connection needs and what it is granted on ("The
@@ -503,6 +510,10 @@ SES_DEED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ses-deed-permissions.json"
 # each and the call a delivery makes, and on what it needs on the dead-letter queue:
 # tools/aws/fetch_eventbridgev2_target_permissions.py copies them.
 EVENTBRIDGEV2_TARGET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/eventbridgev2-target-permissions.json"
+# The EventBridge user guide's lists of what a pipe's execution role needs to read each source, and the targets a pipe
+# calls the batch API of, with the calls the API reference of Pipes links for the other targets:
+# tools/aws/fetch_pipes_role_permissions.py copies them.
+PIPES_ROLE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-role-permissions.json"
 ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissions.json"
 # The AWS Lambda developer guide's actions a function URL invocation needs under each auth type, with its example
 # policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
@@ -1748,6 +1759,12 @@ def load_eventbridgev2_target_permissions(source: Path = EVENTBRIDGEV2_TARGET_PE
     """The vendored EventBridge user guide's sentences on what a subscriber's delivery role needs on its target and
     dead-letter queue, and on the call each target gets. The file is required: without it a delivery would need
     nothing of the role."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_pipes_role_permissions(source: Path = PIPES_ROLE_PERMISSIONS) -> dict:
+    """The vendored EventBridge user guide's lists of what a pipe's execution role needs on each source, and the call
+    a pipe makes to each target. The file is required: without it a pipe would need nothing of its role."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -5389,6 +5406,87 @@ def subscriber_delivery(documents: list[dict], source: dict, renamed: dict[str, 
     return {"targets": dict(sorted(targets.items())), "deadLetter": dead[0]}
 
 
+def _named_resource(by_name: dict[str, dict], renamed: dict[str, dict[str, str]], operation: str,
+                    member: str) -> str | None:
+    """The namespace whose `operation` acts on a resource of a type `member` names (EventBridgeEventBusParameters an
+    `event-bus`); none where no namespace has one."""
+    found = []
+    for namespace in by_name:
+        action = _call_action(by_name, renamed, f"{namespace}:{operation}")
+        kinds = _action_and_types(by_name, action)[1] if action else []
+        if any(re.sub(r"[^a-z0-9]", "", kind.lower()) in member.lower() for kind in kinds):
+            found.append(namespace)
+    if len(found) > 1:
+        raise ValueError(f"{operation} is an operation of {found} on a resource {member} names, not of one service")
+    return found[0] if found else None
+
+
+def pipe_role(documents: list[dict], source: dict, deliveries: dict, renamed: dict[str, dict[str, str]]) -> dict:
+    """What a pipe's execution role is checked for, from the vendored user guide and API reference of EventBridge
+    Pipes (`source`, `load_pipes_role_permissions`).
+
+    `sources` gives, by the namespace of the resource a pipe reads and its type, the actions the guide's list for that
+    source gives of that namespace, the one its list begins with ("For Amazon SQS, EventBridge requires the following
+    permissions to manage resources that are related to your Amazon SQS queue"), each on the resource type the
+    reference gives it. An action the reference gives no resource type, such as kinesis:ListStreams, is no action on
+    the source and is left out, as are the other namespaces' of a list, which are for logs, networks and secrets.
+
+    `targets` gives, by the service a target's ARN names, the call a pipe makes to it, by the target's InvocationType
+    and under `default` without one: the operation the reference links for the target's parameters ("REQUEST_RESPONSE
+    (default) - Invoke synchronously. For more information, see StartSyncExecution"), in the namespace whose resource
+    they name; and for a target the guide's batching page lists ("Pipes will use the batch API for the supported
+    enrichment or target even if the batch size is 1"), the call EventBridge's page on the target of that name gives
+    (`deliveries`, `load_eventbridgev2_target_permissions`), its batch API. Two calls for one target and InvocationType,
+    a target without a default call, two lists of one namespace, and an action the Service Reference does not list or
+    gives several resource types fail. A namespace the reference documents do not hold is left out."""
+    by_name = {document.get("Name"): document for document in documents}
+    sources: dict[str, dict[str, list[str]]] = {}
+    for each in source["sources"]:
+        namespace = each["actions"][0].split(":", 1)[0]
+        if namespace not in by_name:
+            continue
+        if namespace in sources:
+            raise ValueError(f"the EventBridge user guide gives two sources of {namespace}")
+        kinds: dict[str, list[str]] = {}
+        for action in each["actions"]:
+            if action.split(":", 1)[0] != namespace:
+                continue
+            listed, types = _action_and_types(by_name, action)
+            if listed is None or len(types) > 1:
+                raise ValueError(f"the EventBridge user guide says a pipe's role needs {action}, which the Service "
+                                 f"Reference gives the resource types {types}")
+            for kind in types:
+                kinds.setdefault(kind, []).append(action)
+        if not kinds:
+            raise ValueError(f"the EventBridge user guide's list for {each['title']} has no action on a resource")
+        sources[namespace] = dict(sorted(kinds.items()))
+
+    batched = {**deliveries, "targets": [page for page in deliveries["targets"]
+                                         if page["title"].removesuffix(" target") in source["batch"]["targets"]]}
+    targets = {service: {"default": call}
+               for service, call in subscriber_delivery(documents, batched, renamed)["targets"].items()}
+    for target in source["calls"]:
+        calls: dict[str, str] = {}
+        for call in target["calls"]:
+            namespace = _named_resource(by_name, renamed, call["operation"], target["parameters"])
+            if namespace is None:
+                continue
+            made = f"{namespace}:{call['operation']}"
+            for value in [call.get("invocationType"), "default" if call.get("default", True) else None]:
+                if value and calls.setdefault(value, made) != made:
+                    raise ValueError(f"the Pipes API reference links two calls for {value} of {target['parameters']}")
+        if not calls:
+            continue
+        if "default" not in calls:
+            raise ValueError(f"the Pipes API reference links no default call for {target['parameters']}")
+        service = _arn_service(by_name, _call_action(by_name, renamed, calls["default"]))
+        if targets.get(service, calls)["default"] != calls["default"]:
+            raise ValueError(f"the Pipes API reference links {calls['default']} for {service} targets, and the "
+                             f"EventBridge user guide gives {targets[service]['default']}")
+        targets[service] = dict(sorted(calls.items()))
+    return {"sources": dict(sorted(sources.items())), "targets": dict(sorted(targets.items()))}
+
+
 def _boolean_member_operations(model: dict, member: str) -> list[str]:
     """The operations of botocore's `model` whose request has `member`, sorted, each giving it as a boolean."""
     shapes = model["shapes"]
@@ -6860,6 +6958,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                                                               load_partitions()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
+        "pipeRole": pipe_role(documents, load_pipes_role_permissions(), load_eventbridgev2_target_permissions(),
+                              renamed),
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
@@ -7332,6 +7432,18 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                  or not all(re.fullmatch(r"[a-z0-9-]+", str(service)) and ACTION_RE.match(str(call))
                                             for service, call in delivery["targets"].items())):
         problems.append("subscriberDelivery is not a call by the service of a target's ARN and a dead-letter action")
+    pipe = document.get("pipeRole")
+    if pipe is not None and (
+            not isinstance(pipe, dict) or set(pipe) != {"sources", "targets"}
+            or not all(isinstance(kinds, dict) and kinds and all(
+                isinstance(actions, list) and actions
+                and all(ACTION_RE.match(str(action)) and action.startswith(f"{namespace}:") for action in actions)
+                for actions in kinds.values()) for namespace, kinds in pipe["sources"].items())
+            or not all(re.fullmatch(r"[a-z0-9-]+", str(service)) and isinstance(calls, dict) and "default" in calls
+                       and all(ACTION_RE.match(str(call)) for call in calls.values())
+                       for service, calls in pipe["targets"].items())):
+        problems.append("pipeRole is not a source's own actions by its resource type and a target's calls by "
+                        "InvocationType")
     for namespace, kinds in (document.get("executionRole") or {}).items():
         if not isinstance(kinds, dict) or not kinds:
             problems.append(f"executionRole {namespace} is not a map from each kind of execution to what it needs")
@@ -8118,6 +8230,12 @@ def main(argv: list[str] | None = None) -> int:
                           f"the EventBridge user guide does (run tools/aws/fetch_eventbridgev2_target_permissions.py)",
                           file=sys.stderr)
                     return 1
+                import fetch_pipes_role_permissions
+                if fetch_pipes_role_permissions.stale(load_pipes_role_permissions()):
+                    print(f"error: {PIPES_ROLE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
+                          f"EventBridge documentation does (run tools/aws/fetch_pipes_role_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             if args.source_dir is None:
                 import fetch_ssm_secret_references
                 if fetch_ssm_secret_references.stale(
@@ -8345,6 +8463,8 @@ def main(argv: list[str] | None = None) -> int:
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(
                         documents, load_eventbridgev2_target_permissions(), upstream),
+                    "pipeRole": pipe_role(documents, load_pipes_role_permissions(),
+                                          load_eventbridgev2_target_permissions(), upstream),
                     "executionRole": execution_role(documents, stepfunctions_permissions),
                     "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
                     "webIdentityClaims": web_identity_claims(claim_keys),
