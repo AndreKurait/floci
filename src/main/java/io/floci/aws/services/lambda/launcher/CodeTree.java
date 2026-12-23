@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.lambda.model.LambdaFunction;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 
@@ -24,6 +25,14 @@ final class CodeTree {
     private static final int BUFFER_BYTES = 64 * 1024;
 
     private CodeTree() {
+    }
+
+    /**
+     * The directory with the files of {@code fn}, which its code path can be a symbolic link to. It is the same until a
+     * deployment leads the path to another one.
+     */
+    static Path of(LambdaFunction fn) throws IOException {
+        return Path.of(fn.getCodeLocalPath()).toRealPath();
     }
 
     /** What a tree holds: the digest of every file's path and content, the same for equal trees wherever they are. */

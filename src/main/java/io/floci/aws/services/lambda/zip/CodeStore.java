@@ -7,17 +7,35 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 /**
  * Manages on-disk locations of extracted Lambda function code.
- * Each function gets its own directory under
+ * Each function gets its own path under
  * {@code <codePath>/<accountId>/@regions/<region>/}, mirroring the account- and
  * region-scoped Lambda namespace. The reserved namespace marker is intentional: it keeps
  * this layout disjoint from the preceding account/name layout, including when a legacy
  * function is named like a region.
+ *
+ * <p>The files of a package are in one directory under {@code <codePath>/<accountId>/@packages/}, however many functions
+ * and versions have it: the path of each is a symbolic link to that directory. Another function or version costs one
+ * link then, and the directory goes with the last of them. Floci changes no package once it is unpacked. A function that
+ * an earlier version of Floci deployed has its files at its path itself, as has one on a filesystem without symbolic
+ * links.
  */
 @ApplicationScoped
 public class CodeStore {
@@ -33,7 +51,28 @@ public class CodeStore {
     /** Namespace marker keeps the new layout disjoint from the preceding account/name layout. */
     private static final String REGIONS_DIR = "@regions";
 
+    private static final String PACKAGES_DIR = "@packages";
+
+    /** Writes the files of a package into a directory that does not exist yet. */
+    @FunctionalInterface
+    public interface Unpacking {
+        void into(Path directory) throws IOException;
+    }
+
+    /** Deletes a link, or puts another one in its place. */
+    @FunctionalInterface
+    private interface LinkChange {
+        void apply(Path link) throws IOException;
+    }
+
     private final Path baseDir;
+    /**
+     * How many functions and versions lead to each package. Guarded by itself, as every change of a link is. Those of an
+     * earlier run are missing until one of them is needed ({@link #usersOf}).
+     */
+    private final Map<Path, Integer> users = new HashMap<>();
+    /** The directories of the accounts whose packages of an earlier run are among the {@link #users}. */
+    private final Set<Path> countedAccounts = new HashSet<>();
 
     @Inject
     public CodeStore(EmulatorConfig config) {
@@ -84,14 +123,164 @@ public class CodeStore {
                 .resolve(sanitizeName(functionName) + VERSIONS_DIR_SUFFIX);
     }
 
-    /** Where one published version's own copy of the code lives. */
+    /** The path one published version has the code at. */
     public Path getVersionCodePath(String accountId, String region, String functionName, String version) {
         return getVersionsPath(accountId, region, functionName).resolve(sanitizeName(version));
     }
 
     /**
-     * Copies a function's current code into its own directory for {@code version}, replacing any
-     * directory already there. Returns null when there is nothing to copy, which is the case for
+     * Unpacks a package and leads {@code codePath} to it, in place of what is there. What reads the code meanwhile finds
+     * the one or the other there.
+     */
+    public void deploy(Path codePath, Unpacking unpacking) throws IOException {
+        Path target = codePath.toAbsolutePath().normalize();
+        Path directory = packagesOf(target).resolve(UUID.randomUUID().toString());
+        unpacking.into(directory);
+        synchronized (users) {
+            // This deployment, so that the package goes when it fails.
+            users.put(directory, 1);
+        }
+        try {
+            Path link;
+            try {
+                link = link(directory, target);
+            } catch (UnsupportedOperationException | FileSystemException e) {
+                LOG.debugv("{0} has its files itself, as it cannot be a symbolic link: {1}", target, e.getMessage());
+                ZipExtractor.install(directory, target);
+                return;
+            }
+            install(link, target);
+        } finally {
+            release(directory);
+        }
+    }
+
+    /**
+     * A further link to the package in {@code directory}, which lies beside {@code codePath} until {@link #install} puts
+     * it there. Null when nobody has the package any more.
+     */
+    Path link(Path directory, Path codePath) throws IOException {
+        Path target = codePath.toAbsolutePath().normalize();
+        Files.createDirectories(target.getParent());
+        Path link = target.resolveSibling(target.getFileName() + ".floci-staging-" + UUID.randomUUID());
+        synchronized (users) {
+            int before = usersOf(directory);
+            if (before == 0) {
+                return null;
+            }
+            createLink(link, link.getParent().relativize(directory));
+            users.put(directory, before + 1);
+        }
+        return link;
+    }
+
+    /** Package-private so that a test can stand in for a filesystem without symbolic links. */
+    void createLink(Path link, Path directory) throws IOException {
+        Files.createSymbolicLink(link, directory);
+    }
+
+    /** Puts {@code link} at {@code codePath}. The package that was there goes unless somebody else has it. */
+    void install(Path link, Path codePath) throws IOException {
+        Path target = codePath.toAbsolutePath().normalize();
+        try {
+            if (!change(target, previous -> replace(previous, link))) {
+                ZipExtractor.install(link, target);
+            }
+        } finally {
+            discard(link);
+        }
+    }
+
+    /** Deletes a link that is not in place. */
+    void discard(Path link) {
+        deleteDirectory(link, link.getFileName().toString());
+    }
+
+    /** The directory of the package that {@code codePath} leads to, or null when the files are there itself, or none. */
+    Path packageAt(Path codePath) throws IOException {
+        Path path = codePath.toAbsolutePath().normalize();
+        if (!Files.isSymbolicLink(path)) {
+            return null;
+        }
+        try {
+            Path directory = path.resolveSibling(Files.readSymbolicLink(path)).normalize();
+            return packagesOf(path).equals(directory.getParent()) ? directory : null;
+        } catch (NoSuchFileException deletedMeanwhile) {
+            return null;
+        }
+    }
+
+    /** Where the packages of the account are that {@code codePath} belongs to. */
+    private Path packagesOf(Path codePath) {
+        Path base = baseDir.toAbsolutePath().normalize();
+        return base.resolve(base.relativize(codePath).getName(0)).resolve(PACKAGES_DIR);
+    }
+
+    private static void replace(Path previous, Path link) throws IOException {
+        try {
+            Files.move(link, previous, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(link, previous, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /** Changes the link at {@code path}, and deletes the package it led to unless somebody else has it. False without a link. */
+    private boolean change(Path path, LinkChange change) throws IOException {
+        Path directory;
+        synchronized (users) {
+            directory = packageAt(path);
+            if (directory == null) {
+                return false;
+            }
+            // Counted while the link is still there.
+            users.put(directory, usersOf(directory));
+            change.apply(path);
+        }
+        release(directory);
+        return true;
+    }
+
+    /** Takes one user from a package, and deletes it with the last one. */
+    private void release(Path directory) {
+        synchronized (users) {
+            if (users.merge(directory, -1, Integer::sum) > 0) {
+                return;
+            }
+            // Nobody gets a link to it from now on.
+            users.remove(directory);
+        }
+        try {
+            FileTrees.delete(directory);
+        } catch (IOException e) {
+            LOG.warnv("Could not delete the package at {0}, which no function has any more: {1}", directory, e.getMessage());
+        }
+    }
+
+    /** How many functions and versions lead to a package, 0 when it is gone. Called with {@link #users} locked. */
+    private int usersOf(Path directory) throws IOException {
+        Path account = directory.getParent().getParent();
+        if (!users.containsKey(directory) && !countedAccounts.contains(account)) {
+            Map<Path, Integer> earlier = new HashMap<>();
+            // Three levels: the regions, their functions with the directories for versions, and the versions.
+            try (Stream<Path> paths = Files.walk(account.resolve(REGIONS_DIR), 3)) {
+                for (Path path : (Iterable<Path>) paths::iterator) {
+                    Path linked = packageAt(path);
+                    if (linked != null) {
+                        earlier.merge(linked, 1, Integer::sum);
+                    }
+                }
+            } catch (UncheckedIOException e) {
+                throw e.getCause();
+            }
+            earlier.forEach(users::putIfAbsent);
+            countedAccounts.add(account);
+        }
+        return users.getOrDefault(directory, 0);
+    }
+
+    /**
+     * Gives {@code version} the function's current package, in place of what the version has already. It gets a copy of
+     * files that are at the function's path itself. Returns null when there is no code, which is the case for
      * image-backed and hot-reload functions.
      */
     public Path copyForVersion(String accountId, String region, String functionName, String version, Path source)
@@ -100,6 +289,15 @@ public class CodeStore {
             return null;
         }
         Path target = getVersionCodePath(accountId, region, functionName, version);
+        Path directory = packageAt(source);
+        if (directory != null) {
+            Path link = link(directory, target);
+            if (link == null) {
+                return null;
+            }
+            install(link, target);
+            return target;
+        }
         deleteDirectory(target, functionName);
         try {
             FileTrees.copy(source, target);
@@ -112,7 +310,11 @@ public class CodeStore {
 
     /** Removes every published version's code for a function. */
     public void deleteVersions(String accountId, String region, String functionName) {
-        deleteDirectory(getVersionsPath(accountId, region, functionName), functionName);
+        Path versions = getVersionsPath(accountId, region, functionName);
+        for (Path version : entries(versions)) {
+            deleteDirectory(version, functionName);
+        }
+        deleteDirectory(versions, functionName);
     }
 
     /**
@@ -140,11 +342,13 @@ public class CodeStore {
     }
 
     private void deleteDirectory(Path path, String functionName) {
-        if (!Files.exists(path)) {
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
         try {
-            FileTrees.delete(path);
+            if (!change(path.toAbsolutePath().normalize(), Files::delete)) {
+                FileTrees.delete(path);
+            }
             LOG.debugv("Deleted code for function: {0}", functionName);
         } catch (IOException e) {
             LOG.warnv("Failed to delete code directory for {0}: {1}", functionName, e.getMessage());
@@ -152,14 +356,15 @@ public class CodeStore {
     }
 
     public boolean exists(String accountId, String region, String functionName) {
-        Path codePath = getCodePath(accountId, region, functionName);
-        if (!Files.exists(codePath)) {
-            return false;
-        }
-        try (Stream<Path> listing = Files.list(codePath)) {
-            return listing.findAny().isPresent();
+        return !entries(getCodePath(accountId, region, functionName)).isEmpty();
+    }
+
+    /** What is in a directory; nothing when there is none. */
+    private static List<Path> entries(Path directory) {
+        try (Stream<Path> listing = Files.list(directory)) {
+            return listing.toList();
         } catch (IOException e) {
-            return false;
+            return List.of();
         }
     }
 

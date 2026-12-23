@@ -38,6 +38,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -52,7 +53,7 @@ import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
-/** A package several functions name in S3 is unpacked once, and each of them has files of its own. */
+/** A package several functions name in S3 is unpacked once, and each of them has it whatever the others do. */
 class LambdaSharedPackagesTest {
 
     private static final String REGION = "us-east-1";
@@ -86,7 +87,7 @@ class LambdaSharedPackagesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"memory", "persistent"})
-    void eachFunctionHasItsOwnFilesOfAPackageUnpackedOnce(String s3Mode) throws IOException {
+    void aPackageIsUnpackedOnceForItsFunctionsAndVersions(String s3Mode) throws IOException {
         start(s3Mode);
         byte[] zip = upload("one");
 
@@ -106,17 +107,24 @@ class LambdaSharedPackagesTest {
             assertArrayEquals(zip, s3.getObject(LambdaService.tasksBucketName(REGION), LambdaService.codeObjectKey(function))
                     .getData());
         }
-        Files.writeString(index(second), "changed on the host");
+        assertEquals(1, packages());
+        lambda.updateFunctionCode(REGION, "second", Map.of("ZipFile", Base64.getEncoder().encodeToString(zip("two"))));
         lambda.deleteFunction(REGION, "first");
-        assertEquals(List.of("one", "one"), List.of(code(version), code(third)));
+        assertEquals(List.of("two", "one", "one"), List.of(code(second), code(version), code(third)));
         assertEquals("one", code(create("fourth")));
-        assertEquals(1, extractions());
+        assertEquals(2, extractions());
+        assertEquals(2, packages());
+
+        for (String name : List.of("second", "third", "fourth")) {
+            lambda.deleteFunction(REGION, name);
+        }
+        assertEquals(0, packages());
     }
 
-    /** The last function's files are the ones to be copied, so whatever happened to them must not go on to the next. */
+    /** Whatever happened to the files of a package on the host must not go on to the next function. */
     @ParameterizedTest
     @ValueSource(strings = {"edited", "added", "removed", "deleted", "redeployed"})
-    void filesThatHaveChangedAreNotCopied(String change) throws IOException {
+    void filesThatHaveChangedAreNotShared(String change) throws IOException {
         start("persistent");
         upload("one");
         LambdaFunction last = create("last");
@@ -156,7 +164,7 @@ class LambdaSharedPackagesTest {
         assertEquals(2, extractions());
     }
 
-    /** An update deploys the package anew also to the function whose files are the ones to be copied. */
+    /** An update deploys the package anew also to the function that has it already. */
     @Test
     void anUpdateWithTheSamePackageRestoresTheFunctionsFiles() throws IOException {
         start("persistent");
@@ -267,6 +275,13 @@ class LambdaSharedPackagesTest {
 
     private static String code(LambdaFunction function) throws IOException {
         return Files.readString(index(function));
+    }
+
+    /** How many packages are on disk. */
+    private long packages() throws IOException {
+        try (Stream<Path> packages = Files.list(directory.resolve("lambda").resolve(ACCOUNT).resolve("@packages"))) {
+            return packages.count();
+        }
     }
 
     /** How often a ZIP was unpacked, from memory or from disk. */

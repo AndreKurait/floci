@@ -367,7 +367,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.aliasStore = storageFactory != null ? new LambdaAliasStore(storageFactory) : null;
         this.targetResolver = new LambdaTargetResolver(functionStore, aliasStore);
         this.s3Service = null;
-        this.sharedPackages = new SharedPackages(null);
+        this.sharedPackages = new SharedPackages(null, codeStore);
         this.sqsService = null;
         this.poller = null;
         this.kinesisPoller = null;
@@ -583,7 +583,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.aliasStore = aliasStore;
         this.targetResolver = targetResolver;
         this.s3Service = s3Service;
-        this.sharedPackages = new SharedPackages(s3Service);
+        this.sharedPackages = new SharedPackages(s3Service, codeStore);
         this.sqsService = sqsService;
         this.poller = poller;
         this.kinesisPoller = kinesisPoller;
@@ -3324,7 +3324,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 .max(Comparator.comparingLong(v -> Long.parseLong(v.getVersion())));
     }
 
-    /** Publishes an owned code snapshot; a failed copy must not reference mutable {@code $LATEST}. */
+    /** Publishes an owned code snapshot; a failed one must not reference mutable {@code $LATEST}. */
     private String versionCodePath(String region, LambdaFunction fn, String version) {
         String current = fn.getCodeLocalPath();
         if (current == null || fn.getHotReloadHostPath() != null) {
@@ -3462,10 +3462,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             // with nothing in it, and hangs to the function timeout instead of failing (#1987). A
             // published version is an immutable snapshot of code plus configuration, so it carries the
             // code location for every package type, not only Zip.
-            // A version's own copy of the code, not a reference to $LATEST's directory. Sharing that
-            // directory meant a later UpdateFunctionCode rewrote what an already-published version
+            // A version's own path to the code, not a reference to $LATEST's. Sharing that path
+            // meant a later UpdateFunctionCode rewrote what an already-published version
             // ran, so the version advertised one CodeSha256 over a different build (issue #2958).
-            // Nothing to copy for image-backed or hot-reload functions, which keep the reference
+            // Nothing to do for image-backed or hot-reload functions, which keep the reference
             // they had: an image is already immutable by digest, and a hot-reload function's whole
             // point is that its bind-mounted directory tracks the developer's working tree.
             snapshot.setCodeLocalPath(versionCodePath(region, fn, String.valueOf(version)));
@@ -5036,7 +5036,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // Closed before the function's lock is taken: other functions may wait for this package with theirs held.
         try (zip) {
             SharedPackages.Destination destination = destination(fn, region);
-            zip.extractTo(zipExtractor, destination.codePath(), configuredZipMaxEntries(),
+            zip.deployTo(codeStore, destination.codePath(), zipExtractor, configuredZipMaxEntries(),
                     () -> storeDeploymentPackage(fn, zip, region));
             sharedPackages.installed(zip, destination);
         } catch (IOException e) {
@@ -5157,7 +5157,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return reads.read("code", s3Bucket, s3Key, s3ObjectVersion, region, reader);
     }
 
-    /** The files of a function that has the same package, or the ZIP, staged where the extractor stages too. */
+    /** A link to the files that functions with the same package have, or the ZIP, staged beside the function's code. */
     private DeploymentPackage open(LambdaFunction fn, S3Service.ObjectRead object, String region) throws IOException {
         DeploymentPackage opened = null;
         try (object) {

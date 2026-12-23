@@ -1,7 +1,6 @@
 package io.floci.aws.services.lambda.zip;
 
 import io.floci.aws.core.common.Digests;
-import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -22,8 +21,8 @@ import java.util.Map;
 
 /**
  * A .zip package on its way to a function or layer: the bytes when they are already in memory,
- * a copy staged on disk so a package read from S3 is never held in the heap, or its files, copied from
- * a function that has the same package ({@link SharedPackages}).
+ * a copy staged on disk so a package read from S3 is never held in the heap, or a link to its files when
+ * another function has them already ({@link SharedPackages}).
  */
 public final class DeploymentPackage implements AutoCloseable {
 
@@ -31,7 +30,7 @@ public final class DeploymentPackage implements AutoCloseable {
 
     private final byte[] bytes;
     private final Path file;
-    private final Path tree;
+    private final Path link;
     private final long size;
     private final String sha256;
     private SharedPackages.Source source;
@@ -42,19 +41,24 @@ public final class DeploymentPackage implements AutoCloseable {
         this(bytes, file, null, size, sha256);
     }
 
-    private DeploymentPackage(byte[] bytes, Path file, Path tree, long size, String sha256) {
+    private DeploymentPackage(byte[] bytes, Path file, Path link, long size, String sha256) {
         this.bytes = bytes;
         this.file = file;
-        this.tree = tree;
+        this.link = link;
         this.size = size;
         this.sha256 = sha256;
     }
 
-    /** The package {@code source} whose files {@code tree} already holds, to be moved into place, and whose ZIP is stored. */
-    static DeploymentPackage unpackedAt(Path tree, SharedPackages.Source source, String sha256, String storedETag) {
-        DeploymentPackage unpacked = new DeploymentPackage(null, null, tree, source.size(), sha256);
+    /**
+     * The package {@code source}, which is unpacked where {@code link} leads and whose ZIP is stored for the function
+     * already. {@code whenClosed} deletes the link unless {@link #deployTo} has put it into place.
+     */
+    static DeploymentPackage linked(Path link, SharedPackages.Source source, String sha256, String storedETag,
+                                    Runnable whenClosed) {
+        DeploymentPackage unpacked = new DeploymentPackage(null, null, link, source.size(), sha256);
         unpacked.source = source;
         unpacked.storedETag = storedETag;
+        unpacked.whenClosed = whenClosed;
         return unpacked;
     }
 
@@ -122,12 +126,22 @@ public final class DeploymentPackage implements AutoCloseable {
         return sha256;
     }
 
+    /**
+     * Makes this the code of the function at {@code codePath}. {@code beforeInstall} stores the ZIP for the function, so it
+     * runs only for a package that is not stored yet.
+     */
+    public void deployTo(CodeStore codeStore, Path codePath, ZipExtractor extractor, int maxEntries,
+                         Runnable beforeInstall) throws IOException {
+        if (link != null) {
+            codeStore.install(link, codePath);
+        } else {
+            codeStore.deploy(codePath, directory -> extractTo(extractor, directory, maxEntries, beforeInstall));
+        }
+    }
+
     public void extractTo(ZipExtractor extractor, Path targetDir, int maxEntries, Runnable beforeInstall)
             throws IOException {
-        if (tree != null) {
-            // Its ZIP is stored for the function already, which is what callers do before the install.
-            ZipExtractor.install(tree, targetDir.toAbsolutePath().normalize());
-        } else if (file != null) {
+        if (file != null) {
             extractor.extractTo(file, targetDir, maxEntries, beforeInstall);
         } else if (bytes != null) {
             extractor.extractTo(bytes, targetDir, maxEntries, beforeInstall);
@@ -157,11 +171,9 @@ public final class DeploymentPackage implements AutoCloseable {
         try {
             if (file != null) {
                 Files.deleteIfExists(file);
-            } else if (tree != null) {
-                FileTrees.delete(tree);
             }
         } catch (IOException e) {
-            LOG.warnv("Could not delete the staged package {0}: {1}", file != null ? file : tree, e.getMessage());
+            LOG.warnv("Could not delete the staged package {0}: {1}", file, e.getMessage());
         } finally {
             if (whenClosed != null) {
                 whenClosed.run();
