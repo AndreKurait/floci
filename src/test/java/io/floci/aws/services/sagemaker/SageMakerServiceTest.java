@@ -622,22 +622,22 @@ class SageMakerServiceTest {
     }
 
     /**
-     * A record from before stores were account-scoped is moved into the default account, not copied there: a second
-     * restart restores it once, and a deleting one is gone for good.
+     * A record from before stores were account-scoped that names no account is moved into the default account, not
+     * copied there: a second restart restores it once, and a deleting one is gone for good.
      */
     @Test
     void aRecordFromBeforeAccountScopedStoresIsMovedNotCopied() {
         InMemoryStorage<String, EndpointResource> raw = new InMemoryStorage<>();
         AccountAwareStorageBackend<EndpointResource> endpoints =
                 new AccountAwareStorageBackend<>(raw, null, DEFAULT_ACCOUNT);
-        SageMakerEndpointManager manager = mock(SageMakerEndpointManager.class);
-        SageMakerService service = restoringService(endpoints, manager);
         EndpointResource legacy = endpoint("InService", "legacy");
         legacy.accountId = null;
         raw.put("us-east-1::legacy", legacy);
         EndpointResource gone = endpoint("Deleting", "gone");
         gone.accountId = null;
         raw.put("us-east-1::gone", gone);
+        SageMakerEndpointManager manager = mock(SageMakerEndpointManager.class);
+        SageMakerService service = restoringService(endpoints, manager);
 
         service.restorePersistedRuntime();
         service.restorePersistedRuntime();

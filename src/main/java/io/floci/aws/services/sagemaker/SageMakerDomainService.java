@@ -34,9 +34,11 @@ import java.util.function.Function;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.AwsArnUtils.accountOrDefault;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.registerLegacyOwner;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.scanInAccount;
 
 @ApplicationScoped
@@ -65,6 +67,9 @@ public class SageMakerDomainService {
         this.regionResolver = regionResolver;
         this.mapper = mapper;
         this.clock = clock;
+        // What was saved before stores kept accounts apart goes to the account its ARN names.
+        registerLegacyOwner(domains, domain -> accountOrDefault(domain.domainArn, domain.accountId));
+        registerLegacyOwner(profiles, profile -> accountOrDefault(profile.userProfileArn, profile.accountId));
     }
 
     public synchronized ObjectNode createDomain(JsonNode request, String region) {

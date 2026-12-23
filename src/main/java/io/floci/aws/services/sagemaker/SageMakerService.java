@@ -40,9 +40,11 @@ import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
+import static io.floci.aws.core.common.AwsArnUtils.accountOrDefault;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.registerLegacyOwner;
 
 @ApplicationScoped
 public class SageMakerService {
@@ -101,6 +103,11 @@ public class SageMakerService {
         this.endpointManager = endpointManager;
         this.trainingRunner = trainingRunner;
         this.clock = clock;
+        // What was saved before stores kept accounts apart goes to the account its ARN names.
+        registerLegacyOwner(modelStore, model -> accountOrDefault(model.modelArn, model.accountId));
+        registerLegacyOwner(endpointConfigStore, cfg -> accountOrDefault(cfg.endpointConfigArn, cfg.accountId));
+        registerLegacyOwner(endpointStore, ep -> accountOrDefault(ep.endpointArn, ep.accountId));
+        registerLegacyOwner(trainingJobStore, job -> accountOrDefault(job.trainingJobArn, job.accountId));
     }
 
     public synchronized ObjectNode createModel(JsonNode request, String region) {
@@ -568,12 +575,6 @@ public class SageMakerService {
      * container. Every endpoint is tried, and the ones that could not be restored are thrown together at the end.
      */
     public synchronized void restorePersistedRuntime() {
-        if (endpointStore instanceof AccountAwareStorageBackend<EndpointResource> aware) {
-            // Records from before stores were account-scoped belong to the default account; move them there, so the
-            // restore writes and deletes the records the store reads.
-            aware.migrateLegacyEntries(regionResolver.getDefaultAccountId(), key -> true,
-                    ep -> regionKey(ep.region, ep.endpointName), ep -> true);
-        }
         RuntimeException failure = null;
         for (AccountEntry<EndpointResource> entry : persistedEndpoints()) {
             EndpointResource ep = entry.value();
