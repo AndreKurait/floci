@@ -31,10 +31,10 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
+import io.floci.aws.services.apigateway.ApiGatewayService.ResolvedApiKey;
 import io.floci.aws.services.apigateway.ApiGatewayService.StageWithResponseCache;
 import io.floci.aws.services.apigateway.StageResponseCache.CachedResponse;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
-import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.apigateway.model.GatewayResponse;
 import io.floci.aws.services.apigateway.model.GatewayResponseType;
 import io.floci.aws.services.apigateway.model.Integration;
@@ -43,8 +43,6 @@ import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.apigateway.model.TestInvokeMethodResult;
-import io.floci.aws.services.apigateway.model.UsagePlan;
-import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -663,7 +661,7 @@ public class ApiGatewayExecuteController {
         // the usageIdentifierKey the Lambda authorizer returns, resolved once it has run.
         boolean keyFromAuthorizer = apiGatewayService.getRestApi(region, apiId).readsApiKeyFromAuthorizer();
         ResolvedApiKey resolvedApiKey = keyFromAuthorizer ? null
-                : resolveApiKey(region, apiId, stageName, headers.getHeaderString("x-api-key"));
+                : apiGatewayService.resolveApiKey(region, apiId, stageName, headers.getHeaderString("x-api-key")).orElse(null);
 
         // AWS_IAM is verified before the CUSTOM authorizer path because it gates the request on the
         // caller's signature rather than on a Lambda's verdict, and a method carries one
@@ -699,7 +697,8 @@ public class ApiGatewayExecuteController {
         AuthorizerResult authorizerResult = invokeAuthorizer(scope, region, apiId, stageName, httpMethod, path, matched.getPath(), matched.getId(), stage, method, headers, uriInfo, resolvedApiKey);
         if (authorizerResult.errorResponse() != null) return authorizerResult.errorResponse();
         if (keyFromAuthorizer) {
-            resolvedApiKey = resolveApiKey(region, apiId, stageName, authorizerResult.usageIdentifierKey());
+            resolvedApiKey = apiGatewayService.resolveApiKey(region, apiId, stageName,
+                    authorizerResult.usageIdentifierKey()).orElse(null);
             scope = scope.withIdentity(resolvedApiKey, iamIdentity);
         }
 
@@ -1903,46 +1902,6 @@ public class ApiGatewayExecuteController {
         }
         return node.toString();
     }
-
-    /**
-     * Resolves the API key id and value for a request by matching the key value it carries (the
-     * {@code x-api-key} header, or a Lambda authorizer's {@code usageIdentifierKey}) against usage
-     * plan keys linked to this (apiId, stageName) pair.
-     *
-     * <p>Returns {@code null} when the value is missing or does not match any enabled key linked
-     * to this (apiId, stage) through a usage plan.
-     */
-    private ResolvedApiKey resolveApiKey(String region, String apiId, String stageName, String keyValue) {
-        if (keyValue == null || keyValue.isBlank()) {
-            return null;
-        }
-        // Find all usage plans that include this (apiId, stage) pair
-        for (UsagePlan plan : apiGatewayService.getUsagePlans(region)) {
-            boolean planCoversStage = plan.getApiStages().stream()
-                    .anyMatch(s -> apiId.equals(s.apiId()) && stageName.equals(s.stage()));
-            if (!planCoversStage) continue;
-            // Check if any key in this plan matches the header value. The usage plan key holds a copy
-            // of the value, so the key itself must still exist and be enabled for the match to count.
-            for (UsagePlanKey planKey : apiGatewayService.getUsagePlanKeys(region, plan.getId())) {
-                if (!keyValue.equals(planKey.getValue())) {
-                    continue;
-                }
-                if (apiGatewayService.findApiKey(region, planKey.getId())
-                        .filter(ApiKey::isEnabled)
-                        .isPresent()) {
-                    return new ResolvedApiKey(planKey.getId(), planKey.getValue(), plan.getId());
-                }
-            }
-        }
-        return null;
-    }
-
-    /**
-     * The id and value of an API key matched to a request via a usage plan. A REQUEST authorizer
-     * resolves {@code GetApiKey} by id (event.requestContext.identity.apiKeyId), while the key
-     * value is carried separately under identity.apiKey. The usage plan is the one metering the call.
-     */
-    private record ResolvedApiKey(String id, String value, String usagePlanId) {}
 
     private String buildMethodArn(String region, String apiId, String stageName, String httpMethod, String requestPath) {
         String normalizedPath = requestPath == null ? "" : requestPath.replaceFirst("^/", "");

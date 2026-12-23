@@ -230,7 +230,7 @@ class WebSocketHandlerFailureTest {
         route.setAuthorizerId("auth");
         when(authorizer.invokeAndEvaluate(theUpgradesConnection(), eq("auth"),
                 anyMap(), anyMap(), any(RequestConnection.class), anyMap()))
-                .thenReturn(new WebSocketAuthorizerService.AuthorizerResult(false, 403, Map.of(), 0));
+                .thenReturn(new WebSocketAuthorizerService.AuthorizerResult(false, 403, Map.of(), null, 0));
         List<LogRecord> records = LogCapture.capture(WebSocketHandler.class, () -> {
             upgrade();
             completeTask();

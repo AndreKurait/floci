@@ -667,6 +667,25 @@ public class ApiGatewayV2JsonHandler {
         if (r.getRouteResponseSelectionExpression() != null) {
             node.put("RouteResponseSelectionExpression", r.getRouteResponseSelectionExpression());
         }
+        node.put("ApiKeyRequired", r.isApiKeyRequired());
+        if (r.getModelSelectionExpression() != null) {
+            node.put("ModelSelectionExpression", r.getModelSelectionExpression());
+        }
+        if (r.getOperationName() != null) {
+            node.put("OperationName", r.getOperationName());
+        }
+        if (r.getRequestModels() != null) {
+            r.getRequestModels().forEach(node.putObject("RequestModels")::put);
+        }
+        if (r.getRequestParameters() != null) {
+            ObjectNode parameters = node.putObject("RequestParameters");
+            r.getRequestParameters().forEach((name, constraints) -> {
+                ObjectNode parameter = parameters.putObject(name);
+                if (constraints.required() != null) {
+                    parameter.put("Required", constraints.required());
+                }
+            });
+        }
         return node;
     }
 

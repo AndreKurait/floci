@@ -80,25 +80,27 @@ public class WebSocketAuthorizerService {
      * @param authorizer         what the connection's events carry as {@code requestContext.authorizer}: the
      *                           function's {@code principalId} and its {@code context}, each value as a string, as
      *                           AWS gives them. Null when no authorizer function ran
+     * @param usageIdentifierKey the API key the function returned, null when it returned none
      * @param integrationLatency how long the authorizer function took, in milliseconds
      */
     public record AuthorizerResult(boolean allowed, int statusCode, Map<String, String> authorizer,
-                                   long integrationLatency) {
+                                   String usageIdentifierKey, long integrationLatency) {
 
-        public static AuthorizerResult allow(Map<String, String> authorizer, long integrationLatency) {
-            return new AuthorizerResult(true, 200, authorizer, integrationLatency);
+        public static AuthorizerResult allow(Map<String, String> authorizer, String usageIdentifierKey,
+                                             long integrationLatency) {
+            return new AuthorizerResult(true, 200, authorizer, usageIdentifierKey, integrationLatency);
         }
 
         public static AuthorizerResult deny() {
-            return new AuthorizerResult(false, 403, null, 0);
+            return new AuthorizerResult(false, 403, null, null, 0);
         }
 
         public static AuthorizerResult unauthorized() {
-            return new AuthorizerResult(false, 401, null, 0);
+            return new AuthorizerResult(false, 401, null, null, 0);
         }
 
         public static AuthorizerResult error() {
-            return new AuthorizerResult(false, 500, null, 0);
+            return new AuthorizerResult(false, 500, null, null, 0);
         }
     }
 
@@ -239,7 +241,9 @@ public class WebSocketAuthorizerService {
                 return AuthorizerResult.deny();
             }
 
-            return AuthorizerResult.allow(authorizerContext(policy), integrationLatency);
+            JsonNode usageIdentifierKey = policy.path("usageIdentifierKey");
+            return AuthorizerResult.allow(authorizerContext(policy),
+                    usageIdentifierKey.isString() ? JsonNodes.asText(usageIdentifierKey) : null, integrationLatency);
         } catch (Exception e) {
             LOG.warnv(e, "Failed to parse authorizer policy for API {0}: {1}", apiId, e.getMessage());
             return AuthorizerResult.error();

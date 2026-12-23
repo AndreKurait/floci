@@ -70,6 +70,8 @@ public class WebSocketHandler {
     private static final Logger LOG = Logger.getLogger(WebSocketHandler.class);
     private static final String VERIFIED_CALLER = WebSocketHandler.class.getName() + ".caller";
     private static final String CALLER_IDENTITY_REQUIRED = WebSocketHandler.class.getName() + ".callerRequired";
+    /** The key selection expression that reads the API key a Lambda authorizer returned. */
+    private static final String KEY_FROM_AUTHORIZER = "$context.authorizer.usageIdentifierKey";
 
     private final ApiGatewayV2Service apiGatewayV2Service;
     private final ApiGatewayService apiGatewayService;
@@ -509,6 +511,10 @@ public class WebSocketHandler {
                         ctx.response().setStatusCode(authResult.statusCode()).end();
                         return;
                     }
+                    if (lacksRequiredApiKey(ctx, connectRoute, connection, authResult.usageIdentifierKey())) {
+                        ctx.response().setStatusCode(403).end();
+                        return;
+                    }
                     // Authorizer allowed — the connection keeps what it returned for every later event
                     connection.setAuthorizer(authResult.authorizer());
                     if (connectRoute.getTarget() == null) {
@@ -522,6 +528,8 @@ public class WebSocketHandler {
                             apiId, e.getMessage());
                     ctx.response().setStatusCode(500).end();
                 });
+            } else if (lacksRequiredApiKey(ctx, connectRoute, connection, null)) {
+                ctx.response().setStatusCode(403).end();
             } else if (connectRoute.getTarget() == null) {
                 // No authorizer and no integration
                 completeUpgrade(ctx, connection);
@@ -536,6 +544,25 @@ public class WebSocketHandler {
             // No $connect route — complete the upgrade directly
             completeUpgrade(ctx, connection);
         }
+    }
+
+    /**
+     * Whether the {@code $connect} route requires an API key and the client gave none that a usage plan of the stage
+     * holds. The key is read as the API's key selection expression says, whose only two values AWS supports are the
+     * {@code x-api-key} header and the key a Lambda authorizer returned, checked once the client is authorized as a
+     * REST API's is.
+     */
+    private boolean lacksRequiredApiKey(RoutingContext ctx, Route connectRoute, ConnectionInfo connection,
+                                        String usageIdentifierKey) {
+        if (!connectRoute.isApiKeyRequired()) {
+            return false;
+        }
+        String region = connection.getRegion();
+        String apiId = connection.getApiId();
+        String key = KEY_FROM_AUTHORIZER.equals(apiGatewayV2Service.getApi(region, apiId).getApiKeySelectionExpression())
+                ? usageIdentifierKey : ctx.request().getHeader("x-api-key");
+        return apiGatewayService == null
+                || apiGatewayService.resolveApiKey(region, apiId, connection.getStageName(), key).isEmpty();
     }
 
     /**

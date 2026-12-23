@@ -77,7 +77,7 @@ class WebSocketConnectAuthorizerTest {
     @Test
     void aCustomConnectRouteWithNoIntegrationConnectsWhenItsAuthorizerAllows() {
         when(authorizerService.invokeAndEvaluate(eq(connection), eq("auth"), any(), any(), any(), any()))
-                .thenReturn(WebSocketAuthorizerService.AuthorizerResult.allow(Map.of("principalId", "user"), 0));
+                .thenReturn(WebSocketAuthorizerService.AuthorizerResult.allow(Map.of("principalId", "user"), null, 0));
 
         handler.connect(ctx, customRoute(), connection, null, Map.of());
 

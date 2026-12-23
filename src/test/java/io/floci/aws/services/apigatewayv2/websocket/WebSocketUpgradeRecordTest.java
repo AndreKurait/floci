@@ -220,7 +220,7 @@ class WebSocketUpgradeRecordTest {
         Map<String, String> returned = Map.of("principalId", "user", "tenant", "7");
         when(authorizer.invokeAndEvaluate(any(ConnectionInfo.class), eq("auth"), anyMap(), anyMap(),
                 any(RequestConnection.class), anyMap()))
-                .thenReturn(WebSocketAuthorizerService.AuthorizerResult.allow(returned, 3));
+                .thenReturn(WebSocketAuthorizerService.AuthorizerResult.allow(returned, null, 3));
         when(invoker.invoke(eq(REGION), eq("api"), eq("prod"), eq("$connect"), same(integration),
                 nullable(String.class), anyMap(), anyMap(), anyMap()))
                 .thenReturn(new WebSocketIntegrationInvoker.IntegrationResult(200, null, null, Map.of()));

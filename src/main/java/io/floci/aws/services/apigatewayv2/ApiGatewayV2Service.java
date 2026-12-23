@@ -570,9 +570,35 @@ public class ApiGatewayV2Service {
         route.setAuthorizationScopes(toStringList(request.get("authorizationScopes")));
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
+        setRequestSettings(route, request);
 
         routeStore.put(routeKey(region, apiId, route.getRouteId()), route);
         return route;
+    }
+
+    /** Sets the request settings {@code request} gives a value for; a route keeps the others. */
+    private static void setRequestSettings(Route route, Map<String, Object> request) {
+        if (request.get("apiKeyRequired") != null) {
+            route.setApiKeyRequired(booleanValue(request.get("apiKeyRequired")));
+        }
+        if (request.get("modelSelectionExpression") != null) {
+            route.setModelSelectionExpression(String.valueOf(request.get("modelSelectionExpression")));
+        }
+        if (request.get("operationName") != null) {
+            route.setOperationName(String.valueOf(request.get("operationName")));
+        }
+        if (request.get("requestModels") instanceof Map<?, ?> models) {
+            Map<String, String> requestModels = new LinkedHashMap<>();
+            models.forEach((key, model) -> requestModels.put(String.valueOf(key), stringOrNull(model)));
+            route.setRequestModels(requestModels);
+        }
+        if (request.get("requestParameters") instanceof Map<?, ?> parameters) {
+            Map<String, Route.ParameterConstraints> requestParameters = new LinkedHashMap<>();
+            parameters.forEach((name, constraints) -> requestParameters.put(String.valueOf(name),
+                    new Route.ParameterConstraints(constraints instanceof Map<?, ?> c
+                            ? booleanOrNull(c.get("required")) : null)));
+            route.setRequestParameters(requestParameters);
+        }
     }
 
     public Route getRoute(String region, String apiId, String routeId) {
@@ -627,6 +653,11 @@ public class ApiGatewayV2Service {
         restored.setAuthorizationScopes(route.getAuthorizationScopes());
         restored.setTarget(route.getTarget());
         restored.setRouteResponseSelectionExpression(route.getRouteResponseSelectionExpression());
+        restored.setApiKeyRequired(route.isApiKeyRequired());
+        restored.setModelSelectionExpression(route.getModelSelectionExpression());
+        restored.setOperationName(route.getOperationName());
+        restored.setRequestModels(route.getRequestModels());
+        restored.setRequestParameters(route.getRequestParameters());
         routeStore.put(routeKey(region, apiId, restored.getRouteId()), restored);
     }
 
@@ -653,6 +684,7 @@ public class ApiGatewayV2Service {
         if (request.containsKey("routeResponseSelectionExpression") && request.get("routeResponseSelectionExpression") != null) {
             route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
         }
+        setRequestSettings(route, request);
 
         routeStore.put(routeKey(region, apiId, routeId), route);
         return route;

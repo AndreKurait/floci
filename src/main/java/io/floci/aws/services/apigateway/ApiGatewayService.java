@@ -2749,6 +2749,44 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return usagePlanKeyStore.scan(k -> k.startsWith(prefix));
     }
 
+    /**
+     * Resolves the API key id and value for a request by matching the key value it carries (the
+     * {@code x-api-key} header, or a Lambda authorizer's {@code usageIdentifierKey}) against usage
+     * plan keys linked to this (apiId, stageName) pair, of a REST or a WebSocket API.
+     *
+     * <p>Empty when the value is missing or does not match any enabled key linked to this
+     * (apiId, stage) through a usage plan.
+     */
+    public Optional<ResolvedApiKey> resolveApiKey(String region, String apiId, String stageName, String keyValue) {
+        if (keyValue == null || keyValue.isBlank()) {
+            return Optional.empty();
+        }
+        // Find all usage plans that include this (apiId, stage) pair
+        for (UsagePlan plan : getUsagePlans(region)) {
+            boolean planCoversStage = plan.getApiStages().stream()
+                    .anyMatch(s -> apiId.equals(s.apiId()) && stageName.equals(s.stage()));
+            if (!planCoversStage) {
+                continue;
+            }
+            // Check if any key in this plan matches the header value. The usage plan key holds a copy
+            // of the value, so the key itself must still exist and be enabled for the match to count.
+            for (UsagePlanKey planKey : getUsagePlanKeys(region, plan.getId())) {
+                if (keyValue.equals(planKey.getValue())
+                        && findApiKey(region, planKey.getId()).filter(ApiKey::isEnabled).isPresent()) {
+                    return Optional.of(new ResolvedApiKey(planKey.getId(), planKey.getValue(), plan.getId()));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The id and value of an API key matched to a request via a usage plan. A REQUEST authorizer
+     * resolves {@code GetApiKey} by id (event.requestContext.identity.apiKeyId), while the key
+     * value is carried separately under identity.apiKey. The usage plan is the one metering the call.
+     */
+    public record ResolvedApiKey(String id, String value, String usagePlanId) {}
+
     public PaginatedResult<UsagePlanKey> getUsagePlanKeyPage(String region, String usagePlanId, Integer limit,
                                                              String position) {
         return pageById(getUsagePlanKeys(region, usagePlanId), UsagePlanKey::getId, limit, position);

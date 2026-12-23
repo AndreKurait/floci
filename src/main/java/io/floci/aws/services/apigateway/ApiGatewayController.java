@@ -3019,6 +3019,25 @@ public class ApiGatewayController {
         }
         if (r.getTarget() != null) node.put("target", r.getTarget());
         if (r.getRouteResponseSelectionExpression() != null) node.put("routeResponseSelectionExpression", r.getRouteResponseSelectionExpression());
+        node.put("apiKeyRequired", r.isApiKeyRequired());
+        if (r.getModelSelectionExpression() != null) {
+            node.put("modelSelectionExpression", r.getModelSelectionExpression());
+        }
+        if (r.getOperationName() != null) {
+            node.put("operationName", r.getOperationName());
+        }
+        if (r.getRequestModels() != null) {
+            r.getRequestModels().forEach(node.putObject("requestModels")::put);
+        }
+        if (r.getRequestParameters() != null) {
+            ObjectNode parameters = node.putObject("requestParameters");
+            r.getRequestParameters().forEach((name, constraints) -> {
+                ObjectNode parameter = parameters.putObject(name);
+                if (constraints.required() != null) {
+                    parameter.put("required", constraints.required());
+                }
+            });
+        }
         return node;
     }
 
