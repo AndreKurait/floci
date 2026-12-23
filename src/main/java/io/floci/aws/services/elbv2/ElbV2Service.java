@@ -1350,9 +1350,25 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                           Integer healthyThreshold, Integer unhealthyThreshold,
                                           String matcher, String grpcMatcher, String ipAddressType,
                                           Map<String, String> initialTags) {
+        return createTargetGroup(region, name, protocol, protocolVersion, port, vpcId, targetType,
+                healthCheckProtocol, healthCheckPort, healthCheckEnabled, healthCheckPath, healthCheckInterval,
+                healthCheckTimeout, healthyThreshold, unhealthyThreshold, matcher, grpcMatcher, ipAddressType,
+                initialTags, null);
+    }
+
+    /** CreateTargetGroup with the {@code TargetControlPort} it can carry; null stores none. */
+    public TargetGroup createTargetGroup(String region, String name, String protocol, String protocolVersion,
+                                          Integer port, String vpcId, String targetType,
+                                          String healthCheckProtocol, String healthCheckPort,
+                                          Boolean healthCheckEnabled, String healthCheckPath,
+                                          Integer healthCheckInterval, Integer healthCheckTimeout,
+                                          Integer healthyThreshold, Integer unhealthyThreshold,
+                                          String matcher, String grpcMatcher, String ipAddressType,
+                                          Map<String, String> initialTags, Integer targetControlPort) {
         validateHealthCheckTimeout(healthCheckTimeout);
         validateHealthCheckInterval(healthCheckInterval);
         validatePort(port, "port");
+        validatePort(targetControlPort, "targetControlPort");
         validateName(name, "target group");
         if (port == null && !"lambda".equals(targetType)) {
             throw new AwsException("ValidationError", "A port must be specified", 400);
@@ -1386,6 +1402,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         tg.setVpcId(vpcId);
         tg.setTargetType(groupTargetType);
         tg.setIpAddressType(ipAddressType != null ? ipAddressType : "ipv4");
+        tg.setTargetControlPort(targetControlPort);
         tg.setRegion(region);
 
         TargetGroup defaults = defaultHealthCheck(groupProtocol, protocolVersion, groupTargetType, checkProtocol);
@@ -1658,6 +1675,31 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public void modifyTargetGroupAttributes(String region, String arn, Map<String, String> newAttrs) {
         TargetGroup tg = requireTargetGroup(region, arn);
         tg.getAttributes().putAll(newAttrs);
+        persistRegion(targetGroups, region);
+    }
+
+    /** The port a request stored for the target optimizer's control agent, or null while none did. */
+    public Integer targetControlPort(String region, String arn) {
+        return requireTargetGroup(region, arn).getTargetControlPort();
+    }
+
+    /**
+     * Stores the port on which the target control agent and the load balancer would exchange management
+     * traffic. ModifyTargetGroup has no such member, so only a stack update reaches this for a group that
+     * exists. Floci keeps the number and runs no agent exchange. A value outside 1 to 65535 is a
+     * validation error and leaves the stored port as it was.
+     */
+    public void setTargetControlPort(String region, String arn, Integer port) {
+        validatePort(port, "targetControlPort");
+        TargetGroup tg = requireTargetGroup(region, arn);
+        tg.setTargetControlPort(port);
+        persistRegion(targetGroups, region);
+    }
+
+    /** Puts back the port a failed CloudFormation update replaced; null means no request had set one. */
+    public void restoreTargetControlPort(String region, String arn, Integer previous) {
+        TargetGroup tg = requireTargetGroup(region, arn);
+        tg.setTargetControlPort(previous);
         persistRegion(targetGroups, region);
     }
 

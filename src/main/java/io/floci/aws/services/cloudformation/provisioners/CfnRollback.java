@@ -84,6 +84,7 @@ public final class CfnRollback {
     public static final String LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerAttributesUpdateSnapshot";
     public static final String LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerSourceNatUpdateSnapshot";
     public static final String TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupAttributesUpdateSnapshot";
+    public static final String TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupControlPortUpdateSnapshot";
     public static final String LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociListenerAttributesUpdateSnapshot";
 
     /**

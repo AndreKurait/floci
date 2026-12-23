@@ -31,6 +31,7 @@ public class TargetGroup {
     private List<String> loadBalancerArns = new ArrayList<>();
     private String targetType;
     private String ipAddressType;
+    private Integer targetControlPort;
     private String region;
     private Map<String, String> attributes = new LinkedHashMap<>();
     private List<TargetDescription> targets = new ArrayList<>();
@@ -93,6 +94,9 @@ public class TargetGroup {
 
     public String getIpAddressType() { return ipAddressType; }
     public void setIpAddressType(String ipAddressType) { this.ipAddressType = ipAddressType; }
+
+    public Integer getTargetControlPort() { return targetControlPort; }
+    public void setTargetControlPort(Integer targetControlPort) { this.targetControlPort = targetControlPort; }
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }

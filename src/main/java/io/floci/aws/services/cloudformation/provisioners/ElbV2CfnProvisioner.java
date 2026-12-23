@@ -89,6 +89,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR,
             HEALTH_UPDATE_SNAPSHOT_ATTR, ATTRIBUTES_UPDATE_SNAPSHOT_ATTR, TAGS_UPDATE_SNAPSHOT_ATTR);
@@ -97,6 +98,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private final ElbV2CfnLoadBalancerAttributes loadBalancerAttributes;
     private final ElbV2CfnLoadBalancerSourceNat loadBalancerSourceNat;
     private final ElbV2CfnTargetGroupAttributes targetGroupAttributes;
+    private final ElbV2CfnTargetGroupControlPort targetGroupControlPort;
     private final ElbV2CfnListenerAttributes listenerAttributes;
 
     @Inject
@@ -105,6 +107,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         this.loadBalancerAttributes = new ElbV2CfnLoadBalancerAttributes(elbV2Service);
         this.loadBalancerSourceNat = new ElbV2CfnLoadBalancerSourceNat(elbV2Service);
         this.targetGroupAttributes = new ElbV2CfnTargetGroupAttributes(elbV2Service);
+        this.targetGroupControlPort = new ElbV2CfnTargetGroupControlPort(elbV2Service);
         this.listenerAttributes = new ElbV2CfnListenerAttributes(elbV2Service);
     }
 
@@ -229,6 +232,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         for (String attribute : List.of(CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR)) {
             String snapshot = attempted.getAttributes().get(attribute);
             if (snapshot != null) {
@@ -317,6 +321,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private void restorePriorTargetGroup(StackResource resource) {
         RuntimeException failure = null;
         for (Runnable restore : List.<Runnable>of(() -> restorePriorTags(resource), () -> targetGroupAttributes.restore(resource),
+                () -> targetGroupControlPort.restore(resource),
                 () -> restorePriorRegistrations(resource), () -> restorePriorHealth(resource))) {
             try {
                 restore.run();
@@ -562,6 +567,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String protocol = ctx.resolveOptional(props, "Protocol");
         String protocolVersion = ctx.resolveOptional(props, "ProtocolVersion");
         Integer port = ctx.resolveOptionalInt(props, "Port");
+        Integer declaredControlPort = ctx.resolveOptionalInt(props, "TargetControlPort");
         String vpcId = ctx.resolveOptional(props, "VpcId");
         String targetType = ctx.resolveOptional(props, "TargetType");
         ElbV2CfnHealthCheck declaredHealth = ElbV2CfnHealthCheck.declared(props, ctx);
@@ -614,6 +620,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                                 health.grpcCode());
                     }
                     targetGroupAttributes.apply(r, declaredAttributes, ctx, createdGroup);
+                    targetGroupControlPort.apply(r, declaredControlPort, ctx, createdGroup);
                     reconcileTargets(r, group, targets, ctx);
                     reconcileTags(r, tags, ctx);
                 });

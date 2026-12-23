@@ -768,6 +768,39 @@ class ElbV2ServiceTest {
         assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
     }
 
+    @Test
+    void aTargetGroupStoresTheTargetControlPortItWasCreatedWith() {
+        TargetGroup with = service.createTargetGroup(REGION, "with-control", "HTTP", "HTTP1", 80, "vpc-a",
+                "instance", null, null, null, null, null, null, null, null, null, null, null, Map.of(), 8081);
+        assertEquals(8081, with.getTargetControlPort());
+        assertEquals(8081, service.targetControlPort(REGION, with.getTargetGroupArn()));
+        TargetGroup without = service.createTargetGroup(REGION, "without-control", "HTTP", "HTTP1", 80, "vpc-a",
+                "instance", null, null, null, null, null, null, null, null, null, null, Map.of());
+        assertNull(without.getTargetControlPort());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 65536})
+    void aTargetControlPortOutsideTheRangeIsRefusedBeforeTheTargetGroupExists(int port) {
+        AwsException error = assertThrows(AwsException.class, () -> service.createTargetGroup(REGION,
+                "bad-control", "HTTP", "HTTP1", 80, "vpc-a", "instance", null, null, null, null, null, null, null,
+                null, null, null, null, Map.of(), port));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(service.describeTargetGroups(REGION, null, List.of(), List.of()).isEmpty());
+    }
+
+    @Test
+    void theTargetControlPortCanBeSetRefusedAndRestored() {
+        String arn = createTargetGroup("settable-control");
+        assertNull(service.targetControlPort(REGION, arn));
+        service.setTargetControlPort(REGION, arn, 9000);
+        assertEquals(9000, service.targetControlPort(REGION, arn));
+        assertThrows(AwsException.class, () -> service.setTargetControlPort(REGION, arn, 0));
+        assertEquals(9000, service.targetControlPort(REGION, arn));
+        service.restoreTargetControlPort(REGION, arn, null);
+        assertNull(service.targetControlPort(REGION, arn));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"HTTP", "HTTPS", "TCP"})
     void createTargetGroupRejectsMissingPortBeforePublishing(String protocol) {

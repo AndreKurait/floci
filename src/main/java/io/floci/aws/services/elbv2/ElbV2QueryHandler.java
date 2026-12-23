@@ -353,9 +353,17 @@ public class ElbV2QueryHandler {
         String ipAddressType = p.getFirst("IpAddressType");
         Map<String, String> tags = parseTags(p);
 
-        TargetGroup tg = service.createTargetGroup(region, name, protocol, protocolVersion, port, vpcId,
-                targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"), ipAddressType, tags);
+        Integer targetControlPort = parseIntOrNull(p.getFirst("TargetControlPort"));
+
+        TargetGroup tg = targetControlPort == null
+                ? service.createTargetGroup(region, name, protocol, protocolVersion, port, vpcId,
+                        targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
+                        healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"),
+                        ipAddressType, tags)
+                : service.createTargetGroup(region, name, protocol, protocolVersion, port, vpcId,
+                        targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
+                        healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"),
+                        ipAddressType, tags, targetControlPort);
 
         String xml = new XmlBuilder()
                 .start("CreateTargetGroupResponse", AwsNamespaces.ELB_V2)
@@ -955,6 +963,9 @@ public class ElbV2QueryHandler {
         xml.end("LoadBalancerArns");
         xml.elem("TargetType", safe(tg.getTargetType()));
         xml.elem("IpAddressType", safe(tg.getIpAddressType()));
+        if (tg.getTargetControlPort() != null) {
+            xml.elem("TargetControlPort", String.valueOf(tg.getTargetControlPort()));
+        }
         return xml.build();
     }
 

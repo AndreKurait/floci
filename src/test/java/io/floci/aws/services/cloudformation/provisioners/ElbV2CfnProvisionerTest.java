@@ -2119,5 +2119,37 @@ class ElbV2CfnProvisionerTest {
         assertFalse(healthResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
     }
 
+    @Test
+    void anUpdateWritesTheTargetControlPortAndItsRollbackRestoresIt() {
+        priorHealth(true);
+        when(elb.targetControlPort(REGION, TG_ARN)).thenReturn(8000);
+        provisioner.provision(healthResource,
+                mapper.createObjectNode().put("Name", "web-tg").put("TargetControlPort", 9000), ctx(TG_ARN));
+        verify(elb).setTargetControlPort(REGION, TG_ARN, 9000);
+        assertTrue(healthResource.getAttributes().containsKey(CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(provisioner.rollbackUpdate(healthResource));
+        verify(elb).restoreTargetControlPort(REGION, TG_ARN, 8000);
+        assertFalse(healthResource.getAttributes()
+                .containsKey(CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aNewTargetGroupGetsTheDeclaredTargetControlPort() {
+        priorHealth(false);
+        provisioner.provision(healthResource,
+                mapper.createObjectNode().put("Name", "web-tg").put("TargetControlPort", 9000), ctx());
+        verify(elb).setTargetControlPort(REGION, TG_ARN, 9000);
+        assertFalse(healthResource.getAttributes()
+                .containsKey(CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void anUpdateThatDropsTheTargetControlPortLeavesTheStoredPort() {
+        priorHealth(true);
+        when(elb.targetControlPort(REGION, TG_ARN)).thenReturn(8000);
+        provisioner.provision(healthResource, mapper.createObjectNode().put("Name", "web-tg"), ctx(TG_ARN));
+        verify(elb, never()).setTargetControlPort(any(), any(), any());
+        verify(elb, never()).restoreTargetControlPort(any(), any(), any());
+    }
 
 }

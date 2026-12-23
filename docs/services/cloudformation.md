@@ -113,6 +113,10 @@ A health check setting or `Matcher` that an update drops goes back to the value 
 gets, as the [target group](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticloadbalancingv2-targetgroup.html)
 and [`Matcher`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-elasticloadbalancingv2-targetgroup-matcher.html)
 references give defaults for them. One that the stack never declared keeps the value set outside it.
+`TargetControlPort` is stored with the target group and returned by `DescribeTargetGroups`, and a value outside 1
+to 65535 is refused. Floci runs no target control agent exchange on that port. An update that drops the property
+leaves the stored port as it is, since the target group reference gives no default for it, and a failed update
+restores the port the target group had.
 
 `AWS::ElasticLoadBalancingV2::Listener` applies `ListenerAttributes` on creation and update. A key the update
 drops is removed, so the listener goes back to the default that key gives (for a Network Load Balancer,
