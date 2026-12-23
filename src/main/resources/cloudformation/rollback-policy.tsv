@@ -233,7 +233,7 @@ AWS::Route53::HostedZone	none:the update makes several calls and clears by the p
 AWS::Route53::RecordSet	own
 AWS::Route53::RecordSetGroup	own
 AWS::S3::Bucket	own
-AWS::S3::BucketPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::S3::BucketPolicy	replay
 AWS::S3Vectors::Index	own
 AWS::S3Vectors::VectorBucket	own
 AWS::SES::ConfigurationSet	own
