@@ -203,7 +203,8 @@ class CloudFormationOwnershipRecoveryTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn("000000000000");
         StorageFactory factory = mock(StorageFactory.class);
-        when(factory.<Stack>create(eq("cloudformation"), eq("cloudformation-stacks.json"), any())).thenReturn(storage);
+        when(factory.<Stack>create(eq("cloudformation"), eq("cloudformation-stacks.json"), any(), any()))
+                .thenReturn(storage);
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(
                 List.of(new ApiGatewayV2CfnProvisioner(api, CfnResourceAccesses.uncheckedDocuments(s3), mapper))),
                 mock(CfnDynamicReferences.class), config, CfnResourceAccesses.unchecked());

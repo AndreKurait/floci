@@ -17,6 +17,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine.AttributeValueResolver;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
@@ -271,8 +272,9 @@ public class CloudFormationService implements ResourceProvider {
         this.awsIncludeProcessor = new AwsIncludeProcessor(objectMapper, documents);
         this.clock = clock;
         this.eventPublisher = eventPublisher;
-        this.stackBackend = storageFactory.create(
-                "cloudformation", "cloudformation-stacks.json", new TypeReference<Map<String, Stack>>() {});
+        // A stack is written before and after each of its resources, so a write must not cost every stored stack.
+        this.stackBackend = storageFactory.create("cloudformation", "cloudformation-stacks.json",
+                new TypeReference<Map<String, Stack>>() {}, WriteProfile.APPEND_HEAVY);
         this.exportBackend = storageFactory.create(
                 "cloudformation", "cloudformation-exports.json", new TypeReference<Map<String, String>>() {});
     }
