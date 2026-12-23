@@ -20,7 +20,6 @@ AWS::ApiGateway::Stage	ClientCertificateId	accepted and ignored
 AWS::ApiGateway::Stage	DocumentationVersion	accepted and ignored
 AWS::ApiGateway::Stage	Tags	accepted and ignored
 AWS::ApiGateway::Stage	Variables	accepted and ignored
-AWS::ApiGatewayV2::Deployment	StageName	accepted and ignored
 AWS::AppConfig::ConfigurationProfile	KmsKeyIdentifier	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::ApplicationAutoScaling::ScalingPolicy	PredictiveScalingPolicyConfiguration	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	AvailabilityZoneIds	accepted and ignored

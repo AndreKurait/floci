@@ -14,7 +14,6 @@ AWS::ApiGateway::UsagePlan	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::UsagePlanKey	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::Api	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::ApiMapping	update not yet on the engine's changes (#6606)
-AWS::ApiGatewayV2::Deployment	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::VpcLink	update not yet on the engine's changes (#6606)
 AWS::AppConfig::Application	update not yet on the engine's changes (#6606)
 AWS::AppConfig::Deployment	compares persisted resolved properties; starts and polls a replacement deployment with rollback cleanup

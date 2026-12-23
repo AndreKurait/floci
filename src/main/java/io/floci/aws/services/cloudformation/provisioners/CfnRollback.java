@@ -452,6 +452,12 @@ public final class CfnRollback {
     /** The API Gateway V2 route as it was before an in-place update. */
     public static final String API_GATEWAY_V2_ROUTE_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2RouteUpdate";
 
+    /**
+     * The API Gateway V2 deployment as it was before an in-place update, and the deployment that the stage it was
+     * associated with had until then.
+     */
+    public static final String API_GATEWAY_V2_DEPLOYMENT_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2DeploymentUpdate";
+
     /** The API Gateway V2 stage, its tags included, as it was before an in-place update. */
     public static final String API_GATEWAY_V2_STAGE_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2StageUpdate";
 

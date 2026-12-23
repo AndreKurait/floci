@@ -36,6 +36,7 @@ class ApiGatewayV2SettingsTest {
     private static final String API = "AWS::ApiGatewayV2::Api";
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function:handler";
     private static final String ROLE = "arn:aws:iam::000000000000:role/gateway";
+    private static final String DEPLOYMENT = "AWS::ApiGatewayV2::Deployment";
     private static final String INTEGRATION = "AWS::ApiGatewayV2::Integration";
     private static final String ROUTE = "AWS::ApiGatewayV2::Route";
     private static final String STAGE = "AWS::ApiGatewayV2::Stage";
@@ -381,6 +382,63 @@ class ApiGatewayV2SettingsTest {
     private String authorizer(String settings) {
         return "{\"ApiId\":\"" + apiId + "\",\"Name\":\"tokens\",\"AuthorizerType\":\"REQUEST\","
                 + "\"AuthorizerUri\":\"" + FUNCTION + "\"" + settings + "}";
+    }
+
+    @Test
+    void aDeploymentIsGivenToTheStageItNamesAndARollbackGivesTheStageItsOldOne() throws Exception {
+        service.createStage(REGION, apiId, Map.of("stageName", "a", "deploymentId", "dep-a"));
+        service.createStage(REGION, apiId, Map.of("stageName", "b", "deploymentId", "dep-b"));
+        StackResource created = create(DEPLOYMENT, deployment("a", "first"));
+        String id = created.getPhysicalId();
+        assertEquals(id, deploymentOf("a"));
+
+        StackResource moved = update(created, deployment("a", "first"), deployment("b", "second"));
+        assertEquals(id, moved.getPhysicalId());
+        assertEquals(id, deploymentOf("b"));
+        assertEquals("second", service.getDeployment(REGION, apiId, id).getDescription());
+
+        assertTrue(provisioner.rollbackUpdate(moved));
+        assertEquals("dep-b", deploymentOf("b"));
+        assertEquals(id, deploymentOf("a"));
+        assertEquals("first", service.getDeployment(REGION, apiId, id).getDescription());
+
+        // The create is not committed yet, so deleting the resource is its rollback.
+        provisioner.delete(created, REGION);
+        assertEquals("dep-a", deploymentOf("a"));
+    }
+
+    @Test
+    void aDeploymentUpdateThatNamesTheSameStageLeavesTheStageAlone() throws Exception {
+        service.createStage(REGION, apiId, Map.of("stageName", "a"));
+        StackResource created = create(DEPLOYMENT, deployment("a", "first"));
+        service.updateStage(REGION, apiId, "a", Map.of("deploymentId", "newer"));
+
+        StackResource updated = update(created, deployment("a", "first"), deployment("a", "second"));
+
+        assertEquals("newer", deploymentOf("a"));
+        assertTrue(provisioner.rollbackUpdate(updated));
+        assertEquals("newer", deploymentOf("a"));
+    }
+
+    @Test
+    void aDeploymentOfAStageThatDoesNotExistIsRefused() throws Exception {
+        StackResource created = create(DEPLOYMENT, "{\"ApiId\":\"" + apiId + "\",\"Description\":\"first\"}");
+
+        StackResource refused = update(created, "{\"ApiId\":\"" + apiId + "\",\"Description\":\"first\"}",
+                deployment("missing", "second"));
+
+        assertTrue(refused.getStatusReason().contains("tage"), refused.getStatusReason());
+        assertEquals("first",
+                service.getDeployment(REGION, apiId, created.getPhysicalId()).getDescription());
+    }
+
+    private String deploymentOf(String stageName) {
+        return service.getStage(REGION, apiId, stageName).getDeploymentId();
+    }
+
+    private String deployment(String stageName, String description) {
+        return "{\"ApiId\":\"" + apiId + "\",\"StageName\":\"" + stageName + "\",\"Description\":\""
+                + description + "\"}";
     }
 
     private void assertRouteSettings(StackResource resource) {

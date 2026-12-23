@@ -18,7 +18,7 @@ AWS::ApiGateway::UsagePlanKey	none:no property is updated in place
 AWS::ApiGatewayV2::Api	own
 AWS::ApiGatewayV2::ApiMapping	own
 AWS::ApiGatewayV2::Authorizer	own
-AWS::ApiGatewayV2::Deployment	none:an update changes nothing
+AWS::ApiGatewayV2::Deployment	own
 AWS::ApiGatewayV2::DomainName	own
 AWS::ApiGatewayV2::Integration	own
 AWS::ApiGatewayV2::Route	own

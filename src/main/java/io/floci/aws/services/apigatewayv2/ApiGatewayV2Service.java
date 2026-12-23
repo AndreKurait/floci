@@ -1524,6 +1524,26 @@ public class ApiGatewayV2Service {
         deploymentStore.delete(deploymentKey(region, apiId, deploymentId));
     }
 
+    /** Puts a deployment back as it was, for a higher-level transactional rollback. */
+    public void restoreDeployment(String region, String apiId, Deployment deployment) {
+        getDeployment(region, apiId, deployment.getDeploymentId());
+        deploymentStore.put(deploymentKey(region, apiId, deployment.getDeploymentId()), deployment);
+    }
+
+    /**
+     * Undoes the association of a stage with {@code deploymentId}: the stage gets {@code previousId} again, null for
+     * none. A stage that is gone or has been given another deployment since stays as it is.
+     */
+    public void restoreStageDeployment(String region, String apiId, String stageName, String deploymentId,
+                                       String previousId) {
+        stageStore.get(stageKey(region, apiId, stageName))
+                .filter(stage -> deploymentId.equals(stage.getDeploymentId()))
+                .ifPresent(stage -> {
+                    stage.setDeploymentId(previousId);
+                    stageStore.put(stageKey(region, apiId, stageName), stage);
+                });
+    }
+
     public Deployment updateDeployment(String region, String apiId, String deploymentId,
                                        Map<String, Object> request) {
         Deployment deployment = getDeployment(region, apiId, deploymentId);

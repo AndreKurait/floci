@@ -9,6 +9,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.failingResourceAfter;
@@ -86,7 +87,7 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
         assertChildren(created, "first");
 
         stackAction("UpdateStack", stackName, childTemplate("second",
-                failingResourceAfter("Integration", "Authorizer")));
+                failingResourceAfter("Integration", "Authorizer", "Deployment")));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
         assertChildren(created, "first");
 
@@ -100,6 +101,13 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
                 .body("tlsConfig.serverNameToVerify", equalTo(value + ".example"));
         get(stack, "/authorizers/" + stack.getResources().get("Authorizer").getPhysicalId())
                 .body("identityValidationExpression", equalTo(value));
+        String deploymentId = stack.getResources().get("Deployment").getPhysicalId();
+        get(stack, "/deployments/" + deploymentId).body("description", equalTo(value));
+        for (String stage : List.of("first", "second")) {
+            // An update gives the second stage the deployment and leaves the first with it.
+            boolean deployed = "first".equals(stage) || stage.equals(value);
+            get(stack, "/stages/" + stage).body("deploymentId", deployed ? equalTo(deploymentId) : nullValue());
+        }
     }
 
     private static String childTemplate(String value, String extraResources) {
@@ -112,8 +120,13 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
                   "Authorizer":{"Type":"AWS::ApiGatewayV2::Authorizer","Properties":{"ApiId":{"Ref":"Api"},
                     "Name":"tokens","AuthorizerType":"JWT","IdentitySource":["$request.header.Authorization"],
                     "JwtConfiguration":{"Issuer":"https://a.example","Audience":["a"]},
-                    "IdentityValidationExpression":"%s"}}%s}}
-                """.formatted(value, value, extraResources);
+                    "IdentityValidationExpression":"%s"}},
+                  "First":{"Type":"AWS::ApiGatewayV2::Stage","Properties":{"ApiId":{"Ref":"Api"},"StageName":"first"}},
+                  "Second":{"Type":"AWS::ApiGatewayV2::Stage",
+                    "Properties":{"ApiId":{"Ref":"Api"},"StageName":"second"}},
+                  "Deployment":{"Type":"AWS::ApiGatewayV2::Deployment","DependsOn":["First","Second"],
+                    "Properties":{"ApiId":{"Ref":"Api"},"StageName":"%s","Description":"%s"}}%s}}
+                """.formatted(value, value, value, value, extraResources);
     }
 
     /** An HTTP API; {@code settings} adds properties, starting with a comma. */

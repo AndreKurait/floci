@@ -65,6 +65,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     private static final String AUTHORIZER_SNAPSHOT = CfnRollback.API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
     private static final String API_SNAPSHOT = CfnRollback.API_GATEWAY_V2_API_UPDATE_SNAPSHOT_ATTR;
+    private static final String DEPLOYMENT_SNAPSHOT = CfnRollback.API_GATEWAY_V2_DEPLOYMENT_UPDATE_SNAPSHOT_ATTR;
     private static final String ROUTE_SNAPSHOT = CfnRollback.API_GATEWAY_V2_ROUTE_UPDATE_SNAPSHOT_ATTR;
     private static final String STAGE_SNAPSHOT = CfnRollback.API_GATEWAY_V2_STAGE_UPDATE_SNAPSHOT_ATTR;
     private static final String BODY_ROUTE_IDS_ATTR = "__FlociApiGatewayV2BodyRouteIds";
@@ -218,6 +219,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 default -> throw new IllegalStateException("Unhandled child: " + resource.getResourceType());
             }
         }, "NotFoundException");
+        // Only a create that is being rolled back still has it: the stage gets its deployment back.
+        undoDeployment(resource, CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR);
     }
 
 
@@ -263,6 +266,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 && (resource.getAttributes().containsKey(AUTHORIZER_SNAPSHOT)
                         || resource.getAttributes().containsKey(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR)
                         || resource.getAttributes().containsKey(API_SNAPSHOT)
+                        || resource.getAttributes().containsKey(DEPLOYMENT_SNAPSHOT)
                         || resource.getAttributes().containsKey(ROUTE_SNAPSHOT)
                         || resource.getAttributes().containsKey(STAGE_SNAPSHOT))) {
             return new UpdateCleanupResult(true, true, null, 0, null);
@@ -276,6 +280,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT);
         resource.getAttributes().remove(API_SNAPSHOT);
+        resource.getAttributes().remove(DEPLOYMENT_SNAPSHOT);
         resource.getAttributes().remove(ROUTE_SNAPSHOT);
         resource.getAttributes().remove(STAGE_SNAPSHOT);
         resource.getAttributes().remove(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR);
@@ -288,6 +293,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         StackResource cleanup = childCleanupResource(resource);
         try {
             if (ReplacementCleanup.rollback(cleanup, this::deleteReplacement)) {
+                undoDeployment(resource, DEPLOYMENT_SNAPSHOT);
                 return true;
             }
         } finally {
@@ -314,6 +320,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (API.equals(resource.getResourceType())) {
             return rollbackApiUpdate(resource);
         }
+        if (DEPLOYMENT.equals(resource.getResourceType())) {
+            return undoDeployment(resource, DEPLOYMENT_SNAPSHOT);
+        }
         return false;
     }
 
@@ -326,6 +335,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         if (ROUTE.equals(previous.getResourceType())) {
             CfnRollback.carryFailedUndoSnapshot(previous, attempted, ROUTE_SNAPSHOT);
+            return;
+        }
+        if (DEPLOYMENT.equals(previous.getResourceType())) {
+            CfnRollback.carryFailedUndoSnapshot(previous, attempted, DEPLOYMENT_SNAPSHOT);
             return;
         }
         if (STAGE.equals(previous.getResourceType())) {
@@ -1713,19 +1726,78 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     // ── Deployment ───────────────────────────────────────────────────────────
 
     private void provisionDeployment(StackResource r, JsonNode props, ProvisionContext ctx) {
-        // Deployments are immutable point-in-time snapshots; on redeploy keep the existing one
-        // rather than minting a duplicate (idempotent re-deploy).
+        String region = ctx.region();
         String apiId = ctx.resolveOptional(props, "ApiId");
-        if (ctx.isUpdate() && !replacingChild(r, apiId, ctx)) {
-            return;
-        }
+        String stageName = ctx.resolveOptional(props, "StageName");
         Map<String, Object> req = new HashMap<>();
         req.put("description", ctx.resolveOptional(props, "Description"));
 
-        Deployment deployment = apiGatewayV2Service.createDeployment(ctx.region(), apiId, req);
+        // A snapshot describes the operation in flight; one an earlier one left behind is stale.
+        r.getAttributes().remove(DEPLOYMENT_SNAPSHOT);
+        r.getAttributes().remove(CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR);
+        if (ctx.isUpdate() && !replacingChild(r, apiId, ctx)) {
+            // A deployment is a point-in-time snapshot: an update keeps it and changes only what is said about it.
+            PropertyChanges.Kind stageChange = ctx.changes(DEPLOYMENT, props).kindOf("StageName");
+            boolean associates = stageName != null && (stageChange == PropertyChanges.Kind.ADDED
+                    || stageChange == PropertyChanges.Kind.CHANGED);
+            String deploymentId = r.getPhysicalId();
+            ObjectNode snapshot = deploymentSnapshot(region, apiId, deploymentId, associates ? stageName : null);
+            snapshot.set("deployment",
+                    objectMapper.valueToTree(apiGatewayV2Service.getDeployment(region, apiId, deploymentId)));
+            r.getAttributes().put(DEPLOYMENT_SNAPSHOT, snapshot.toString());
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoDeployment(r, DEPLOYMENT_SNAPSHOT), () -> {
+                apiGatewayV2Service.updateDeployment(region, apiId, deploymentId, req);
+                if (associates) {
+                    apiGatewayV2Service.updateStage(region, apiId, stageName, Map.of("deploymentId", deploymentId));
+                }
+            });
+            return;
+        }
+        req.put("stageName", stageName);
+        ObjectNode snapshot = deploymentSnapshot(region, apiId, null, stageName);
+        Deployment deployment = apiGatewayV2Service.createDeployment(region, apiId, req);
+        if (stageName != null) {
+            snapshot.put("deploymentId", deployment.getDeploymentId());
+            r.getAttributes().put(ctx.isUpdate() ? DEPLOYMENT_SNAPSHOT : CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR,
+                    snapshot.toString());
+        }
         r.setPhysicalId(deployment.getDeploymentId());
         r.getAttributes().put("DeploymentId", deployment.getDeploymentId());
         r.getAttributes().put("ApiId", apiId);
+    }
+
+    /** What undoes giving the stage {@code stageName}, null for none, the deployment {@code deploymentId}. */
+    private ObjectNode deploymentSnapshot(String region, String apiId, String deploymentId, String stageName) {
+        ObjectNode snapshot = objectMapper.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("apiId", apiId);
+        snapshot.put("deploymentId", deploymentId);
+        if (stageName != null) {
+            snapshot.put("stageName", stageName);
+            snapshot.put("previousId",
+                    apiGatewayV2Service.getStage(region, apiId, stageName).getDeploymentId());
+        }
+        return snapshot;
+    }
+
+    private boolean undoDeployment(StackResource resource, String snapshotKey) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, snapshotKey);
+        if (snapshot == null) {
+            return false;
+        }
+        String region = JsonNodes.asText(snapshot.required("region"));
+        String apiId = JsonNodes.asText(snapshot.required("apiId"));
+        if (snapshot.has("stageName")) {
+            apiGatewayV2Service.restoreStageDeployment(region, apiId, JsonNodes.asText(snapshot.required("stageName")),
+                    JsonNodes.asText(snapshot.required("deploymentId")), textOrNull(snapshot, "previousId"));
+        }
+        if (snapshot.has("deployment")) {
+            apiGatewayV2Service.restoreDeployment(region, apiId,
+                    objectMapper.convertValue(snapshot.required("deployment"), Deployment.class));
+        }
+        // Spent only once the restore succeeded, so a restore that throws can be tried again.
+        resource.getAttributes().remove(snapshotKey);
+        return true;
     }
 
     // ── VpcLink ──────────────────────────────────────────────────────────────
