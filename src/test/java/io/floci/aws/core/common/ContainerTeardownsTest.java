@@ -104,6 +104,65 @@ class ContainerTeardownsTest {
     }
 
     @Test
+    void theServicesThatStopSideBySideShareOneBoundOnTheirContainers() {
+        int bound = ContainerTeardowns.CONTAINER_STOP_WIDTH;
+        List<Integer> containers = IntStream.range(0, bound).boxed().toList();
+        CountedStops stops = new CountedStops(bound);
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () ->
+                ContainerTeardowns.runForShutdown(List.of("databases", "caches", "brokers"), service ->
+                        ContainerTeardowns.stopContainers(containers, id -> {
+                            stops.stop();
+                            if (service.equals("caches")) {
+                                throw new IllegalStateException("container " + id);
+                            }
+                        }, "Some " + service + " stayed"), "Some services failed"));
+
+        assertEquals(3 * bound, stops.ended.get());
+        assertEquals(bound, stops.most.get());
+        assertEquals(1, failure.getSuppressed().length);
+        assertEquals("Some caches stayed", failure.getSuppressed()[0].getMessage());
+        assertEquals(bound, failure.getSuppressed()[0].getSuppressed().length);
+    }
+
+    @Test
+    void aServiceThatStopsAloneHasTheWholeBound() {
+        CountedStops stops = new CountedStops(ContainerTeardowns.CONTAINER_STOP_WIDTH);
+
+        ContainerTeardowns.stopContainers(IntStream.range(0, 100).boxed().toList(), id -> stops.stop(),
+                "Some containers stayed");
+
+        assertEquals(100, stops.ended.get());
+        assertEquals(ContainerTeardowns.CONTAINER_STOP_WIDTH, stops.most.get());
+    }
+
+    /** Stops of which none ends before {@code width} have begun, and how many ran at once. */
+    private static final class CountedStops {
+        private final CountDownLatch full;
+        private final AtomicInteger running = new AtomicInteger();
+        private final AtomicInteger most = new AtomicInteger();
+        private final AtomicInteger ended = new AtomicInteger();
+
+        CountedStops(int width) {
+            full = new CountDownLatch(width);
+        }
+
+        void stop() {
+            most.accumulateAndGet(running.incrementAndGet(), Math::max);
+            try {
+                full.countDown();
+                assertTrue(full.await(5, TimeUnit.SECONDS), "The bound was never used");
+                ended.incrementAndGet();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            } finally {
+                running.decrementAndGet();
+            }
+        }
+    }
+
+    @Test
     void preparesEveryServiceBeforeTheFirstDrain() {
         assertPreparesBeforeDraining(false);
     }
@@ -141,6 +200,43 @@ class ContainerTeardownsTest {
                 phases.add("stop-" + name);
             }
         };
+    }
+
+    @Test
+    void shutdownRunsTheTeardownsOfOneOrderSideBySideAndTheNextOrderAfterThem() {
+        CountDownLatch begun = new CountDownLatch(3);
+        AtomicInteger ended = new AtomicInteger();
+        List<Integer> endedBeforeTheNext = new ArrayList<>();
+        ContainerTeardown workloads = () -> {
+            begun.countDown();
+            try {
+                assertTrue(begun.await(5, TimeUnit.SECONDS), "The teardowns took turns");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            } finally {
+                ended.incrementAndGet();
+            }
+        };
+        ContainerTeardown failing = () -> {
+            workloads.stopManagedContainers();
+            throw new NoClassDefFoundError("injected teardown failure");
+        };
+        ContainerTeardown networks = new ContainerTeardown() {
+            @Override
+            public void stopManagedContainers() {
+                endedBeforeTheNext.add(ended.get());
+            }
+
+            @Override
+            public int teardownOrder() {
+                return 1;
+            }
+        };
+
+        ContainerTeardowns.stopPreparedForShutdown(List.of(failing, workloads, workloads, networks), LOG);
+
+        assertEquals(List.of(3), endedBeforeTheNext);
     }
 
     @Test

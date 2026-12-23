@@ -112,6 +112,25 @@ public final class RequestScopes {
     }
 
     /**
+     * Runs {@code body} in a request scope of its own, with no account or region set, as a CDI observer runs in one:
+     * for work an observer hands to other threads. Runs it directly when Arc is not running or a scope is active.
+     */
+    public static void runInScope(Runnable body) {
+        ArcContainer container = Arc.container();
+        if (container == null || !container.isRunning() || container.requestContext().isActive()) {
+            body.run();
+            return;
+        }
+        ManagedContext requestContext = container.requestContext();
+        requestContext.activate();
+        try {
+            body.run();
+        } finally {
+            requestContext.terminate();
+        }
+    }
+
+    /**
      * {@link #callAs} for a body that throws checked exceptions, which propagate unchanged. Sets the
      * account when {@code accountId} is non-null and the region and its partition when
      * {@code region} is non-null; a region outside every published partition leaves the partition

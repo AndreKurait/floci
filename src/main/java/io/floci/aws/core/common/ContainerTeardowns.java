@@ -8,6 +8,7 @@ import org.jboss.logging.Logger;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -16,9 +17,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
  * Runs every {@link ContainerTeardown} implementation, tolerating a failure in one so it
@@ -30,6 +33,14 @@ public final class ContainerTeardowns {
 
     /** How many resources {@link #stopEach} stops at once, so a large shutdown does not flood the Docker daemon. */
     static final int STOP_WIDTH = 8;
+    /**
+     * How many containers {@link #stopContainers} stops at once, over every service that stops side by side. It is more
+     * than {@link #STOP_WIDTH}, as such a stop is mostly a wait for the container to exit.
+     */
+    public static final int CONTAINER_STOP_WIDTH = 32;
+
+    /** The container stops of the steps {@link #runForShutdown} runs side by side, set on each step's thread. */
+    private static final ThreadLocal<Semaphore> SHARED_CONTAINER_STOPS = new ThreadLocal<>();
 
     private ContainerTeardowns() {
     }
@@ -68,14 +79,67 @@ public final class ContainerTeardowns {
     }
 
     public static void stopPrepared(List<ContainerTeardown> ordered, Logger log) {
-        for (ContainerTeardown teardown : ordered) {
-            try {
-                teardown.stopManagedContainers();
-            } catch (Exception e) {
-                log.warnv("Container teardown failed for {0}: {1}",
-                        teardown.getClass().getSimpleName(), e.getMessage());
-            }
+        ordered.forEach(teardown -> stop(teardown, log));
+    }
+
+    /**
+     * {@link #stopPrepared} for the process shutdown: the teardowns of one {@link ContainerTeardown#teardownOrder()}
+     * do not depend on each other, so they run side by side, and the next order starts once all of them have ended.
+     */
+    public static void stopPreparedForShutdown(List<ContainerTeardown> ordered, Logger log) {
+        ordered.stream()
+                .collect(Collectors.groupingBy(ContainerTeardown::teardownOrder, TreeMap::new, Collectors.toList()))
+                .values()
+                .forEach(teardowns -> runForShutdown(teardowns, teardown -> stop(teardown, log),
+                        "Could not run every container teardown"));
+    }
+
+    private static void stop(ContainerTeardown teardown, Logger log) {
+        try {
+            teardown.stopManagedContainers();
+        } catch (Exception | Error e) {
+            log.warnv("Container teardown failed for {0}: {1}",
+                    teardown.getClass().getSimpleName(), e.getMessage());
         }
+    }
+
+    /**
+     * Runs independent shutdown steps side by side, all of them at once: what they stop with {@link #stopContainers}
+     * shares one bound. Each has a request scope, as the observer of the shutdown event that would otherwise run it
+     * does, and failures are thrown together as by {@link #stopEach}.
+     */
+    public static <T> void runForShutdown(List<T> steps, Consumer<T> action, String failureMessage) {
+        // Fair, so a service with a few containers does not wait for all of one with hundreds.
+        Semaphore containerStops = new Semaphore(CONTAINER_STOP_WIDTH, true);
+        stopEach(steps, step -> {
+            SHARED_CONTAINER_STOPS.set(containerStops);
+            try {
+                RequestScopes.runInScope(() -> action.accept(step));
+            } finally {
+                SHARED_CONTAINER_STOPS.remove();
+            }
+        }, failureMessage, steps.size());
+    }
+
+    /**
+     * {@link #stopEach} for a service's containers, each with its own grace period: at most
+     * {@link #CONTAINER_STOP_WIDTH} at once, counted together with those of the other services when
+     * {@link #runForShutdown} runs the caller.
+     */
+    public static <T> void stopContainers(List<T> containers, Consumer<T> stop, String failureMessage) {
+        Semaphore shared = SHARED_CONTAINER_STOPS.get();
+        if (shared == null) {
+            stopEach(containers, stop, failureMessage, CONTAINER_STOP_WIDTH);
+            return;
+        }
+        stopEach(containers, container -> {
+            shared.acquireUninterruptibly();
+            try {
+                stop.accept(container);
+            } finally {
+                shared.release();
+            }
+        }, failureMessage, CONTAINER_STOP_WIDTH);
     }
 
     /**
@@ -92,10 +156,14 @@ public final class ContainerTeardowns {
      * suppressed failures of one {@link IllegalStateException} with {@code failureMessage}.
      */
     public static <T> void stopEach(List<T> resources, Consumer<T> stop, String failureMessage) {
+        stopEach(resources, stop, failureMessage, STOP_WIDTH);
+    }
+
+    private static <T> void stopEach(List<T> resources, Consumer<T> stop, String failureMessage, int width) {
         if (resources.isEmpty()) {
             return;
         }
-        try (ExecutorService executor = Executors.newFixedThreadPool(Math.min(STOP_WIDTH, resources.size()),
+        try (ExecutorService executor = Executors.newFixedThreadPool(Math.min(width, resources.size()),
                 Thread.ofVirtual().name("bounded-teardown-", 0).factory())) {
             List<CompletableFuture<Void>> stops = resources.stream()
                     .map(resource -> CompletableFuture.runAsync(() -> stop.accept(resource), executor))

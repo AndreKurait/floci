@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
@@ -9,6 +10,7 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 class RequestScopesRegionIntegrationTest {
@@ -103,6 +105,22 @@ class RequestScopesRegionIntegrationTest {
         }));
         assertEquals("null|null|444455556666|eu-west-1", inside.get());
         assertEquals("AKIACALLER|caller-token|111122223333", after.get());
+    }
+
+    @Test
+    void runInScopeOpensAnEmptyScopeUnlessOneIsActive() {
+        AtomicReference<String> own = new AtomicReference<>();
+        AtomicReference<String> nested = new AtomicReference<>();
+        runOffRequestThread(() -> {
+            RequestScopes.runInScope(() -> {
+                own.set(String.valueOf(requestContext.getAccountId()));
+                requestContext.setAccountId("111122223333");
+                RequestScopes.runInScope(() -> nested.set(requestContext.getAccountId()));
+            });
+            assertThrows(ContextNotActiveException.class, requestContext::getAccountId);
+        });
+        assertEquals("null", own.get());
+        assertEquals("111122223333", nested.get());
     }
 
     /**

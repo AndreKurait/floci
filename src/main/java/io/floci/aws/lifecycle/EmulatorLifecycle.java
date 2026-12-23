@@ -271,10 +271,26 @@ public class EmulatorLifecycle {
     }
 
     void onStop(@Observes ShutdownEvent ignored) {
-        for (ShutdownStep step : shutdownSteps()) {
-            runCleanup(step.name(), step.action());
+        for (List<ShutdownStep> steps : sideBySide(shutdownSteps())) {
+            if (steps.size() == 1) {
+                runCleanup(steps.getFirst());
+            } else {
+                ContainerTeardowns.runForShutdown(steps, this::runCleanup, "Could not run every shutdown step");
+            }
         }
         LOG.info("=== AWS Local Emulator Stopped ===");
+    }
+
+    /** Groups {@code steps}, in their order, into those that run side by side ({@link ShutdownOrder#sideBySide}). */
+    private static List<List<ShutdownStep>> sideBySide(List<ShutdownStep> steps) {
+        List<List<ShutdownStep>> groups = new ArrayList<>();
+        for (ShutdownStep step : steps) {
+            if (groups.isEmpty() || !ShutdownOrder.sideBySide(groups.getLast().getLast().order(), step.order())) {
+                groups.add(new ArrayList<>());
+            }
+            groups.getLast().add(step);
+        }
+        return groups;
     }
 
     /**
@@ -300,7 +316,7 @@ public class EmulatorLifecycle {
         // EC2 instances, in-flight build/job containers). Runs before the storage shutdown so any
         // state written while stopping is captured by the final flush.
         steps.add(new ShutdownStep(ShutdownOrder.CONTAINER_TEARDOWN, "container teardown",
-                () -> ContainerTeardowns.stopPrepared(prepared.get(), LOG)));
+                () -> ContainerTeardowns.stopPreparedForShutdown(prepared.get(), LOG)));
         steps.add(new ShutdownStep(ShutdownOrder.STORAGE_SHUTDOWN, "storage shutdown", storageFactory::shutdownAll));
 
         for (ShutdownHook hook : shutdownHooks) {
@@ -320,11 +336,11 @@ public class EmulatorLifecycle {
     record ShutdownStep(int order, String name, Runnable action) {
     }
 
-    private void runCleanup(String resource, Runnable cleanup) {
+    private void runCleanup(ShutdownStep step) {
         try {
-            cleanup.run();
-        } catch (RuntimeException e) {
-            LOG.warnv(e, "Shutdown cleanup failed for {0}; continuing with the remaining steps", resource);
+            step.action().run();
+        } catch (RuntimeException | Error e) {
+            LOG.warnv(e, "Shutdown cleanup failed for {0}; continuing with the remaining steps", step.name());
         }
     }
 }
