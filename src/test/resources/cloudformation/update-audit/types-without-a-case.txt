@@ -72,13 +72,8 @@ AWS::EC2::VPCCidrBlock
 AWS::EC2::VPCDHCPOptionsAssociation
 AWS::EC2::VPCGatewayAttachment
 AWS::ECS::CapacityProvider
-AWS::EKS::AccessEntry
-AWS::EKS::Addon
 AWS::EKS::Cluster
-AWS::EKS::FargateProfile
-AWS::EKS::IdentityProviderConfig
 AWS::EKS::Nodegroup
-AWS::EKS::PodIdentityAssociation
 AWS::EMR::Cluster
 AWS::EMR::InstanceFleetConfig
 AWS::EMR::InstanceGroupConfig
