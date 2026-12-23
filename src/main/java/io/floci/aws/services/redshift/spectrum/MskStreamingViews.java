@@ -364,12 +364,12 @@ public class MskStreamingViews {
     private URI restBaseUri(String accountId, MskSchemaBinding schema) {
         MskCluster cluster = msk.getClusterForAccount(accountId, schema.clusterArn())
                 .orElseThrow(() -> clusterNotFound(schema, null));
-        if (msk.requiresScram(cluster) && !(IAM.equals(schema.authentication()) && msk.takesIam(cluster))) {
+        if (msk.requiresCredentials(cluster) && !(IAM.equals(schema.authentication()) && msk.takesIam(cluster))) {
             throw new SpectrumSqlException(BROKER_UNAVAILABLE, "MSK cluster " + schema.clusterArn()
                     + " takes no clients that sign in with AUTHENTICATION "
-                    + schema.authentication().toLowerCase(Locale.ROOT) + ". It has SASL/SCRAM on, which Amazon "
-                    + "Redshift does not support, so a view reads it only with AUTHENTICATION iam and the cluster's "
-                    + "IAM authentication on, or with its unauthenticated access on");
+                    + schema.authentication().toLowerCase(Locale.ROOT) + ". Its clients sign in with SASL/SCRAM, "
+                    + "which Amazon Redshift does not support, or IAM, so a view reads it only with AUTHENTICATION "
+                    + "iam and the cluster's IAM authentication on, or with its unauthenticated access on");
         }
         // One that takes only IAM clients may have no other address for its clients.
         String bootstrapBrokers = cluster.getBootstrapBrokers() != null ? cluster.getBootstrapBrokers()

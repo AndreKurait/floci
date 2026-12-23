@@ -238,10 +238,10 @@ class MskStreamingViewsTest {
         verify(karapace, never()).ensureStarted(any());
     }
 
-    // Catches: a streaming view that reads a cluster whose only clients are SCRAM ones, which Redshift is not.
+    // Catches: a streaming view that reads a cluster none of whose sign-ins Redshift, or its external schema, has.
     @ParameterizedTest
     @CsvSource({"IAM, false", "NONE, false", "NONE, true"})
-    void aViewCannotBeCreatedOrRefreshedOverAScramClusterRedshiftCannotSignInTo(String authentication, boolean iam) {
+    void aViewCannotBeCreatedOrRefreshedOverAClusterRedshiftCannotSignInTo(String authentication, boolean iam) {
         MskViewBinding view = createView();
         clearInvocations(backend, restClient, karapace);
         onlyClientsWithCredentials(iam);
@@ -260,9 +260,9 @@ class MskStreamingViewsTest {
         verifyNoInteractions(backend, restClient, karapace);
     }
 
-    // Catches: a view shut out of a SCRAM cluster that has IAM authentication on, which Redshift signs in with.
+    // Catches: a view shut out of a cluster that has IAM authentication on, which Redshift signs in with.
     @Test
-    void aScramClusterIsReadWithIamWhereItIsOn() {
+    void aClusterThatAsksForCredentialsIsReadWithIamWhereItIsOn() {
         onlyClientsWithCredentials(true);
 
         createView();
@@ -271,7 +271,7 @@ class MskStreamingViewsTest {
     }
 
     private void onlyClientsWithCredentials(boolean iam) {
-        when(msk.requiresScram(cluster)).thenReturn(true);
+        when(msk.requiresCredentials(cluster)).thenReturn(true);
         when(msk.takesIam(cluster)).thenReturn(iam);
     }
 

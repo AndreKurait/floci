@@ -44,6 +44,7 @@ class PipesMskAccessTest {
     private static final String SCRAM_ONLY = "{\"sasl\": {\"scram\": {\"enabled\": true}}}";
     private static final String SCRAM_AND_IAM =
             "{\"sasl\": {\"scram\": {\"enabled\": true}, \"iam\": {\"enabled\": true}}}";
+    private static final String IAM_ONLY = "{\"sasl\": {\"iam\": {\"enabled\": true}}}";
     private static final String WITH_SECRET = "{\"Credentials\": {\"SaslScram512Auth\": \"" + SECRET + "\"}}";
 
     private MskService mskService;
@@ -55,7 +56,8 @@ class PipesMskAccessTest {
     @BeforeEach
     void setUp() {
         mskService = mock(MskService.class);
-        when(mskService.requiresScram(any(MskCluster.class))).thenCallRealMethod();
+        when(mskService.requiresCredentials(any())).thenCallRealMethod();
+        when(mskService.takesScram(any())).thenCallRealMethod();
         when(mskService.takesIam(any())).thenCallRealMethod();
         scramSecrets = mock(MskScramSecretsService.class);
         secretReader = mock(RoleSecretReader.class);
@@ -97,6 +99,19 @@ class PipesMskAccessTest {
         assertTrue(refusal.contains(SECRET + " is not associated with the cluster"), refusal);
     }
 
+    // Catches: a secret associated with a cluster that has SASL/SCRAM off standing in for what the pipe's role may do.
+    @Test
+    void aSecretOpensNoClusterThatHasScramOff() throws Exception {
+        when(secretReader.read(ROLE, ACCOUNT, "pipes.amazonaws.com", SECRET, "eu-west-1"))
+                .thenReturn(new RoleSecret(SECRET, MAPPER.readTree("{}")));
+        when(scramSecrets.hasUserOf(CLUSTER, SECRET)).thenReturn(true);
+
+        String refusal = refusal(IAM_ONLY, WITH_SECRET);
+
+        assertTrue(refusal.contains("The cluster has SASL/SCRAM authentication off"), refusal);
+        verifyNoInteractions(secretReader, authorizer);
+    }
+
     // Catches: an associated secret that stands in for the permission to read it.
     @Test
     void aSecretThePipesRoleMayNotReadIsRefused() {
@@ -111,7 +126,7 @@ class PipesMskAccessTest {
 
     // Catches: a certificate Floci does not check that opens the cluster.
     @ParameterizedTest
-    @ValueSource(strings = {SCRAM_ONLY, SCRAM_AND_IAM})
+    @ValueSource(strings = {SCRAM_ONLY, SCRAM_AND_IAM, IAM_ONLY})
     void aClientCertificateIsRefusedAsNothingChecksIt(String authentication) {
         String refusal = refusal(authentication,
                 "{\"Credentials\": {\"ClientCertificateTlsAuth\": \"" + SECRET + "\"}}");
@@ -121,11 +136,12 @@ class PipesMskAccessTest {
     }
 
     // Catches: a pipe without a secret whose role is not asked for what IAM authentication asks of it.
-    @Test
-    void withoutASecretTheRoleSignsInWhereTheClusterHasIamOn() {
+    @ParameterizedTest
+    @ValueSource(strings = {SCRAM_AND_IAM, IAM_ONLY})
+    void withoutASecretTheRoleSignsInWhereTheClusterHasIamOn(String authentication) {
         when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList())).thenReturn(Optional.empty());
 
-        assertDoesNotThrow(() -> require(SCRAM_AND_IAM, "{}"));
+        assertDoesNotThrow(() -> require(authentication, "{}"));
 
         String topic = "arn:aws:kafka:eu-west-1:111111111111:topic/demo/abc-1/orders";
         String group = "arn:aws:kafka:eu-west-1:111111111111:group/demo/abc-1/readers";
@@ -140,14 +156,15 @@ class PipesMskAccessTest {
 
         when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList()))
                 .thenReturn(Optional.of("the role may not connect"));
-        String refusal = refusal(SCRAM_AND_IAM, "{}");
+        String refusal = refusal(authentication, "{}");
         assertTrue(refusal.contains("the role may not connect"), refusal);
     }
 
     // Catches: a check that takes a pipe away from a cluster every client reads without credentials.
     @ParameterizedTest
     @ValueSource(strings = {"{}",
-            "{\"sasl\": {\"scram\": {\"enabled\": true}}, \"unauthenticated\": {\"enabled\": true}}"})
+            "{\"sasl\": {\"scram\": {\"enabled\": true}}, \"unauthenticated\": {\"enabled\": true}}",
+            "{\"sasl\": {\"iam\": {\"enabled\": true}}, \"unauthenticated\": {\"enabled\": true}}"})
     void aClusterThatTakesClientsWithoutCredentialsAsksAPipeForNone(String authentication) {
         assertDoesNotThrow(() -> require(authentication, "{}"));
 

@@ -442,7 +442,7 @@ public class RedpandaManager {
     }
 
     /** Whether the cluster turns SASL/SCRAM on, so its broker has users whose credentials it checks. */
-    private static boolean takesScram(MskCluster cluster) {
+    static boolean takesScram(MskCluster cluster) {
         ClientAuthentication authentication = cluster.getClientAuthentication();
         return authentication != null && authentication.getSasl() != null
                 && authentication.getSasl().getScram() != null

@@ -268,6 +268,12 @@ is not served there.
   to a listener in Floci, which ends the TLS connection, checks the client and passes on what it may do. The
   listener is bound to Floci's address on MSK's backend network, or, with Floci on the host, to that network's
   gateway (loopback on Docker Desktop). It takes connections from that network only and publishes no port.
+- **Pipes and streaming views.** They read a cluster that takes only IAM clients through Floci's Kafka REST
+  bridge, once Floci has checked them. A pipe needs a role with the
+  [permissions AWS lists](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-msk.html), which
+  count while IAM enforcement is on, and is checked when it starts to read. One that names a SASL/SCRAM secret is
+  refused, associated or not, as the cluster has SCRAM off. A streaming view needs an external
+  schema with `AUTHENTICATION iam`.
 - **Kafka versions.** Floci offers these clients the requests it can check, in the versions before the encoding
   Kafka 2.4 introduced. A client picks them by itself, and Kafka 4's still can. Not offered are the new consumer
   group protocol (`group.protocol=consumer`), share groups, and managing Kafka ACLs, SCRAM users, quotas or
@@ -282,7 +288,6 @@ is not served there.
     [host listener](#how-it-works), where it has one: always with Floci on the host, and with Floci in a
     container when `FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME` is set or the cluster is not served in its VPC. So do
     the brokers' addresses on a network you chose. `GetBootstrapBrokers` lists those as `bootstrapBrokerString`.
-    Pipes and streaming views read such a cluster through Floci's Kafka REST bridge, without that check.
 
 !!! warning "Clusters with mutual TLS alone, and serverless clusters, check nobody"
     Floci cannot check client certificates on a Kafka connection, and does not serve a serverless cluster in
@@ -300,8 +305,9 @@ is not served there.
     credentials on port 9092 of their brokers' addresses in the VPC. They now take only IAM clients there, on
     port 9098. With persistent storage this applies to existing clusters too, once Floci starts their brokers
     again. `GetBootstrapBrokers` returns `bootstrapBrokerStringSaslIam`, and with Floci in a container no
-    `bootstrapBrokerString`. To keep taking clients without credentials, create the cluster with
-    `clientAuthentication.unauthenticated.enabled` set to `true`.
+    `bootstrapBrokerString`. A pipe that reads one now needs a role that may, while IAM enforcement is on, and a
+    streaming view an external schema with `AUTHENTICATION iam`. To keep taking clients without credentials,
+    create the cluster with `clientAuthentication.unauthenticated.enabled` set to `true`.
 
 !!! note "Changed: SCRAM clusters ask for credentials"
     Clusters with SCRAM on and unauthenticated access off used to take clients without credentials.

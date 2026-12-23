@@ -53,15 +53,20 @@ public class PipesMskAccess {
      * @throws AwsException when the cluster takes only clients with credentials and the pipe has none it accepts
      */
     void require(Pipe pipe, MskCluster cluster, JsonNode parameters, String topic, String groupId) {
-        if (!mskService.requiresScram(cluster)) {
+        if (!mskService.requiresCredentials(cluster)) {
             return;
         }
         JsonNode credentials = parameters.path("Credentials");
         String scramSecret = PipesTargetInvoker.text(credentials, "SaslScram512Auth");
-        if (scramSecret != null) {
+        if (scramSecret != null && !mskService.takesScram(cluster)) {
+            // A secret can be associated with such a cluster too, and signs nobody in to it.
+            throw refused(pipe, cluster, "The cluster has SASL/SCRAM authentication off, so name no "
+                    + "SaslScram512Auth secret: the pipe signs in as its role.");
+        } else if (scramSecret != null) {
             requireAssociatedSecret(pipe, cluster, scramSecret);
         } else if (credentials.hasNonNull("ClientCertificateTlsAuth")) {
-            throw refused(pipe, cluster, "Floci cannot check a client certificate, so name a SaslScram512Auth secret.");
+            throw refused(pipe, cluster, "Floci cannot check a client certificate, so name a SaslScram512Auth secret "
+                    + "or, for a cluster with IAM authentication on, no credentials.");
         } else if (mskService.takesIam(cluster)) {
             requireRole(pipe, cluster, topic, groupId);
         } else {

@@ -40,9 +40,9 @@ Known limits of Kafka sources:
   without credentials or TLS, from its own network, so `CreatePipe` and `UpdatePipe` refuse these members with a
   `ValidationException` that names each. A pipe that an earlier version stored with them keeps reading without them.
 - **An MSK source's `Credentials` count only for a cluster that takes no clients without credentials.** A pipe
-  that reads one names a SASL/SCRAM secret associated with the cluster; see
-  [MSK](msk.md#client-authentication). For any other cluster they are ignored, as Floci checks no client of
-  those.
+  that reads one names a SASL/SCRAM secret associated with the cluster, or none where the cluster has IAM access
+  control on, which then asks for the pipe's role; see [MSK](msk.md#client-authentication). For any other cluster
+  they are ignored, as Floci checks no client of those.
 
 ## Examples
 
