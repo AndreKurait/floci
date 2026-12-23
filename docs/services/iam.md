@@ -6860,15 +6860,16 @@ disabled implementation without sending any credential material.
 `POST /_floci/iam/derived-signing-keys/derive` returns the SigV4 derived signing key of a session
 this Floci issued, so a request verifier running outside Floci can check that session's
 signatures itself. It never returns a secret access key. It is disabled by default, is not an AWS
-API operation, and answers exactly one configured caller.
+API operation, and answers only the callers its settings name.
 
 Settings (`floci.services.iam.derived-signing-keys.*`):
 
 | Setting | Meaning |
 |---|---|
 | `enabled` | Off by default. While off, nothing else is read and the endpoint answers 404. |
-| `caller-access-key-id` | The one access key ID allowed to call, `[A-Z0-9]{16,128}`. It is not an IAM key: it exists only for this endpoint and must never name a Floci credential. |
+| `caller-access-key-id` | An access key ID allowed to call, `[A-Z0-9]{16,128}`. It is not an IAM key: it exists only for this endpoint and must never name a Floci credential. It and its secret can stay out when `caller-roles` is set. |
 | `caller-secret-access-key-file` | A file holding that caller's secret (40-128 printable ASCII characters, at least 16 distinct). It must grant no group or other permission (that refuses startup), so it must be owned by and readable by the user Floci runs as (uid 1001 in the Floci image). A symlink is judged by its target. A Kubernetes secret volume (root-owned, or group-readable with `fsGroup`) does not meet this as mounted; copy the secret into an owner-only file first, for example in an init container. Generate it with, for example, `openssl rand -base64 30`, and give the same file to the caller. Rotating it means a restart. |
+| `caller-roles` | Role ARNs whose sessions may call as well, for a verifier that has a role of its own, such as an ECS task: no secret needs to be handed to it. Only the role's name, the part after the last `/`, may hold `*` and `?`, for a name CloudFormation generates: `arn:aws:iam::111122223333:role/verifier-TaskRole*`. Floci refuses to start with it unless `floci.auth.validate-signatures` and `floci.services.iam.enforcement-enabled` are both on: without them, anyone who reaches Floci can get a session of the role. |
 | `allowed-regions` | Exact regions a key may be derived for. |
 | `allowed-services` | Exact SigV4 signing names a key may be derived for. A name Floci itself serves is refused at startup. |
 | `allowed-levels` | `signing` (default; the `kSigning` key) and/or `service` (the `kService` key one step earlier, for verifiers that derive further keys from it). |
@@ -6876,11 +6877,15 @@ Settings (`floci.services.iam.derived-signing-keys.*`):
 When enabled, an invalid setting refuses startup with a message naming the setting.
 
 **Caller authentication.** Every request must carry an `Authorization: AWS4-HMAC-SHA256` header
-for the configured key, scoped `<date>/<region>/floci/aws4_request`, signing at least `host` and
-`x-amz-date`, within 15 minutes of Floci's clock. The body hash is always checked; an
-`x-amz-content-sha256` header, if sent, must be its lowercase hex. Query-string signatures,
-SigV4a, unsigned payloads, `Content-Encoding`, session tokens and repeated `Authorization`,
-`Host` or `x-amz-date` headers are refused. Each accepted signature works once: a repeat is
+for the configured key or for a session of a caller role, scoped `<date>/<region>/floci/aws4_request`,
+signing at least `host` and `x-amz-date`, within 15 minutes of Floci's clock. The body hash is always
+checked; an `x-amz-content-sha256` header, if sent, must be its lowercase hex. Query-string signatures,
+SigV4a, unsigned payloads, `Content-Encoding` and repeated `Authorization`, `Host`, `x-amz-date` or
+`x-amz-security-token` headers are refused. The configured key sends no session token. A role's session
+sends its own in `x-amz-security-token` and signs it too, as the AWS SDKs do. It has to be a session the
+issued-session endpoints above admit, so a stopped task's, an expired one and one of a deleted role are
+refused, and so is one with a session policy. No IAM policy is asked: naming the role is the permission.
+Each accepted signature works once: a repeat is
 refused, so give every request a fresh `correlationId` and re-sign retries. The replay set
 holds up to 10,000 signatures, each until its `x-amz-date` plus 15 minutes (the last moment it
 could be accepted); when it is full, new requests get 429 `DerivedSigningKeyRateExceeded` until
@@ -6917,8 +6922,12 @@ Nothing on this path is logged; do not enable `quarkus.http.access-log` or Quark
 
 **Security notes.**
 
-* Whoever holds the caller secret can sign requests as any eligible session for the listed
-  services. List only the signing names your verifier fronts.
+* Whoever holds the caller secret, or a session of a caller role, can sign requests as any eligible
+  session for the listed services. List only the signing names your verifier fronts, and give no other
+  workload a caller role.
+* Whoever may create a role whose name fits `caller-roles`, assume it or run a task with it is a caller, for
+  the sessions of every account. Name no role of the default account: the published `test`/`test` credentials
+  administer that account, even with both checks on.
 * Keep Floci on loopback, or on a private network with `floci.tls.enabled`. Startup warns when the
   endpoint is enabled on a non-loopback listener without TLS.
 * Never log the caller's `Authorization` header.

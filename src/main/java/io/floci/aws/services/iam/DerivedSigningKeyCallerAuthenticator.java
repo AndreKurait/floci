@@ -22,12 +22,14 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
- * Verifies that a request to the derived signing key endpoint is SigV4-signed by the one configured
- * caller key, byte for byte, whatever the global signature setting says. Canonicalization is
+ * Verifies that a request to the derived signing key endpoint is SigV4-signed by a caller the settings
+ * name, byte for byte, whatever the global signature setting says: by the one configured caller key, or
+ * by a current session of a caller role, whose token the request carries and signs. Canonicalization is
  * {@link SigV4Canonicalization}, shared with the global signature filter; the rules here are stricter:
  * Authorization header only, fixed signing name {@code floci}, the body hash always enforced, and
  * each accepted signature usable once.
@@ -47,14 +49,18 @@ final class DerivedSigningKeyCallerAuthenticator {
     private static final Pattern SIGNATURE = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern LOWER_HEX_SHA256 = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern SIGNED_HEADERS = Pattern.compile("[a-z0-9-]+(;[a-z0-9-]+)*");
-    private static final List<String> SINGLE_HEADERS = List.of("authorization", "x-amz-date", "host");
+    private static final Pattern SESSION_KEY = Pattern.compile("ASIA[A-Z0-9]{16}");
+    private static final String TOKEN_HEADER = "x-amz-security-token";
+    private static final List<String> SINGLE_HEADERS = List.of("authorization", "x-amz-date", "host", TOKEN_HEADER);
 
     private final IamService iam;
+    private final IssuedSessionVerifier sessions;
     /** signature -> when it may be forgotten. */
     private final Map<String, Instant> seen = new HashMap<>();
 
-    DerivedSigningKeyCallerAuthenticator(IamService iam) {
+    DerivedSigningKeyCallerAuthenticator(IamService iam, IssuedSessionVerifier sessions) {
         this.iam = iam;
+        this.sessions = sessions;
     }
 
     /**
@@ -71,7 +77,7 @@ final class DerivedSigningKeyCallerAuthenticator {
             return Outcome.REFUSED;
         }
         // The caller ID must never name a Floci credential; a key minted under it later refuses the call.
-        if (iam.isKnownAccessKey(settings.callerAccessKeyId())) {
+        if (settings.callerAccessKeyId() != null && iam.isKnownAccessKey(settings.callerAccessKeyId())) {
             return Outcome.REFUSED;
         }
         Instant signedAt = Instant.from(AMZ_DATE.parse(headerValue(headers, "x-amz-date")));
@@ -85,7 +91,7 @@ final class DerivedSigningKeyCallerAuthenticator {
                 return false;
             }
         }
-        if (!headers.apply("content-encoding").isEmpty() || !headers.apply("x-amz-security-token").isEmpty()) {
+        if (!headers.apply("content-encoding").isEmpty()) {
             return false;
         }
         if (rawQuery != null && (rawQuery.contains("X-Amz-Credential") || rawQuery.contains("X-Amz-Signature"))) {
@@ -110,8 +116,6 @@ final class DerivedSigningKeyCallerAuthenticator {
         String[] credential = signed.credential().split("/", -1);
         String amzDate = headerValue(headers, "x-amz-date");
         if (credential.length != 5 || amzDate == null
-                || !MessageDigest.isEqual(credential[0].getBytes(StandardCharsets.UTF_8),
-                        settings.callerAccessKeyId().getBytes(StandardCharsets.UTF_8))
                 || !DATE.matcher(credential[1]).matches() || !amzDate.startsWith(credential[1])
                 || !isRealRegion(credential[2])
                 || !SIGNING_NAME.equals(credential[3]) || !"aws4_request".equals(credential[4])) {
@@ -135,9 +139,37 @@ final class DerivedSigningKeyCallerAuthenticator {
         String canonicalHeaders = SigV4Canonicalization.canonicalHeaders(signed.signedHeaders(),
                 name -> String.join(",", headers.apply(name)));
         CredentialScope scope = new CredentialScope(credential[0], credential[1], credential[2], credential[3]);
-        return SigV4Canonicalization.signatureMatches(method, rawPath,
+        Optional<String> secret = callerSecret(settings, credential[0], headerValue(headers, TOKEN_HEADER), signedNames);
+        return secret.isPresent() && SigV4Canonicalization.signatureMatches(method, rawPath,
                 SigV4Canonicalization.canonicalQueryString(rawQuery, false), canonicalHeaders,
-                signed.signedHeaders(), bodyHash, amzDate, scope, settings.callerSecret(), signed.signature());
+                signed.signedHeaders(), bodyHash, amzDate, scope, secret.get(), signed.signature());
+    }
+
+    /**
+     * The secret a caller with this key has to have signed with, none for a key that may not call. The configured
+     * caller sends no session token. Any other key has to be the one of a current session of a caller role, and the
+     * request has to carry that session's token and sign it. A session with a session policy may not call: nothing here
+     * evaluates what the policy leaves of the role's permissions.
+     */
+    private Optional<String> callerSecret(DerivedSigningKeySettings settings, String accessKeyId, String token,
+                                          List<String> signedNames) {
+        if (settings.callerAccessKeyId() != null && sameText(settings.callerAccessKeyId(), accessKeyId)) {
+            return token == null ? Optional.of(settings.callerSecret()) : Optional.empty();
+        }
+        if (settings.callerRoles().isEmpty() || token == null || !signedNames.contains(TOKEN_HEADER)
+                || !SESSION_KEY.matcher(accessKeyId).matches()) {
+            return Optional.empty();
+        }
+        List<IssuedSessionVerifier.Snapshot> found = sessions.current(accessKeyId);
+        return found.size() != 1 ? Optional.empty() : Optional.of(found.getFirst())
+                .filter(session -> !session.policyPresent() && sameText(session.token(), token))
+                .filter(session -> settings.callerRoles().stream()
+                        .anyMatch(role -> role.matcher(session.roleArn()).matches()))
+                .map(IssuedSessionVerifier.Snapshot::secret);
+    }
+
+    private static boolean sameText(String expected, String actual) {
+        return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8));
     }
 
     /** A known region named as itself: a {@code <partition>-global} pseudo-region is refused. */

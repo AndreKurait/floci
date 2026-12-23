@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -12,15 +13,17 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * The validated settings of the derived signing key endpoint. Built once at startup when the
  * endpoint is enabled; any invalid setting refuses startup with a message that names the setting
- * and never the secret.
+ * and never the secret. {@code callerAccessKeyId} and {@code callerSecret} are null when only sessions
+ * of {@code callerRoles}, patterns of role ARNs, may call.
  */
-record DerivedSigningKeySettings(String callerAccessKeyId, String callerSecret, Set<String> regions,
-                                 Set<String> services, Set<String> levels) {
+record DerivedSigningKeySettings(String callerAccessKeyId, String callerSecret, List<Pattern> callerRoles,
+                                 Set<String> regions, Set<String> services, Set<String> levels) {
 
     static final String LEVEL_SIGNING = "signing";
     static final String LEVEL_SERVICE = "service";
@@ -28,6 +31,8 @@ record DerivedSigningKeySettings(String callerAccessKeyId, String callerSecret, 
     private static final Pattern ACCESS_KEY_ID = Pattern.compile("[A-Z0-9]{16,128}");
     private static final Pattern SIGNING_NAME = Pattern.compile("[a-z0-9][a-z0-9_-]{0,63}");
     private static final Pattern SECRET = Pattern.compile("[\\x21-\\x7e]{40,128}");
+    private static final Pattern ROLE = Pattern.compile("(?<path>arn:" + AwsArnUtils.PARTITION_REGEX
+            + ":iam::[0-9]{12}:role/(?:[\\x21-\\x7e&&[^*?/]]+/)*)(?<name>[A-Za-z0-9_+=,.@*?-]{1,64})");
     private static final int MIN_DISTINCT_SECRET_CHARS = 16;
 
     @Override
@@ -44,12 +49,18 @@ record DerivedSigningKeySettings(String callerAccessKeyId, String callerSecret, 
         if (!iamEnabled) {
             throw invalid("enabled", "requires floci.services.iam.enabled");
         }
-        String keyId = config.callerAccessKeyId().orElseThrow(() -> invalid("caller-access-key-id", "is required"));
-        if (!ACCESS_KEY_ID.matcher(keyId).matches()) {
-            throw invalid("caller-access-key-id", "must match [A-Z0-9]{16,128}");
+        List<Pattern> roles = config.callerRoles().orElse(List.of()).stream()
+                .map(DerivedSigningKeySettings::callerRole).toList();
+        String keyId = null;
+        String secret = null;
+        if (roles.isEmpty() || config.callerAccessKeyId().isPresent() || config.callerSecretAccessKeyFile().isPresent()) {
+            keyId = config.callerAccessKeyId().orElseThrow(() -> invalid("caller-access-key-id", "is required"));
+            if (!ACCESS_KEY_ID.matcher(keyId).matches()) {
+                throw invalid("caller-access-key-id", "must match [A-Z0-9]{16,128}");
+            }
+            secret = readSecret(config.callerSecretAccessKeyFile()
+                    .orElseThrow(() -> invalid("caller-secret-access-key-file", "is required")));
         }
-        String secret = readSecret(config.callerSecretAccessKeyFile()
-                .orElseThrow(() -> invalid("caller-secret-access-key-file", "is required")));
         Set<String> regions = exactSet("allowed-regions", config.allowedRegions().orElse(List.of()),
                 DerivedSigningKeyCallerAuthenticator::isRealRegion,
                 "must list known regions");
@@ -63,7 +74,25 @@ record DerivedSigningKeySettings(String callerAccessKeyId, String callerSecret, 
         Set<String> levels = exactSet("allowed-levels", config.allowedLevels(),
                 value -> value.equals(LEVEL_SIGNING) || value.equals(LEVEL_SERVICE),
                 "must list only signing or service");
-        return new DerivedSigningKeySettings(keyId, secret, regions, services, levels);
+        return new DerivedSigningKeySettings(keyId, secret, roles, regions, services, levels);
+    }
+
+    /** What the ARN of a caller's role has to match. A wildcard stays within the role's name, so it reaches no path. */
+    private static Pattern callerRole(String arn) {
+        Matcher role = ROLE.matcher(arn);
+        if (!role.matches() || role.group("name").matches("[*?]+")) {
+            throw invalid("caller-roles",
+                    "must list role ARNs, with * and ? only in the role's name and beside other characters");
+        }
+        StringBuilder pattern = new StringBuilder(Pattern.quote(role.group("path")));
+        for (char character : role.group("name").toCharArray()) {
+            pattern.append(switch (character) {
+                case '*' -> "[^/]*";
+                case '?' -> "[^/]";
+                default -> Pattern.quote(String.valueOf(character));
+            });
+        }
+        return Pattern.compile(pattern.toString());
     }
 
     private static Set<String> exactSet(String name, List<String> values, Predicate<String> valid, String rule) {
@@ -113,7 +142,7 @@ record DerivedSigningKeySettings(String callerAccessKeyId, String callerSecret, 
         return secret;
     }
 
-    private static IllegalStateException invalid(String setting, String rule) {
+    static IllegalStateException invalid(String setting, String rule) {
         return new IllegalStateException("Refusing to start the derived signing key endpoint: " + PREFIX
                 + setting + " " + rule + ".");
     }

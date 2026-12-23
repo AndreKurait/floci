@@ -34,9 +34,10 @@ class DerivedSigningKeyControllerTest {
     private static final String PATH = DerivedSigningKeyController.DERIVE_PATH;
     private final DerivedSigningKeySettings settings = new DerivedSigningKeySettings(
             DerivedSigningKeyCallerAuthenticatorTest.CALLER, DerivedSigningKeyCallerAuthenticatorTest.SECRET,
-            Set.of("us-east-1"), Set.of("example-svc"), Set.of("signing"));
+            List.of(), Set.of("us-east-1"), Set.of("example-svc"), Set.of("signing"));
     private final IamService iam = mock(IamService.class);
-    private final DerivedSigningKeyCallerAuthenticator authenticator = new DerivedSigningKeyCallerAuthenticator(iam);
+    private final DerivedSigningKeyCallerAuthenticator authenticator = new DerivedSigningKeyCallerAuthenticator(iam,
+            mock(IssuedSessionVerifier.class));
     private final DerivedSigningKeyController controller;
 
     DerivedSigningKeyControllerTest() {

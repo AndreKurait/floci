@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 
 import static io.floci.aws.services.iam.DerivedSigningKeyCallerAuthenticator.Outcome.ACCEPTED;
 import static io.floci.aws.services.iam.DerivedSigningKeyCallerAuthenticator.Outcome.BUSY;
@@ -25,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** The one-caller SigV4 gate: every refusal class, and the replay set. */
+/** The SigV4 gate for the configured callers: every refusal class, and the replay set. */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class DerivedSigningKeyCallerAuthenticatorTest {
 
@@ -37,14 +38,36 @@ class DerivedSigningKeyCallerAuthenticatorTest {
     private static final Instant NOW = Instant.parse("2026-11-06T12:00:00Z");
 
     private IamService iam;
+    private IssuedSessionVerifier sessions;
     private DerivedSigningKeyCallerAuthenticator authenticator;
-    private final DerivedSigningKeySettings settings = new DerivedSigningKeySettings(CALLER, SECRET,
-            Set.of("us-east-1"), Set.of("example-svc"), Set.of("signing"));
+    private static final String SESSION_KEY = "ASIACALLERROLE000001";
+    private static final String SESSION_SECRET = "sessionSecretOfTheCallerRole0123456789ab";
+    private static final String TOKEN = "session-token-of-the-caller-role";
+    private static final String ROLE = "arn:aws:iam::111111111111:role/verifier-TaskRole";
+    private final DerivedSigningKeySettings settings = settings(CALLER, SECRET, List.of());
+    private final DerivedSigningKeySettings withRoles = settings(CALLER, SECRET,
+            List.of(Pattern.compile(Pattern.quote(ROLE))));
 
     @BeforeEach
     void setUp() {
         iam = mock(IamService.class);
-        authenticator = new DerivedSigningKeyCallerAuthenticator(iam);
+        sessions = mock(IssuedSessionVerifier.class);
+        authenticator = new DerivedSigningKeyCallerAuthenticator(iam, sessions);
+    }
+
+    private static DerivedSigningKeySettings settings(String key, String secret, List<Pattern> roles) {
+        return new DerivedSigningKeySettings(key, secret, roles, Set.of("us-east-1"), Set.of("example-svc"),
+                Set.of("signing"));
+    }
+
+    private static IssuedSessionVerifier.Snapshot session(String roleArn, boolean policyPresent) {
+        return new IssuedSessionVerifier.Snapshot("ECS_TASK_ROLE", SESSION_KEY, SESSION_SECRET, TOKEN, "111111111111",
+                "111111111111", roleArn, "AROAEXAMPLE", "s", "arn:aws:sts::111111111111:assumed-role/verifier/s",
+                "AROAEXAMPLE:s", NOW.plusSeconds(600), policyPresent, null, null, List.of());
+    }
+
+    private Map<String, String> signedBySession(String secret, String token) {
+        return signed(SESSION_KEY, secret, token, "us-east-1", "floci", NOW, BODY);
     }
 
     private Map<String, String> signed(String key, String secret, String token, String region, String service,
@@ -58,6 +81,11 @@ class DerivedSigningKeyCallerAuthenticatorTest {
 
     private DerivedSigningKeyCallerAuthenticator.Outcome check(Map<String, String> headers, byte[] body,
                                                               String query) {
+        return check(settings, headers, body, query);
+    }
+
+    private DerivedSigningKeyCallerAuthenticator.Outcome check(DerivedSigningKeySettings settings,
+                                                              Map<String, String> headers, byte[] body, String query) {
         Map<String, List<String>> raw = new LinkedHashMap<>();
         headers.forEach((name, value) -> raw.computeIfAbsent(name, ignored -> new ArrayList<>()).add(value));
         return authenticator.authenticate(settings, "POST", PATH, query,
@@ -93,6 +121,38 @@ class DerivedSigningKeyCallerAuthenticatorTest {
         assertEquals(REFUSED, check(signed("test", "test", null, "us-east-1", "floci", NOW, BODY)));
         assertEquals(REFUSED, check(signed("floci", "floci", null, "us-east-1", "floci", NOW, BODY)));
         assertEquals(REFUSED, check(signed("ASIAAAAAAAAAAAAAAAAA", SECRET, "token", "us-east-1", "floci", NOW, BODY)));
+    }
+
+    @Test
+    void aSessionOfACallerRoleIsAcceptedOnceForEachSignature() {
+        when(sessions.current(SESSION_KEY)).thenReturn(List.of(session(ROLE, false)));
+        Map<String, String> headers = signedBySession(SESSION_SECRET, TOKEN);
+        assertEquals(REFUSED, check(headers), "no role may call unless a setting names it");
+        assertEquals(ACCEPTED, check(withRoles, headers, BODY, null));
+        assertEquals(REPLAYED, check(withRoles, headers, BODY, null));
+        assertEquals(ACCEPTED, check(settings(null, null, withRoles.callerRoles()),
+                signed(SESSION_KEY, SESSION_SECRET, TOKEN, "us-east-1", "floci", NOW.minusSeconds(1), BODY), BODY, null));
+        assertEquals(ACCEPTED, check(withRoles, signed(), BODY, null), "the configured caller still may");
+    }
+
+    @Test
+    void aSessionThatIsNotProvenOrNotOfACallerRoleIsRefused() {
+        when(sessions.current(SESSION_KEY)).thenReturn(List.of(session(ROLE, false)));
+        assertEquals(REFUSED, check(withRoles, signedBySession("x" + SESSION_SECRET.substring(1), TOKEN), BODY, null));
+        assertEquals(REFUSED, check(withRoles, signedBySession(SESSION_SECRET, TOKEN + "x"), BODY, null));
+        assertEquals(REFUSED, check(withRoles, signedBySession(SESSION_SECRET, null), BODY, null));
+        assertEquals(REFUSED, check(withRoles, with(signedBySession(SESSION_SECRET, null), "X-Amz-Security-Token", TOKEN),
+                BODY, null), "a token the signature leaves out");
+        assertEquals(REFUSED, check(withRoles, signed(CALLER, SECRET, TOKEN, "us-east-1", "floci", NOW, BODY), BODY, null),
+                "the configured caller has no session");
+        assertEquals(REFUSED, check(withRoles, signedBySession(SESSION_SECRET, TOKEN),
+                "{\"correlationId\":\"c-2\"}".getBytes(StandardCharsets.UTF_8), null));
+        for (List<IssuedSessionVerifier.Snapshot> found : List.of(List.<IssuedSessionVerifier.Snapshot>of(),
+                List.of(session(ROLE, true)), List.of(session(ROLE + "2", false)),
+                List.of(session(ROLE, false), session(ROLE, false)))) {
+            when(sessions.current(SESSION_KEY)).thenReturn(found);
+            assertEquals(REFUSED, check(withRoles, signedBySession(SESSION_SECRET, TOKEN), BODY, null), found.toString());
+        }
     }
 
     @Test

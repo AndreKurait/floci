@@ -138,8 +138,12 @@ class DerivedSigningKeyIntegrationTest {
     }
 
     static Map<String, String> signAs(String key, String secret, String service, byte[] body) {
+        return signAs(key, secret, null, service, body);
+    }
+
+    static Map<String, String> signAs(String key, String secret, String token, String service, byte[] body) {
         return DerivedSigningKeyTestSigner.sign("localhost:" + RestAssured.port, DerivedSigningKeyController.DERIVE_PATH,
-                body, key, secret, null, "us-east-1", service, Instant.now());
+                body, key, secret, token, "us-east-1", service, Instant.now());
     }
 
     static Response derive(Map<String, String> request) throws Exception {

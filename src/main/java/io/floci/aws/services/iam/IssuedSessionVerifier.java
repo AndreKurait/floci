@@ -197,6 +197,11 @@ public class IssuedSessionVerifier {
         return List.copyOf(result);
     }
 
+    /** Current sessions of this exact access key, the one of a running ECS task's role included. */
+    List<Snapshot> current(String accessKeyId) {
+        return snapshots("accessKeyId", accessKeyId);
+    }
+
     /**
      * Current sessions of this exact access key that the derived signing key endpoint may derive for:
      * the snapshots this verifier admits, where an EC2 instance-profile session must also carry the
