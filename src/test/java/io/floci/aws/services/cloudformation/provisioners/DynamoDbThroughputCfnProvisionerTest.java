@@ -67,7 +67,9 @@ class DynamoDbThroughputCfnProvisionerTest {
             + "\"WarmThroughput\":{\"WriteUnitsPerSecond\":4000}}]}";
     private static final String CAPACITY_AND_WARM = "{\"TableName\":\"orders\","
             + "\"ProvisionedThroughput\":{\"ReadCapacityUnits\":3,\"WriteCapacityUnits\":3},"
-            + "\"WarmThroughput\":{\"ReadUnitsPerSecond\":3,\"WriteUnitsPerSecond\":3}}";
+            + "\"WarmThroughput\":{\"ReadUnitsPerSecond\":3,\"WriteUnitsPerSecond\":3},"
+            + "\"GlobalSecondaryIndexes\":[{\"IndexName\":\"gix1\","
+            + "\"ProvisionedThroughput\":{\"ReadCapacityUnits\":2,\"WriteCapacityUnits\":2}}]}";
     private static final String ON_DEMAND_WARM = "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
             + "\"WarmThroughput\":{\"ReadUnitsPerSecond\":12000,\"WriteUnitsPerSecond\":4000}}";
     private static final String ON_DEMAND_CAPACITY = "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
