@@ -1,7 +1,11 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 
@@ -12,6 +16,7 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class ApiGatewayOpenApiWarningsIntegrationTest {
@@ -22,6 +27,15 @@ class ApiGatewayOpenApiWarningsIntegrationTest {
                "responses":{"200":{"description":"ok"}}}}}}
             """;
     private static final String CLEAN_SPEC = SPEC.replace("\"security\":\"not-an-array\",", "");
+    /** As in the template of a stack that sets FailOnWarnings and is created on AWS. */
+    private static final String SWAGGER_WITHOUT_AWS_WARNING = """
+            {"swagger":"2.0","info":{"title":"QuietAPI","version":"1.0"},
+             "paths":{"/p":{"post":{"parameters":[
+               {"in":"body","required":true,"schema":{"$ref":"#/definitions/Request"}}],
+               "responses":{"200":{"description":"ok"}}}}},
+             "definitions":{"Request":{"type":"object","title":"Request",
+               "properties":{"id":"string","token":{"type":"string"}},"required":["id"]}}}
+            """;
 
     @Test
     void lenientImportReturnsAndPersistsParserWarnings() {
@@ -44,6 +58,36 @@ class ApiGatewayOpenApiWarningsIntegrationTest {
                 .body("__type", containsString("BadRequestException"))
                 .body("message", containsString("security"));
         assertEquals(before, apiIds());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void strictImportTakesWhatAwsImportsWithoutAWarning(boolean yaml) {
+        String spec = yaml ? JacksonConfig.yamlMapper().writeValueAsString(
+                JacksonConfig.jsonMapper().readTree(SWAGGER_WITHOUT_AWS_WARNING)) : SWAGGER_WITHOUT_AWS_WARNING;
+        String id = given().queryParam("mode", "import").queryParam("failonwarnings", true).body(spec).post("/restapis")
+                .then().statusCode(201).extract().path("id");
+        try {
+            List<String> warnings = given().get("/restapis/" + id).then().statusCode(200).extract().path("warnings");
+            assertTrue(warnings == null || warnings.isEmpty(), () -> warnings.toString());
+            given().get("/restapis/" + id + "/models/Request").then().statusCode(200);
+            given().queryParam("mode", "overwrite").queryParam("failonwarnings", true)
+                    .body(spec).put("/restapis/" + id).then().statusCode(200);
+        } finally {
+            given().delete("/restapis/" + id).then().statusCode(202);
+        }
+    }
+
+    /** Only a body parameter needs no name, and only a property may be no schema object. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"in":"body","required":true,"schema":{"$ref":"#/definitions/Request"}} | {"in":"query","type":"string"} | name is missing
+            "properties":{"id":"string","token":{"type":"string"}} | "properties":["id"] | properties is not of type
+            """)
+    void strictImportStillRefusesWhatOnlyLooksAlike(String quiet, String warned, String message) {
+        given().queryParam("mode", "import").queryParam("failonwarnings", true)
+                .body(SWAGGER_WITHOUT_AWS_WARNING.replace(quiet, warned)).post("/restapis")
+                .then().statusCode(400).body("message", containsString(message));
     }
 
     @Test
