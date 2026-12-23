@@ -36,6 +36,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
@@ -50,6 +52,7 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_
 public class GetStackOutputRoleAuthorizer {
 
     private static final String DESCRIBE_STACKS = "cloudformation:DescribeStacks";
+    private static final String ROLE_SESSION_NAME = "sts:RoleSessionName";
     private static final String SESSION_NAME = "GetStackOutput";
     private static final String SERVICE_ROLE_SESSION = "AWSCloudFormation";
     private static final String SERVICE_CALL_SESSION = "ServiceCall";
@@ -169,6 +172,11 @@ public class GetStackOutputRoleAuthorizer {
      * control policies.
      */
     public Optional<Caller.Session> reader(String accountId, String partition) {
+        return actingIdentity(accountId, partition)
+                .map(identity -> new Caller.Session(policies(identity), identity.caller()));
+    }
+
+    private Optional<ExecutionIdentity> actingIdentity(String accountId, String partition) {
         ExecutionIdentity identity = CloudFormationExecutionScope.checked().orElse(null);
         if (identity == null && requestSignedBy() != null) {
             identity = captureCaller(accountId, partition);
@@ -182,10 +190,8 @@ public class GetStackOutputRoleAuthorizer {
                     "CloudFormation cannot assume " + stackSetExecutionRoleArn(accountId, partition)
                             + " for the StackSet instance in this account: the role is missing or does not trust"
                             + " the administrator.", 400);
-            case LEGACY_KEY -> Optional.of(new Caller.Session(
-                    policies(new ExecutionIdentity(identity.caller(), CallerContext.accountRoot())), identity.caller()));
-            case RESOLVED, EXECUTION_ROLE ->
-                    Optional.of(new Caller.Session(policies(identity), identity.caller()));
+            case LEGACY_KEY -> Optional.of(new ExecutionIdentity(identity.caller(), CallerContext.accountRoot()));
+            case RESOLVED, EXECUTION_ROLE -> Optional.of(identity);
         };
     }
 
@@ -309,8 +315,30 @@ public class GetStackOutputRoleAuthorizer {
 
     /** Returns the reader's account after evaluating the actual executing principal's AssumeRole. */
     public String assume(String roleArn, ExecutionIdentity identity, String region, String partition) {
+        return assume(roleArn, identity, partition, () -> assumeContext(identity, roleArn, region));
+    }
+
+    /**
+     * The account of {@code roleArn}, a role a resource names for what CloudFormation does in another account, once the
+     * operation's execution role or caller has assumed it in {@code region}. {@code asCalled} adds what the condition
+     * keys say of how the request was made. No AWS page names the session, so an Allow on its name does not hold.
+     *
+     * @throws AwsException {@code AccessDenied} when it may not be assumed, or is not there
+     */
+    String assumeForResource(String roleArn, String accountId, String region, String partition,
+                             UnaryOperator<Map<String, List<String>>> asCalled) {
+        ExecutionIdentity identity = enforced()
+                ? actingIdentity(accountId, partition).orElseThrow(() ->
+                        new AwsException("AccessDenied", "The request names no caller.", 403))
+                : CloudFormationExecutionScope.checked().orElseGet(() -> captureCaller(accountId, partition));
+        return assume(roleArn, identity, partition, () -> asCalled.apply(assumeContext(identity, roleArn, region,
+                Map.of(IamPolicyEvaluator.UNKNOWN_KEYS, List.of(ROLE_SESSION_NAME)))));
+    }
+
+    private String assume(String roleArn, ExecutionIdentity identity, String partition,
+                          Supplier<Map<String, List<String>>> context) {
         Optional<IamRole> role = role(roleArn, partition);
-        if (role.isEmpty() || (enforced() && !mayAssume(identity, role.get(), roleArn, region))) {
+        if (role.isEmpty() || (enforced() && !mayAssume(identity, role.get(), roleArn, context.get()))) {
             throw new AwsException("AccessDenied", CloudFormationTemplateEngine.sdkErrorMessage(
                     AccessDeniedMessages.notAuthorized(identity.caller().callerArn(),
                             "sts:AssumeRole", roleArn, null),
@@ -320,18 +348,23 @@ public class GetStackOutputRoleAuthorizer {
     }
 
     private Map<String, List<String>> assumeContext(ExecutionIdentity identity, String roleArn, String region) {
+        return assumeContext(identity, roleArn, region, Map.of(ROLE_SESSION_NAME, List.of(SESSION_NAME)));
+    }
+
+    private Map<String, List<String>> assumeContext(ExecutionIdentity identity, String roleArn, String region,
+                                                    Map<String, List<String>> session) {
         String callerAccount = AwsArnUtils.parse(identity.caller().principalArn()).accountId();
         String roleAccount = AwsArnUtils.parse(roleArn).accountId();
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
-                Map.of("sts:RoleSessionName", List.of(SESSION_NAME)), roleArn, region, callerAccount, roleAccount);
+                session, roleArn, region, callerAccount, roleAccount);
         identity.caller().putPrincipalKeys(context);
         return context;
     }
 
-    private boolean mayAssume(ExecutionIdentity identity, IamRole role, String roleArn, String region) {
+    private boolean mayAssume(ExecutionIdentity identity, IamRole role, String roleArn,
+                              Map<String, List<String>> context) {
         String callerAccount = AwsArnUtils.parse(identity.caller().principalArn()).accountId();
         String roleAccount = AwsArnUtils.parse(roleArn).accountId();
-        Map<String, List<String>> context = assumeContext(identity, roleArn, region);
         TrustDecision trust = trustEvaluator.decideAssumeRole(role, identity.caller(), callerAccount, context);
         if (trust != TrustDecision.ALLOW && trust != TrustDecision.ALLOW_ACCOUNT) {
             return false;

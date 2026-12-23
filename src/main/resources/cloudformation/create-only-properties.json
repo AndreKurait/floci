@@ -584,6 +584,12 @@
   "AWS::EC2::VPCGatewayAttachment": [
     "VpcId"
   ],
+  "AWS::EC2::VPCPeeringConnection": [
+    "PeerOwnerId",
+    "PeerRegion",
+    "PeerVpcId",
+    "VpcId"
+  ],
   "AWS::EC2::Volume": [],
   "AWS::EC2::VolumeAttachment": [
     "Device",

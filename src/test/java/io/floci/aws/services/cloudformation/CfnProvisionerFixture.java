@@ -92,6 +92,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCidrBlockCfnProvi
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointServiceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2VpcPeeringConnectionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCfnProvisioner;
@@ -823,6 +824,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2VolumeCfnProvisioner(ec2Service, access));
                 discovered.add(new Ec2VpcEndpointCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcGatewayAttachmentCfnProvisioner(ec2Service));
+                discovered.add(new Ec2VpcPeeringConnectionCfnProvisioner(ec2Service, access));
                 discovered.add(new Ec2NetworkAclCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SecurityGroupCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SecurityGroupRuleCfnProvisioner(ec2Service));

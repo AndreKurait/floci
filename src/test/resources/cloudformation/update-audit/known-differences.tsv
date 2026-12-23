@@ -87,3 +87,4 @@ Trail	ba	cloudtrail-trails.trail.SnsTopicARN	open: no AWS page says what droppin
 UsagePlan	ba	apigateway-usageplans.description	a dropped description is empty instead of absent
 Volume	both	ec2-volume-modifications	EC2 keeps the last modification of a volume
 Volume	both	ec2-volumes.requestParameters[]	what the volume was created with
+VpcPeeringConnection	both	ec2-vpc-peering-connections.tags[]	what the connection was created with; its tags are in the tag store

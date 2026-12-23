@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks.Check;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
@@ -101,6 +102,27 @@ public class CfnResourceAccess {
         refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
                 (check, context) -> action.equals(check.action()) ? decision.refusal(check, context)
                         : Optional.empty()));
+    }
+
+    /**
+     * Requires what the Query request {@code operation} with the parameters {@code form} needs when {@code roleArn}, a
+     * role of any account, makes it in {@code region}, once the stack's service role or the operation's caller has
+     * assumed that role in {@code stsRegion}, and gives the role's account. The role has to exist even where nothing
+     * is checked.
+     *
+     * @throws AwsException {@code AccessDenied} when the role may not be assumed or may not make the request
+     */
+    public String requireAs(String roleArn, String stsRegion, String operation, Map<String, String> form,
+                            String region) {
+        String partition = AwsRegions.partitionFor(region);
+        String account = operationCallers.assumeForResource(roleArn, regionResolver.getAccountId(), stsRegion,
+                partition, this::asCalled);
+        if (enforces()) {
+            // The resources the request names, and their condition keys, are the role's account's.
+            refuse(RequestScopes.callAsService(account, region, () -> roleAccess.requestRefusal(roleArn, operation,
+                    new SentRequest(null, form), partition, region, account)));
+        }
+        return account;
     }
 
     /**

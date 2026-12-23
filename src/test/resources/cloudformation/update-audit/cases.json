@@ -291,6 +291,12 @@
     "a": {"Description": "before", "GroupSet": ["@{SgA}"], "SourceDestCheck": false, "Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Description": "after", "GroupSet": ["@{SgB}"], "Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "VpcPeeringConnection": {
+    "type": "AWS::EC2::VPCPeeringConnection",
+    "fixed": {"VpcId": "@{Vpc}", "PeerVpcId": "vpc-0123456789abcdef0"},
+    "a": {"PeerVpcPeeringConnectionOptions": {"AllowDnsResolutionFromRemoteVpc": true}, "VpcPeeringConnectionOptions": {"AllowDnsResolutionFromRemoteVpc": false}, "Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"PeerVpcPeeringConnectionOptions": {"AllowDnsResolutionFromRemoteVpc": false}, "VpcPeeringConnectionOptions": {"AllowDnsResolutionFromRemoteVpc": true}, "Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "LoadBalancer": {
     "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
     "fixed": {"Scheme": "internal"},
