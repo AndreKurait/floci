@@ -949,6 +949,24 @@ class ScheduleDispatcherTest {
         verifyNoInteractions(sqsService);
     }
 
+    // Catches: a closed account's schedule delivered by a retry, or another account's retry lost with it.
+    @Test
+    void purgeAccountDropsTheRetriesOfTheAccountsSchedulesAlone() {
+        Schedule s = failingSchedule("purged", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 3));
+        Instant fired = Instant.parse("2026-04-21T09:18:00Z");
+        dispatcher.tick(fired);
+        verify(invoker, times(1)).invoke(eq(s), any(), any(), anyInt());
+
+        dispatcher.purgeAccount("111111111111");
+        dispatcher.tick(fired.plusSeconds(60));
+        verify(invoker, times(2)).invoke(eq(s), any(), any(), anyInt());
+
+        dispatcher.purgeAccount("000000000000");
+        dispatcher.tick(fired.plusSeconds(600));
+        verify(invoker, times(2)).invoke(eq(s), any(), any(), anyInt());
+        verifyNoInteractions(sqsService);
+    }
+
     @Test
     void updatingScheduleMidRetryDropsPendingRetry() {
         Schedule s = failingSchedule("update-mid-retry", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 3));
