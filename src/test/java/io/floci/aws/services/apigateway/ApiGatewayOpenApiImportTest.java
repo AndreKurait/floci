@@ -10,6 +10,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
@@ -2157,6 +2158,49 @@ class ApiGatewayOpenApiImportTest {
                     .body("requestParameters", equalTo(Map.of("method.request.path.id", true)));
             given().get("/restapis/" + apiId + "/resources/" + filesId + "/methods/GET").then().statusCode(200)
                     .body("requestParameters", equalTo(Map.of("method.request.path.proxy", true)));
+        } finally {
+            given().delete("/restapis/" + apiId);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "post | `` | application/json",
+        "post | \"consumes\":[\"application/vnd.x+json\"], | application/vnd.x+json",
+        "x-amazon-apigateway-any-method | `` | application/json",
+        "x-amazon-apigateway-any-method | \"consumes\":[\"application/vnd.x+json\"], | application/vnd.x+json",
+    })
+    @Order(105)
+    void importRestApi_validatesTheBodyOfASwaggerOperation(String operation, String consumes, String contentType) {
+        String spec = """
+                {"swagger":"2.0","info":{"title":"body","version":"1.0"},
+                 "x-amazon-apigateway-request-validators":{
+                   "all":{"validateRequestBody":true,"validateRequestParameters":true}},
+                 "x-amazon-apigateway-request-validator":"all",
+                 "definitions":{"User":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}},
+                 "paths":{"/users":{"%s":{%s
+                   "parameters":[{"in":"header","name":"X-A","type":"string","required":true},
+                     {"in":"body","name":"User","required":true,"schema":{"$ref":"#/definitions/User"}}],
+                   "responses":{"200":{"description":"ok"}},
+                   "x-amazon-apigateway-integration":{"type":"mock","passthroughBehavior":"when_no_templates",
+                     "requestTemplates":{"%s":"{\\"statusCode\\": 200}"},
+                     "responses":{"default":{"statusCode":"200"}}}}}}}
+                """.formatted(operation, consumes, contentType);
+        String apiId = given().contentType(ContentType.JSON).queryParam("mode", "import").body(spec)
+                .when().post("/restapis").then().statusCode(201).extract().path("id");
+        try {
+            String resource = given().get("/restapis/" + apiId + "/resources").then().statusCode(200)
+                    .extract().jsonPath().getString("item.find { it.path == '/users' }.id");
+            given().get("/restapis/" + apiId + "/resources/" + resource + "/methods/"
+                            + ("post".equals(operation) ? "POST" : "ANY")).then().statusCode(200)
+                    .body("requestModels", equalTo(Map.of(contentType, "User")))
+                    .body("requestParameters", equalTo(Map.of("method.request.header.X-A", true)));
+            given().contentType(ContentType.JSON).body("{\"stageName\":\"live\"}")
+                    .post("/restapis/" + apiId + "/deployments").then().statusCode(201);
+            String url = "/execute-api/" + apiId + "/live/users";
+            given().header("X-A", "a").contentType(contentType).body("{}").post(url).then().statusCode(400);
+            given().header("X-A", "a").contentType(contentType).body("{\"name\":\"n\"}").post(url)
+                    .then().statusCode(200);
         } finally {
             given().delete("/restapis/" + apiId);
         }
