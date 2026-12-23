@@ -3,6 +3,7 @@ package io.floci.aws.services.lakeformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.lakeformation.model.DataLakePrincipal;
 import io.floci.aws.services.lakeformation.model.DataLakeSettings;
 import io.floci.aws.services.lakeformation.model.FilterCondition;
@@ -140,7 +141,8 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
 
     @Override
     public void grantPermissions(String region, String catalogId, PrincipalResourcePermissions permissions) {
-        String key = region + ":" + buildPermissionsKey(catalogId, permissions);
+        String key = grantKeys(region, catalogId, permissions).stream().findFirst()
+                .orElseGet(() -> region + ":" + buildPermissionsKey(catalogId, permissions));
         PrincipalResourcePermissions existing = permissionsStorage.get(key).orElse(null);
         if (existing != null) {
             if (permissions.getPermissions() != null) {
@@ -169,8 +171,7 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
 
     @Override
     public void revokePermissions(String region, String catalogId, PrincipalResourcePermissions permissions) {
-        String key = region + ":" + buildPermissionsKey(catalogId, permissions);
-        permissionsStorage.get(key).ifPresent(existing -> {
+        grantKeys(region, catalogId, permissions).forEach(key -> permissionsStorage.get(key).ifPresent(existing -> {
             boolean empty = true;
             if (existing.getPermissions() != null && permissions.getPermissions() != null) {
                 List<String> current = new ArrayList<>(existing.getPermissions());
@@ -202,14 +203,29 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
             } else {
                 permissionsStorage.put(key, existing);
             }
-        });
+        }));
+    }
+
+    /**
+     * The keys the principal's grant on the resource is stored under, compared as {@link #getResourceKey} names it now:
+     * an earlier version kept each spelling of its database, table or catalog as a grant of its own, and a revoke takes
+     * the permissions from all of them.
+     */
+    private List<String> grantKeys(String region, String catalogId, PrincipalResourcePermissions permissions) {
+        String named = buildPermissionsKey(catalogId, permissions);
+        return permissionsStorage.keys().stream()
+                .filter(key -> key.startsWith(region + ":" + catalogId + ":"))
+                .filter(key -> permissionsStorage.get(key)
+                        .filter(held -> named.equals(buildPermissionsKey(catalogId, held))).isPresent())
+                .sorted()
+                .toList();
     }
 
     @Override
     public List<PrincipalResourcePermissions> listPermissions(String region, String catalogId, DataLakePrincipal principal, Resource resource, String resourceType, boolean includeRelated, Integer maxResults, String nextToken) {
         // Deliberate omission: MaxResults, NextToken, ResourceType, and IncludeRelated are ignored.
         // All results fit on a single page, and SDKs tolerate unset optional filters.
-        String filterResourceKey = resource != null ? getResourceKey(resource) : null;
+        String filterResourceKey = resource != null ? getResourceKey(catalogId, resource) : null;
         String principalId = principal != null ? principal.getDataLakePrincipalIdentifier() : null;
         String keyPrefix = principalId != null
                 ? region + ":" + catalogId + ":" + principalId + ":"
@@ -222,7 +238,7 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
                         }
                     }
                     if (filterResourceKey != null) {
-                        if (p.getResource() == null || !filterResourceKey.equals(getResourceKey(p.getResource()))) {
+                        if (p.getResource() == null || !filterResourceKey.equals(getResourceKey(catalogId, p.getResource()))) {
                             return false;
                         }
                     }
@@ -284,7 +300,7 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
 
     @Override
     public void addLFTagsToResource(String region, String catalogId, Resource resource, List<LFTagPair> lfTags) {
-        String resourceKey = region + ":" + catalogId + ":" + getResourceKey(resource);
+        String resourceKey = region + ":" + catalogId + ":" + getResourceKey(catalogId, resource);
         List<LFTagPair> currentTags = resourceTagsStorage.get(resourceKey).orElse(new ArrayList<>());
         
         for (LFTagPair newTag : lfTags) {
@@ -298,7 +314,7 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
 
     @Override
     public void removeLFTagsFromResource(String region, String catalogId, Resource resource, List<LFTagPair> lfTags) {
-        String resourceKey = region + ":" + catalogId + ":" + getResourceKey(resource);
+        String resourceKey = region + ":" + catalogId + ":" + getResourceKey(catalogId, resource);
         resourceTagsStorage.get(resourceKey).ifPresent(currentTags -> {
             for (LFTagPair tagToRemove : lfTags) {
                 for (LFTagPair currentTag : currentTags) {
@@ -318,26 +334,31 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
 
     private String buildPermissionsKey(String catalogId, PrincipalResourcePermissions p) {
         String principalId = p.getPrincipal() != null ? p.getPrincipal().getDataLakePrincipalIdentifier() : "unknown";
-        String resourceKey = p.getResource() != null ? getResourceKey(p.getResource()) : "unknown";
+        String resourceKey = p.getResource() != null ? getResourceKey(catalogId, p.getResource()) : "unknown";
         return catalogId + ":" + principalId + ":" + resourceKey;
     }
 
-    private String getResourceKey(Resource r) {
+    /**
+     * A string naming the resource, the same for every spelling of it: Glue resolves a database's and a table's name
+     * ignoring case, and a resource naming no catalog is in the request's.
+     */
+    private static String getResourceKey(String catalogId, Resource r) {
         // Basic unique string representation of the resource union
         if (r.getCatalog() != null) {
             return "catalog:" + r.getCatalog().getId();
         }
         if (r.getDatabase() != null) {
-            String cat = r.getDatabase().getCatalogId() != null ? "catalog:" + r.getDatabase().getCatalogId() + ":" : "";
-            return cat + "database:" + r.getDatabase().getName();
+            String cat = otherCatalog(r.getDatabase().getCatalogId(), catalogId);
+            return cat + "database:" + glueName(r.getDatabase().getName());
         }
         if (r.getTable() != null) {
-            String cat = r.getTable().getCatalogId() != null ? "catalog:" + r.getTable().getCatalogId() + ":" : "";
-            return cat + "table:" + r.getTable().getDatabaseName() + ":" + r.getTable().getName();
+            String cat = otherCatalog(r.getTable().getCatalogId(), catalogId);
+            return cat + "table:" + glueName(r.getTable().getDatabaseName()) + ":" + glueName(r.getTable().getName());
         }
         if (r.getTableWithColumns() != null) {
-            String cat = r.getTableWithColumns().getCatalogId() != null ? "catalog:" + r.getTableWithColumns().getCatalogId() + ":" : "";
-            StringBuilder sb = new StringBuilder(cat + "tableWithColumns:" + r.getTableWithColumns().getDatabaseName() + ":" + r.getTableWithColumns().getName());
+            String cat = otherCatalog(r.getTableWithColumns().getCatalogId(), catalogId);
+            StringBuilder sb = new StringBuilder(cat + "tableWithColumns:"
+                    + glueName(r.getTableWithColumns().getDatabaseName()) + ":" + glueName(r.getTableWithColumns().getName()));
             if (r.getTableWithColumns().getColumnNames() != null && !r.getTableWithColumns().getColumnNames().isEmpty()) {
                 sb.append(":cols:").append(r.getTableWithColumns().getColumnNames().stream().map(c -> URLEncoder.encode(c, StandardCharsets.UTF_8)).sorted().collect(Collectors.joining(",")));
             } else if (r.getTableWithColumns().getColumnWildcard() != null) {
@@ -349,15 +370,16 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
             return sb.toString();
         }
         if (r.getDataLocation() != null) {
-            String cat = r.getDataLocation().getCatalogId() != null ? "catalog:" + r.getDataLocation().getCatalogId() + ":" : "";
+            String cat = otherCatalog(r.getDataLocation().getCatalogId(), catalogId);
             return cat + "dataLocation:" + r.getDataLocation().getResourceArn();
         }
         if (r.getDataCellsFilter() != null) {
-            String cat = r.getDataCellsFilter().getTableCatalogId() != null ? "catalog:" + r.getDataCellsFilter().getTableCatalogId() + ":" : "";
-            return cat + "dataCellsFilter:" + r.getDataCellsFilter().getDatabaseName() + ":" + r.getDataCellsFilter().getTableName() + ":" + r.getDataCellsFilter().getName();
+            String cat = otherCatalog(r.getDataCellsFilter().getTableCatalogId(), catalogId);
+            return cat + "dataCellsFilter:" + glueName(r.getDataCellsFilter().getDatabaseName()) + ":"
+                    + glueName(r.getDataCellsFilter().getTableName()) + ":" + r.getDataCellsFilter().getName();
         }
         if (r.getLfTag() != null) {
-            String cat = r.getLfTag().getCatalogId() != null ? "catalog:" + r.getLfTag().getCatalogId() + ":" : "";
+            String cat = otherCatalog(r.getLfTag().getCatalogId(), catalogId);
             StringBuilder sb = new StringBuilder(cat + "lfTag:" + URLEncoder.encode(r.getLfTag().getTagKey(), StandardCharsets.UTF_8));
             if (r.getLfTag().getTagValues() != null) {
                 sb.append("=").append(r.getLfTag().getTagValues().stream().map(v -> URLEncoder.encode(v, StandardCharsets.UTF_8)).sorted().collect(Collectors.joining(",")));
@@ -365,11 +387,11 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
             return sb.toString();
         }
         if (r.getLfTagExpression() != null) {
-            String cat = r.getLfTagExpression().getCatalogId() != null ? "catalog:" + r.getLfTagExpression().getCatalogId() + ":" : "";
+            String cat = otherCatalog(r.getLfTagExpression().getCatalogId(), catalogId);
             return cat + "lfTagExpression:" + r.getLfTagExpression().getName();
         }
         if (r.getLfTagPolicy() != null) {
-            String cat = r.getLfTagPolicy().getCatalogId() != null ? "catalog:" + r.getLfTagPolicy().getCatalogId() + ":" : "";
+            String cat = otherCatalog(r.getLfTagPolicy().getCatalogId(), catalogId);
             StringBuilder sb = new StringBuilder(cat + "lfTagPolicy:" + r.getLfTagPolicy().getResourceType());
             if (r.getLfTagPolicy().getExpressionName() != null) {
                 sb.append(":exprName:").append(r.getLfTagPolicy().getExpressionName());
@@ -382,5 +404,14 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
             return sb.toString();
         }
         return "unknown";
+    }
+
+    private static String otherCatalog(String resourceCatalogId, String catalogId) {
+        return resourceCatalogId == null || resourceCatalogId.equals(catalogId) ? ""
+                : "catalog:" + resourceCatalogId + ":";
+    }
+
+    private static String glueName(String name) {
+        return name == null ? null : GlueService.normalizeName(name);
     }
 }

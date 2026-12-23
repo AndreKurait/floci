@@ -2,6 +2,7 @@ package io.floci.aws.services.lakeformation;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
@@ -174,6 +175,28 @@ class LakeFormationIntegrationTest {
         .then()
             .statusCode(200)
             .body("PrincipalResourcePermissions[0].Permissions", contains("SELECT"));
+    }
+
+    /** A revoke takes the grant whichever way it spells the table's names and catalog, as Glue reads them. */
+    @Test
+    void aRevokeInAnotherSpellingTakesTheGrant() {
+        String principal = "\"Principal\":{\"DataLakePrincipalIdentifier\":\"arn:aws:iam::111122223333:role/spelled\"}";
+        lakeFormation("GrantPermissions", "{" + principal + ",\"Resource\":{\"Table\":{\"DatabaseName\":\"spelled\","
+                + "\"Name\":\"orders\"}},\"Permissions\":[\"SELECT\"]}");
+        lakeFormation("RevokePermissions", "{" + principal + ",\"Resource\":{\"Table\":{\"CatalogId\":\"000000000000\","
+                + "\"DatabaseName\":\"Spelled\",\"Name\":\"ORDERS\"}},\"Permissions\":[\"SELECT\"]}");
+        lakeFormation("ListPermissions", "{" + principal + "}").body("PrincipalResourcePermissions", empty());
+    }
+
+    private static ValidatableResponse lakeFormation(String operation, String body) {
+        return given()
+            .contentType(CONTENT_TYPE)
+            .header("Authorization", AUTH_HEADER)
+            .body(body)
+        .when()
+            .post("/" + operation)
+        .then()
+            .statusCode(200);
     }
 
     @Test
