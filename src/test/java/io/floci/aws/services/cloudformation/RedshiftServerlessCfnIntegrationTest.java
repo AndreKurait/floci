@@ -91,6 +91,34 @@ class RedshiftServerlessCfnIntegrationTest {
         }
         """.formatted(NAMESPACE, WORKGROUP);
 
+    private static final String SETTINGS_TEMPLATE = """
+        {
+          "Resources": {
+            "Ns": {
+              "Type": "AWS::RedshiftServerless::Namespace",
+              "Properties": {
+                "NamespaceName": "%s",
+                "AdminUsername": "admin",
+                "AdminUserPassword": "Secret123",
+                "SnapshotCopyConfigurations": [
+                  {"DestinationRegion": "%s", "SnapshotRetentionPeriod": %d}
+                ],
+                "NamespaceResourcePolicy": {
+                  "Version": "2012-10-17",
+                  "Statement": [{
+                    "Effect": "Allow",
+                    "Principal": {"AWS": "arn:aws:iam::123456789012:root"},
+                    "Action": "redshift:CreateInboundIntegration"
+                  }]
+                },
+                "FinalSnapshotName": "%s",
+                "FinalSnapshotRetentionPeriod": 5
+              }
+            }
+          }
+        }
+        """;
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -197,6 +225,56 @@ class RedshiftServerlessCfnIntegrationTest {
         // The workgroup is deleted before the namespace, which would otherwise be refused.
         call("GetWorkgroup", "{\"workgroupName\":\"" + WORKGROUP + "\"}").statusCode(400);
         call("GetNamespace", "{\"namespaceName\":\"" + NAMESPACE + "\"}").statusCode(400);
+    }
+
+    @Test
+    void aNamespaceStackAppliesItsCopyConfigurationPolicyAndFinalSnapshot() {
+        // Catches: SnapshotCopyConfigurations, NamespaceResourcePolicy and FinalSnapshotName accepted by the stack
+        // and never reaching the namespace.
+        String stack = "redshift-serverless-cfn-settings-it";
+        String namespace = "rs-cfn-settings-ns";
+        String finalSnapshot = "rs-cfn-settings-final";
+        String template = SETTINGS_TEMPLATE.formatted(namespace, "us-west-2", 7, finalSnapshot);
+        submit(stack, "CreateStack", template);
+        CfnStackWaits.StackState created = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+        assertEquals("CREATE_COMPLETE", created.status(), created.reason());
+
+        call("ListSnapshotCopyConfigurations", "{\"namespaceName\":\"" + namespace + "\"}")
+                .statusCode(200)
+                .body("snapshotCopyConfigurations.size()", equalTo(1))
+                .body("snapshotCopyConfigurations[0].destinationRegion", equalTo("us-west-2"))
+                .body("snapshotCopyConfigurations[0].snapshotRetentionPeriod", equalTo(7));
+        assertTrue(serverless.getNamespace(namespace, "us-east-1").getResourcePolicy()
+                .contains("redshift:CreateInboundIntegration"));
+
+        submit(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(namespace, "eu-west-1", 3, finalSnapshot));
+        CfnStackWaits.StackState updated = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+        assertEquals("UPDATE_COMPLETE", updated.status(), updated.reason());
+        call("ListSnapshotCopyConfigurations", "{\"namespaceName\":\"" + namespace + "\"}")
+                .statusCode(200)
+                .body("snapshotCopyConfigurations.size()", equalTo(1))
+                .body("snapshotCopyConfigurations[0].destinationRegion", equalTo("eu-west-1"))
+                .body("snapshotCopyConfigurations[0].snapshotRetentionPeriod", equalTo(3));
+
+        submit(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        call("GetNamespace", "{\"namespaceName\":\"" + namespace + "\"}").statusCode(400);
+        call("GetSnapshot", "{\"snapshotName\":\"" + finalSnapshot + "\"}")
+                .statusCode(200)
+                .body("snapshot.namespaceName", equalTo(namespace));
+        call("DeleteSnapshot", "{\"snapshotName\":\"" + finalSnapshot + "\"}").statusCode(200);
+    }
+
+    private static void submit(String stack, String action, String template) {
+        RequestSpecification request = given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", CFN_AUTH)
+                .formParam("Action", action)
+                .formParam("StackName", stack);
+        if (template != null) {
+            request.formParam("TemplateBody", template);
+        }
+        request.when().post("/").then().statusCode(200);
     }
 
     private static void cloudFormation(String action, String capacity) {

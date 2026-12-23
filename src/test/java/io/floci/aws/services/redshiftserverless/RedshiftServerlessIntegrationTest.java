@@ -186,6 +186,24 @@ class RedshiftServerlessIntegrationTest {
     }
 
     @Test
+    void deleteNamespaceTakesTheFinalSnapshotItIsGiven() {
+        call("CreateNamespace", "{\"namespaceName\":\"final-snap-ns\",\"adminUsername\":\"admin\"}")
+                .statusCode(200);
+
+        call("DeleteNamespace", """
+                {"namespaceName":"final-snap-ns","finalSnapshotName":"final-snap-last","finalSnapshotRetentionPeriod":5}
+                """)
+                .statusCode(200)
+                .body("namespace.status", equalTo("DELETING"));
+
+        call("GetSnapshot", "{\"snapshotName\":\"final-snap-last\"}")
+                .statusCode(200)
+                .body("snapshot.namespaceName", equalTo("final-snap-ns"))
+                .body("snapshot.snapshotRetentionPeriod", equalTo(5));
+        call("DeleteSnapshot", "{\"snapshotName\":\"final-snap-last\"}").statusCode(200);
+    }
+
+    @Test
     void duplicateNamespaceNameIsRejected() {
         call("CreateNamespace", "{\"namespaceName\":\"conflict-ns\",\"adminUsername\":\"admin\"}")
                 .statusCode(200);

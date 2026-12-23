@@ -627,6 +627,17 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
 
     /** Deletes the namespace; with {@code caller} checked, the managed secret is deleted only if it may be. */
     public synchronized Namespace deleteNamespace(String namespaceName, String region, Caller caller) {
+        return deleteNamespace(namespaceName, region, caller, null, null);
+    }
+
+    /**
+     * As above; a {@code finalSnapshotName} takes a snapshot of the namespace first and keeps it for
+     * {@code finalSnapshotRetentionPeriod} days, so the snapshot outlives the namespace. The snapshot is
+     * refused before anything is deleted, and removed again if the delete then fails. A workgroup has to
+     * be deleted first, so the snapshot holds no database contents, as with any namespace that has none.
+     */
+    public synchronized Namespace deleteNamespace(String namespaceName, String region, Caller caller,
+                                                  String finalSnapshotName, Integer finalSnapshotRetentionPeriod) {
         Namespace current = getNamespace(namespaceName, region);
         Namespace deleted = new Namespace(current);
         // A workgroup cannot outlive its namespace; the model lists ConflictException for this call
@@ -638,6 +649,11 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             requireAdminSecrets().requireCallerMayGiveUp(current, caller);
         }
         String key = storageKey(region, namespaceName);
+        boolean takesFinalSnapshot = finalSnapshotName != null && !finalSnapshotName.isBlank();
+        if (takesFinalSnapshot) {
+            createSnapshot(finalSnapshotName, namespaceName, finalSnapshotRetentionPeriod, new LinkedHashMap<>(),
+                    region);
+        }
         try {
             namespaces.delete(key);
             if (deleted.getAdminPasswordSecretArn() != null) {
@@ -645,6 +661,10 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             }
         } catch (RuntimeException failure) {
             compensate(() -> namespaces.put(key, current), failure, "restore namespace after failed deletion");
+            if (takesFinalSnapshot) {
+                compensate(() -> snapshots.delete(storageKey(region, finalSnapshotName)), failure,
+                        "remove the final snapshot after failed deletion");
+            }
             throw failure;
         }
         deleted.setStatus("DELETING");

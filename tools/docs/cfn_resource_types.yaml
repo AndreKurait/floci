@@ -250,7 +250,7 @@ notes:
   AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form'
   AWS::Redshift::ClusterSecurityGroup: accepted; no EC2-Classic security group model
   AWS::Redshift::Cluster: 'single-node container; Port and non-dev DBName ignored; encryption, maintenance window, version upgrade, enhanced VPC routing and Availability Zone settings are stored and reported only'
-  AWS::RedshiftServerless::Namespace: 'Managed admin credentials use Secrets Manager; GetAtt uses the dotted Namespace.* form'
+  AWS::RedshiftServerless::Namespace: 'Managed admin credentials use Secrets Manager; FinalSnapshotName takes a snapshot without database contents when the namespace is deleted; RedshiftIdcApplicationArn is ignored; GetAtt uses the dotted Namespace.* form'
   AWS::RedshiftServerless::Workgroup: 'starts a real container; one workgroup per namespace; capacity, VPC and price-performance settings are stored only; snapshot restore properties are ignored; GetAtt uses the dotted Workgroup.* form'
   AWS::CDK::Metadata: accepted; no-op
   AWS::CloudFormation::WaitConditionHandle: 'Ref returns the URL Floci serves for signals, which a container Floci launches can reach'

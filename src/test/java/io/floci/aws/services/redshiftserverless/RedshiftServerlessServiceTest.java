@@ -750,6 +750,42 @@ class RedshiftServerlessServiceTest {
     }
 
     @Test
+    void deleteNamespaceWithAFinalSnapshotKeepsTheSnapshotAfterTheNamespaceIsGone() {
+        // Catches: a final snapshot name that is accepted and then dropped, so nothing outlives the namespace.
+        create("final-ns");
+
+        service.deleteNamespace("final-ns", REGION, null, "final-ns-last", 14);
+
+        assertThrows(AwsException.class, () -> service.getNamespace("final-ns", REGION));
+        RedshiftServerlessSnapshot kept = service.getSnapshot("final-ns-last", REGION);
+        assertEquals("final-ns", kept.getNamespaceName());
+        assertEquals("AVAILABLE", kept.getStatus());
+        assertEquals(14, kept.getRetentionPeriod());
+    }
+
+    @Test
+    void deleteNamespaceKeepsTheNamespaceWhenTheFinalSnapshotNameIsTaken() {
+        create("taken-ns");
+        service.createSnapshot("taken-snap", "taken-ns", null, null, REGION);
+
+        AwsException conflict = assertThrows(AwsException.class,
+                () -> service.deleteNamespace("taken-ns", REGION, null, "taken-snap", null));
+
+        assertEquals("ConflictException", conflict.getErrorCode());
+        assertEquals("taken-ns", service.getNamespace("taken-ns", REGION).getNamespaceName());
+    }
+
+    @Test
+    void deleteNamespaceWithABlankFinalSnapshotNameTakesNone() {
+        create("blank-final-ns");
+
+        service.deleteNamespace("blank-final-ns", REGION, null, " ", null);
+
+        assertEquals(0, service.listSnapshots("blank-final-ns", null, null, null, null, REGION, null, null)
+                .items().size());
+    }
+
+    @Test
     void listWorkgroupsIsScopedToTheRegionAndPaginates() {
         create("list-a-ns");
         create("list-b-ns");

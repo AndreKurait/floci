@@ -180,7 +180,8 @@ public class RedshiftServerlessJsonHandler {
 
     private Response handleDeleteNamespace(JsonNode request, String region, Caller caller) {
         return namespaceResponse(service.deleteNamespace(ServerlessSupport.text(request, "namespaceName"), region,
-                caller));
+                caller, ServerlessSupport.text(request, "finalSnapshotName"),
+                ServerlessSupport.integer(request, "finalSnapshotRetentionPeriod")));
     }
 
     private Response handleCreateWorkgroup(JsonNode request, String region) {
