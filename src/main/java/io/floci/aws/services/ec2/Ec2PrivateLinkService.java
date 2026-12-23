@@ -59,6 +59,7 @@ import java.util.stream.Collectors;
 public class Ec2PrivateLinkService {
 
     public static final String PENDING_ACCEPTANCE = "pendingAcceptance";
+    private static final String PENDING = "pending";
     public static final String AVAILABLE = "available";
     public static final String REJECTED = "rejected";
     private static final String INTERFACE = "Interface";
@@ -642,7 +643,7 @@ public class Ec2PrivateLinkService {
 
     public List<Unsuccessful> rejectConnections(String region, String serviceId, List<String> endpointIds) {
         return changeConnections(region, serviceId, endpointIds,
-                Set.of(PENDING_ACCEPTANCE, AVAILABLE, REJECTED), REJECTED);
+                Set.of(PENDING_ACCEPTANCE, PENDING, AVAILABLE, REJECTED), REJECTED);
     }
 
     private List<Unsuccessful> changeConnections(String region, String serviceId, List<String> endpointIds,
@@ -665,7 +666,8 @@ public class Ec2PrivateLinkService {
                 if (endpoint.isEmpty()) {
                     unsuccessful.add(new Unsuccessful(endpointId, "InvalidVpcEndpoint.NotFound",
                             "The VPC endpoint '" + endpointId + "' is not connected to service " + serviceId));
-                } else if (!to.equals(endpoint.get().getState())) {
+                } else if (!to.equals(endpoint.get().getState())
+                        && !(AVAILABLE.equals(to) && endpoint.get().accepted())) {
                     unsuccessful.add(new Unsuccessful(endpointId, "InvalidState",
                             "The VPC endpoint '" + endpointId + "' is " + endpoint.get().getState() + "."));
                 }
@@ -869,7 +871,7 @@ public class Ec2PrivateLinkService {
 
     private boolean hasActiveConnections(VpcEndpointServiceConfiguration service) {
         return ec2Service.endpointsOfServices(service.getRegion(), Set.of(service.getServiceName())).stream()
-                .anyMatch(entry -> Set.of(PENDING_ACCEPTANCE, AVAILABLE).contains(entry.value().getState()));
+                .anyMatch(entry -> Set.of(PENDING_ACCEPTANCE, PENDING, AVAILABLE).contains(entry.value().getState()));
     }
 
     private boolean visibleTo(VpcEndpointServiceConfiguration service, String callerAccount) {

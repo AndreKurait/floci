@@ -110,14 +110,15 @@ public final class VpcRouteSelection {
 
     /**
      * The private DNS names (lower case, possibly {@code *.}-prefixed) of the Interface endpoints in this VPC that
-     * are {@code available}, have private DNS enabled and connect to an AWS service in {@code region}: the names
-     * their DnsEntries list with the private hosted zone. Endpoint services ({@code vpce-svc-*}) have none.
+     * are {@link VpcEndpoint#accepted accepted}, have private DNS enabled and connect to an AWS service in
+     * {@code region}: the names their DnsEntries list with the private hosted zone. Endpoint services
+     * ({@code vpce-svc-*}) have none.
      */
     public static Set<String> interfaceEndpointNames(String region, String vpc, List<VpcEndpoint> endpoints) {
         Set<String> names = new TreeSet<>();
         for (VpcEndpoint endpoint : endpoints) {
             String name = "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())
-                    && "available".equals(endpoint.getState()) && endpoint.isPrivateDnsEnabled()
+                    && endpoint.accepted() && endpoint.isPrivateDnsEnabled()
                     && vpc.equals(endpoint.getVpcId()) && region.equals(endpoint.getRegion())
                     && endpoint.getServiceName() != null && endpoint.getServiceName().contains("." + region + ".")
                     ? Ec2Service.endpointPrivateDnsName(endpoint) : null;

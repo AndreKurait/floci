@@ -58,6 +58,9 @@ public class VpcEndpoint {
     public String getState() { return state; }
     public void setState(String state) { this.state = state; }
 
+    /** Whether the service takes its traffic: it is {@code available}, or {@code pending} while its network is made. */
+    public boolean accepted() { return "available".equals(state) || "pending".equals(state); }
+
     public String getIpAddressType() { return ipAddressType; }
     public void setIpAddressType(String ipAddressType) { this.ipAddressType = ipAddressType; }
 

@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
 import io.floci.aws.services.ec2.model.VpcEndpointServicePermission;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -13,12 +14,15 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -98,6 +102,37 @@ class Ec2PrivateLinkServiceMergeTest {
         assertEquals(replaced, provider.allowedPrincipals(REGION, SERVICE_ID));
         assertEquals(replaced.get(ROOT), provider.modifyPermissions(
                 REGION, SERVICE_ID, List.of(ROOT), List.of()).getFirst().getServicePermissionId());
+    }
+
+    /** An endpoint is {@code pending} while its network is made: accepted already, and still the owner's to reject. */
+    @Test
+    void aPendingConnectionHoldsTheServiceIsAcceptedAlreadyAndCanBeRejected() {
+        store.putForAccount(OWNER, key(), legacy(Map.of()));
+        VpcEndpoint endpoint = new VpcEndpoint();
+        endpoint.setVpcEndpointId("vpce-0123456789abcdef0");
+        endpoint.setServiceName("com.amazonaws.vpce." + REGION + "." + SERVICE_ID);
+        endpoint.setState("pending");
+        Ec2Service ec2 = mock(Ec2Service.class);
+        ec2.regionResolver = new RegionResolver(REGION, OWNER);
+        when(ec2.endpointsOfServices(REGION, Set.of(endpoint.getServiceName()))).thenReturn(
+                List.of(new AccountAwareStorageBackend.OwnedEntry<>(CONSUMER, endpoint)));
+        when(ec2.changeEndpointConnectionState(eq(CONSUMER), eq(REGION), eq(endpoint.getVpcEndpointId()),
+                eq(endpoint.getServiceName()), any(), any())).thenAnswer(change -> {
+                    Set<String> from = change.getArgument(4);
+                    if (from.contains(endpoint.getState())) {
+                        endpoint.setState(change.getArgument(5));
+                    }
+                    return Optional.of(endpoint);
+                });
+        Ec2PrivateLinkService provider = new Ec2PrivateLinkService(store, ec2, mock(ElbV2Service.class));
+        List<String> endpoints = List.of(endpoint.getVpcEndpointId());
+
+        assertEquals(List.of(), provider.acceptConnections(REGION, SERVICE_ID, endpoints));
+        assertEquals("pending", endpoint.getState(), "its network is still being made");
+        assertEquals("ExistingVpcEndpointConnections",
+                provider.delete(REGION, List.of(SERVICE_ID)).getFirst().code());
+        assertEquals(List.of(), provider.rejectConnections(REGION, SERVICE_ID, endpoints));
+        assertEquals("rejected", endpoint.getState());
     }
 
     @Test

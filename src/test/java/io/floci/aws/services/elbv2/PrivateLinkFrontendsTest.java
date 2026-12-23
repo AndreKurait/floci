@@ -59,11 +59,14 @@ class PrivateLinkFrontendsTest {
         assertEquals(List.of("10.0.1.10"),links.resolve("vpce-first-eu-west-1b.example",1,a).orElseThrow().addresses());
         assertTrue(links.resolve("vpce-first.example",1,b).orElseThrow().addresses().isEmpty());
         assertTrue(links.resolveAliasTargetInVpc("vpce-first.example","other",1,a).orElseThrow().addresses().isEmpty());
+        first.setState("pending");
+        links.reconcile(a.accountId(),first,ec2,services);
+        assertFalse(links.resolve("vpce-first.example",1,a).orElseThrow().addresses().isEmpty());
         first.setState("rejected");
         links.reconcile(a.accountId(),first,ec2,services);
         assertTrue(links.resolve("vpce-first.example",1,a).isEmpty());
         assertFalse(links.resolve("vpce-second.example",1,b).orElseThrow().addresses().isEmpty());
-        verify(networks).detachPrivateLinks(List.of("vpce-first0", "vpce-first1"));
+        verify(networks, times(2)).detachPrivateLinks(List.of("vpce-first0", "vpce-first1"));
     }
 
     @Test void anEndpointsInterfacesAttachInOneBatchAndOneThatFailsIsRetiredAndLeavesNoAnswer() {

@@ -404,6 +404,10 @@ class VpcGatewayEndpointRoutingTest {
         assertEquals(Set.of("*.dkr.ecr.us-east-1.amazonaws.com", "logs.us-east-1.amazonaws.com",
                 "inspector-scan.us-east-1.amazonaws.com"), VpcRouteSelection.interfaceEndpointNames(REGION, "vpc",
                 List.of(ecr, logs, dynamodb, inspectorScan())), "DynamoDB has no interface private name");
+        logs.setState("pending");
+        ecr.setState("failed");
+        assertEquals(Set.of("logs.us-east-1.amazonaws.com"), VpcRouteSelection.interfaceEndpointNames(REGION, "vpc",
+                List.of(ecr, logs)), "the routes are there before the endpoint is available");
     }
 
     @Test
