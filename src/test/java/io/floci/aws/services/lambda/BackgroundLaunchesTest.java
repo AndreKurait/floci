@@ -83,7 +83,8 @@ class BackgroundLaunchesTest {
 
         firstEnds.countDown();
 
-        assertEquals(2, begun.poll(5, TimeUnit.SECONDS));
+        // Awaitility throws here what a thread did not catch: a launch that fails is logged instead.
+        await().atMost(Duration.ofSeconds(5)).until(() -> begun.contains(2));
     }
 
     @Test
