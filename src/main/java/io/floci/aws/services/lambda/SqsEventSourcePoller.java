@@ -1,15 +1,18 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.sqs.SqsEventRecordBuilder;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.core.lifecycle.Resettable;
@@ -31,6 +34,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -47,7 +51,7 @@ import java.util.stream.Collectors;
  * to avoid a circular CDI dependency.
  */
 @ApplicationScoped
-public class SqsEventSourcePoller implements Resettable {
+public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SqsEventSourcePoller.class);
 
@@ -56,6 +60,7 @@ public class SqsEventSourcePoller implements Resettable {
 
     private final Vertx vertx;
     private final SqsService sqsService;
+    private final SqsKeyAuthorizer keyAuthorizer;
     private final LambdaExecutorService executorService;
     private final LambdaTargetResolver targetResolver;
     private final EsmStore esmStore;
@@ -64,6 +69,7 @@ public class SqsEventSourcePoller implements Resettable {
     private final String baseUrl;
     private final ObjectMapper objectMapper;
     private final PipesFilterMatcher filterMatcher;
+    private final EventSourceMappingActivity activity;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
     // Tracks ESMs that are receiving a batch, so one thread at a time reads the queue for a mapping
     private final ConcurrentHashMap<String, Boolean> activePolls = new ConcurrentHashMap<>();
@@ -75,11 +81,7 @@ public class SqsEventSourcePoller implements Resettable {
     private final ConcurrentHashMap<String, PendingBatch> pendingBatches = new ConcurrentHashMap<>();
     // Wall clock for the batching-window deadline; overridable so tests can advance it without sleeping.
     private volatile LongSupplier clockMs = System::currentTimeMillis;
-    private final ExecutorService pollExecutor = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "esm-poller");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService pollExecutor;
 
     @Inject
     public SqsEventSourcePoller(Vertx vertx, SqsService sqsService,
@@ -87,9 +89,42 @@ public class SqsEventSourcePoller implements Resettable {
                                 LambdaTargetResolver targetResolver,
                                 EsmStore esmStore, EmulatorConfig config,
                                 ObjectMapper objectMapper,
-                                PipesFilterMatcher filterMatcher) {
+                                PipesFilterMatcher filterMatcher,
+                                SqsKeyAuthorizer keyAuthorizer,
+                                EventSourceMappingActivity activity) {
+        this(vertx, sqsService, executorService, targetResolver, esmStore, config, objectMapper,
+                filterMatcher, newPollExecutor(), keyAuthorizer, activity);
+    }
+
+    /**
+     * Test seam: {@code pollExecutor} runs the polls, so a test can run them inline. {@code keyAuthorizer} checks the
+     * function's execution role on the key of an encrypted queue.
+     */
+    SqsEventSourcePoller(Vertx vertx, SqsService sqsService,
+                         LambdaExecutorService executorService,
+                         LambdaTargetResolver targetResolver,
+                         EsmStore esmStore, EmulatorConfig config,
+                         ObjectMapper objectMapper,
+                         PipesFilterMatcher filterMatcher,
+                         ExecutorService pollExecutor,
+                         SqsKeyAuthorizer keyAuthorizer) {
+        this(vertx, sqsService, executorService, targetResolver, esmStore, config, objectMapper, filterMatcher,
+                pollExecutor, keyAuthorizer, new EventSourceMappingActivity());
+    }
+
+    /** Test seam: {@code activity} counts the events of each mapping for the event source mapping metrics. */
+    SqsEventSourcePoller(Vertx vertx, SqsService sqsService,
+                         LambdaExecutorService executorService,
+                         LambdaTargetResolver targetResolver,
+                         EsmStore esmStore, EmulatorConfig config,
+                         ObjectMapper objectMapper,
+                         PipesFilterMatcher filterMatcher,
+                         ExecutorService pollExecutor,
+                         SqsKeyAuthorizer keyAuthorizer,
+                         EventSourceMappingActivity activity) {
         this.vertx = vertx;
         this.sqsService = sqsService;
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
         this.executorService = executorService;
         this.targetResolver = targetResolver;
         this.esmStore = esmStore;
@@ -98,6 +133,16 @@ public class SqsEventSourcePoller implements Resettable {
         this.baseUrl = config.effectiveBaseUrl();
         this.objectMapper = objectMapper;
         this.filterMatcher = filterMatcher;
+        this.pollExecutor = pollExecutor;
+        this.activity = activity;
+    }
+
+    private static ExecutorService newPollExecutor() {
+        return Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "esm-poller");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     public void startPersistedPollers() {
@@ -160,6 +205,13 @@ public class SqsEventSourcePoller implements Resettable {
         timerIds.put(uuid, timerId);
         LOG.debugv("Started polling ESM {0} → {1} every {2}ms",
                 esm.getUuid(), esm.getQueueUrl(), pollIntervalMs);
+    }
+
+    /** Stops the timers of the account's mappings and drops the batches they still collect. */
+    @Override
+    public void purgeAccount(String accountId) {
+        esmStore.listAll().stream().filter(esm -> accountId.equals(esm.getAccountId()))
+                .forEach(esm -> stopPolling(esm.getUuid()));
     }
 
     public void stopPolling(String uuid) {
@@ -281,8 +333,29 @@ public class SqsEventSourcePoller implements Resettable {
         int alreadyBuffered = pending != null ? pending.messages.size() : 0;
         int wanted = Math.max(1, esm.getBatchSize() - alreadyBuffered);
 
+        // The execution role decrypts what the queue's key encrypted, as the Lambda developer guide asks of
+        // a queue that uses a customer managed key: kms:Decrypt on the function's role.
+        try {
+            keyAuthorizer.requireConsumer(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion());
+        } catch (AwsException e) {
+            LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
+                    esm.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
+            return null;
+        }
         List<Message> received = sqsService.receiveMessage(
                 esm.getQueueUrl(), Math.min(10, wanted), visibilityTimeout, 0, esm.getRegion());
+        // A message sent after the check above is checked on the key it was encrypted with, and put back
+        // when the role may not decrypt it.
+        try {
+            keyAuthorizer.requireReceived(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion(),
+                    received);
+        } catch (AwsException e) {
+            LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
+                    esm.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
+            return null;
+        }
+
+        activity.polled(esm.getUuid(), received.size());
 
         List<Message> messages;
         Map<String, ReceivedMessage> receivedById;
@@ -344,12 +417,14 @@ public class SqsEventSourcePoller implements Resettable {
             }
             matched = EsmFilterCriteriaUtils.selectMatched(
                     messages, recordNodes, filterMatcher.applyFilterCriteria(recordNodes, filterParams));
+            activity.filteredOut(esm.getUuid(), messages.size() - matched.size());
             Set<Message> keep = Collections.newSetFromMap(new IdentityHashMap<>());
             keep.addAll(matched);
             for (Message m : messages) {
                 if (!keep.contains(m)) {
                     try {
                         sqsService.deleteMessage(esm.getQueueUrl(), receivedHandle(m, receivedById), esm.getRegion());
+                        activity.deleted(esm.getUuid(), 1);
                     } catch (Exception e) {
                         LOG.warnv("ESM {0}: failed to delete filtered-out message {1}: {2}",
                                 esm.getUuid(), m.getMessageId(), e.getMessage());
@@ -364,6 +439,7 @@ public class SqsEventSourcePoller implements Resettable {
         String eventJson = buildSqsEvent(matched, esm);
         LOG.infov("ESM {0}: invoking function {1}", esm.getUuid(), fn.getFunctionName());
         InvokeResult result;
+        activity.invoked(esm.getUuid(), matched.size());
         try {
             String qualifier = LambdaTargetResolver.mappingQualifier(esm);
             result = qualifier == null
@@ -375,6 +451,7 @@ public class SqsEventSourcePoller implements Resettable {
                         esm.getUuid(), fn.getFunctionName());
                 return;
             }
+            activity.failedInvoke(esm.getUuid(), matched.size());
             throw e;
         }
 
@@ -387,10 +464,12 @@ public class SqsEventSourcePoller implements Resettable {
                     : matched.stream().filter(m -> !failedIds.contains(m.getMessageId())).toList();
             LOG.infov("ESM {0}: Lambda succeeded, deleting {1} of {2} delivered message(s) ({3} reported as failed)",
                     esm.getUuid(), toDelete.size(), matched.size(), failedIds.size());
+            activity.failedInvoke(esm.getUuid(), matched.size() - toDelete.size());
             for (Message msg : toDelete) {
                 try {
                     sqsService.deleteMessage(esm.getQueueUrl(),
                             receivedHandle(msg, receivedById), esm.getRegion());
+                    activity.deleted(esm.getUuid(), 1);
                 } catch (Exception e) {
                     LOG.warnv("Failed to delete message {0}: {1}",
                             msg.getMessageId(), e.getMessage());
@@ -407,6 +486,7 @@ public class SqsEventSourcePoller implements Resettable {
         } else {
             LOG.warnv("ESM {0}: Lambda returned error [{1}], returning {2} delivered message(s) to queue for retry/redrive",
                     esm.getUuid(), result.getFunctionError(), matched.size());
+            activity.failedInvoke(esm.getUuid(), matched.size());
             returnMessagesToQueue(esm, matched, receivedById);
         }
     }
