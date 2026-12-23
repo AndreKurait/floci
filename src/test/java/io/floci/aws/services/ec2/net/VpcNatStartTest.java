@@ -99,6 +99,7 @@ class VpcNatStartTest {
             JacksonConfig.jsonMapper());
     private final Map<CompletableFuture<Void>, Thread> callers = new ConcurrentHashMap<>();
     private final Map<String, NatGateway> declared = new ConcurrentHashMap<>();
+    private final List<RouteTable> tables = new CopyOnWriteArrayList<>();
     /** The gateways' containers, in the order they were started, and those not removed again. */
     private final List<String> started = new CopyOnWriteArrayList<>();
     private final Set<String> running = ConcurrentHashMap.newKeySet();
@@ -130,12 +131,9 @@ class VpcNatStartTest {
                     onAttach.accept(call.<String>getArgument(4).substring("helper-".length()));
                     return Optional.of("network");
                 });
-        List<RouteTable> tables = new ArrayList<>();
         List<InternetGateway> internet = new ArrayList<>();
         for (int vpc = 1; vpc <= VPCS; vpc++) {
-            Route nat = new Route("0.0.0.0/0", null, "CreateRoute").withState("active");
-            nat.setNatGatewayId("nat-" + vpc);
-            tables.add(table(vpc, "private-" + vpc, nat));
+            tables.add(table(vpc, "private-" + vpc, natRoute("0.0.0.0/0", "nat-" + vpc)));
             tables.add(table(vpc, "public-" + vpc,
                     new Route("0.0.0.0/0", "igw-" + vpc, "CreateRoute").withState("active")));
             InternetGateway gateway = new InternetGateway();
@@ -350,6 +348,8 @@ class VpcNatStartTest {
         for (String id : List.of("nat-1", "nat-12", "nat-13")) {
             declare(1, id).setState("available");
         }
+        privateRoutes(1, natRoute("0.0.0.0/0", "nat-1"), natRoute("192.168.12.0/24", "nat-12"),
+                natRoute("192.168.13.0/24", "nat-13"));
         Block block = blockStarts();
         CompletableFuture<Void> first = batch ? async(() -> manager.registerAll(
                 List.of(new VpcRoutingManager.Namespace(identity(1), "helper-1")), List.of())) : register(1);
@@ -366,11 +366,53 @@ class VpcNatStartTest {
         assertTrue(routedThroughNat(1), latest(1));
     }
 
+    /** A VPC of three zones has a gateway in each, and a workload in one zone uses one of them. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aGatewayWithoutARouteFromAWorkloadsSubnetIsNotMade(boolean batch) throws Exception {
+        for (String id : List.of("nat-1", "nat-12", "nat-13")) {
+            declare(1, id).setState("available");
+        }
+        tables.add(table(1, "private-12", natRoute("0.0.0.0/0", "nat-12")));
+        manager.makeNatsAhead(ACCOUNT, REGION, "vpc-1", "public-1");
+
+        (batch ? async(() -> manager.registerAll(
+                List.of(new VpcRoutingManager.Namespace(identity(1), "helper-1")), List.of())) : register(1))
+                .get(15, TimeUnit.SECONDS);
+        manager.makeRoutedNats(List.of("vpc-1"));
+        manager.reconcile();
+
+        assertEquals(List.of("nat-1"), started);
+        assertTrue(routedThroughNat(1), latest(1));
+    }
+
+    @Test
+    void aRouteToAnotherGatewayMakesItWhileOtherVpcsAreRouted() throws Exception {
+        for (String id : List.of("nat-1", "nat-12")) {
+            declare(1, id).setState("available");
+        }
+        register(1).get(15, TimeUnit.SECONDS);
+        privateRoutes(1, natRoute("0.0.0.0/0", "nat-12"));
+        Block block = blockStarts();
+        CompletableFuture<Void> changed = async(() -> {
+            manager.makeRoutedNats(List.of("vpc-1"));
+            manager.reconcile();
+        });
+        block.entered(1);
+        register(2).get(15, TimeUnit.SECONDS);
+        assertFalse(changed.isDone());
+        block.release();
+        changed.get(15, TimeUnit.SECONDS);
+
+        assertEquals(List.of("nat-1", "nat-12"), started);
+        assertTrue(latest(1).contains("route replace " + frontend + "/32 via 10.12.1.5 "), latest(1));
+    }
+
     @Test
     void onlyTheFirstNamespaceOfItsVpcWaitsForAGatewayMadeAhead() throws Exception {
         Block block = blockStarts();
-        manager.createNatAhead(ACCOUNT, REGION, declare(1, "nat-1"));
-        declared.get("nat-1").setState("available");
+        declare(1, "nat-1").setState("available");
+        manager.makeNatsAhead(ACCOUNT, REGION, "vpc-1", "private-1");
         block.entered(1);
         CompletableFuture<Void> first = register(1);
         waitUntil(() -> waits(first));
@@ -384,17 +426,17 @@ class VpcNatStartTest {
     }
 
     @Test
-    void aNamespaceThatArrivedBeforeTheGatewayWasAvailableIsRoutedToItOnceItIsReady() throws Exception {
-        Block block = blockStarts();
-        manager.createNatAhead(ACCOUNT, REGION, declare(1, "nat-1"));
-        block.entered(1);
+    void aNamespaceThatArrivedBeforeTheGatewayWasAvailableIsRoutedToItOnceItIs() throws Exception {
+        declare(1, "nat-1");
         register(1).get(15, TimeUnit.SECONDS);
         assertFalse(routedThroughNat(1), latest(1));
+        assertEquals(List.of(), started);
 
         declared.get("nat-1").setState("available");
-        block.release();
+        manager.makeRoutedNats(List.of("vpc-1"));
+        manager.reconcile();
 
-        waitUntil(() -> routedThroughNat(1));
+        assertTrue(routedThroughNat(1), latest(1));
         assertEquals(List.of("nat-1"), started);
     }
 
@@ -406,7 +448,7 @@ class VpcNatStartTest {
         };
         onRemove = helper -> removed.countDown();
         declare(1, "nat-1").setState("available");
-        manager.createNatAhead(ACCOUNT, REGION, declared.get("nat-1"));
+        manager.makeNatsAhead(ACCOUNT, REGION, "vpc-1", "private-1");
         assertTrue(removed.await(15, TimeUnit.SECONDS));
         onAttach = gateway -> { };
 
@@ -692,11 +734,24 @@ class VpcNatStartTest {
                 .toList();
     }
 
-    private static RouteTable table(int vpc, String subnet, Route way) {
+    private static Route natRoute(String destination, String gateway) {
+        Route route = new Route(destination, null, "CreateRoute").withState("active");
+        route.setNatGatewayId(gateway);
+        return route;
+    }
+
+    private void privateRoutes(int vpc, Route... ways) {
+        tables.removeIf(table -> ("rtb-private-" + vpc).equals(table.getRouteTableId()));
+        tables.add(table(vpc, "private-" + vpc, ways));
+    }
+
+    private static RouteTable table(int vpc, String subnet, Route... ways) {
         RouteTable table = new RouteTable();
         table.setRouteTableId("rtb-" + subnet);
         table.setVpcId("vpc-" + vpc);
-        table.setRoutes(List.of(new Route("10." + vpc + ".0.0/16", "local", "CreateRouteTable").withState("active"), way));
+        List<Route> routes = new ArrayList<>(List.of(ways));
+        routes.addFirst(new Route("10." + vpc + ".0.0/16", "local", "CreateRouteTable").withState("active"));
+        table.setRoutes(routes);
         RouteTableAssociation association = new RouteTableAssociation();
         association.setSubnetId(subnet);
         association.setAssociationState("associated");
