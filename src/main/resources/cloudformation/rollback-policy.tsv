@@ -39,7 +39,7 @@ AWS::AppSync::GraphQLApi	own
 AWS::AppSync::GraphQLSchema	unchecked:replaying the previous properties is not checked yet
 AWS::AppSync::Resolver	own
 AWS::ApplicationAutoScaling::ScalableTarget	none:the update cannot clear every property
-AWS::ApplicationAutoScaling::ScalingPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::ApplicationAutoScaling::ScalingPolicy	replay
 AWS::AutoScaling::AutoScalingGroup	own
 AWS::AutoScaling::LaunchConfiguration	own
 AWS::AutoScaling::LifecycleHook	none:the update cannot clear every property
