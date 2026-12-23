@@ -4290,9 +4290,9 @@ public class CloudFormationService implements ResourceProvider {
                         () -> deferredDeletes.containsKey(stack.getStackId())
                                 || waitConditionSignals.isCancelled(stack.getStackId()),
                         () -> waitConditionSignals.cancel(stack.getStackId()),
-                        resource -> Thread.ofVirtual().name("cloudformation-resource").start(() ->
-                                CloudFormationExecutionScope.run(identity,
-                                        () -> RequestScopes.runAs(accountId, region, resource))));
+                        worker -> Thread.ofVirtual().name("cloudformation-resource").start(worker),
+                        work -> CloudFormationExecutionScope.call(identity,
+                                () -> RequestScopes.callAs(accountId, region, work)));
                 // Provisions one resource, and answers it when that failed. An update does so for one after another;
                 // a create for several at once, which share what is guarded by physicalIds.
                 Function<String, StackResource> provision = logicalId -> {

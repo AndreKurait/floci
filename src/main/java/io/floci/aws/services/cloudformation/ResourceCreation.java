@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * One run over the resources a stack creates. As on AWS, each starts once every resource it depends on is created, so
@@ -31,6 +32,7 @@ final class ResourceCreation<R> {
     private final BooleanSupplier stop;
     private final Runnable onFailure;
     private final Executor workers;
+    private final Function<Supplier<R>, R> scope;
     private final List<R> failed = new ArrayList<>();
     /** The threads creating a resource, which an interrupt of the run's own thread reaches too. */
     private final Set<Thread> creating = new HashSet<>();
@@ -48,14 +50,16 @@ final class ResourceCreation<R> {
      * @param onFailure run once, when the first resource fails, to end the waits of those still being created
      * @param workers runs each resource on a thread of its own; not used with a limit of 1, which creates one resource
      *                after another in {@code order} on the calling thread
+     * @param scope what a worker creates its resource in; one that cannot be opened fails the run as the resource would
      */
     ResourceCreation(List<String> order, Map<String, Set<String>> dependencies, int limit, BooleanSupplier stop,
-                     Runnable onFailure, Executor workers) {
+                     Runnable onFailure, Executor workers, Function<Supplier<R>, R> scope) {
         this.order = List.copyOf(order);
         this.limit = Math.max(1, limit);
         this.stop = stop;
         this.onFailure = onFailure;
         this.workers = workers;
+        this.scope = scope;
         Set<String> created = new LinkedHashSet<>(this.order);
         for (String id : this.order) {
             Set<String> unmet = new LinkedHashSet<>(dependencies.getOrDefault(id, Set.of()));
@@ -171,20 +175,25 @@ final class ResourceCreation<R> {
     private void start(String id, Function<String, R> create) {
         started++;
         active++;
-        workers.execute(() -> {
-            R failure = null;
-            Throwable thrown = null;
-            begun();
-            CURRENT.set(this);
-            try {
-                failure = create.apply(id);
-            } catch (Throwable unexpected) {
-                thrown = unexpected;
-            } finally {
-                CURRENT.remove();
-            }
-            ended(id, failure, thrown);
-        });
+        try {
+            workers.execute(() -> {
+                R failure = null;
+                Throwable thrown = null;
+                begun();
+                CURRENT.set(this);
+                try {
+                    failure = scope.apply(() -> create.apply(id));
+                } catch (Throwable unexpected) {
+                    thrown = unexpected;
+                } finally {
+                    CURRENT.remove();
+                }
+                ended(id, failure, thrown);
+            });
+        } catch (RuntimeException | Error noWorker) {
+            // It must count as ended, or the run waits for it forever.
+            ended(id, null, noWorker);
+        }
     }
 
     private synchronized void begun() {
@@ -196,7 +205,11 @@ final class ResourceCreation<R> {
 
     private void ended(String id, R failure, Throwable thrown) {
         if (failure != null) {
-            fail(failure);
+            try {
+                fail(failure);
+            } catch (RuntimeException | Error unexpected) {
+                thrown = unexpected;
+            }
         }
         synchronized (this) {
             creating.remove(Thread.currentThread());
