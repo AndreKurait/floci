@@ -3752,6 +3752,21 @@ class LambdaServiceTest {
     }
 
     @Test
+    void addPermission_refusesAnInvokedViaFunctionUrlThatIsNoBoolean() {
+        // Catches: the text "true" read as not given, saving the statement without its condition
+        service.createFunction(REGION, baseRequest("perm-url-typed-fn"));
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.addPermission(REGION, "perm-url-typed-fn", null, Map.of(
+                        "StatementId", "typed", "Action", "lambda:InvokeFunction",
+                        "Principal", "*", "InvokedViaFunctionUrl", "true")));
+
+        assertEquals("InvalidParameterValueException", error.getErrorCode());
+        assertEquals("InvokedViaFunctionUrl must be a boolean", error.getMessage());
+        assertTrue(service.getFunction(REGION, "perm-url-typed-fn").getPolicies().isEmpty());
+    }
+
+    @Test
     void addPermission_storesAnAccountIdPrincipalAsItsRootArn() {
         // Catches: a bare 12-digit account ID principal is stored raw instead of as an AWS root ARN
         service.createFunction(REGION, baseRequest("perm-principal-fn"));
