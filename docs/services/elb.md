@@ -224,7 +224,9 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   their helpers before releasing their addresses. Saved ENI identities support restoration.
   The ENIs of all subnets connect at once, up to eight at a time, and leave at once, as those of an
   interface endpoint do. None accepts a connection before the security-group rules and routes of
-  all of them are in place, and when one fails to connect, none of the new ones stays.
+  all of them are in place, and when one fails to connect, none of the new ones stays. Floci logs
+  `Started 3 network interfaces of ...` with the seconds spent on Docker, on waiting for other
+  resources, on security-group policies and on routes.
 - The managed backend transport uses the stock Dante SOCKS5 server in the network helper.
   Only the emulator's control address may connect to that listener. Its return-route exception
   matches replies to that connection; target traffic follows the normal VPC rules.

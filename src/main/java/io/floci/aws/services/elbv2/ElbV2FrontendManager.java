@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SocatProxyPreface;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elbv2.ElbV2VpcNetworkManager.Attachment;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
@@ -72,7 +73,9 @@ public class ElbV2FrontendManager {
         Node node = new Node(account, balancer.getRegion(), balancer.getVpcId(), balancer.getLoadBalancerArn(),
                 attachment, eni.getPrivateIpAddress(), eni.getSubnetId(),
                 "internet-facing".equals(balancer.getScheme()), ElbV2VpcNetworkManager.networkFrontend(balancer));
+        long asked = System.nanoTime();
         synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asked);
             if (nodes.putIfAbsent(attachment.eniId(), node) != null) {
                 throw new IllegalStateException("An ALB frontend already owns this interface");
             }
@@ -85,7 +88,9 @@ public class ElbV2FrontendManager {
             publicTransport = routing.publicFrontendTransport(account, node.region, attachment.eniId())
                     .orElseThrow(() -> new IllegalStateException("ALB public frontend has no native transport"));
         }
+        long asking = System.nanoTime();
         synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asking);
             if (node.publicFacing) {
                 node.ipv6 = frontendIpv6(balancer, attachment);
                 node.publicAddress = publicAddress;
@@ -95,20 +100,28 @@ public class ElbV2FrontendManager {
         }
     }
 
-    synchronized void preparePrivateLink(String account, String region, String vpc, String balancer,
-                                         NetworkInterface eni, Attachment attachment) {
+    void preparePrivateLink(String account, String region, String vpc, String balancer,
+                            NetworkInterface eni, Attachment attachment) {
         Node node = new Node(account, region, vpc, balancer, attachment, eni.getPrivateIpAddress(),
                 eni.getSubnetId(), false, false);
-        if (nodes.putIfAbsent(eni.getNetworkInterfaceId(), node) != null) {
-            throw new IllegalStateException("PrivateLink interface already has a frontend");
+        long asked = System.nanoTime();
+        synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asked);
+            if (nodes.putIfAbsent(eni.getNetworkInterfaceId(), node) != null) {
+                throw new IllegalStateException("PrivateLink interface already has a frontend");
+            }
         }
     }
 
     /** Starts the frontends of one load balancer or endpoint that registered together; all of them serve, or none. */
-    synchronized void reconcile(List<String> enis) {
-        List<Node> batch = enis.stream().map(nodes::get).filter(Objects::nonNull).toList();
-        batch.forEach(node -> node.registered = true);
-        synchronize(batch);
+    void reconcile(List<String> enis) {
+        long asked = System.nanoTime();
+        synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asked);
+            List<Node> batch = enis.stream().map(nodes::get).filter(Objects::nonNull).toList();
+            batch.forEach(node -> node.registered = true);
+            synchronize(batch);
+        }
     }
 
     private static String frontendIpv6(LoadBalancer balancer, Attachment attachment) {

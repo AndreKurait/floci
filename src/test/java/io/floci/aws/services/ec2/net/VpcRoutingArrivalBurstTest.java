@@ -47,7 +47,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.logging.LogRecord;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -187,6 +190,41 @@ class VpcRoutingArrivalBurstTest {
         assertEquals(Set.of("helper-1", "helper-2", "helper-3"), Set.copyOf(routed));
         assertEquals(3, routed.size());
         verify(ec2, times(1)).describeRouteTables(REGION, List.of(), Map.of());
+    }
+
+    @Test
+    void theTimeABatchWaitsIsToldFromTheTimeItsRoutesTake() {
+        beforeExec = (helper, guard) -> {
+            if (!guard && helper.equals("helper-1")) {
+                pause();
+            }
+        };
+        StartTimes times = new StartTimes();
+        Thread start = new Thread(() -> times.during(() -> {
+            manager.registerAll(List.of(namespace(1), namespace(2)), List.of());
+            return null;
+        }));
+        synchronized (manager) {
+            start.start();
+            waitUntil(() -> start.getState() == Thread.State.BLOCKED);
+            pause();
+        }
+        assertDoesNotThrow(() -> start.join());
+
+        String summary = times.summary(TimeUnit.SECONDS.toNanos(60));
+        Matcher found = Pattern.compile("waiting (\\S+) s, policies 0.0 s, routes (\\S+) s").matcher(summary);
+        assertTrue(found.find(), summary);
+        assertTrue(Double.parseDouble(found.group(1)) >= 0.3, "waited for the monitor: " + summary);
+        assertTrue(Double.parseDouble(found.group(2)) >= 0.3, "wrote its routes: " + summary);
+    }
+
+    private static void pause() {
+        try {
+            Thread.sleep(300);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
     }
 
     @Test

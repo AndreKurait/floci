@@ -23,6 +23,7 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
@@ -207,7 +208,14 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     }
 
     /** The owner persists ENI identities before starting their network processes. */
-    synchronized void reconcile(LoadBalancer balancer, Runnable persist) {
+    void reconcile(LoadBalancer balancer, Runnable persist) {
+        long asked = System.nanoTime();
+        synchronized (this) {
+            reconcile(balancer, persist, System.nanoTime() - asked);
+        }
+    }
+
+    private void reconcile(LoadBalancer balancer, Runnable persist, long waited) {
         if (!enabled() || !needsBackendInterfaces(balancer.getType())) {
             return;
         }
@@ -216,12 +224,12 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         }
         String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
         RequestScopes.callAs(account, balancer.getRegion(), () -> {
-            reconcileInAccount(balancer, account, persist);
+            reconcileInAccount(balancer, account, persist, waited);
             return null;
         });
     }
 
-    private void reconcileInAccount(LoadBalancer balancer, String account, Runnable persist) {
+    private void reconcileInAccount(LoadBalancer balancer, String account, Runnable persist, long waited) {
         String arn = balancer.getLoadBalancerArn();
         String region = balancer.getRegion();
         List<Attachment> previous = attachments.remove(arn);
@@ -280,7 +288,10 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
             // An interface this call created has no earlier helper to clear.
             boolean withdrawn = withdrawTogether(recovered);
             recovered.forEach(eniId -> withdraw(arn, eniId, withdrawn));
-            connect(balancer, account, region, launches).forEach(started -> ready.put(started.eniId(), started));
+            if (!launches.isEmpty()) {
+                StartTimes.logged(arn, launches.size(), waited, () -> connect(balancer, account, region, launches))
+                        .forEach(started -> ready.put(started.eniId(), started));
+            }
             releaseInterfaces(balancer, interfaces.values().stream()
                     .map(NetworkInterface::getNetworkInterfaceId).toList(), persist);
             if ("network".equals(balancer.getType()) && balancer.getVpcId() != null) {
@@ -306,12 +317,15 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
             return List.of(launches.getFirst().get());
         }
         List<Future<T>> started = new ArrayList<>();
+        List<StartTimes> times = new ArrayList<>();
         try (ExecutorService workers = Executors.newFixedThreadPool(Math.min(CONNECT_CONCURRENCY, launches.size()),
                 Thread.ofVirtual().factory())) {
             for (Supplier<T> launch : launches) {
-                started.add(workers.submit(() -> RequestScopes.callAs(account, region, launch)));
+                Supplier<T> timed = StartTimes.beside(times, launch);
+                started.add(workers.submit(() -> RequestScopes.callAs(account, region, timed)));
             }
         }
+        StartTimes.longest(times);
         List<T> results = new ArrayList<>();
         RuntimeException failure = null;
         for (Future<T> launch : started) {
@@ -385,9 +399,6 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
      * When one fails, none stays.
      */
     private List<Attachment> connect(LoadBalancer balancer, String account, String region, List<Launch> launches) {
-        if (launches.isEmpty()) {
-            return List.of();
-        }
         Map<String, String> helpers = new ConcurrentHashMap<>();
         try {
             List<Attachment> started = eachAtOnce(account, region, launches, launch -> {

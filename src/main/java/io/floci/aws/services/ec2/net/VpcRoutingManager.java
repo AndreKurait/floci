@@ -204,17 +204,21 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (batch.stream().anyMatch(member -> holds(key(member.identity()), member.helper()))) {
             throw new IllegalStateException("A protected namespace is routed already");
         }
+        long guarding = System.nanoTime();
         Map<Namespace, Endpoint> guarded = new ConcurrentHashMap<>();
         PolicyApplyBatch.run(batch.stream().<Runnable>map(member -> () -> guarded.put(member, new Endpoint(
                 member.identity(), subnets.get(member), member.helper(),
                 guardedDevice(member.helper(), member.identity().logicalAddress()), List.copyOf(resolvers)))).toList(),
                 routeWriteConcurrency());
+        StartTimes.since(StartTimes.Step.ROUTES, guarding);
         for (Namespace member : batch) {
             SecurityGroupNftCompiler.Endpoint identity = member.identity();
             RequestScopes.runAs(identity.accountId(), identity.region(),
                     () -> restoreNats(identity.accountId(), identity.region(), identity.vpcId()));
         }
+        long asked = System.nanoTime();
         synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asked);
             requireActive();
             batch.forEach(member -> endpoints.put(key(member.identity()), guarded.get(member)));
             reconcileUnlessStopping();
@@ -528,7 +532,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         NetworkNamespaceLease namespace = namespace(helper);
         PublicAddress address;
         String network;
+        long asked = System.nanoTime();
         synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asked);
             requireActive();
             String key = key(account, region, eni.getNetworkInterfaceId());
             if (publicAddresses.containsKey(key)) {
@@ -542,7 +548,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         String transport = networkAddress(helper, network);
         String device = deviceFor(helper, transport);
         run(helper, VpcRoutingCommands.publicAddress(address.address, eni.getPrivateIpAddress(), device));
+        long asking = System.nanoTime();
         synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asking);
             requireActive();
             address.device = device;
             address.transport = transport;
@@ -624,7 +632,15 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     /** Publishes for frontends that change together, in one pass, or in none when they publish all of it already. */
-    public synchronized void publishFrontendListeners(List<FrontendListeners> batch) {
+    public void publishFrontendListeners(List<FrontendListeners> batch) {
+        long asked = System.nanoTime();
+        synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asked);
+            publishTogether(batch);
+        }
+    }
+
+    private void publishTogether(List<FrontendListeners> batch) {
         requireActive();
         Map<FrontendListeners, PublicAddress> addresses = new LinkedHashMap<>();
         batch.forEach(listeners -> addresses.put(listeners, publishingAddress(listeners)));
@@ -1003,6 +1019,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             throw failure;
         } finally {
             publishPublicInstances();
+            StartTimes.since(StartTimes.Step.ROUTES, started);
             LOG.debugv("VPC routing reconciliation held its monitor for {0} ms across {1} attempt(s)",
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), attempts);
         }

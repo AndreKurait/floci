@@ -1,6 +1,8 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
+import io.floci.aws.testutil.LogCapture;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
@@ -9,8 +11,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.logging.LogRecord;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -89,6 +96,45 @@ class SecurityGroupFirewallBatchTest extends SecurityGroupFirewallPeerFixture {
 
         assertNoneRegistered(manager);
         verify(routing, never()).registerAll(anyList(), any());
+    }
+
+    @Test
+    void theTimeABatchWaitsIsToldFromTheTimeItsPoliciesTake() {
+        SecurityGroupFirewallManager manager = routed();
+        manager.register(endpoint(0), helper(0), Map.of());
+        beforeInstall = (helper, script) -> {
+            if (helper.equals(helper(0))) {
+                pause();
+            }
+        };
+        List<SecurityGroupFirewallManager.Protection> batch = protections(1, 2, 3);
+
+        List<LogRecord> lines = LogCapture.capture(StartTimes.class, () -> {
+            Thread start = new Thread(() -> StartTimes.logged("balancer", 3, 0, () -> {
+                manager.registerAll(batch);
+                return null;
+            }));
+            synchronized (manager) {
+                start.start();
+                await().until(() -> start.getState() == Thread.State.BLOCKED);
+                pause();
+            }
+            assertDoesNotThrow(() -> start.join());
+        });
+
+        Matcher times = Pattern.compile("waiting (\\S+) s, policies (\\S+) s").matcher(LogCapture.formatted(lines.getFirst()));
+        assertTrue(times.find());
+        assertTrue(Double.parseDouble(times.group(1)) >= 0.3, "waited for the monitor: " + times.group());
+        assertTrue(Double.parseDouble(times.group(2)) >= 0.3, "the peer's policy was written: " + times.group());
+    }
+
+    private static void pause() {
+        try {
+            Thread.sleep(300);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
     }
 
     private void assertNoneRegistered(SecurityGroupFirewallManager manager) {

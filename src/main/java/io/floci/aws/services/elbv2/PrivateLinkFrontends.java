@@ -10,6 +10,7 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointDnsEntry;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
+import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.core.lifecycle.Resettable;
 
 import java.util.ArrayList;
@@ -31,7 +32,15 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
         this.networks = networks;
     }
 
-    public synchronized void reconcile(String account, VpcEndpoint endpoint, Ec2Service ec2, Ec2PrivateLinkService services) {
+    public void reconcile(String account, VpcEndpoint endpoint, Ec2Service ec2, Ec2PrivateLinkService services) {
+        long asked = System.nanoTime();
+        synchronized (this) {
+            reconcile(account, endpoint, ec2, services, System.nanoTime() - asked);
+        }
+    }
+
+    private void reconcile(String account, VpcEndpoint endpoint, Ec2Service ec2, Ec2PrivateLinkService services,
+                           long waited) {
         String id = endpoint.getVpcEndpointId();
         if (!networks.frontendsEnabled()) {
             return;
@@ -61,7 +70,10 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
                 List<String> groups = eni.getGroups().stream().map(group -> group.getGroupId()).toList();
                 launches.add(new ElbV2VpcNetworkManager.Launch(provider, eni, groups));
             }
-            networks.attachPrivateLinks(account, region, launches);
+            StartTimes.logged(id, launches.size(), waited, () -> {
+                networks.attachPrivateLinks(account, region, launches);
+                return null;
+            });
             Map<String, Record> next = new HashMap<>(records);
             ClientVpc owner = new ClientVpc(account, region, endpoint.getVpcId());
             for (VpcEndpointDnsEntry entry : ec2.endpointDnsEntries(endpoint)) {

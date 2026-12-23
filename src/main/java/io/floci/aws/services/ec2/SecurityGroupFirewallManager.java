@@ -33,6 +33,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.TransientDockerFailure;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.NamespaceLinks;
+import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.core.docker.ContainerDetector;
@@ -139,6 +140,8 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     private boolean peerRefreshScheduled;
     private long peerRefreshFailures;
     private RuntimeException lastPeerRefreshFailure;
+    /** What all policy passes took so far, so that a registration can tell them from its waiting. */
+    private long policyPassNanos;
     private Arrival currentArrival;
     /**
      * How often a policy pass goes over all namespaces before it gives up and quarantines them. It ends once a round changes
@@ -1042,16 +1045,29 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         arriving.addAndGet(arrivals.size());
         List<Registration> registrations = new ArrayList<>();
         try {
+            long asked = System.nanoTime();
             synchronized (this) {
+                StartTimes.since(StartTimes.Step.WAITING, asked);
+                long installing = System.nanoTime();
                 arrivals.forEach((arrival, member) -> registrations.add(admitRegistration(member.endpoint(),
                         member.helperId(), member.prefixLists(), false, arrival)));
+                StartTimes.since(StartTimes.Step.POLICIES, installing);
+                long passesBefore = policyPassNanos;
+                long awaiting = System.nanoTime();
                 awaitPeers(registrations.stream().map(Registration::registered).toList());
+                long passes = policyPassNanos - passesBefore;
+                StartTimes.spent(StartTimes.Step.POLICIES, passes);
+                StartTimes.since(StartTimes.Step.WAITING, awaiting + passes);
             }
             if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
                 vpcRouting.get().registerAll(batch.stream().map(member ->
                         new VpcRoutingManager.Namespace(member.endpoint(), member.helperId())).toList(), vpcResolvers());
             }
-            completeRegistrations(registrations);
+            long asking = System.nanoTime();
+            synchronized (this) {
+                StartTimes.since(StartTimes.Step.WAITING, asking);
+                completeRegistrations(registrations);
+            }
         } catch (RuntimeException failure) {
             for (Registration registration : registrations) {
                 try {
@@ -1070,8 +1086,8 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
     }
 
-    /** All or none: an endpoint retired meanwhile fails the batch before any of it is published to DNS. */
-    private synchronized void completeRegistrations(List<Registration> registrations) {
+    /** Runs with the monitor held; an endpoint retired meanwhile fails the batch before any is published to DNS. */
+    private void completeRegistrations(List<Registration> registrations) {
         registrations.forEach(this::requireAdmitted);
         registrations.forEach(this::completeRegistration);
     }
@@ -2032,10 +2048,15 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
 
     /** One pass over every namespace: retires those that stopped and brings the others to their complete policies. */
     private void policyPass(boolean force) {
-        settling(() -> {
-            retireStoppedHelpers();
-            converge(force);
-        });
+        long started = System.nanoTime();
+        try {
+            settling(() -> {
+                retireStoppedHelpers();
+                converge(force);
+            });
+        } finally {
+            policyPassNanos += System.nanoTime() - started;
+        }
     }
 
     /** Runs what leaves every namespace with its complete policy, and records whether it did. */

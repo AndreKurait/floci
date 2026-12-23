@@ -16,10 +16,12 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -146,8 +148,11 @@ class ElbV2ZoneBatchTest {
         togetherIn(Set.of("create", "attach", "public", "sockd"), 3);
         LoadBalancer balancer = balancer();
 
-        manager.reconcile(balancer, () -> { });
+        List<String> lines = LogCapture.formattedFromThisThread(StartTimes.class,
+                () -> manager.reconcile(balancer, () -> { }));
 
+        assertEquals(1, lines.size());
+        assertTrue(lines.getFirst().startsWith("Started 3 network interfaces of " + BALANCER + " in "), lines.getFirst());
         int protectedAt = steps.indexOf("protected");
         assertEquals(protectedAt, steps.lastIndexOf("protected"), "the zones share one registration");
         for (int index = 0; index < protectedAt; index++) {
