@@ -497,4 +497,114 @@ class Ec2NetworkAclCfnProvisionerTest {
 
         verify(ec2, never()).replaceNetworkAclAssociation(any(), any(), any());
     }
+
+    private static final String ASSOCIATION_SNAPSHOT = CfnRollback.NETWORK_ACL_ASSOCIATION_UPDATE_SNAPSHOT_ATTR;
+
+    private ObjectNode association(String subnetId, String aclId) {
+        return mapper.createObjectNode().put("SubnetId", subnetId).put("NetworkAclId", aclId);
+    }
+
+    private StackResource namedAssociation(String associationId) {
+        StackResource r = resource("AWS::EC2::SubnetNetworkAclAssociation", "Assoc");
+        r.setPhysicalId(associationId);
+        r.getAttributes().put("AssociationId", associationId);
+        return r;
+    }
+
+    /** subnet-1 on acl-old through aclassoc-1, which the stack names, then moved onto acl-new as aclassoc-2. */
+    private StackResource subnetMovedOntoANewAcl() {
+        when(ec2.describeNetworkAcls("us-east-1", List.of(), Map.of()))
+                .thenReturn(List.of(acl("acl-old", "vpc-123", false, assoc("aclassoc-1", "acl-old", "subnet-1"))));
+        when(ec2.replaceNetworkAclAssociation("us-east-1", "aclassoc-1", "acl-new"))
+                .thenReturn(assoc("aclassoc-2", "acl-new", "subnet-1"));
+        StackResource r = namedAssociation("aclassoc-1");
+        provisioner.provision(r, association("subnet-1", "acl-new"), updateCtx("aclassoc-1"));
+        assertEquals("aclassoc-2", r.getPhysicalId());
+        when(ec2.describeNetworkAcls("us-east-1", List.of(), Map.of()))
+                .thenReturn(List.of(acl("acl-new", "vpc-123", false, assoc("aclassoc-2", "acl-new", "subnet-1"))));
+        return r;
+    }
+
+    @Test
+    void rollbackOfAMovedAssociationPutsTheSubnetBackOnTheAclItWasOn() {
+        StackResource r = subnetMovedOntoANewAcl();
+        when(ec2.replaceNetworkAclAssociation("us-east-1", "aclassoc-2", "acl-old"))
+                .thenReturn(assoc("aclassoc-3", "acl-old", "subnet-1"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        // Catches: a rollback that deleted the new association, which leaves the subnet on the VPC's default
+        // ACL, or that failed for want of a snapshot, so a subnet the stack had put behind deny rules stays
+        // open to all traffic or the stack stops in UPDATE_ROLLBACK_FAILED.
+        verify(ec2).replaceNetworkAclAssociation("us-east-1", "aclassoc-2", "acl-old");
+        assertEquals("aclassoc-3", r.getPhysicalId());
+        assertEquals("aclassoc-3", r.getAttributes().get("AssociationId"));
+        assertFalse(r.getAttributes().containsKey(ASSOCIATION_SNAPSHOT));
+    }
+
+    @Test
+    void rollbackOfAnAssociationPointedAtAnotherSubnetFreesTheNewOneAndLeavesTheOld() {
+        NetworkAcl aclA = acl("acl-a", "vpc-123", false, assoc("aclassoc-1", "acl-a", "subnet-1"));
+        NetworkAcl standard = acl("acl-default", "vpc-123", true, assoc("aclassoc-9", "acl-default", "subnet-2"));
+        when(ec2.describeNetworkAcls("us-east-1", List.of(), Map.of())).thenReturn(List.of(aclA, standard));
+        when(ec2.describeNetworkAcls("us-east-1", List.of(),
+                Map.of("association.network-acl-association-id", List.of("aclassoc-1")))).thenReturn(List.of(aclA));
+        when(ec2.replaceNetworkAclAssociation("us-east-1", "aclassoc-9", "acl-a"))
+                .thenReturn(assoc("aclassoc-10", "acl-a", "subnet-2"));
+        StackResource r = namedAssociation("aclassoc-1");
+        provisioner.provision(r, association("subnet-2", "acl-a"), updateCtx("aclassoc-1"));
+        assertEquals("aclassoc-10", r.getPhysicalId());
+        when(ec2.describeNetworkAcls("us-east-1", List.of(), Map.of())).thenReturn(List.of(
+                acl("acl-a", "vpc-123", false, assoc("aclassoc-1", "acl-a", "subnet-1"),
+                        assoc("aclassoc-10", "acl-a", "subnet-2")),
+                acl("acl-default", "vpc-123", true)));
+        when(ec2.replaceNetworkAclAssociation("us-east-1", "aclassoc-10", "acl-default"))
+                .thenReturn(assoc("aclassoc-11", "acl-default", "subnet-2"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        // Catches: a rollback that left the subnet the update moved onto the new ACL, or touched the first
+        // subnet, whose association the update never changed, or named the association it created.
+        verify(ec2).replaceNetworkAclAssociation("us-east-1", "aclassoc-10", "acl-default");
+        verify(ec2, never()).replaceNetworkAclAssociation(eq("us-east-1"), eq("aclassoc-1"), any());
+        assertEquals("aclassoc-1", r.getPhysicalId());
+        assertEquals("aclassoc-1", r.getAttributes().get("AssociationId"));
+    }
+
+    @Test
+    void aFailedMoveBackKeepsTheSnapshotAndTheRetryFinishesIt() {
+        StackResource r = subnetMovedOntoANewAcl();
+        when(ec2.replaceNetworkAclAssociation("us-east-1", "aclassoc-2", "acl-old"))
+                .thenThrow(new AwsException("InternalFailure", "try again", 500))
+                .thenReturn(assoc("aclassoc-3", "acl-old", "subnet-1"));
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        // Catches: a failed rollback that dropped its snapshot, so ContinueUpdateRollback would find nothing
+        // to undo and report the subnet restored while it is still on the new ACL.
+        assertTrue(r.getAttributes().containsKey(ASSOCIATION_SNAPSHOT));
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("aclassoc-3", r.getPhysicalId());
+        assertFalse(r.getAttributes().containsKey(ASSOCIATION_SNAPSHOT));
+    }
+
+    @Test
+    void aCommittedUpdateDropsTheSnapshotAndAFirstProvisionKeepsNone() {
+        StackResource created = resource("AWS::EC2::SubnetNetworkAclAssociation", "Assoc");
+        when(ec2.describeNetworkAcls("us-east-1", List.of(), Map.of()))
+                .thenReturn(List.of(acl("acl-default", "vpc-123", true,
+                        assoc("aclassoc-1", "acl-default", "subnet-1"))));
+        when(ec2.replaceNetworkAclAssociation("us-east-1", "aclassoc-1", "acl-abc"))
+                .thenReturn(assoc("aclassoc-2", "acl-abc", "subnet-1"));
+        provisioner.provision(created, association("subnet-1", "acl-abc"), ctx());
+        StackResource updated = subnetMovedOntoANewAcl();
+        assertTrue(updated.getAttributes().containsKey(ASSOCIATION_SNAPSHOT));
+
+        provisioner.completeUpdate(updated);
+
+        // Catches: a snapshot that outlived the committed update, so a later failed update would put the
+        // subnet back on the ACL of an update that had already succeeded, or one written on a first provision.
+        assertFalse(created.getAttributes().containsKey(ASSOCIATION_SNAPSHOT));
+        assertFalse(updated.getAttributes().containsKey(ASSOCIATION_SNAPSHOT));
+    }
 }

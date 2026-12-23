@@ -30,13 +30,19 @@ import java.util.Set;
  * {@link CfnRollback#NETWORK_ACL_UPDATE_SNAPSHOT_ATTR}, so a stack update that fails on a later
  * resource puts the touched keys back, or deletes an ACL the update recreated because the stack's own
  * was gone.
+ *
+ * <p>An update of a subnet association moves the subnet onto the new ACL and records the ACL the
+ * subnet was on in {@link CfnRollback#NETWORK_ACL_ASSOCIATION_UPDATE_SNAPSHOT_ATTR}. A rollback puts
+ * the subnet back on that ACL rather than on the VPC's default one, which allows all traffic.
  */
 @ApplicationScoped
 public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String NETWORK_ACL = "AWS::EC2::NetworkAcl";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String SUBNET_ASSOCIATION = "AWS::EC2::SubnetNetworkAclAssociation";
     private static final String SNAPSHOT_ATTR = CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR;
+    private static final String ASSOCIATION_SNAPSHOT_ATTR = CfnRollback.NETWORK_ACL_ASSOCIATION_UPDATE_SNAPSHOT_ATTR;
 
     /** The tag keys the last deployment wrote, as {@link Ec2Tags#recordKeys} records them. */
     static final String TAG_KEYS_ATTR = "__FlociEc2NetworkAclTagKeys";
@@ -85,22 +91,28 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        resource.getAttributes().remove(ASSOCIATION_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        resource.getAttributes().remove(ASSOCIATION_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
     /**
-     * Undoes what the failed update recorded on a network ACL: deletes an ACL it recreated, or puts
-     * back the tag keys it touched on the reused one. Without a snapshot the update changed nothing.
-     * The other two types of this provisioner change nothing in place and keep the default.
+     * Undoes what the failed update recorded: for a network ACL, deletes an ACL it recreated or puts
+     * back the tag keys it touched on the reused one; for a subnet association, puts the subnet back
+     * on the ACL it was on. Without a snapshot the update changed nothing. A network ACL entry keeps
+     * the default, and the engine replays its previous properties.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (SUBNET_ASSOCIATION.equals(resource.getResourceType())) {
+            return rollbackSubnetAssociation(resource);
+        }
         if (!NETWORK_ACL.equals(resource.getResourceType())) {
             return ReplacementCleanup.rollback(resource, this::delete);
         }
@@ -231,23 +243,105 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionSubnetNetworkAclAssociation(StackResource r, JsonNode props, ProvisionContext ctx) {
+        String region = ctx.region();
         String subnetId = ctx.resolveOptional(props, "SubnetId");
         String aclId = ctx.resolveOptional(props, "NetworkAclId");
+        r.getAttributes().remove(ASSOCIATION_SNAPSHOT_ATTR);
         // CFN semantics: move the subnet from its current (default) ACL onto the
         // given one. Find the subnet's live association, then replace it.
-        String associationId = ec2Service.describeNetworkAcls(ctx.region(), List.of(), Map.of()).stream()
-                .flatMap(acl -> acl.getAssociations().stream())
-                .filter(a -> subnetId != null && subnetId.equals(a.getSubnetId()))
-                .map(a -> a.getNetworkAclAssociationId())
-                .findFirst()
-                .orElse(null);
-        if (associationId == null) {
+        NetworkAclAssociation live = liveAssociation(region, subnetId);
+        if (live == null) {
             throw new IllegalStateException(
                     "No network ACL association found for subnet " + subnetId);
         }
-        NetworkAclAssociation assoc = ec2Service.replaceNetworkAclAssociation(ctx.region(), associationId, aclId);
+        ObjectNode snapshot = ctx.isUpdate() ? associationSnapshot(region, ctx.priorPhysicalId(), live) : null;
+        NetworkAclAssociation assoc = ec2Service.replaceNetworkAclAssociation(region,
+                live.getNetworkAclAssociationId(), aclId);
         r.setPhysicalId(assoc.getNetworkAclAssociationId());
         r.getAttributes().put("AssociationId", assoc.getNetworkAclAssociationId());
+        if (snapshot != null) {
+            r.getAttributes().put(ASSOCIATION_SNAPSHOT_ATTR, snapshot.toString());
+        }
+    }
+
+    /** The subnet's live association, in whichever ACL holds it, or null when the subnet has none. */
+    private NetworkAclAssociation liveAssociation(String region, String subnetId) {
+        if (subnetId == null) {
+            return null;
+        }
+        return ec2Service.describeNetworkAcls(region, List.of(), Map.of()).stream()
+                .flatMap(acl -> acl.getAssociations().stream())
+                .filter(a -> subnetId.equals(a.getSubnetId()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
+     * What an update is about to change: the subnet it moves and the ACL that subnet is on, and the
+     * association the stack named before with the subnet it belonged to. The two subnets differ when
+     * the update points the association at another subnet, which leaves the first one where it was.
+     */
+    private ObjectNode associationSnapshot(String region, String priorAssociationId, NetworkAclAssociation live) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("subnetId", live.getSubnetId());
+        snapshot.put("networkAclId", live.getNetworkAclId());
+        if (priorAssociationId != null) {
+            snapshot.put("priorAssociationId", priorAssociationId);
+            String priorSubnetId = priorAssociationId.equals(live.getNetworkAclAssociationId())
+                    ? live.getSubnetId() : subnetOf(region, priorAssociationId);
+            if (priorSubnetId != null) {
+                snapshot.put("priorSubnetId", priorSubnetId);
+            }
+        }
+        return snapshot;
+    }
+
+    private String subnetOf(String region, String associationId) {
+        return ec2Service.describeNetworkAcls(region, List.of(),
+                        Map.of("association.network-acl-association-id", List.of(associationId))).stream()
+                .flatMap(acl -> acl.getAssociations().stream())
+                .filter(a -> associationId.equals(a.getNetworkAclAssociationId()))
+                .map(NetworkAclAssociation::getSubnetId)
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
+     * Puts the subnet the update moved back on the ACL it was on, and names the association the stack
+     * had. Moving a subnet mints a new association id, so when the update kept the subnet the stack's
+     * old id is gone and the resource names the one the move back creates. A move back that fails
+     * keeps the snapshot for the rollback walker's retry, which finds the subnet on the right ACL
+     * once an earlier attempt got through.
+     */
+    private boolean rollbackSubnetAssociation(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, ASSOCIATION_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            ReplacementCleanup.rollback(resource, this::delete);
+            return true;
+        }
+        String region = CfnRollback.snapshotText(snapshot, "region");
+        String subnetId = CfnRollback.snapshotText(snapshot, "subnetId");
+        String aclId = CfnRollback.snapshotText(snapshot, "networkAclId");
+        String priorSubnetId = CfnRollback.snapshotText(snapshot, "priorSubnetId");
+        String named = CfnRollback.snapshotText(snapshot, "priorAssociationId");
+        NetworkAclAssociation live = liveAssociation(region, subnetId);
+        if (live != null) {
+            String current = live.getNetworkAclAssociationId();
+            if (!aclId.equals(live.getNetworkAclId())) {
+                current = ec2Service.replaceNetworkAclAssociation(region, current, aclId)
+                        .getNetworkAclAssociationId();
+            }
+            if (subnetId.equals(priorSubnetId)) {
+                named = current;
+            }
+        }
+        if (named != null) {
+            resource.setPhysicalId(named);
+            resource.getAttributes().put("AssociationId", named);
+        }
+        resource.getAttributes().remove(ASSOCIATION_SNAPSHOT_ATTR);
+        return true;
     }
 
     /** Physical id format: {@code <aclId>|<ruleNumber>|<egress|ingress>} (set in provision). */

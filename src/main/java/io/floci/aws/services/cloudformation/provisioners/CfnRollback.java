@@ -423,6 +423,15 @@ public final class CfnRollback {
     public static final String NETWORK_ACL_UPDATE_SNAPSHOT_ATTR = "__FlociEc2NetworkAclUpdateSnapshot";
 
     /**
+     * Holds the network ACL a subnet was on before an update moved it onto another, and the association
+     * the stack named, so a failed stack update can put the subnet back. Written by
+     * {@code Ec2NetworkAclCfnProvisioner} right after it moves the subnet, and spent by its
+     * {@code rollbackUpdate}.
+     */
+    public static final String NETWORK_ACL_ASSOCIATION_UPDATE_SNAPSHOT_ATTR =
+            "__FlociEc2NetworkAclAssociationUpdateSnapshot";
+
+    /**
      * Holds the function ARN, status, caching flag, token settings and tags an IoT authorizer
      * carried before an in-place update changed them, so a failed stack update can put them back.
      * Written by {@code IotAuthorizerCfnProvisioner} before its update call and spent by its
