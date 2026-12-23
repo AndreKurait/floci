@@ -326,6 +326,38 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
         }
     }
 
+    /**
+     * Sends an event an event bus could not process to the bus's dead-letter queue {@code queueArn}, a standard SQS
+     * queue in the bus's Region ("Using dead-letter queues to capture encrypted event errors in EventBridge": "If a
+     * non-retriable encryption or decryption error occurs while EventBridge is processing the event on the event bus,
+     * the event is sent to the DLQ for the event bus, if one is specified"). Under IAM enforcement the queue's policy
+     * must allow {@code events.amazonaws.com} {@code sqs:SendMessage} with the bus's ARN as {@code aws:SourceArn}, as
+     * the guide's "Event bus dead-letter queue permissions example" has it. A null {@code queueArn} drops the event.
+     */
+    void deadLetterBusEvent(String busArn, String busAccount, String queueArn, String eventJson, String region,
+                            String errorCode, String errorMessage) {
+        LOG.warnv("Event bus {0} did not process an event: error {1}: {2}", busArn, errorCode, errorMessage);
+        if (queueArn == null) {
+            return;
+        }
+        if (!isStandardSqsQueueArn(queueArn) || !AwsArnUtils.parse(queueArn).region().equals(region)) {
+            LOG.warnv("Skipping dead-letter delivery for event bus {0}: {1} is not a standard SQS queue in {2}",
+                    busArn, queueArn, region);
+            return;
+        }
+        Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
+        attributes.put("ERROR_CODE", stringAttribute(errorCode));
+        attributes.put("ERROR_MESSAGE", stringAttribute(errorMessage));
+        try {
+            targetAccess.requireDeadLetterAllowed(busArn, busAccount, queueArn, region);
+            sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), eventJson, null, null, null,
+                    attributes, region);
+        } catch (RuntimeException e) {
+            LOG.warnv(e instanceof AwsException ? null : e,
+                    "Event bus {0} dead-letter delivery to {1} failed: {2}", busArn, queueArn, e.getMessage());
+        }
+    }
+
     private static Instant expiresAt(Delivery delivery, Target target) {
         Target.RetryPolicy retryPolicy = target.getRetryPolicy();
         int maximumAge = retryPolicy != null && retryPolicy.maximumEventAgeInSeconds() != null
