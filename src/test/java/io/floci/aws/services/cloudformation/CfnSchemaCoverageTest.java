@@ -75,23 +75,27 @@ class CfnSchemaCoverageTest {
     private static final String DEFAULT_GAP_REASON = "accepted and ignored";
     private static final Path ROLLBACK_POLICY =
             Path.of("src/main/resources/cloudformation/rollback-policy.tsv");
-    private static final int UNCHECKED_ROLLBACK_POLICIES = 39;
+    private static final int UNCHECKED_ROLLBACK_POLICIES = 22;
     private static final Path REPLACEMENT_POLICY =
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
-    // These three counts only go down: a type moves to the engine, or its row is read.
-    private static final int PROVISIONER_ROWS = 43;
-    private static final int INLINE_ROWS = 20;
-    private static final int UNCHECKED_ROWS = 71;
+    // These three counts only go down: a type moves to the engine, or its row is read. They start from the rows
+    // of the upstream table plus the types only this tree provisions (14 provisioner and 2 inline rows, each read
+    // against its provisioner).
+    private static final int PROVISIONER_ROWS = 58;
+    private static final int INLINE_ROWS = 21;
+    private static final int UNCHECKED_ROWS = 67;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
+    private static final String PASSES_ROLE = "iam:PassRole";
     private static final Path SCHEMA_SURFACE =
             Path.of("src/test/resources/cloudformation/schema-surface.tsv");
     private static final Path PROVISIONERS = MainSources.packageDir(CfnResourceProvisioner.class);
 
     /**
-     * Inventory types with no registry schema, the same set as {@code TYPES_WITHOUT_SCHEMA} in
-     * {@link CfnResourceInventoryTest} plus {@code Custom::DynamoDBReplica}, a {@code Custom::} type
-     * with no registry schema. Any other type without a schema file fails the scan by name.
+     * Inventory types that are not registry resources, the same set as {@code SCHEMALESS} in
+     * tools/aws/regen_cfn_schema_surface.py: {@code AWS::CDK::Metadata}, the CDK toolchain's analytics
+     * marker, and {@code Custom::DynamoDBReplica}, a {@code Custom::} type. Any other type without a
+     * schema row fails the scan by name.
      */
     private static final Set<String> TYPES_WITHOUT_SCHEMA =
             Set.of("AWS::CDK::Metadata", "Custom::DynamoDBReplica");
@@ -144,14 +148,28 @@ class CfnSchemaCoverageTest {
     /**
      * Properties read by a helper class outside the provisioner source, credited to every type whose
      * reachable code calls the helper. Explicit on purpose: a row must never say "read elsewhere".
-     * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location}, and
-     * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}. The Amazon MWAA API's
+     * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location},
+     * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}, and
+     * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}. The Amazon MWAA API's
      * {@code CreateEnvironmentRequest} reads the create-only settings, which no update sends.
      */
-    private static final Map<String, Set<String>> HELPER_READS = Map.of(
-            "CreateEnvironmentRequest.class", Set.of("KmsKey", "EndpointManagement"),
-            "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
-            "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
+    private static final Map<String, Set<String>> HELPER_READS = Map.ofEntries(
+            Map.entry("CreateEnvironmentRequest.class", Set.of("KmsKey", "EndpointManagement")),
+            Map.entry("DynamoDbCfnGlobalTable.asTable(", Set.of("ReadOnDemandThroughputSettings",
+                    "ReadProvisionedThroughputSettings", "WriteOnDemandThroughputSettings",
+                    "WriteProvisionedThroughputSettings")),
+            Map.entry("DynamoDbCfnReplicas.declared(", Set.of("GlobalTableWitnesses", "MultiRegionConsistency")),
+            Map.entry("DynamoDbCfnTableSettings.declared(", Set.of("ContributorInsightsSpecification", "OnDemandThroughput",
+                    "TableClass")),
+            Map.entry("ElbClassicCfnPolicies.prepare(", Set.of("Policies")),
+            Map.entry("ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes")),
+            Map.entry("ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes")),
+            Map.entry("ElbV2CfnListenerAttributes.declared(", Set.of("ListenerAttributes")),
+            Map.entry("ElbV2CfnHealthCheck.declared(", Set.of("HealthCheckEnabled", "HealthCheckIntervalSeconds",
+                    "HealthCheckPath", "HealthCheckPort", "HealthCheckProtocol", "HealthCheckTimeoutSeconds",
+                    "HealthyThresholdCount", "Matcher", "UnhealthyThresholdCount")),
+            Map.entry("OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location")),
+            Map.entry("ctx.resolvePolicyDocument(", Set.of("PolicyDocument")));
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable
      * property of the type counts as read without a name appearing in the source. Explicit, one entry
@@ -173,7 +191,7 @@ class CfnSchemaCoverageTest {
      * The call that makes an arm decide what a dropped property means, see {@code drop-policy.tsv}:
      * the engine's statement, {@code ctx.changes(type, props).dropped()}. An arm reaching it counts.
      */
-    private static final List<String> DROP_CALLS = List.of(".dropped()");
+    private static final List<String> DROP_CALLS = List.of(".dropped()", "ctx.droppedProperties(");
     /** A call on the context, so {@code Ec2CfnMetadataOptions.changes(} does not count. */
     private static final String ENGINE_CHANGES_CALL = "ctx.changes(";
 
@@ -1048,8 +1066,8 @@ class CfnSchemaCoverageTest {
                 continue;
             }
             String[] parts = line.split("\t", -1);
-            if (parts.length != 3) {
-                throw new AssertionError("Expected 'type<TAB>attributes<TAB>properties' in "
+            if (parts.length != 3 && !(parts.length == 4 && PASSES_ROLE.equals(parts[3]))) {
+                throw new AssertionError("Expected 'type<TAB>attributes<TAB>properties[<TAB>" + PASSES_ROLE + "]' in "
                         + SCHEMA_SURFACE + " but found: " + line);
             }
             if (parts[0].isBlank()) {
