@@ -75,12 +75,27 @@ public class CfnLambdaFunctions {
      * @throws io.floci.aws.core.common.AwsException {@code AccessDenied} when it may not be made on another account's
      */
     <T> T call(String operation, String region, String function, Map<String, Object> members, Supplier<T> call) {
-        if (!isAnotherAccounts(function)) {
-            return call.get();
+        require(operation, region, function, members);
+        return actingIn(region, function, call);
+    }
+
+    /**
+     * Requires, for a function of another account, that the stack's service role, or the caller of the operation, may
+     * make the Lambda request {@code operation} on it with these other {@code members}. Where a call is made in
+     * several steps, this asks for all of them before the first.
+     *
+     * @throws io.floci.aws.core.common.AwsException {@code AccessDenied} when it may not be made
+     */
+    void require(String operation, String region, String function, Map<String, Object> members) {
+        if (isAnotherAccounts(function)) {
+            ObjectNode body = MAPPER.valueToTree(members);
+            access.require("lambda:" + operation, body.put("FunctionName", function), region);
         }
-        ObjectNode body = MAPPER.valueToTree(members);
-        access.require("lambda:" + operation, body.put("FunctionName", function), region);
-        return lambdaService.inNamedAccount(region, function, call);
+    }
+
+    /** Runs {@code call} in the account {@code function} names, which is the stack's own when it names none. */
+    <T> T actingIn(String region, String function, Supplier<T> call) {
+        return isAnotherAccounts(function) ? lambdaService.inNamedAccount(region, function, call) : call.get();
     }
 
     /** {@link #call} for a request that answers with nothing. */

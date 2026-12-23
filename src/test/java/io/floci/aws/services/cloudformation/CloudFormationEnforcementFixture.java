@@ -136,6 +136,12 @@ abstract class CloudFormationEnforcementFixture {
         CfnStackWaits.awaitStackDeleted(stack, root.get("Authorization"));
     }
 
+    /** Every event of the stack, delete and rollback failures included. */
+    String stackEvents() {
+        return CfnRequests.cfn("DescribeStackEvents", stack).headers(root).when().post("/").then().statusCode(200)
+                .extract().asString();
+    }
+
     void assertCreateRefused(Map<String, String> caller, String template, String action, String part) {
         createAs(caller, template, null);
         assertEquals("ROLLBACK_COMPLETE", terminal());

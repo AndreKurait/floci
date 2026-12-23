@@ -43,6 +43,11 @@ import java.util.Set;
  * resource fails, the statement it took off is kept in {@link CfnRollback#LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR}
  * with the physical id the permission had, and {@link #rollbackUpdate} takes the statement the update added off its
  * function, puts the removed one back on its own, and names the earlier id again.
+ *
+ * <p>A function an ARN names in another account is that account's: adding a statement to it, and taking one off it
+ * when the template names another function now, when the resource is deleted and when an update is undone, are each
+ * asked of the stack's service role, or of the caller without one, and of that function's own policy
+ * ({@link CfnLambdaFunctions}) before anything is read or removed, and are made in that account.
  */
 @ApplicationScoped
 public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
@@ -58,10 +63,12 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
             "SourceArn", "SourceAccount", "PrincipalOrgID", "FunctionUrlAuthType", "EventSourceToken");
 
     private final LambdaService lambdaService;
+    private final CfnLambdaFunctions functions;
 
     @Inject
-    public LambdaAddressingCfnProvisioner(LambdaService lambdaService) {
+    public LambdaAddressingCfnProvisioner(LambdaService lambdaService, CfnLambdaFunctions functions) {
         this.lambdaService = lambdaService;
+        this.functions = functions;
     }
 
     @Override
@@ -108,11 +115,16 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         if (sep <= 0) {
             return;
         }
+        String function = physicalId.substring(0, sep);
+        String statementId = physicalId.substring(sep + 1);
+        requirePermissionRemoval(function, statementId, region);
         try {
             // Null qualifier: this provisioner only ever adds statements on the unqualified
             // function, so that is the resource the statement is scoped to.
-            lambdaService.removePermission(region, physicalId.substring(0, sep), null,
-                    physicalId.substring(sep + 1));
+            functions.actingIn(region, function, () -> {
+                lambdaService.removePermission(region, function, null, statementId);
+                return null;
+            });
         } catch (AwsException e) {
             // The statement or its function is already gone, so a DeleteStack retry must not
             // fail the resource for work that is already done.
@@ -157,7 +169,7 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         JsonNode removed = snapshot.path("removed");
         if (removed.isObject()) {
             try {
-                lambdaService.restorePermissionStatement(region, CfnRollback.snapshotText(removed, "functionName"),
+                restoreStatement(region, CfnRollback.snapshotText(removed, "functionName"),
                         MAPPER.convertValue(removed.path("statement"), STATEMENT));
             } catch (RuntimeException restoreFailure) {
                 if (removalFailure != null) {
@@ -212,19 +224,20 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         // captured before removal and put back if the replacement is rejected. Every property is
         // resolved before this, so a template that cannot be resolved leaves the statement on.
         String priorPhysicalId = r.getPhysicalId();
+        requirePermissionWrites(functionName, request, priorPhysicalId, ctx.region());
         RemovedStatement removed = removePreviousStatement(priorPhysicalId, ctx.region());
         if (priorPhysicalId != null) {
             saveSnapshot(r, ctx.region(), priorPhysicalId, removed);
         }
         try {
-            lambdaService.addPermission(ctx.region(), functionName, null, request);
+            functions.actingIn(ctx.region(), functionName,
+                    () -> lambdaService.addPermission(ctx.region(), functionName, null, request));
         } catch (RuntimeException failure) {
             // Without this the rejected update leaves the function with no statement at all, and
             // rollback does not restore it: callers that could invoke before the update lose access.
             if (removed != null) {
                 try {
-                    lambdaService.restorePermissionStatement(ctx.region(), removed.functionName(),
-                            removed.statement());
+                    restoreStatement(ctx.region(), removed.functionName(), removed.statement());
                 } catch (RuntimeException restoreFailure) {
                     failure.addSuppressed(restoreFailure);
                 }
@@ -371,7 +384,10 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         String statementId = physicalId.substring(sep + 1);
         Map<String, Object> statement = findStatement(region, functionName, statementId);
         try {
-            lambdaService.removePermission(region, functionName, null, statementId);
+            functions.actingIn(region, functionName, () -> {
+                lambdaService.removePermission(region, functionName, null, statementId);
+                return null;
+            });
         } catch (AwsException ignored) {
             // statement or function already gone — nothing to replace, nothing to restore
             return null;
@@ -379,9 +395,53 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         return statement == null ? null : new RemovedStatement(functionName, statement);
     }
 
+    /**
+     * Requires, before anything is read or removed, the right to add the statement to the function the template
+     * names now and to remove the one the previous version of the resource added, which can be on a function of
+     * another account.
+     */
+    private void requirePermissionWrites(String functionName, Map<String, Object> request, String priorPhysicalId,
+                                         String region) {
+        functions.require("AddPermission", region, functionName, request);
+        int sep = priorPhysicalId == null ? -1 : priorPhysicalId.lastIndexOf('|');
+        if (sep > 0) {
+            requirePermissionRemoval(priorPhysicalId.substring(0, sep), priorPhysicalId.substring(sep + 1), region);
+        }
+    }
+
+    private void requirePermissionRemoval(String functionName, String statementId, String region) {
+        functions.require("RemovePermission", region, functionName, Map.of("StatementId", statementId));
+    }
+
+    /**
+     * Puts a statement taken off a function back, when the function's own policy lets the stack's service role, or
+     * the caller of the operation, add it: the function can be another account's.
+     */
+    private void restoreStatement(String region, String functionName, Map<String, Object> statement) {
+        functions.require("AddPermission", region, functionName, restoredRequest(statement));
+        functions.actingIn(region, functionName, () -> {
+            lambdaService.restorePermissionStatement(region, functionName, statement);
+            return null;
+        });
+    }
+
+    /** The AddPermission members a statement stands for, as far as the policies that decide on it can tell. */
+    private static Map<String, Object> restoredRequest(Map<String, Object> statement) {
+        Map<String, Object> request = new HashMap<>();
+        request.put("StatementId", statement.get("Sid"));
+        request.put("Action", statement.get("Action"));
+        Object principal = statement.get("Principal");
+        if (principal instanceof Map<?, ?> named && !named.isEmpty()) {
+            principal = named.values().iterator().next();
+        }
+        request.put("Principal", principal);
+        return request;
+    }
+
     private Map<String, Object> findStatement(String region, String functionName, String statementId) {
         try {
-            Object policy = lambdaService.getPolicy(region, functionName, null).get("policy");
+            Object policy = functions.actingIn(region, functionName,
+                    () -> lambdaService.getPolicy(region, functionName, null)).get("policy");
             if (policy instanceof Map<?, ?> policyMap
                     && policyMap.get("Statement") instanceof List<?> statements) {
                 for (Object candidate : statements) {

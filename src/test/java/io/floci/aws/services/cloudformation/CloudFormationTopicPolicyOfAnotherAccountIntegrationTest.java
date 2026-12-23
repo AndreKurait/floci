@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -189,12 +188,6 @@ class CloudFormationTopicPolicyOfAnotherAccountIntegrationTest extends CloudForm
         String reason = CfnStackWaits.failedResourceReason(stack, root.get("Authorization"));
         assertThat(reason, containsString("is not authorized to perform: " + SET));
         assertThat(reason, containsString(topic));
-    }
-
-    /** Every event of the stack, delete and rollback failures included. */
-    private String stackEvents() {
-        return CfnRequests.cfn("DescribeStackEvents", stack).headers(root).when().post("/").then().statusCode(200)
-                .extract().asString();
     }
 
     /** The owner lets the account of the stack set the policy of the topic. */

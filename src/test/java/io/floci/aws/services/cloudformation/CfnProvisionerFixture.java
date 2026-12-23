@@ -776,7 +776,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new AppSyncDomainCfnProvisioner(appSyncService));
             }
             if (lambdaService != null) {
-                discovered.add(new LambdaAddressingCfnProvisioner(lambdaService));
+                discovered.add(new LambdaAddressingCfnProvisioner(lambdaService,
+                        CfnResourceAccesses.uncheckedFunctions(lambdaService)));
                 discovered.add(new LambdaEventInvokeConfigCfnProvisioner(lambdaService,
                         CfnResourceAccesses.uncheckedFunctions(lambdaService)));
                 discovered.add(new LambdaResourcePolicyCfnProvisioner(lambdaService));

@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
@@ -13,6 +15,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -22,10 +25,13 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.json;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -33,9 +39,12 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -50,9 +59,16 @@ class LambdaAddressingCfnProvisionerTest {
 
     private static final String REGION = "us-east-1";
 
+    private static final String OWN = "arn:aws:lambda:us-east-1:000000000000:function:shared";
+    private static final String THEIRS = "arn:aws:lambda:us-east-1:222222222222:function:shared";
+    private static final String OTHER_THEIRS = "arn:aws:lambda:us-east-1:222222222222:function:other";
+
     private final LambdaService lambda = mock(LambdaService.class);
-    private final LambdaAddressingCfnProvisioner provisioner = new LambdaAddressingCfnProvisioner(lambda);
+    private final CfnResourceAccess access = mock(CfnResourceAccess.class);
+    private final LambdaAddressingCfnProvisioner provisioner = new LambdaAddressingCfnProvisioner(lambda,
+            new CfnLambdaFunctions(lambda, access, new RegionResolver(REGION, "000000000000")));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final AwsException refused = new AwsException("AccessDenied", "not authorized to perform", 403);
 
     @Test
     void aRejectedPermissionReplacementRestoresThePreviousStatement() {
@@ -268,6 +284,180 @@ class LambdaAddressingCfnProvisionerTest {
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, engineCtx()));
 
         verifyNoInteractions(lambda);
+    }
+
+    // ── A function of another account ────────────────────────────────────────
+    // The stack's service role, or the caller, is asked before a statement is read, added or removed on a function an
+    // ARN names in another account, and the call is made in that account. A function of the stack's own is not asked.
+
+    private void actInTheNamedAccount() {
+        when(lambda.inNamedAccount(eq(REGION), anyString(), any()))
+                .thenAnswer(call -> call.<Supplier<Object>>getArgument(2).get());
+    }
+
+    @Test
+    void aStatementOnAnotherAccountsFunctionIsAskedForAndThenAddedInThatAccount() {
+        actInTheNamedAccount();
+
+        provisioner.provision(resource(), props(THEIRS), ctx());
+
+        InOrder order = inOrder(access, lambda);
+        order.verify(access).require("lambda:AddPermission", json("{\"StatementId\":\"InvokePermission\","
+                + "\"Action\":\"lambda:InvokeFunction\",\"Principal\":\"s3.amazonaws.com\","
+                + "\"FunctionName\":\"" + THEIRS + "\"}"), REGION);
+        order.verify(lambda).inNamedAccount(eq(REGION), eq(THEIRS), any());
+        order.verify(lambda).addPermission(eq(REGION), eq(THEIRS), isNull(), anyMap());
+    }
+
+    @Test
+    void aRefusedStatementIsNotAddedToAnyFunction() {
+        doThrow(refused).when(access).require(eq("lambda:AddPermission"), any(), any());
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), props(THEIRS), ctx()));
+
+        // Catches: a function of another account that took the statement because nothing asked, or, by name,
+        // the stack's own function of the same name
+        assertSame(refused, thrown);
+        verifyNoInteractions(lambda);
+    }
+
+    @Test
+    void aFunctionOfTheStacksOwnAccountIsNotAsked() {
+        provisioner.provision(resource(), props(OWN), ctx());
+
+        verifyNoInteractions(access);
+        verify(lambda).addPermission(eq(REGION), eq(OWN), isNull(), anyMap());
+        verify(lambda, never()).inNamedAccount(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aStatementMovedToAnotherAccountsFunctionIsRefusedBeforeTheOldOneIsRemoved() {
+        doThrow(refused).when(access).require(eq("lambda:AddPermission"), any(), any());
+        StackResource r = resource();
+        r.setPhysicalId("shared|InvokePermission");
+
+        assertSame(refused, assertThrows(AwsException.class, () -> provisioner.provision(r, props(THEIRS), ctx())));
+
+        // Catches: a change of target that took the statement off the function it was on before it was found
+        // that the stack may not add one to the function it names now
+        verifyNoInteractions(lambda);
+        assertEquals("shared|InvokePermission", r.getPhysicalId());
+    }
+
+    @Test
+    void aStatementMovedAwayFromAnotherAccountsFunctionIsAskedToBeRemovedFromIt() {
+        doThrow(refused).when(access).require(eq("lambda:RemovePermission"), any(), any());
+        StackResource r = resource();
+        r.setPhysicalId(THEIRS + "|InvokePermission");
+
+        assertSame(refused, assertThrows(AwsException.class, () -> provisioner.provision(r, props(OWN), ctx())));
+
+        // Catches: a template that edits the function an owner's statement is on, with no right to remove it
+        verify(access).require("lambda:RemovePermission",
+                json("{\"StatementId\":\"InvokePermission\",\"FunctionName\":\"" + THEIRS + "\"}"), REGION);
+        verifyNoInteractions(lambda);
+        assertEquals(THEIRS + "|InvokePermission", r.getPhysicalId());
+    }
+
+    @Test
+    void aStatementMovedBetweenTwoFunctionsOfAnotherAccountIsAskedForOnBoth() {
+        actInTheNamedAccount();
+        StackResource r = resource();
+        r.setPhysicalId(THEIRS + "|InvokePermission");
+
+        provisioner.provision(r, props(OTHER_THEIRS), ctx());
+
+        verify(access).require(eq("lambda:AddPermission"), any(), eq(REGION));
+        verify(access).require("lambda:RemovePermission",
+                json("{\"StatementId\":\"InvokePermission\",\"FunctionName\":\"" + THEIRS + "\"}"), REGION);
+        verify(lambda).removePermission(REGION, THEIRS, null, "InvokePermission");
+        verify(lambda).addPermission(eq(REGION), eq(OTHER_THEIRS), isNull(), anyMap());
+    }
+
+    @Test
+    void aDeleteIsAskedForBeforeTheStatementIsRemoved() {
+        actInTheNamedAccount();
+
+        provisioner.delete("AWS::Lambda::Permission", THEIRS + "|InvokePermission", REGION);
+
+        InOrder order = inOrder(access, lambda);
+        order.verify(access).require("lambda:RemovePermission",
+                json("{\"StatementId\":\"InvokePermission\",\"FunctionName\":\"" + THEIRS + "\"}"), REGION);
+        order.verify(lambda).inNamedAccount(eq(REGION), eq(THEIRS), any());
+        order.verify(lambda).removePermission(REGION, THEIRS, null, "InvokePermission");
+    }
+
+    @Test
+    void aRefusedDeleteIsNotTakenForAStatementAlreadyGone() {
+        doThrow(refused).when(access).require(eq("lambda:RemovePermission"), any(), any());
+
+        // Catches: the refusal swallowed as "already gone", so the stack deletes a resource it never removed
+        assertSame(refused, assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::Lambda::Permission", THEIRS + "|InvokePermission", REGION)));
+        verifyNoInteractions(lambda);
+    }
+
+    @Test
+    void aDeleteOnTheStacksOwnFunctionIsNotAsked() {
+        provisioner.delete("AWS::Lambda::Permission", OWN + "|InvokePermission", REGION);
+
+        verifyNoInteractions(access);
+        verify(lambda).removePermission(REGION, OWN, null, "InvokePermission");
+    }
+
+    @Test
+    void aStatementPutBackAfterARejectedAddIsAskedForAsAnAdd() {
+        actInTheNamedAccount();
+        when(lambda.getPolicy(REGION, THEIRS, null))
+                .thenReturn(Map.of("policy", Map.of("Statement", List.of(existingStatement()))));
+        doThrow(new AwsException("InvalidParameterValueException", "bad principal", 400))
+                .when(lambda).addPermission(eq(REGION), eq(THEIRS), isNull(), anyMap());
+        StackResource r = resource();
+        r.setPhysicalId(THEIRS + "|InvokePermission");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props(THEIRS), ctx()));
+
+        // Once for the statement the template asks for, once for the one put back: here the same
+        verify(access, times(2)).require("lambda:AddPermission", json("{\"StatementId\":\"InvokePermission\","
+                + "\"Action\":\"lambda:InvokeFunction\",\"Principal\":\"s3.amazonaws.com\","
+                + "\"FunctionName\":\"" + THEIRS + "\"}"), REGION);
+        verify(lambda).restorePermissionStatement(eq(REGION), eq(THEIRS), anyMap());
+    }
+
+    @Test
+    void aStatementTheStackMayNotPutBackIsNotPutBack() {
+        actInTheNamedAccount();
+        when(lambda.getPolicy(REGION, THEIRS, null))
+                .thenReturn(Map.of("policy", Map.of("Statement", List.of(existingStatement()))));
+        AwsException rejected = new AwsException("InvalidParameterValueException", "bad principal", 400);
+        doThrow(rejected).when(lambda).addPermission(eq(REGION), eq(THEIRS), isNull(), anyMap());
+        // The add is allowed, the put back is not: the grant that allowed it was withdrawn meanwhile
+        doNothing().doThrow(refused).when(access).require(eq("lambda:AddPermission"), any(), any());
+        StackResource r = resource();
+        r.setPhysicalId(THEIRS + "|InvokePermission");
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(r, props(THEIRS), ctx()));
+
+        assertSame(rejected, thrown);
+        assertEquals(List.of(refused), List.of(thrown.getSuppressed()));
+        verify(lambda, never()).restorePermissionStatement(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void aRollbackThatMayNotPutTheStatementBackOnAnotherAccountsFunctionKeepsTheSnapshot() {
+        actInTheNamedAccount();
+        when(lambda.getPolicy(REGION, THEIRS, null))
+                .thenReturn(Map.of("policy", Map.of("Statement", List.of(existingStatement()))));
+        StackResource r = resource();
+        r.setPhysicalId(THEIRS + "|InvokePermission");
+        provisioner.provision(r, props(OWN), ctx());
+        doThrow(refused).when(access).require(eq("lambda:AddPermission"), any(), any());
+
+        assertSame(refused, assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r)));
+
+        assertTrue(r.getAttributes().containsKey(CfnRollback.LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR));
+        verify(lambda, never()).restorePermissionStatement(anyString(), anyString(), anyMap());
     }
 
     private ProvisionContext engineCtx() {
