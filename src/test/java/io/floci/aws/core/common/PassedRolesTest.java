@@ -434,6 +434,29 @@ class PassedRolesTest {
         assertEquals(List.of(passed("infra", ECS)), PassedRoles.of("ecs:UpdateCapacityProvider", json(body), LOOKUPS));
     }
 
+    /** The user guide has the caller pass the role of the profile to ECS, as the request to create the provider names it. */
+    @Test
+    void aManagedInstancesProviderPassesTheRolesOfItsInstanceProfileToEcs() {
+        String body = "{\"managedInstancesProvider\":{\"instanceLaunchTemplate\":{\"ec2InstanceProfileArn\":\""
+                + PROFILE_ARN + "\"}}}";
+        assertEquals(List.of(passed("arn-instance", ECS)),
+                PassedRoles.of("ecs:CreateCapacityProvider", json(body), LOOKUPS));
+        assertEquals(List.of(passed("arn-instance", ECS)),
+                PassedRoles.of("ecs:UpdateCapacityProvider", json(body), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("ecs:CreateCapacityProvider", json(body.replace(PROFILE_ARN,
+                "no-such-profile")), LOOKUPS));
+    }
+
+    @Test
+    void aProjectsVisibilityRequestPassesTheRoleOfItsBuildsToCodeBuild() {
+        String body = "{\"projectArn\":\"arn:aws:codebuild:us-east-1:111122223333:project/p\","
+                + "\"projectVisibility\":\"PUBLIC_READ\",\"resourceAccessRole\":\"" + ROLES + "builds\"}";
+        assertEquals(List.of(passed("builds", "codebuild.amazonaws.com")),
+                PassedRoles.of("codebuild:UpdateProjectVisibility", json(body), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("codebuild:UpdateProjectVisibility",
+                json("{\"projectVisibility\":\"PRIVATE\"}"), LOOKUPS));
+    }
+
     @Test
     void stepFunctionsAndEventBridgePassTheRoleTheyName() throws IOException {
         String role = "{\"roleArn\":\"" + ROLES + "sm\"}";

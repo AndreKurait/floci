@@ -75,7 +75,9 @@ final class CfnRoleRequests {
             entry("AWS::CloudFormation::StackSet",
                     same("cloudformation:CreateStackSet", "AdministrationRoleARN", "PermissionModel")),
             entry("AWS::CloudTrail::Trail", same("cloudtrail:CreateTrail", "CloudWatchLogsRoleArn")),
-            entry("AWS::CodeBuild::Project", lower("codebuild:CreateProject", "ServiceRole", "BuildBatchConfig")),
+            entry("AWS::CodeBuild::Project",
+                    new Roles(List.of("ServiceRole", "BuildBatchConfig", "ResourceAccessRole"),
+                            CfnRoleRequests::project)),
             entry("AWS::CodeDeploy::DeploymentGroup", lower("codedeploy:CreateDeploymentGroup", "ServiceRoleArn")),
             entry("AWS::CodePipeline::Pipeline", new Roles(List.of("RoleArn", "Stages"), CfnRoleRequests::pipeline)),
             entry("AWS::Cognito::UserPool", same("cognito-idp:CreateUserPool", "SmsConfiguration")),
@@ -270,6 +272,20 @@ final class CfnRoleRequests {
         ObjectNode body = JsonNodeFactory.instance.objectNode();
         body.set("pipeline", lowerCamel(props));
         return List.of(new RoleRequest("codepipeline:CreatePipeline", body));
+    }
+
+    /** The role of the builds is given once the project exists, by the request that sets who can see them. */
+    private static List<RoleRequest> project(ObjectNode props) {
+        ObjectNode created = props.deepCopy();
+        created.remove("ResourceAccessRole");
+        List<RoleRequest> requests = new ArrayList<>();
+        requests.add(new RoleRequest("codebuild:CreateProject", lowerCamel(created)));
+        if (props.has("ResourceAccessRole")) {
+            ObjectNode visibility = JsonNodeFactory.instance.objectNode();
+            visibility.set("resourceAccessRole", props.get("ResourceAccessRole"));
+            requests.add(new RoleRequest("codebuild:UpdateProjectVisibility", visibility));
+        }
+        return requests;
     }
 
     private static List<RoleRequest> rule(ObjectNode props) {

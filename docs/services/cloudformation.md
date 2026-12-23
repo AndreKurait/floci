@@ -392,9 +392,9 @@ A role the template gives to a resource of another service needs
   `AdminCreateUser` names a role.
 
 Not checked yet: the actions of every other type, so `cloudformation:CreateStack` alone is still enough to create a
-queue through a stack; `iam:PassRole` for the `ResourceAccessRole` of a CodeBuild project, the
-`Ec2InstanceProfileArn` of ECS and Batch managed instances, the roles in the task `Overrides` of a pipe and the `Role`
-of an S3 annotation table; the key of a delivery stream's `DeliveryStreamEncryptionConfigurationInput`, which
+queue through a stack; `iam:PassRole` for the `Ec2InstanceProfileArn` of Batch managed instances, the roles in the
+task `Overrides` of a pipe and the `Role` of an S3 annotation table; the key of a delivery stream's
+`DeliveryStreamEncryptionConfigurationInput`, which
 Floci's `StartDeliveryStreamEncryption` does not check either; and the reads of IAM itself, such as whether a role
 the template names exists. The reads, passwords and code under
 [Stack Output References](#stack-output-references-fngetstackoutput) are checked whatever the type. With

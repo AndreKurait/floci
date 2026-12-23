@@ -25,11 +25,14 @@
       "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateTaskSet.html",
       "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateDaemon.html",
       "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/managed-daemons-task-definitions.html",
-      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateDaemon.html"
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateDaemon.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_InstanceLaunchTemplate.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/managed-instances-instance-profile.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_InstanceLaunchTemplateUpdate.html"
     ],
     "fetcher": "tools/aws/fetch_member_roles.py",
-    "retrieved": "2026-12-09",
-    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming a task definition, whose roles are the ones passed, to the services the trust policies on its roles' page name (namesTaskDefinition)."
+    "retrieved": "2026-12-23",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming an instance profile the rule does not read, whose role is the one passed (namesInstanceProfile). A member naming a task definition, whose roles are the ones passed, to the services the trust policies on its roles' page name (namesTaskDefinition)."
   },
   "members": [
     {
@@ -313,6 +316,26 @@
         "ecs-tasks.amazonaws.com"
       ],
       "namesTaskDefinition": "daemon-task-definition"
+    },
+    {
+      "type": "InstanceLaunchTemplate",
+      "member": "ec2InstanceProfileArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_InstanceLaunchTemplate.html",
+      "description": "The Amazon Resource Name (ARN) of the instance profile that Amazon ECS applies to Amazon ECS Managed Instances. This instance profile must include the necessary permissions for your tasks to access AWS services and resources. For more information, see Amazon ECS instance profile for Managed Instances in the Amazon ECS Developer Guide .",
+      "sentence": "The Amazon Resource Name (ARN) of the instance profile that Amazon ECS applies to Amazon ECS Managed Instances.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/managed-instances-instance-profile.html",
+      "guideSentence": "you must grant your user permission to pass the role to Amazon ECS.",
+      "namesInstanceProfile": true
+    },
+    {
+      "type": "InstanceLaunchTemplateUpdate",
+      "member": "ec2InstanceProfileArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_InstanceLaunchTemplateUpdate.html",
+      "description": "The updated Amazon Resource Name (ARN) of the instance profile. The new instance profile must have the necessary permissions for your tasks. For more information, see Amazon ECS instance profile for Managed Instances in the Amazon ECS Developer Guide .",
+      "sentence": "The updated Amazon Resource Name (ARN) of the instance profile.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/managed-instances-instance-profile.html",
+      "guideSentence": "you must grant your user permission to pass the role to Amazon ECS.",
+      "namesInstanceProfile": true
     }
   ]
 }
