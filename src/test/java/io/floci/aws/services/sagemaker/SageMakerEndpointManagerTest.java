@@ -31,6 +31,7 @@ import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -445,6 +446,36 @@ class SageMakerEndpointManagerTest {
         fixture.manager.stopManagedContainers();
     }
 
+    // Catches: a start ends while the purge lists the containers and its own container stays, so neither the listing
+    // nor a look at the starts after it shows anything left, and the purge is never tried again.
+    @Test
+    void aStartThatEndsWhileThePurgeListsTheContainersFailsThePurge() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        CountDownLatch creating = new CountDownLatch(1);
+        CountDownLatch listed = new CountDownLatch(1);
+        when(fixture.lifecycle.create(any())).thenAnswer(create -> {
+            creating.countDown();
+            assertTrue(listed.await(5, TimeUnit.SECONDS));
+            return "late";
+        });
+        fixture.listing(() -> {
+            listed.countDown();
+            fixture.awaitEnd(ACCOUNT);
+            return List.of();
+        });
+        fixture.manager.startEndpointAsync(fixture.endpoint(ACCOUNT), fixture.service);
+        assertTrue(creating.await(5, TimeUnit.SECONDS));
+
+        assertThrows(IllegalStateException.class, () -> fixture.manager.purgeAccount(ACCOUNT));
+
+        // The mocked removal by the start left it there: the purge that is tried again finds it.
+        fixture.listing(List.of(container("late", ACCOUNT, ContainerStorageHelper.ownerIdentity(fixture.config),
+                "endpoint")));
+        fixture.manager.purgeAccount(ACCOUNT);
+        verify(fixture.lifecycle).removeIfExistsStrict("late", true);
+        fixture.manager.stopManagedContainers();
+    }
+
     // Catches: the purge of one account fails, or waits, because another account's endpoint is starting.
     @Test
     void aPurgeOfAnotherAccountLeavesAnEndpointStartingAlone() throws InterruptedException {
@@ -538,8 +569,12 @@ class SageMakerEndpointManagerTest {
 
         // A listing of its own: the client is a plain mock, so the command a test sets is what every listing gets.
         private void listing(List<Container> containers) {
+            listing(() -> containers);
+        }
+
+        private void listing(Callable<List<Container>> containers) {
             ListContainersCmd command = mock(ListContainersCmd.class, RETURNS_SELF);
-            when(command.exec()).thenReturn(containers);
+            when(command.exec()).thenAnswer(list -> containers.call());
             when(docker.listContainersCmd()).thenReturn(command);
         }
 
@@ -552,8 +587,12 @@ class SageMakerEndpointManagerTest {
             }).when(service).finalizeEndpointStart(endpoint);
             manager.startEndpointAsync(endpoint, service);
             assertTrue(published.await(5, TimeUnit.SECONDS));
+            awaitEnd(endpoint.accountId);
+        }
+
+        private void awaitEnd(String accountId) throws InterruptedException {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (manager.isStarting(endpoint.accountId)) {
+            while (manager.isStarting(accountId)) {
                 assertTrue(System.nanoTime() < deadline, "the start did not end");
                 Thread.sleep(5);
             }

@@ -64,6 +64,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
     private final SageMakerGpuResolver gpuResolver;
     // Replaced by afterReset() after a state reset, whose container teardown shuts this pool down.
     private volatile ExecutorService executor = Executors.newCachedThreadPool();
+    // Keyed by account, Region and name, which together identify a training job, as stopRequested is.
     private final ConcurrentHashMap<String, String> containers = new ConcurrentHashMap<>();
     // Names a stop that stop() has already committed to the store as "Stopped": run()'s exit-code
     // handling checks this before persisting, since a stop races the removal of the very container
@@ -133,7 +134,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         try {
             requireNotPurged(job);
             String image = SageMakerEndpointManager.string(job.algorithmSpecification.get("TrainingImage"));
-            String name = ContainerStorageHelper.dockerName(config, "sagemaker-training-" + job.trainingJobName);
+            String name = containerName(config, job.accountId, job.region, job.trainingJobName);
             lifecycleManager.removeIfExists(name);
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(name)
@@ -151,7 +152,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             gpuResolver.applyTo(builder, instanceType(job), instanceCount(job));
             ContainerSpec spec = builder.build();
             containerId = createContainer(job, spec);
-            containers.put(job.trainingJobName, containerId);
+            containers.put(identity(job), containerId);
             requireNotPurged(job);
             job.containerId = containerId;
             copyTrainingInput(containerId, job, backoffMillis);
@@ -162,11 +163,11 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             logs = logStreamer.attach(containerId, LOG_GROUP, job.trainingJobName + "/algo-1", job.region,
                     "sagemaker:" + job.trainingJobName);
             Integer exit = waitForExit(containerId, timeout(job));
-            if (stopRequested.remove(job.trainingJobName)) {
+            if (stopRequested.remove(identity(job))) {
                 // stop() already persisted Stopped and is tearing the container down itself;
                 // whatever exit code we just observed (or failed to) is a side effect of that,
                 // not a real outcome to report.
-                containers.remove(job.trainingJobName);
+                containers.remove(identity(job));
                 return;
             }
             if (exit == null) {
@@ -185,19 +186,19 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
                 job.trainingJobStatus = "Failed";
                 job.secondaryStatus = "Failed";
             }
-            containers.remove(job.trainingJobName);
+            containers.remove(identity(job));
             job.trainingEndTime = System.currentTimeMillis();
             service.updateTrainingJob(job);
         } catch (Exception e) {
-            if (stopRequested.remove(job.trainingJobName)) {
-                containers.remove(job.trainingJobName);
+            if (stopRequested.remove(identity(job))) {
+                containers.remove(identity(job));
                 return;
             }
             LOG.warnv("SageMaker training job {0} failed: {1}", job.trainingJobName, e.getMessage());
             if (containerId != null) {
                 lifecycleManager.stopAndRemove(containerId, logs);
             }
-            containers.remove(job.trainingJobName);
+            containers.remove(identity(job));
             job.trainingJobStatus = "Failed";
             job.secondaryStatus = "Failed";
             job.failureReason = e.getMessage();
@@ -237,11 +238,24 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
     }
 
     public void stop(TrainingJobResource job) {
-        stopRequested.add(job.trainingJobName);
-        String id = job.containerId != null ? job.containerId : containers.remove(job.trainingJobName);
+        stopRequested.add(identity(job));
+        String id = job.containerId != null ? job.containerId : containers.remove(identity(job));
         if (id != null) {
             lifecycleManager.stopAndRemove(id, null);
         }
+    }
+
+    /**
+     * The training job's container name. A training job is identified by its account, Region and name, so jobs of the
+     * same name in two accounts or Regions get containers of their own.
+     */
+    static String containerName(EmulatorConfig config, String accountId, String region, String trainingJobName) {
+        return ContainerStorageHelper.dockerName(config,
+                "sagemaker-training-" + accountId + "-" + region + "-" + trainingJobName);
+    }
+
+    private static String identity(TrainingJobResource job) {
+        return job.accountId + "/" + job.region + "/" + job.trainingJobName;
     }
 
     @Override
@@ -259,15 +273,17 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
      * Removes the training containers Floci started for the account, found by the labels it put on them, so another
      * account's containers and ones Floci did not start stay. A run that finds its container gone ends within a poll,
      * and one that has yet to create its container creates none, which only a later purge can tell, so a run still in
-     * progress fails the purge until it has ended.
+     * progress fails the purge until it has ended. So does one that ended while the purge looked: its container may have
+     * come after the listing and stayed.
      */
     @Override
     public void purgeAccount(String accountId) {
         purgedAccounts.add(accountId);
+        boolean runningBefore = isRunning(accountId);
         if (accountsWithRuns.contains(accountId)) {
             new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(COMPONENT::equals);
         }
-        if (isRunning(accountId)) {
+        if (runningBefore || isRunning(accountId)) {
             throw new IllegalStateException("Training jobs of the account are still running");
         }
         accountsWithRuns.remove(accountId);

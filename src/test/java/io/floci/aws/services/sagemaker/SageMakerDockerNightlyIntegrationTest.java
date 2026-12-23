@@ -179,7 +179,7 @@ class SageMakerDockerNightlyIntegrationTest {
                 """.formatted(job, TestImages.BUSYBOX, bucket)).then().statusCode(200);
         // Wait for the container to actually be running, blocked on an empty pipe, so the stop
         // races a real running container rather than one still being staged.
-        awaitContainerRunning("floci-aws-sagemaker-training-" + job);
+        awaitContainerRunning(SageMakerTrainingRunner.containerName(config, "000000000000", "us-east-1", job));
         post("SageMaker.StopTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job)).then().statusCode(200);
         post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
                 .then().statusCode(200).body("TrainingJobStatus", equalTo("Stopped"));

@@ -251,16 +251,18 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
      * Removes the endpoint containers Floci started for the account, found by the labels it put on them, so another
      * account's containers and ones Floci did not start stay. An endpoint still starting is stopped at its next step
      * and brings up nothing more, which only a later purge can tell, so a start still running fails the purge until it
-     * has ended.
+     * has ended. So does one that ended while the purge looked: its container may have come after the listing and
+     * stayed.
      */
     @Override
     public void purgeAccount(String accountId) {
         purgedAccounts.add(accountId);
+        boolean startingBefore = isStarting(accountId);
         if (accountsWithEndpoints.contains(accountId)) {
             new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(COMPONENT::equals);
         }
         containers.keySet().removeIf(identity -> identity.startsWith(accountId + "/"));
-        if (isStarting(accountId)) {
+        if (startingBefore || isStarting(accountId)) {
             throw new IllegalStateException("Endpoints of the account are still starting");
         }
         accountsWithEndpoints.remove(accountId);

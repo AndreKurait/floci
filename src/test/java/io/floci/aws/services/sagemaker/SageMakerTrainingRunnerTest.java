@@ -22,8 +22,11 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -287,6 +290,36 @@ class SageMakerTrainingRunnerTest {
         fixture.runner.stopManagedContainers();
     }
 
+    // Catches: a run ends while the purge lists the containers and its own container stays, so neither the listing nor
+    // a look at the runs after it shows anything left, and the purge is never tried again.
+    @Test
+    void aRunThatEndsWhileThePurgeListsTheContainersFailsThePurge() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        CountDownLatch creating = new CountDownLatch(1);
+        CountDownLatch listed = new CountDownLatch(1);
+        when(fixture.lifecycle.create(any())).thenAnswer(create -> {
+            creating.countDown();
+            assertTrue(listed.await(5, TimeUnit.SECONDS));
+            return "late";
+        });
+        fixture.listing(() -> {
+            listed.countDown();
+            fixture.awaitEnd(ACCOUNT);
+            return List.of();
+        });
+        fixture.runner.runAsync(fixture.job(ACCOUNT), fixture.service);
+        assertTrue(creating.await(5, TimeUnit.SECONDS));
+
+        assertThrows(IllegalStateException.class, () -> fixture.runner.purgeAccount(ACCOUNT));
+
+        // The mocked removal by the run left it there: the purge that is tried again finds it.
+        fixture.listing(List.of(container("late", ACCOUNT, ContainerStorageHelper.ownerIdentity(fixture.config),
+                "training")));
+        fixture.runner.purgeAccount(ACCOUNT);
+        verify(fixture.lifecycle).removeIfExistsStrict("late", true);
+        fixture.runner.stopManagedContainers();
+    }
+
     // Catches: the purge of one account fails, or waits, because another account's training job is running.
     @Test
     void aPurgeOfAnotherAccountLeavesATrainingRunAlone() throws InterruptedException {
@@ -336,6 +369,55 @@ class SageMakerTrainingRunnerTest {
         verifyNoInteractions(fixture.docker);
     }
 
+    // Catches: a training job removes the container of another account's or Region's job of the same name as it starts.
+    @Test
+    void sameNamedTrainingJobsOfOtherAccountsOrRegionsGetContainersOfTheirOwn() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        TrainingJobResource otherRegion = fixture.job(ACCOUNT);
+        otherRegion.region = "eu-west-1";
+
+        fixture.run(fixture.job(ACCOUNT));
+        fixture.run(fixture.job("111111111111"));
+        fixture.run(otherRegion);
+
+        ArgumentCaptor<String> created = ArgumentCaptor.captor();
+        verify(fixture.specBuilder, times(3)).withName(created.capture());
+        assertEquals(3, Set.copyOf(created.getAllValues()).size(), created.getAllValues().toString());
+        ArgumentCaptor<String> replaced = ArgumentCaptor.captor();
+        verify(fixture.lifecycle, times(3)).removeIfExists(replaced.capture());
+        assertEquals(created.getAllValues(), replaced.getAllValues());
+        fixture.runner.stopManagedContainers();
+    }
+
+    // Catches: stopping one account's training job stops the container of another account's job of the same name, whose
+    // outcome is then taken for a stop and never reported.
+    @Test
+    void stoppingOneOfTwoSameNamedTrainingJobsLeavesTheOther() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenReturn("container-id");
+        AtomicBoolean stoppedTheOther = new AtomicBoolean();
+        doAnswer(stop -> {
+            stoppedTheOther.set(true);
+            return null;
+        }).when(fixture.lifecycle).stopAndRemove("container-id", null);
+        AtomicBoolean leftAlone = new AtomicBoolean();
+        // The run asks for the client to copy the job's input into the container it has just created.
+        when(fixture.lifecycle.getDockerClient()).thenAnswer(copying -> {
+            fixture.runner.stop(fixture.job("111111111111"));
+            leftAlone.set(!stoppedTheOther.get());
+            throw new IllegalStateException("stop after the other job's stop");
+        });
+        TrainingJobResource job = fixture.job(ACCOUNT);
+
+        fixture.run(job);
+
+        assertTrue(leftAlone.get());
+        assertEquals("Failed", job.trainingJobStatus);
+        assertEquals("stop after the other job's stop", job.failureReason);
+        fixture.runner.stopManagedContainers();
+    }
+
     private static final String ACCOUNT = "000000000000";
 
     private static Container container(String id, String accountId, String owner, String component) {
@@ -378,8 +460,12 @@ class SageMakerTrainingRunnerTest {
 
         // A listing of its own: the client is a plain mock, so the command a test sets is what every listing gets.
         private void listing(List<Container> containers) {
+            listing(() -> containers);
+        }
+
+        private void listing(Callable<List<Container>> containers) {
             ListContainersCmd command = mock(ListContainersCmd.class, RETURNS_SELF);
-            when(command.exec()).thenReturn(containers);
+            when(command.exec()).thenAnswer(list -> containers.call());
             when(docker.listContainersCmd()).thenReturn(command);
         }
 
@@ -392,8 +478,12 @@ class SageMakerTrainingRunnerTest {
             }).when(service).updateTrainingJob(job);
             runner.runAsync(job, service);
             assertTrue(reported.await(5, TimeUnit.SECONDS));
+            awaitEnd(job.accountId);
+        }
+
+        private void awaitEnd(String accountId) throws InterruptedException {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (runner.isRunning(job.accountId)) {
+            while (runner.isRunning(accountId)) {
                 assertTrue(System.nanoTime() < deadline, "the run did not end");
                 Thread.sleep(5);
             }
