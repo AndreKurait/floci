@@ -301,13 +301,14 @@ public class SesEventPublisher {
                     destinationName, eventType, busArn);
             return;
         }
-        String region = AwsArnUtils.regionOrDefault(busArn, defaultRegion);
         try {
             Map<String, Object> entry = EventBridgeService.serviceEventEntry("aws.ses",
                     SesEventPayload.eventBridgeDetailType(eventType), payloadJson, sourceArn);
-            entry.put("EventBusName", busName);
+            // The ARN and not the name in it, so a bus of another account or Region is refused and the event is not
+            // put on the sender's own bus of that name.
+            entry.put("EventBusName", busArn);
             EventBridgeService.PutEventsResult result =
-                    eventBridgeService.putEvents(List.of(entry), region);
+                    eventBridgeService.putEvents(List.of(entry), defaultRegion);
             if (result.failedCount() > 0) {
                 LOG.warnf("SES event publish to EventBridge bus %s skipped: %s",
                         busName, result.entries());

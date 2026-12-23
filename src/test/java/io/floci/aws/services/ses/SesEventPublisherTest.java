@@ -219,6 +219,7 @@ class SesEventPublisherTest {
         publisher.publish(configurationSetWithEventBridgeDestination(DEFAULT_BUS_ARN), SesRecipientEvent.of("SEND", Cause.SIMULATOR, List.of()), "msg-1", "sender@example.com", arn, "000000000000", "subj", List.of("to@example.com"), null, null, List.of("to@example.com"), null, null, Instant.now(), "us-east-1");
 
         Map<String, Object> entry = captureSingleEntry();
+        assertEquals(DEFAULT_BUS_ARN, entry.get("EventBusName"));
         Object resources = entry.get("Resources");
         assertNotNull(resources);
         assertInstanceOf(ArrayNode.class, resources);

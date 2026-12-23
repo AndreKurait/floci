@@ -259,7 +259,7 @@ public class ScheduleInvoker {
                 LOG.debugv("Scheduler started Step Functions execution: {0}", arn);
             }
             case EVENT_BRIDGE -> {
-                deliverToEventBridge(target, payload, targetRegion);
+                deliverToEventBridge(schedule, payload, region);
                 LOG.debugv("Scheduler delivered to EventBridge: {0}", arn);
             }
             case UNSUPPORTED ->
@@ -958,8 +958,30 @@ public class ScheduleInvoker {
         return AwsArnUtils.isArnFor(arn, "states", StepFunctionsResourceType.STATE_MACHINE.stem());
     }
 
-    private void deliverToEventBridge(Target target, String payload, String region) {
-        eventBridgeService.putEvents(List.of(eventBridgeEntry(target, payload)), region);
+    /**
+     * Sends the event to the bus the target's ARN names, in the ARN's account, which {@link #asExecutionRole} has
+     * checked the role and that bus's policy for. The EventBridge Scheduler User Guide ("Using templated targets")
+     * says Scheduler "does not support cross-Region delivery when using EventBridge PutEvents as a templated target",
+     * and reaches a bus of another account "only if the event bus is in the same AWS Region as the schedule".
+     */
+    private void deliverToEventBridge(Schedule schedule, String payload, String region) {
+        String busArn = schedule.getTarget().getArn();
+        if (!region.equals(AwsArnUtils.regionOrDefault(busArn, region))) {
+            throw new AwsException("ValidationException", "The event bus " + busArn + " is not in the Region of the "
+                    + "schedule. EventBridge Scheduler does not support cross-Region delivery to an event bus.", 400);
+        }
+        String accountId = AwsArnUtils.parse(schedule.getArn()).accountId();
+        String busAccountId = AwsArnUtils.accountOrDefault(busArn, accountId);
+        Map<String, Object> entry = eventBridgeEntry(schedule.getTarget(), payload);
+        entry.put("Account", accountId);
+        // The schedule's own account goes as null, which finds a bus saved before accounts were kept apart.
+        EventBridgeService.PutEventsResult result = RequestScopes.callAs(accountId, region,
+                () -> eventBridgeService.putEvents(List.of(entry), region,
+                        busAccountId.equals(accountId) ? null : busAccountId));
+        if (result.failedCount() > 0) {
+            LOG.warnv("Schedule {0}: event bus {1} rejected the event: {2}", schedule.getArn(), busArn,
+                    result.entries());
+        }
     }
 
     /** One PutEvents entry for an event-bus target, as delivered and as reported in diagnostics. */

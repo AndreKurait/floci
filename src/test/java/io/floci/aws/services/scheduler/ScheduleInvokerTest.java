@@ -121,6 +121,8 @@ class ScheduleInvokerTest {
         lambdaService = mock(LambdaService.class);
         snsService = mock(SnsService.class);
         eventBridgeService = mock(EventBridgeService.class);
+        when(eventBridgeService.putEvents(any(), any(), any()))
+                .thenReturn(new EventBridgeService.PutEventsResult(0, List.of()));
         ecsService = mock(EcsService.class);
         stepFunctionsService = mock(StepFunctionsService.class);
         redshiftDataService = mock(RedshiftDataService.class);
@@ -1080,7 +1082,7 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
-        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"), isNull());
         Map<String, Object> entry = captor.getValue().get(0);
         assertEquals("arn:aws:events:us-east-1:000000000000:event-bus/my-bus", entry.get("EventBusName"));
         assertEquals("my.app", entry.get("Source"));
@@ -1099,7 +1101,7 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
-        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"), isNull());
         assertEquals(input, captor.getValue().get(0).get("Detail"));
     }
 
@@ -1113,10 +1115,36 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
-        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"), isNull());
         Map<String, Object> entry = captor.getValue().get(0);
         assertEquals("aws.scheduler", entry.get("Source"));
         assertEquals("Scheduled Event", entry.get("DetailType"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void anEventForAnotherAccountsBusGoesToThatAccountAsTheSchedules() {
+        Target target = new Target();
+        target.setArn("arn:aws:events:us-east-1:111122223333:event-bus/my-bus");
+
+        invoke(target, "us-east-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"), eq("111122223333"));
+        Map<String, Object> entry = captor.getValue().get(0);
+        assertEquals("arn:aws:events:us-east-1:111122223333:event-bus/my-bus", entry.get("EventBusName"));
+        assertEquals("000000000000", entry.get("Account"));
+    }
+
+    @Test
+    void anEventBusOfAnotherRegionThanTheSchedulesGetsNoEvent() {
+        Target target = new Target();
+        target.setArn("arn:aws:events:eu-west-1:000000000000:event-bus/my-bus");
+
+        AwsException refusal = assertThrows(AwsException.class, () -> invoke(target, "us-east-1"));
+
+        assertEquals("ValidationException", refusal.getErrorCode());
+        verifyNoInteractions(eventBridgeService);
     }
 
     @Test
@@ -1128,7 +1156,7 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
-        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"), isNull());
         assertEquals("{}", captor.getValue().get(0).get("Detail"));
     }
 
