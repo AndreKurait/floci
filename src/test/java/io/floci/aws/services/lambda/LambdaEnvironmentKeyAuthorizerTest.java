@@ -170,6 +170,54 @@ class LambdaEnvironmentKeyAuthorizerTest {
         assertEquals(400, refused.getHttpStatus());
     }
 
+    // Catches: a disabled key accepted on a function whose every run then fails to decrypt.
+    @Test
+    void aDisabledKeyCannotBeSetOnAFunctionWhoeverAsksAndWhateverThePoliciesAllow() {
+        when(kms.dataKeyRefusal(eq(KEY), eq("000000000000"), eq("us-east-1"))).thenReturn(Optional.of(
+                new KeyRefusal("Disabled", new AwsException("DisabledException", "the key is disabled", 400))));
+
+        AwsException created = assertThrows(AwsException.class,
+                () -> access.requireConfigurable("CreateFunction", KEY, FUNCTION));
+        AwsException updated = assertThrows(AwsException.class,
+                () -> access.requireEncryptable("UpdateFunctionConfiguration", KEY, FUNCTION));
+
+        for (AwsException refused : List.of(created, updated)) {
+            assertEquals("InvalidParameterValueException", refused.getErrorCode());
+            assertEquals(400, refused.getHttpStatus());
+            assertTrue(refused.getMessage().contains("KMS Exception: DisabledException"), refused.getMessage());
+            assertTrue(refused.getMessage().contains("KMS Message: the key is disabled"), refused.getMessage());
+        }
+    }
+
+    @Test
+    void aKeyPendingDeletionCannotBeSetOnAFunction() {
+        when(kms.dataKeyRefusal(any(), any(), any())).thenReturn(Optional.of(new KeyRefusal("PendingDeletion",
+                new AwsException("KMSInvalidStateException", "pending deletion", 400))));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> access.requireConfigurable("UpdateFunctionConfiguration", KEY, FUNCTION));
+
+        assertEquals("InvalidParameterValueException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("KMS Exception: KMSInvalidStateException"), refused.getMessage());
+    }
+
+    @Test
+    void aKeyKmsHoldsNothingUnderIsAcceptedWhenTheCheckDoesNotRun() {
+        when(kms.dataKeyRefusal(any(), any(), any())).thenReturn(Optional.of(
+                new KeyRefusal(null, new AwsException("NotFoundException", "no key", 400))));
+
+        access.requireConfigurable("CreateFunction", KEY, FUNCTION);
+        access.requireEncryptable("UpdateFunctionConfiguration", KEY, FUNCTION);
+    }
+
+    @Test
+    void aKeyThatCannotDecryptDoesNotStopTheVariablesLeavingIt() {
+        when(kms.dataKeyRefusal(any(), any(), any())).thenReturn(Optional.of(
+                new KeyRefusal("Disabled", new AwsException("DisabledException", "disabled", 400))));
+
+        access.requireDecryptable("UpdateFunctionConfiguration", KEY, FUNCTION);
+    }
+
     @Test
     void changingTheVariablesAsksForEncryptAndLeavingAKeyForDecrypt() {
         access.requireEncryptable("UpdateFunctionConfiguration", KEY, FUNCTION);

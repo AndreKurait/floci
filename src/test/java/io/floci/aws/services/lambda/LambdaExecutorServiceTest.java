@@ -1350,6 +1350,42 @@ class LambdaExecutorServiceTest {
         verify(warmPool, never()).acquire(any());
     }
 
+    // Catches: a run started outside Invoke (an event source mapping, a task, a durable step) handing the
+    // function's environment to a container although its KMS key cannot decrypt it.
+    @Test
+    void syncInvocation_whoseEnvironmentKeyIsRefused_answersTheKmsErrorWithoutStartingAContainer() {
+        LambdaService lambdaService = mock(LambdaService.class);
+        when(lambdaService.environmentRefusal(fn)).thenReturn(Optional.of(
+                new AwsException("KMSNotFoundException", "the key was not found", 502)));
+        LambdaExecutorService keyedExecutor = registerExecutor(new LambdaExecutorService(warmPool,
+                JacksonConfig.jsonMapper(), concurrencyLimiter, mock(AsyncInvokeDestinationRouter.class), lambdaService));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> keyedExecutor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse));
+
+        assertEquals("KMSNotFoundException", ex.getErrorCode());
+        assertEquals(502, ex.getHttpStatus());
+        verify(warmPool, never()).acquire(any());
+    }
+
+    // Catches: an asynchronous attempt starting a function whose environment key is refused, which Invoke
+    // alone did not check; the attempt must end as a failed run, not retry against the same key.
+    @Test
+    void eventInvocation_whoseEnvironmentKeyIsRefused_isRoutedAsAFailedAttemptWithoutStartingAContainer()
+            throws Exception {
+        AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);
+        LambdaService lambdaService = eventInvokeConfig(2, 21600);
+        when(lambdaService.findLatest(fn)).thenReturn(Optional.of(fn));
+        when(lambdaService.environmentRefusal(fn)).thenReturn(Optional.of(
+                new AwsException("KMSDisabledException", "the key is disabled", 502)));
+        ManualRetries retries = new ManualRetries();
+        LambdaExecutorService retryExecutor = manualRetryExecutor(router, lambdaService, retries);
+        CountDownLatch routed = countRoutes(router);
+
+        assertInvokeRoutesUnknownError(retryExecutor, router, retries, routed);
+        verify(warmPool, never()).acquire(any());
+    }
+
     // Catches: a launch refused by Lambda's Docker budget answered as an Unhandled function error
     // instead of the throttle an SDK backs off from, or the refusal lost when the launch wraps it.
     @Test

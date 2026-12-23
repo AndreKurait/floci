@@ -371,20 +371,26 @@ the vendored AWS pages and `make iam-data-verify` compares with the live ones.
   nothing under (the last only while IAM enforcement is on) answer 502 with `KMSDisabledException`,
   `KMSInvalidStateException` or `KMSNotFoundException` and the message AWS's `Invoke` page gives each,
   and run nothing. Neither the invoker nor the execution role is asked about the key, as AWS says Lambda
-  reads the variables through the grant it created. A `DryRun` or an `Event` invocation answers as before.
+  reads the variables through the grant it created. A `DryRun` answers as before, as it runs nothing.
+  The same check stands before every run Floci starts, so an `Event` invocation (answered 202, as
+  always), an event source mapping's batch, a state machine's task and a durable execution never hand
+  the variables to a container either: an `Event` attempt that is refused ends as a failed run, with no
+  retry, and goes to the function's failure destination. Floci's own placeholder, not a measured value,
+  is the payload that destination gets (`Lambda.UnknownError` with the KMS error's message).
 - `CreateFunction` and `UpdateFunctionConfiguration` that set a key need `kms:CreateGrant` and
   `kms:Encrypt` on it, and one that sets variables under the function's key needs `kms:Encrypt`. One that
   takes the function off its key, or onto another, without new variables needs `kms:Decrypt` on the
   old key, as the variables it leaves would be read out of it. A refusal is an `AccessDeniedException`
   with status 403 in KMS's wording, and a key KMS holds nothing under, while IAM enforcement is on, is
-  an `InvalidParameterValueException` with status 400. AWS's pages do not name an error for either, so
-  the statuses, codes and the second message are Floci's own.
+  an `InvalidParameterValueException` with status 400. So is a key KMS holds disabled or pending
+  deletion, whatever the policies allow and whether or not IAM enforcement is on, with the KMS error
+  named in the message, as Lambda cannot create its grant on it. AWS's pages do not name an error for
+  any of these, so the statuses, codes and the messages are Floci's own.
 - A key given by an alias ARN is recorded as the key the alias names at that moment.
 - A function with no `KMSKeyArn` is on the AWS managed key and asks nothing of the caller.
 
 Not emulated: the grant Lambda creates, so revoking it does not stop an invocation and
-`KMSAccessDeniedException` is never returned; and a key check on the invocations that no caller waits
-for (event source mappings, durable executions). A CloudFormation stack writes the function as the role it
+`KMSAccessDeniedException` is never returned. A CloudFormation stack writes the function as the role it
 runs as, the stack's `RoleARN` or the caller's own role, and as the caller itself when it signed as an IAM
 user or a federated user; the session policies of a role or federated user count as they do for a direct
 call. A stack run with IAM enforcement on by a caller that names no identity is refused where the function

@@ -668,6 +668,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
                                      String clientContext, String invokedQualifier,
                                      ResponseStreamListener listener, String traceId, boolean logTail,
                                      ContainerHandle provisioned) {
+        requireDecryptableEnvironment(fn);
         LambdaInvocationActivity.Started started = activity == null ? null : activity.started(fn, invokedQualifier);
         try {
             Optional<XraySegmentRecorder.LambdaInvocation> traced = beginTrace(fn, traceId);
@@ -698,6 +699,20 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             if (started != null) {
                 activity.released(started);
             }
+        }
+    }
+
+    /**
+     * Refuses to start a function whose environment variables Lambda cannot decrypt: its customer managed key is
+     * disabled, in a state that cannot decrypt, or (with IAM enforcement on) gone. Whoever starts the function gets the
+     * refusal: an Event's attempt, an event source mapping's batch and a task's call as well as an Invoke.
+     */
+    private void requireDecryptableEnvironment(LambdaFunction fn) {
+        LambdaService lambdaService = resolveLambdaService();
+        if (lambdaService != null) {
+            lambdaService.environmentRefusal(fn).ifPresent(refusal -> {
+                throw refusal;
+            });
         }
     }
 

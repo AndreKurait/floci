@@ -2125,11 +2125,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * the function starts.
      */
     private void requireDecryptableEnvironment(LambdaFunction fn, InvocationType type) {
-        if (environmentKeys != null && type == InvocationType.RequestResponse) {
-            environmentKeys.invocationRefusal(fn).ifPresent(error -> {
+        if (type == InvocationType.RequestResponse) {
+            environmentRefusal(fn).ifPresent(error -> {
                 throw error;
             });
         }
+    }
+
+    /**
+     * The 502 error of Invoke for a function whose variables Lambda cannot decrypt, empty when it can. The executor asks
+     * it before every run it starts, so an Event, an event source mapping and a state machine's task are refused as
+     * an Invoke is.
+     */
+    Optional<AwsException> environmentRefusal(LambdaFunction fn) {
+        return environmentKeys == null ? Optional.empty() : environmentKeys.invocationRefusal(fn);
     }
 
     /** The function an Invoke runs, and the qualifier it was invoked through. */

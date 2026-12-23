@@ -29,11 +29,13 @@ import java.util.Set;
  * <p>A response whose caller the key refuses carries {@code Environment.Error} in place of {@code Variables}, as the
  * {@code EnvironmentResponse} shape allows ("If it fails, the response contains details about the error"); a request
  * that configures a key, or changes the variables under one, the caller may not use is refused with an
- * {@code AccessDeniedException}. A function without a key of its own is not checked: Lambda's default key needs no KMS
- * permission.
+ * {@code AccessDeniedException}, and one for a key that is disabled or in a state KMS does not use, or (once IAM
+ * enforcement is on) held nowhere, with an {@code InvalidParameterValueException}. A function without a key of its own
+ * is not checked: Lambda's default key needs no KMS permission.
  *
  * <p>An invocation asks nobody: Lambda decrypts the variables through a grant, not with the permissions of the invoker
- * or the execution role ({@link #invocationRefusal}).
+ * or the execution role ({@link #invocationRefusal}). Every run of a function is checked with it, whatever the
+ * invocation type and whoever starts it, as the variables reach the runtime only through the decryption.
  */
 @ApplicationScoped
 public class LambdaEnvironmentKeyAuthorizer {
@@ -115,6 +117,18 @@ public class LambdaEnvironmentKeyAuthorizer {
         static AwsException keyNotFoundToConfigure() {
             return new AwsException("InvalidParameterValueException", "Lambda was unable to use the AWS KMS key for "
                     + "the environment variables because it was not found. Check the function's KMS key settings.",
+                    400);
+        }
+
+        /**
+         * What a request that configures a key KMS holds disabled, or in another state that cannot be used, is refused
+         * with: Lambda creates a grant on the key, which KMS refuses {@code kmsError}'s way. The words are the ones
+         * Lambda is reported to use; no public page gives them, so a measured value replaces them here.
+         */
+        static AwsException keyUnusableToConfigure(AwsException kmsError) {
+            return new AwsException("InvalidParameterValueException", "Lambda was unable to configure access to your "
+                    + "environment variables because the KMS key is invalid for CreateGrant. Please check your KMS key "
+                    + "settings. KMS Exception: " + kmsError.getErrorCode() + " KMS Message: " + kmsError.getMessage(),
                     400);
         }
     }
@@ -232,11 +246,13 @@ public class LambdaEnvironmentKeyAuthorizer {
         @Override
         public void requireConfigurable(String operation, String key, String functionArn) {
             requireAllowed(operation, CONFIGURE, key, functionArn);
+            requireUsable(key, functionArn);
         }
 
         @Override
         public void requireEncryptable(String operation, String key, String functionArn) {
             requireAllowed(operation, Set.of(ENCRYPT), key, functionArn);
+            requireUsable(key, functionArn);
         }
 
         @Override
@@ -250,6 +266,20 @@ public class LambdaEnvironmentKeyAuthorizer {
                 case Decision.Refused refused -> throw Wording.refusedToConfigure(refused.message());
                 case Decision.NoSuchKey missing -> throw Wording.keyNotFoundToConfigure();
             }
+        }
+
+        /**
+         * A key KMS holds disabled or in another state it does not use is refused to everyone, as Lambda cannot create
+         * its grant on it, whatever the policies allow. A key held nowhere has been refused by the check, once IAM
+         * enforcement is on.
+         */
+        private void requireUsable(String key, String functionArn) {
+            if (kmsService == null) {
+                return;
+            }
+            keyRefusal(key, functionArn).filter(refusal -> refusal.keyState() != null).ifPresent(refusal -> {
+                throw Wording.keyUnusableToConfigure(refusal.error());
+            });
         }
 
         private Decision decide(String operation, Set<String> actions, String key, String functionArn) {

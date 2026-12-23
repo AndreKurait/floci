@@ -408,6 +408,40 @@ class LambdaEnvironmentKmsIamIntegrationTest {
         });
     }
 
+    /**
+     * Lambda creates a grant on the key a request sets and encrypts the variables with it, which KMS refuses for a
+     * key that is disabled or pending deletion: such a key cannot be set on a function, nor have variables put under
+     * it, so no function is left that fails every run.
+     */
+    @Test
+    void aKeyKmsNoLongerUsesCannotBeSetOnAFunctionOrHaveVariablesPutUnderIt() throws Exception {
+        String disabled = key();
+        String doomed = key();
+        String held = key();
+        String name = function(held, VARIABLES);
+        String created = "stopped-" + suffix();
+        kms(kms -> {
+            kms.disableKey(r -> r.keyId(disabled));
+            kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
+            return null;
+        });
+        admin(lambda -> {
+            for (String unusable : List.of(disabled, doomed)) {
+                LambdaException createdRefused = assertThrows(InvalidParameterValueException.class,
+                        () -> create(lambda, created, unusable, VARIABLES));
+                assertTrue(createdRefused.getMessage().contains("KMS"), createdRefused.getMessage());
+                assertThrows(InvalidParameterValueException.class, () -> lambda.updateFunctionConfiguration(
+                        r -> r.functionName(name).kmsKeyArn(unusable)));
+            }
+            assertThrows(ResourceNotFoundException.class, () -> lambda.getFunction(r -> r.functionName(created)));
+            assertEquals(held, lambda.getFunctionConfiguration(r -> r.functionName(name)).kmsKeyArn());
+            return null;
+        });
+        kms(kms -> kms.disableKey(r -> r.keyId(held)));
+        admin(lambda -> assertThrows(InvalidParameterValueException.class, () -> lambda.updateFunctionConfiguration(
+                r -> r.functionName(name).environment(e -> e.variables(Map.of("OTHER", "value"))))));
+    }
+
     private String runnableFunction(String key) {
         String name = "kms-env-run-" + suffix();
         admin(lambda -> create(lambda, name, key, VARIABLES, "nodejs20.x"));
