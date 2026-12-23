@@ -1155,6 +1155,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public synchronized Deployment createDeployment(String region, String apiId, Map<String, Object> request) {
         getRestApi(region, apiId);
         String description = (String) request.getOrDefault("description", "");
+        String stageName = (String) request.get("stageName");
+        boolean staged = stageName != null && !stageName.isBlank();
+        Stage.CanarySettings canary = staged && request.get("canarySettings") instanceof Map<?, ?> given
+                ? canarySettings(given) : null;
+        if (canary != null && stageStore.get(stageKey(region, apiId, stageName)).isEmpty()) {
+            throw new AwsException("BadRequestException", "Stage " + stageName
+                    + " does not exist: a canary release deployment needs an existing stage", 400);
+        }
         String snapshot;
         Map<String, String> schemas;
         try {
@@ -1171,9 +1179,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         deploymentStore.put(deploymentKey(region, apiId, deployment.id()), deployment);
         LOG.infov("Created deployment {0} for API {1}", deployment.id(), apiId);
 
-        String stageName = (String) request.get("stageName");
-        if (stageName != null && !stageName.isBlank()) {
-            deployStage(region, apiId, stageName, deployment.id(), request);
+        if (staged) {
+            deployStage(region, apiId, stageName, deployment.id(), request, canary);
         }
         return deployment;
     }
@@ -1186,9 +1193,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * {@code cacheClusterSize} and {@code tracingEnabled} apply to the stage, and a redeploy that
      * leaves one out keeps the stage's, as AWS does (measured): {@code cacheClusterEnabled: false}
      * turns an existing cache cluster off, keeping its size.
+     *
+     * <p>A deployment with {@code canarySettings} is a canary release deployment: it goes onto a stage
+     * that exists as the stage's canary, and the stage keeps the deployment it had, as AWS's page for
+     * creating one says.
      */
     private synchronized void deployStage(String region, String apiId, String stageName, String deploymentId,
-                                          Map<String, Object> request) {
+                                          Map<String, Object> request, Stage.CanarySettings canary) {
         getRestApi(region, apiId);
         String key = stageKey(region, apiId, stageName);
         long now = System.currentTimeMillis() / 1000L;
@@ -1199,7 +1210,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setCreatedDate(now);
             stage.setDescription((String) request.get("stageDescription"));
         }
-        stage.setDeploymentId(deploymentId);
+        if (canary == null) {
+            stage.setDeploymentId(deploymentId);
+        } else {
+            stage.setCanarySettings(new Stage.CanarySettings(canary.percentTraffic(), deploymentId,
+                    canary.stageVariableOverrides(), canary.useStageCache()));
+        }
         stage.setLastUpdatedDate(now);
 
         @SuppressWarnings("unchecked")

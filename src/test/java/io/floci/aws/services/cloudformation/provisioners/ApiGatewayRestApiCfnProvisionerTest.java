@@ -1458,6 +1458,58 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void deploymentCanarySettingsMakeTheDeploymentACanaryOnTheExistingStage() throws Exception {
+        // Red before the provisioner read the property: the deployment replaced the stage's own.
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-2", null, 0L));
+
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "StageName": "prod",
+                 "DeploymentCanarySettings": {"PercentTraffic": 12.5, "UseStageCache": "false",
+                                              "StageVariableOverrides": {"a": "x"}}}
+                """), stageCtx(null, null));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createDeployment(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals("prod", request.getValue().get("stageName"));
+        assertEquals(Map.of("percentTraffic", 12.5, "useStageCache", false,
+                "stageVariableOverrides", Map.of("a", "x")), request.getValue().get("canarySettings"));
+        assertEquals("dep-2", r.getPhysicalId());
+        verify(api, never()).createStage(any(), any(), anyMap());
+    }
+
+    @Test
+    void deploymentCanarySettingsWithoutAStageNameChangeNothing() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-2", null, 0L));
+
+        provisioner.provision(resource("AWS::ApiGateway::Deployment", "Dep"), props("""
+                {"RestApiId": "api-1", "DeploymentCanarySettings": {"PercentTraffic": 12.5}}
+                """), stageCtx(null, null));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createDeployment(eq("us-east-1"), eq("api-1"), request.capture());
+        assertFalse(request.getValue().containsKey("stageName"));
+        assertFalse(request.getValue().containsKey("canarySettings"));
+        verify(api, never()).createStage(any(), any(), anyMap());
+    }
+
+    @Test
+    void deploymentCanarySettingsRefuseAShareThatIsNotANumber() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ApiGateway::Deployment", "Dep"), props("""
+                        {"RestApiId": "api-1", "StageName": "prod",
+                         "DeploymentCanarySettings": {"PercentTraffic": "many"}}
+                        """), stageCtx(null, null)));
+        assertEquals("Value of property DeploymentCanarySettings.PercentTraffic must be a number.",
+                refused.getMessage());
+        verify(api, never()).createDeployment(any(), any(), anyMap());
+    }
+
+    @Test
     void stageUsesTheStageNameAsPhysicalId() throws Exception {
         StackResource r = resource("AWS::ApiGateway::Stage", "Stage");
         provisioner.provision(r, props("""

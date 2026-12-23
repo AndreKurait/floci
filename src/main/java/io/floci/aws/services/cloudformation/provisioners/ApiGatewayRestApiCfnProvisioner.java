@@ -1345,14 +1345,25 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> req = new HashMap<>();
         req.put("description", ctx.resolveOptional(props, "Description"));
 
+        // A canary release deployment goes onto a stage that exists, which keeps its own deployment;
+        // the service refuses one for a stage that does not exist before it makes the deployment.
+        // Without a StageName there is no stage for a canary to join, so the settings have no effect.
+        String stageName = ctx.resolveOptional(props, "StageName");
+        boolean staged = stageName != null && !stageName.isBlank();
+        Map<String, Object> canary = canarySetting(props, "DeploymentCanarySettings", ctx.engine());
+        boolean canaryRelease = staged && canary != null;
+        if (canaryRelease) {
+            req.put("stageName", stageName);
+            req.put("canarySettings", canary);
+        }
+
         Deployment deployment = apiGatewayService.createDeployment(region, apiId, req);
         r.setPhysicalId(deployment.id());
         r.getAttributes().put("DeploymentId", deployment.id());
 
         // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
         // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.
-        String stageName = ctx.resolveOptional(props, "StageName");
-        if (stageName != null && !stageName.isBlank()) {
+        if (staged && !canaryRelease) {
             Map<String, Object> stageReq = new HashMap<>();
             stageReq.put("stageName", stageName);
             stageReq.put("deploymentId", deployment.id());
@@ -1429,7 +1440,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         putIfPresent(req, "cacheClusterSize", ctx.resolveOptional(props, "CacheClusterSize"));
         putIfPresent(req, "clientCertificateId", ctx.resolveOptional(props, "ClientCertificateId"));
         putIfPresent(req, "documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
-        putIfPresent(req, "canarySettings", canarySetting(props, ctx.engine()));
+        putIfPresent(req, "canarySettings", canarySetting(props, "CanarySetting", ctx.engine()));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (!tags.isEmpty()) {
             req.put("tags", tags);
@@ -1496,7 +1507,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         putIfPresent(changes, "/cacheClusterSize", ctx.resolveOptional(props, "CacheClusterSize"));
         putIfPresent(changes, "/clientCertificateId", ctx.resolveOptional(props, "ClientCertificateId"));
         putIfPresent(changes, "/documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
-        Map<String, Object> canary = canarySetting(props, ctx.engine());
+        Map<String, Object> canary = canarySetting(props, "CanarySetting", ctx.engine());
         if (canary != null) {
             changes.put("/canarySettings", objectMapper.valueToTree(canary).toString());
         }
@@ -1584,35 +1595,38 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The stage's canary as CreateStage takes it, only the members the template gives; null when the
-     * template declares none. The share of traffic is checked by the stage itself.
+     * A canary as CreateStage and CreateDeployment take it, only the members the template gives, read from
+     * the property {@code property} (a stage's {@code CanarySetting}, a deployment's
+     * {@code DeploymentCanarySettings}); null when the template declares none. The share of traffic is checked
+     * by the service itself.
      */
-    private static Map<String, Object> canarySetting(JsonNode props, CloudFormationTemplateEngine engine) {
-        JsonNode node = declared(props == null ? null : props.get("CanarySetting"), engine);
+    private static Map<String, Object> canarySetting(JsonNode props, String property,
+                                                     CloudFormationTemplateEngine engine) {
+        JsonNode node = declared(props == null ? null : props.get(property), engine);
         if (node == null) {
             return null;
         }
-        CfnPropertyTypes.requireType("CanarySetting", node, JsonNodeType.OBJECT);
+        CfnPropertyTypes.requireType(property, node, JsonNodeType.OBJECT);
         Map<String, Object> canary = new LinkedHashMap<>();
-        String percent = scalarText("CanarySetting.PercentTraffic", node.get("PercentTraffic"), engine);
+        String percent = scalarText(property + ".PercentTraffic", node.get("PercentTraffic"), engine);
         if (percent != null) {
             try {
                 canary.put("percentTraffic", Double.parseDouble(percent.trim()));
             } catch (NumberFormatException notANumber) {
                 throw new AwsException("ValidationError",
-                        "Value of property CanarySetting.PercentTraffic must be a number.", 400);
+                        "Value of property " + property + ".PercentTraffic must be a number.", 400);
             }
         }
-        putIfPresent(canary, "deploymentId", scalarText("CanarySetting.DeploymentId", node.get("DeploymentId"), engine));
-        String useStageCache = scalarText("CanarySetting.UseStageCache", node.get("UseStageCache"), engine);
+        putIfPresent(canary, "deploymentId", scalarText(property + ".DeploymentId", node.get("DeploymentId"), engine));
+        String useStageCache = scalarText(property + ".UseStageCache", node.get("UseStageCache"), engine);
         if (useStageCache != null) {
             if (!"true".equalsIgnoreCase(useStageCache.trim()) && !"false".equalsIgnoreCase(useStageCache.trim())) {
                 throw new AwsException("ValidationError",
-                        "Value of property CanarySetting.UseStageCache must be a boolean.", 400);
+                        "Value of property " + property + ".UseStageCache must be a boolean.", 400);
             }
             canary.put("useStageCache", Boolean.parseBoolean(useStageCache.trim()));
         }
-        Map<String, String> overrides = stringMembers("CanarySetting.StageVariableOverrides",
+        Map<String, String> overrides = stringMembers(property + ".StageVariableOverrides",
                 declared(node.get("StageVariableOverrides"), engine), engine);
         if (!overrides.isEmpty()) {
             canary.put("stageVariableOverrides", overrides);
