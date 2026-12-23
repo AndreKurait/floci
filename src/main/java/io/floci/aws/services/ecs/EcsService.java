@@ -1200,8 +1200,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         td.setNetworkMode(request.getNetworkMode() != null ? request.getNetworkMode() : NetworkMode.bridge);
         td.setCpu(request.getCpu());
         td.setMemory(request.getMemory());
-        td.setTaskRoleArn(request.getTaskRoleArn());
-        td.setExecutionRoleArn(request.getExecutionRoleArn());
+        td.setTaskRoleArn(roleArn(request.getTaskRoleArn()));
+        td.setExecutionRoleArn(roleArn(request.getExecutionRoleArn()));
         td.setContainerDefinitions(containerDefs != null ? containerDefs : List.of());
         td.setRequiresCompatibilities(request.getRequiresCompatibilities());
         td.setVolumes(request.getVolumes());
@@ -6924,6 +6924,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 && task.getServiceConnectAliases() != null && !task.getServiceConnectAliases().isEmpty());
         EcsTaskHandle existing = taskHandles.putIfAbsent(task.getTaskArn(), recovered);
         return existing != null ? existing : recovered;
+    }
+
+    /**
+     * The ARN of a role a task definition gives by "The short name or full Amazon Resource Name (ARN)". A name is one in
+     * the caller's account, with the role's path in front of it when it has one.
+     */
+    private String roleArn(String role) {
+        if (role == null || role.isBlank() || AwsArnUtils.looksLikeArn(role)) {
+            return role;
+        }
+        return regionResolver.buildGlobalArn("iam",
+                IamResourceType.ROLE.prefix() + (role.startsWith("/") ? role.substring(1) : role));
     }
 
     private List<ContainerInstance> activeContainerInstances(EcsCluster cluster) {
