@@ -62,35 +62,21 @@ class CloudFormationIgnoredPropertiesIntegrationTest {
     @Test
     void aValueThatChangesNothingIsNotNamed() {
         String stack = "cfn-no-effect-" + Long.toString(System.nanoTime(), 36);
-        String stageKeys = "[{\"RestApiId\": {\"Ref\": \"Api\"}, \"StageName\": {\"Ref\": \"Stage\"}}]";
 
         createStack(stack, """
                 {"Resources": {
                   "Address": {"Type": "AWS::EC2::EIP", "Properties": {"Domain": "vpc"}},
-                  "Api": {"Type": "AWS::ApiGateway::RestApi", "Properties": {"Name": "%1$s", "FailOnWarnings": false}},
-                  "Method": {"Type": "AWS::ApiGateway::Method", "Properties": {"RestApiId": {"Ref": "Api"},
-                    "ResourceId": {"Fn::GetAtt": ["Api", "RootResourceId"]}, "HttpMethod": "GET",
-                    "AuthorizationType": "NONE", "ApiKeyRequired": true, "Integration": {"Type": "MOCK"}}},
-                  "Deployment": {"Type": "AWS::ApiGateway::Deployment", "DependsOn": "Method",
-                    "Properties": {"RestApiId": {"Ref": "Api"}}},
-                  "Stage": {"Type": "AWS::ApiGateway::Stage", "Properties": {"RestApiId": {"Ref": "Api"},
-                    "DeploymentId": {"Ref": "Deployment"}, "StageName": "live"}},
-                  "Key": {"Type": "AWS::ApiGateway::ApiKey", "Properties": {"Enabled": true, "StageKeys": %2$s}},
-                  "Plan": {"Type": "AWS::ApiGateway::UsagePlan", "DependsOn": "Stage",
-                    "Properties": {"ApiStages": [{"ApiId": {"Ref": "Api"}, "Stage": "live"}]}},
-                  "Link": {"Type": "AWS::ApiGateway::UsagePlanKey", "Properties": {"KeyId": {"Ref": "Key"},
-                    "KeyType": "API_KEY", "UsagePlanId": {"Ref": "Plan"}}},
-                  "KeyWithoutPlan": {"Type": "AWS::ApiGateway::ApiKey",
-                    "Properties": {"Enabled": true, "StageKeys": %2$s}}
+                  "Api": {"Type": "AWS::ApiGateway::RestApi", "Properties": {"Name": "%s", "FailOnWarnings": false}},
+                  "StandardAddress": {"Type": "AWS::EC2::EIP", "Properties": {"Domain": "standard"}}
                 }}
-                """.formatted(stack, stageKeys));
+                """.formatted(stack));
         CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", CFN_AUTH);
 
-        for (String logicalId : List.of("Address", "Api", "Key")) {
+        for (String logicalId : List.of("Address", "Api")) {
             assertNull(reason(stack, logicalId, "CREATE_COMPLETE"), logicalId);
         }
-        assertEquals("Floci does not apply this property of AWS::ApiGateway::ApiKey: StageKeys. It was accepted and "
-                + "has no effect.", reason(stack, "KeyWithoutPlan", "CREATE_COMPLETE"));
+        assertEquals("Floci does not apply this property of AWS::EC2::EIP: Domain. It was accepted and "
+                + "has no effect.", reason(stack, "StandardAddress", "CREATE_COMPLETE"));
 
         cfn("DeleteStack", stack).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStackDeleted(stack);

@@ -311,4 +311,86 @@ class ApiGatewayApiKeyIntegrationTest {
                 .then()
                 .statusCode(202);
     }
+
+    @Test @Order(18)
+    void updateApiKey_stagesAddAndRemove_changeTheKeysStages() {
+        String keyId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"stages-key","stageKeys":[{"restApiId":"api1","stageName":"live"}]}
+                        """)
+                .when().post("/apikeys")
+                .then()
+                .statusCode(201)
+                .body("stageKeys", contains("api1/live"))
+                .extract().path("id");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"patchOperations":[
+                          {"op":"add","path":"/stages","value":"api2/test"},
+                          {"op":"add","path":"/stages","value":"api1/live"},
+                          {"op":"remove","path":"/stages","value":"api3/absent"}]}
+                        """)
+                .when().patch("/apikeys/" + keyId)
+                .then()
+                .statusCode(200)
+                .body("stageKeys", contains("api1/live", "api2/test"));
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"patchOperations":[{"op":"remove","path":"/stages","value":"api1/live"}]}
+                        """)
+                .when().patch("/apikeys/" + keyId)
+                .then()
+                .statusCode(200)
+                .body("stageKeys", contains("api2/test"));
+
+        given()
+                .when().get("/apikeys/" + keyId)
+                .then()
+                .statusCode(200)
+                .body("stageKeys", contains("api2/test"));
+
+        given()
+                .when().delete("/apikeys/" + keyId)
+                .then()
+                .statusCode(202);
+    }
+
+    @Test @Order(19)
+    void updateApiKey_stagesPatchThatIsNotRestApiIdSlashStageName_isRefused() {
+        String keyId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"bad-stage-key"}
+                        """)
+                .when().post("/apikeys")
+                .then()
+                .statusCode(201)
+                .extract().path("id");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"patchOperations":[{"op":"add","path":"/stages","value":"nostage"}]}
+                        """)
+                .when().patch("/apikeys/" + keyId)
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("BadRequestException"));
+
+        given()
+                .when().get("/apikeys/" + keyId)
+                .then()
+                .statusCode(200)
+                .body("stageKeys", empty());
+
+        given()
+                .when().delete("/apikeys/" + keyId)
+                .then()
+                .statusCode(202);
+    }
 }

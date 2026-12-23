@@ -12,8 +12,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +63,7 @@ class ApiGatewayApiKeyCfnProvisionerTest {
             return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
     }
 
@@ -117,6 +120,16 @@ class ApiGatewayApiKeyCfnProvisionerTest {
     /** Applies patch operations to the key the way {@code ApiGatewayService.updateApiKey} does. */
     private static void applyPatches(ApiKey key, List<Map<String, String>> ops) {
         for (Map<String, String> op : ops) {
+            if ("/stages".equals(op.get("path"))) {
+                List<String> stages = new ArrayList<>(key.getStageKeys());
+                if ("add".equals(op.get("op"))) {
+                    stages.add(op.get("value"));
+                } else {
+                    stages.remove(op.get("value"));
+                }
+                key.setStageKeys(stages);
+                continue;
+            }
             BiConsumer<ApiKey, String> setter = switch (op.get("path")) {
                 case "/customerId" -> ApiKey::setCustomerId;
                 case "/description" -> ApiKey::setDescription;
@@ -125,6 +138,20 @@ class ApiGatewayApiKeyCfnProvisionerTest {
             };
             setter.accept(key, op.get("value"));
         }
+    }
+
+    private ObjectNode stageKeys(ObjectNode props, String... apiAndStage) {
+        ArrayNode list = props.putArray("StageKeys");
+        for (int i = 0; i < apiAndStage.length; i += 2) {
+            list.addObject().put("RestApiId", apiAndStage[i]).put("StageName", apiAndStage[i + 1]);
+        }
+        return props;
+    }
+
+    private static ApiKey keyWithStages(String... stages) {
+        ApiKey key = key("abc123", "my-key", "abc123", true, null, Map.of());
+        key.setStageKeys(new ArrayList<>(List.of(stages)));
+        return key;
     }
 
     @Test
@@ -154,6 +181,132 @@ class ApiGatewayApiKeyCfnProvisionerTest {
         assertEquals(Boolean.TRUE, request.getValue().get("generateDistinctId"));
         assertEquals("0123456789abcdef0123", request.getValue().get("value"));
         assertEquals(Map.of("team", "core"), request.getValue().get("tags"));
+    }
+
+    @Test
+    void createSendsTheStageKeysOnceEach() {
+        when(apiGateway.createApiKey(eq(REGION), anyMap()))
+                .thenReturn(key("abc123", "my-key", "abc123", true, null, Map.of()));
+        ObjectNode props = stageKeys(mapper.createObjectNode().put("Name", "my-key"),
+                "api1", "live", "api2", "test", "api1", "live");
+
+        provisioner.provision(resource(null), props, ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(apiGateway).createApiKey(eq(REGION), request.capture());
+        assertEquals(List.of(Map.of("restApiId", "api1", "stageName", "live"),
+                Map.of("restApiId", "api2", "stageName", "test")), request.getValue().get("stageKeys"));
+    }
+
+    @Test
+    void createWithoutStageKeysSendsNone() {
+        when(apiGateway.createApiKey(eq(REGION), anyMap()))
+                .thenReturn(key("abc123", "my-key", "abc123", true, null, Map.of()));
+
+        provisioner.provision(resource(null), stageKeys(mapper.createObjectNode().put("Name", "my-key")), ctx());
+        provisioner.provision(resource(null), mapper.createObjectNode().put("Name", "my-key"), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(apiGateway, times(2)).createApiKey(eq(REGION), request.capture());
+        assertFalse(request.getAllValues().get(0).containsKey("stageKeys"), "an empty list");
+        assertFalse(request.getAllValues().get(1).containsKey("stageKeys"), "no property");
+    }
+
+    @Test
+    void aStageKeyNeedsBothTheApiAndTheStageName() {
+        ObjectNode onlyApi = mapper.createObjectNode().put("Name", "my-key");
+        onlyApi.putArray("StageKeys").addObject().put("RestApiId", "api1");
+        ObjectNode onlyStage = mapper.createObjectNode().put("Name", "my-key");
+        onlyStage.putArray("StageKeys").addObject().put("StageName", "live");
+
+        for (ObjectNode props : List.of(onlyApi, onlyStage)) {
+            AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource(null), props, ctx()));
+
+            assertEquals("ValidationError", e.getErrorCode());
+            assertTrue(e.getMessage().contains("StageKeys"), e.getMessage());
+        }
+        verify(apiGateway, never()).createApiKey(any(), anyMap());
+    }
+
+    @Test
+    void stageKeysThatAreNotAListAreRefused() {
+        ObjectNode props = mapper.createObjectNode().put("Name", "my-key");
+        props.putObject("StageKeys").put("RestApiId", "api1");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource(null), props, ctx()));
+
+        assertTrue(e.getMessage().contains("StageKeys"), e.getMessage());
+        verify(apiGateway, never()).createApiKey(any(), anyMap());
+    }
+
+    @Test
+    void anUpdateMakesTheKeysStagesTheTemplateList() {
+        ApiKey existing = keyWithStages("api1/old", "api1/keep");
+        storeHolds(existing);
+        ObjectNode props = stageKeys(mapper.createObjectNode().put("Name", "my-key").put("Enabled", "true"),
+                "api1", "keep", "api2", "new");
+
+        provisioner.provision(resource("abc123"), props, ctx("abc123"));
+
+        verify(apiGateway).updateApiKey(REGION, "abc123", List.of(
+                Map.of("op", "remove", "path", "/stages", "value", "api1/old"),
+                Map.of("op", "add", "path", "/stages", "value", "api2/new")));
+        assertEquals(List.of("api1/keep", "api2/new"), existing.getStageKeys());
+    }
+
+    @Test
+    void anEmptyStageKeysListRemovesEveryStage() {
+        ApiKey existing = keyWithStages("api1/live", "api2/test");
+        storeHolds(existing);
+
+        provisioner.provision(resource("abc123"),
+                stageKeys(mapper.createObjectNode().put("Name", "my-key").put("Enabled", "true")), ctx("abc123"));
+
+        assertEquals(List.of(), existing.getStageKeys());
+    }
+
+    @Test
+    void aTemplateThatDropsStageKeysKeepsTheKeysStages() {
+        ApiKey existing = keyWithStages("api1/live");
+        storeHolds(existing);
+
+        provisioner.provision(resource("abc123"), mapper.createObjectNode().put("Name", "my-key").put("Enabled", "true"),
+                ctx("abc123"));
+
+        verify(apiGateway, never()).updateApiKey(any(), any(), anyList());
+        assertEquals(List.of("api1/live"), existing.getStageKeys());
+    }
+
+    @Test
+    void theSameStagesAreNotPatchedAgain() {
+        ApiKey existing = keyWithStages("api1/live");
+        storeHolds(existing);
+
+        provisioner.provision(resource("abc123"),
+                stageKeys(mapper.createObjectNode().put("Name", "my-key").put("Enabled", "true"), "api1", "live"),
+                ctx("abc123"));
+
+        verify(apiGateway, never()).updateApiKey(any(), any(), anyList());
+    }
+
+    @Test
+    void aFailedStackUpdatePutsBackTheStagesTheUpdateChanged() {
+        ApiKey existing = keyWithStages("api1/old", "api1/keep");
+        storeHolds(existing);
+        StackResource r = resource("abc123");
+        provisioner.provision(r, stageKeys(mapper.createObjectNode().put("Name", "my-key").put("Enabled", "true"),
+                "api1", "keep", "api2", "new"), ctx("abc123"));
+        assertEquals(List.of("api1/keep", "api2/new"), existing.getStageKeys());
+        clearInvocations(apiGateway);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(apiGateway).updateApiKey(REGION, "abc123", List.of(
+                Map.of("op", "remove", "path", "/stages", "value", "api2/new"),
+                Map.of("op", "add", "path", "/stages", "value", "api1/old")));
+        assertEquals(List.of("api1/keep", "api1/old"), existing.getStageKeys());
     }
 
     @Test

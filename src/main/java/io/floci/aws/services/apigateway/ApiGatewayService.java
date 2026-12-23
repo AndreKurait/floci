@@ -2427,10 +2427,22 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
+    /**
+     * Applies the patch operations AWS's Patch Operations page lists for UpdateApiKey and Floci keeps:
+     * {@code replace} of {@code /name}, {@code /description}, {@code /enabled} and {@code /customerId},
+     * and {@code add} or {@code remove} of {@code /stages} with the value {@code restApiId/stageName}.
+     * An add of a stage the key has, or a remove of one it lacks, changes nothing. The stages are not
+     * checked for existence, as CreateApiKey does not check them.
+     */
     public ApiKey updateApiKey(String region, String apiKeyId, List<Map<String, String>> patchOperations) {
         ApiKey key = getApiKey(region, apiKeyId);
         if (patchOperations != null) {
             for (Map<String, String> op : patchOperations) {
+                if ("/stages".equals(op.get("path"))
+                        && ("add".equals(op.get("op")) || "remove".equals(op.get("op")))) {
+                    patchStages(key, op.get("op"), op.get("value"));
+                    continue;
+                }
                 if (!"replace".equals(op.get("op"))) { continue; }
                 switch (op.getOrDefault("path", "")) {
                     case "/name"        -> key.setName(op.get("value"));
@@ -2443,6 +2455,23 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         key.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
         apiKeyStore.put(apiKeyGlobalKey(region, apiKeyId), key);
         return key;
+    }
+
+    private static void patchStages(ApiKey key, String op, String stage) {
+        if (stage == null || !stage.matches("[^/]+/[^/]+")) {
+            throw new AwsException("BadRequestException",
+                    "Invalid stage key " + stage + ": the value of a /stages patch is restApiId/stageName", 400);
+        }
+        // The key is the stored object, so the list changes on a copy and replaces the old one whole.
+        List<String> stages = new ArrayList<>(key.getStageKeys());
+        if ("add".equals(op)) {
+            if (!stages.contains(stage)) {
+                stages.add(stage);
+            }
+        } else {
+            stages.remove(stage);
+        }
+        key.setStageKeys(stages);
     }
 
     /**
