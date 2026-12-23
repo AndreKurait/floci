@@ -79,9 +79,10 @@ schedule's `RoleArn`, which must be allowed the target's request as a direct cal
 distribution), `redshift-data:ExecuteStatement` or `redshift-data:BatchExecuteStatement` request. An ECS target needs
 `ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal is an
 `AccessDeniedException`, a universal target's its service's own access denied error (below), and is
-not retried. A role that does not trust
-`scheduler.amazonaws.com`, with the schedule group's ARN as `aws:SourceArn`,
-delivers nothing and leaves nothing in the dead-letter queue. A Step Functions target starts
+not retried. `CreateSchedule` and `UpdateSchedule` refuse a role that does not exist or does not trust
+`scheduler.amazonaws.com`, with the schedule group's ARN as `aws:SourceArn`, with a `ValidationException`
+and store nothing. A role that stops trusting it after that delivers nothing and leaves nothing in the
+dead-letter queue. A Step Functions target starts
 an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
@@ -122,7 +123,7 @@ or a UUID when `Name` is absent.
 target service's error code and message. With IAM enforcement on, each call must be allowed to the
 schedule's `RoleArn` as the same request made directly would be. A refusal carries the target service's
 access denied code (`AuthorizationError` for SNS, `AccessDenied` for SQS, CloudWatch and CloudFront,
-`AccessDeniedException` for the others) and is not retried. A role that does not trust
+`AccessDeniedException` for the others) and is not retried. A role that no longer trusts
 `scheduler.amazonaws.com` makes no call and leaves nothing in the dead-letter queue.
 `sns:tagResource`, `batch:tagResource` and `fis:tagResource` tag the resource named by `ResourceArn` with `Tags`. `fis:startExperiment` starts an experiment from
 `ExperimentTemplateId`. `cloudfront:createInvalidation` creates the `InvalidationBatch` on `DistributionId`.

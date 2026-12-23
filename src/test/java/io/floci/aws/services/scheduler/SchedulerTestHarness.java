@@ -181,8 +181,21 @@ final class SchedulerTestHarness {
         return fireOnce(ACCOUNT, targetArn, roleArn, input, dlqName);
     }
 
+    /**
+     * As the four-argument form, running {@code beforeFire} once the schedule exists and before it fires, so a
+     * test can change the role the schedule was created with.
+     */
+    String fireOnce(String targetArn, String roleArn, String input, String dlqName, Runnable beforeFire) {
+        return fireOnce(ACCOUNT, targetArn, roleArn, input, dlqName, beforeFire);
+    }
+
     /** As the four-argument form, for a schedule and a dead-letter queue in {@code account}. */
     String fireOnce(String account, String targetArn, String roleArn, String input, String dlqName) {
+        return fireOnce(account, targetArn, roleArn, input, dlqName, () -> { });
+    }
+
+    private String fireOnce(String account, String targetArn, String roleArn, String input, String dlqName,
+                            Runnable beforeFire) {
         String scheduleName = uniqueName("once");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         Target target = new Target();
@@ -196,6 +209,7 @@ final class SchedulerTestHarness {
         request.setTarget(target);
         RequestScopes.runAs(account, REGION, () -> schedulerService.createSchedule(request, REGION));
         scheduleNames.add(scheduleName);
+        beforeFire.run();
         return fire(scheduleName, fireAt, dlqName, account);
     }
 

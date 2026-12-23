@@ -7,6 +7,7 @@ import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.scheduler.model.Target;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,7 +26,7 @@ class SchedulerServiceAccountTest {
     private final SchedulerService service = new SchedulerService(
             AccountAwareStorageBackend.inMemory(ACCOUNT),
             AccountAwareStorageBackend.inMemory(ACCOUNT),
-            new RegionResolver(REGION, ACCOUNT));
+            new RegionResolver(REGION, ACCOUNT), AllowingAuthorizers.allowSchedulerRoles());
 
     private static ScheduleRequest oneTimeDeleteAfterCompletion(String name, String description) {
         ScheduleRequest req = new ScheduleRequest();

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -43,7 +44,7 @@ class SchedulerTagCommitTest {
     void aRefusedTagOrUntagWriteLeavesTheTagsIamReads() {
         AccountAwareStorageBackend<ScheduleGroup> groups = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
         SchedulerService service = new SchedulerService(groups, AccountAwareStorageBackend.<Schedule>inMemory(ACCOUNT),
-                new RegionResolver(REGION, ACCOUNT));
+                new RegionResolver(REGION, ACCOUNT), AllowingAuthorizers.allowSchedulerRoles());
         String arn = service.createScheduleGroup("guarded", tags(), REGION).getArn();
         doThrow(new IllegalStateException("the store refused the write")).when(groups).put(any(), any());
 
@@ -64,7 +65,8 @@ class SchedulerTagCommitTest {
             "arn:aws-cn:scheduler:us-east-1:000000000000:"})
     void aTagCallDoesNotReachTheGroupOfThatNameInAnotherRegionOrAccount(String owner) {
         SchedulerService service = new SchedulerService(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.<Schedule>inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
+                AccountAwareStorageBackend.<Schedule>inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                AllowingAuthorizers.allowSchedulerRoles());
         SchedulerTagHandler handler = new SchedulerTagHandler(service);
         String here = service.createScheduleGroup("guarded", tags(), REGION).getArn();
         String elsewhere = owner + "schedule-group/guarded";
@@ -81,7 +83,8 @@ class SchedulerTagCommitTest {
     void aGroupDeleteWaitsForATagWriteInFlightSoItIsNotPutBack() throws Exception {
         ParkingStore<ScheduleGroup> parking = new ParkingStore<>();
         SchedulerService service = new SchedulerService(new AccountAwareStorageBackend<>(parking, null, ACCOUNT),
-                AccountAwareStorageBackend.<Schedule>inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
+                AccountAwareStorageBackend.<Schedule>inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                AllowingAuthorizers.allowSchedulerRoles());
         String arn = service.createScheduleGroup("guarded", tags(), REGION).getArn();
         parking.parkNextWrite();
 
@@ -96,7 +99,8 @@ class SchedulerTagCommitTest {
     void anUntagWaitsForATagWriteInFlight() throws Exception {
         ParkingStore<ScheduleGroup> parking = new ParkingStore<>();
         SchedulerService service = new SchedulerService(new AccountAwareStorageBackend<>(parking, null, ACCOUNT),
-                AccountAwareStorageBackend.<Schedule>inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
+                AccountAwareStorageBackend.<Schedule>inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                AllowingAuthorizers.allowSchedulerRoles());
         String arn = service.createScheduleGroup("guarded", tags(), REGION).getArn();
         parking.parkNextWrite();
 

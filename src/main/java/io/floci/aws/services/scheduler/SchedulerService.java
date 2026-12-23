@@ -43,6 +43,9 @@ public class SchedulerService implements StoredResourceArns {
     private static final String ROLE_ARN_MODEL_PATTERN =
             "^arn:aws(-[a-z]+)?:iam::\\d{12}:" // partition-literal: the Scheduler model's RoleArn pattern, quoted verbatim in the error message
                     + IamResourceType.ROLE.stem() + "\\/[\\w+=,.@\\/-]+$";
+    /** What Scheduler answers for a role it cannot assume; AWS names neither the role nor the reason. */
+    private static final String ROLE_NOT_ASSUMABLE =
+            "The execution role you provide must allow AWS EventBridge Scheduler to assume the role.";
     private static final String DEFAULT_GROUP = "default";
     private static final String GROUP_RESOURCE = SchedulerResourceType.SCHEDULE_GROUP.prefix();
     // ListScheduleGroups and ListSchedules model MaxResults as 1-100 and NextToken as 1-2048 chars.
@@ -53,33 +56,39 @@ public class SchedulerService implements StoredResourceArns {
     private final StorageBackend<String, Schedule> scheduleStore;
     private final RegionResolver regionResolver;
     private final Clock clock;
+    private final SchedulerExecutionRole executionRole;
 
     @Inject
-    public SchedulerService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public SchedulerService(StorageFactory storageFactory, RegionResolver regionResolver,
+                            SchedulerExecutionRole executionRole) {
         this(
                 storageFactory.create("scheduler", "scheduler-groups.json",
                         new TypeReference<Map<String, ScheduleGroup>>() {}),
                 storageFactory.create("scheduler", "scheduler-schedules.json",
                         new TypeReference<Map<String, Schedule>>() {}),
-                regionResolver
+                regionResolver,
+                executionRole
         );
     }
 
     SchedulerService(StorageBackend<String, ScheduleGroup> groupStore,
                      StorageBackend<String, Schedule> scheduleStore,
-                     RegionResolver regionResolver) {
-        this(groupStore, scheduleStore, regionResolver, Clock.systemUTC());
+                     RegionResolver regionResolver,
+                     SchedulerExecutionRole executionRole) {
+        this(groupStore, scheduleStore, regionResolver, Clock.systemUTC(), executionRole);
     }
 
     /** Package-private so tests can stamp groups and schedules on a clock they control. */
     SchedulerService(StorageBackend<String, ScheduleGroup> groupStore,
                      StorageBackend<String, Schedule> scheduleStore,
                      RegionResolver regionResolver,
-                     Clock clock) {
+                     Clock clock,
+                     SchedulerExecutionRole executionRole) {
         this.groupStore = groupStore;
         this.scheduleStore = scheduleStore;
         this.regionResolver = regionResolver;
         this.clock = clock;
+        this.executionRole = Objects.requireNonNull(executionRole, "executionRole");
     }
 
     // ──────────────────────────── IAM lookups ────────────────────────────
@@ -299,6 +308,7 @@ public class SchedulerService implements StoredResourceArns {
         schedule.setLastModificationDate(now);
         schedule.setAccountId(regionResolver.getAccountId());
 
+        requireAssumableRole(schedule);
         scheduleStore.put(key, schedule);
         LOG.infov("Created schedule: {0} in group {1}, region {2}", req.getName(), effectiveGroup, region);
         return schedule;
@@ -341,6 +351,7 @@ public class SchedulerService implements StoredResourceArns {
         updated.setLastModificationDate(now);
         updated.setLastFiredAt(existing.getLastFiredAt());
 
+        requireAssumableRole(updated);
         scheduleStore.put(key, updated);
         LOG.infov("Updated schedule: {0} in group {1}", req.getName(), effectiveGroup);
         return updated;
@@ -448,6 +459,21 @@ public class SchedulerService implements StoredResourceArns {
         if (!isValidName(name)) {
             throw new AwsException("ValidationException",
                     "Name must match pattern [0-9a-zA-Z-_.]{1,64}: " + name, 400);
+        }
+    }
+
+    /**
+     * Refuses a schedule whose execution role Scheduler could not assume for it, before anything is stored or
+     * changed: the role is missing, or its trust policy does not let Scheduler in for the schedule's group
+     * ({@link SchedulerExecutionRole#assumeRefusal}, the question each delivery asks again). With IAM enforcement off
+     * nothing is asked, as many local setups name roles that do not exist.
+     */
+    private void requireAssumableRole(Schedule schedule) {
+        Optional<String> refusal = executionRole.assumeRefusal(schedule);
+        if (refusal.isPresent()) {
+            LOG.debugv("Refused schedule {0} in group {1}: {2}", schedule.getName(), schedule.getGroupName(),
+                    refusal.get());
+            throw new AwsException("ValidationException", ROLE_NOT_ASSUMABLE, 400);
         }
     }
 

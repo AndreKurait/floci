@@ -904,8 +904,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aScheduleNeedsTheSchedulerActionOnItsArnAndPassRoleOnItsTargetsRole() {
-        String role = role("scheduler");
-        String other = role("scheduler-other");
+        String role = schedulerRole("scheduler");
+        String other = schedulerRole("scheduler-other");
         User user = user("passrole-scheduler");
         String name = "passrole-schedule-" + suffix();
         String path = "/schedules/" + name;
@@ -2640,6 +2640,15 @@ class IamPassRoleEnforcementIntegrationTest {
                         + "{\"Service\":\"" + AUTOSCALING + "\"},\"Action\":\"sts:AssumeRole\"}]}",
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":"
                         + "[\"sqs:SendMessage\",\"sqs:GetQueueUrl\"],\"Resource\":\"" + queueArn + "\"}]}");
+    }
+
+    /** A role EventBridge Scheduler can assume, as a schedule's target role has to be. */
+    private String schedulerRole(String name) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":"
+                        + "{\"Service\":\"" + SCHEDULER + "\"},\"Action\":\"sts:AssumeRole\"}]}",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
+                        + "\"Resource\":\"*\"}]}");
     }
 
     /** A role Lambda can assume, as a function's execution role has to be. */

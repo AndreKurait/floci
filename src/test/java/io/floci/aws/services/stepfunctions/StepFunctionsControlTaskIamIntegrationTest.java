@@ -76,7 +76,10 @@ class StepFunctionsControlTaskIamIntegrationTest {
             "{\"Resources\":{\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}}}";
     private static final String CHILD_DEFINITION = "{\"StartAt\":\"Done\",\"States\":{\"Done\":{\"Type\":\"Pass\",\"End\":true}}}";
     private static final Check NOTHING_TO_READ = () -> { };
-    private static final String SCHEDULE_ROLE = "arn:aws:iam::" + ACCOUNT + ":role/scheduler";
+    private static final String SCHEDULER_TRUST = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+             "Principal":{"Service":"scheduler.amazonaws.com"}}]}
+            """;
     private static final AtomicInteger HTTP_CALLS = new AtomicInteger();
     private static HttpServer httpServer;
 
@@ -85,6 +88,8 @@ class StepFunctionsControlTaskIamIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private String scheduleRole;
 
     @BeforeAll
     static void startEndpoint() throws IOException {
@@ -811,7 +816,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 yield target(integration, machine, scheduleRequest(name, "rate(1 hour)"), "scheduler:CreateSchedule",
                         scheduleArn(name), "Scheduler.AccessDeniedException", null,
                         () -> assertEquals(200, scheduler("GET", name, null).statusCode()),
-                        () -> assertEquals(404, scheduler("GET", name, null).statusCode()), SCHEDULE_ROLE);
+                        () -> assertEquals(404, scheduler("GET", name, null).statusCode()), scheduleRole());
             }
             case "aws-sdk:scheduler:updateSchedule" -> {
                 String name = existingSchedule();
@@ -819,7 +824,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
                         scheduleArn(name), "Scheduler.AccessDeniedException", null,
                         () -> assertEquals("rate(2 hours)", scheduler("GET", name, null).jsonPath().getString("ScheduleExpression")),
                         () -> assertEquals("rate(1 hour)", scheduler("GET", name, null).jsonPath().getString("ScheduleExpression")),
-                        SCHEDULE_ROLE);
+                        scheduleRole());
             }
             case "aws-sdk:scheduler:deleteSchedule" -> {
                 String name = existingSchedule();
@@ -1021,9 +1026,17 @@ class StepFunctionsControlTaskIamIntegrationTest {
         return name;
     }
 
-    private static Map<String, Object> scheduleRequest(String name, String expression) {
+    private Map<String, Object> scheduleRequest(String name, String expression) {
         return Map.of("Name", name, "ScheduleExpression", expression, "FlexibleTimeWindow", Map.of("Mode", "OFF"),
-                "Target", Map.of("Arn", "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":q", "RoleArn", SCHEDULE_ROLE));
+                "Target", Map.of("Arn", "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":q", "RoleArn", scheduleRole()));
+    }
+
+    /** The role a schedule's target runs as, which EventBridge Scheduler has to be able to assume, once per test. */
+    private String scheduleRole() {
+        if (scheduleRole == null) {
+            scheduleRole = role(SCHEDULER_TRUST, READ_ONLY);
+        }
+        return scheduleRole;
     }
 
     private static String scheduleArn(String name) {

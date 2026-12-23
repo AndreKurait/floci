@@ -5,6 +5,7 @@ import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
+import io.floci.aws.services.scheduler.SchedulerExecutionRole;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import org.mockito.Answers;
 import org.mockito.Mockito;
@@ -43,6 +44,11 @@ public final class AllowingAuthorizers {
     /** Lets every service assume every role. */
     public static ServiceRoleAuthorizer allowServiceRoles() {
         return allowing(ServiceRoleAuthorizer.class);
+    }
+
+    /** Lets Scheduler assume every execution role a schedule names. */
+    public static SchedulerExecutionRole allowSchedulerRoles() {
+        return allowing(SchedulerExecutionRole.class);
     }
 
     /** Lets every caller, role and service use a queue's key. */

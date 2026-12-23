@@ -11,6 +11,7 @@ import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.scheduler.model.Target;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
@@ -40,13 +41,14 @@ class SchedulerServiceTest {
         service = new SchedulerService(
                 new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", "000000000000")
+                new RegionResolver("us-east-1", "000000000000"),
+                AllowingAuthorizers.allowSchedulerRoles()
         );
     }
 
     private static SchedulerService serviceWithClock(TestTime time) {
         return new SchedulerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, "000000000000"), time.clock());
+                new RegionResolver(REGION, "000000000000"), time.clock(), AllowingAuthorizers.allowSchedulerRoles());
     }
 
     private ScheduleRequest newRequest(String name, String groupName, String expression,
@@ -113,7 +115,7 @@ class SchedulerServiceTest {
             }
         };
         SchedulerService schedulers = new SchedulerService(new InMemoryStorage<>(), schedules,
-                new RegionResolver(REGION, "000000000000"));
+                new RegionResolver(REGION, "000000000000"), AllowingAuthorizers.allowSchedulerRoles());
         schedulers.createScheduleGroup("team", Map.of(), REGION);
         Schedule created = schedulers.createSchedule(newRequest("in-group", "team", "rate(1 hour)",
                 new FlexibleTimeWindow("OFF", null),
@@ -145,7 +147,7 @@ class SchedulerServiceTest {
         SchedulerService before = new SchedulerService(
                 new PersistentStorage<>(groups, new TypeReference<Map<String, ScheduleGroup>>() { }),
                 new PersistentStorage<>(schedules, new TypeReference<Map<String, Schedule>>() { }),
-                new RegionResolver(REGION, "000000000000"));
+                new RegionResolver(REGION, "000000000000"), AllowingAuthorizers.allowSchedulerRoles());
         Schedule created = createRateSchedule(before, "durable");
         Instant firedAt = Instant.parse("2026-04-21T12:00:00Z");
         before.recordFire(created, REGION, firedAt);
@@ -157,7 +159,7 @@ class SchedulerServiceTest {
         groupStore.load();
         scheduleStore.load();
         SchedulerService after = new SchedulerService(groupStore, scheduleStore,
-                new RegionResolver(REGION, "000000000000"));
+                new RegionResolver(REGION, "000000000000"), AllowingAuthorizers.allowSchedulerRoles());
 
         assertEquals(firedAt, after.getSchedule("durable", null, REGION).getLastFiredAt());
     }
@@ -189,7 +191,8 @@ class SchedulerServiceTest {
     void storedTagsReadsTheScheduleGroupItsArnNames() {
         InMemoryStorage<String, ScheduleGroup> raw = new InMemoryStorage<>();
         SchedulerService accounts = new SchedulerService(new AccountAwareStorageBackend<>(raw, null, "000000000000"),
-                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
+                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
+                AllowingAuthorizers.allowSchedulerRoles());
         ScheduleGroup group = accounts.createScheduleGroup("tagged", Map.of("team", "data"), REGION);
 
         assertEquals(Map.of("team", "data"), accounts.storedTags(group.getArn()));
@@ -757,7 +760,8 @@ class SchedulerServiceTest {
     void taggingAGroupStampsTheInstantOfTheChangeAndKeepsItsCreationDate() {
         TestTime time = TestTime.create();
         service = new SchedulerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", "000000000000"), time.clock());
+                new RegionResolver("us-east-1", "000000000000"), time.clock(),
+                AllowingAuthorizers.allowSchedulerRoles());
         Instant created = time.now();
         ScheduleGroup group = service.createScheduleGroup("stamped", Map.of("team", "platform"), REGION);
         assertEquals(created, group.getCreationDate());
@@ -780,7 +784,8 @@ class SchedulerServiceTest {
     void updatingAScheduleStampsTheInstantOfTheChangeAndKeepsItsCreationDate() {
         TestTime time = TestTime.create();
         service = new SchedulerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", "000000000000"), time.clock());
+                new RegionResolver("us-east-1", "000000000000"), time.clock(),
+                AllowingAuthorizers.allowSchedulerRoles());
         Instant created = time.now();
         ScheduleRequest request = newRequest("stamped", null, "rate(1 hour)",
                 new FlexibleTimeWindow("OFF", null),

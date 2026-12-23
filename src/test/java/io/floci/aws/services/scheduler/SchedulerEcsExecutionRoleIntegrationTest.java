@@ -177,10 +177,12 @@ class SchedulerEcsExecutionRoleIntegrationTest {
     }
 
     @Test
-    void roleNotTrustingScheduler_runsNothingAndSendsNoDeadLetter() {
+    void roleThatStopsTrustingScheduler_runsNothingAndSendsNoDeadLetter() {
         Resources resources = resources(false);
-        Scenario scenario = schedule(resources, trust("ecs-tasks.amazonaws.com", null),
+        Scenario scenario = schedule(resources, trust(SCHEDULER, null),
                 SEND_MESSAGE + "," + runTask(null) + "," + passRole(resources), overrideInput(resources));
+        iam.updateAssumeRolePolicy(r -> r.roleName(scenario.roleName())
+                .policyDocument(trust("ecs-tasks.amazonaws.com", null)));
 
         fire(scenario);
 

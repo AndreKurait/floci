@@ -7,6 +7,7 @@ import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.scheduler.model.Target;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -78,7 +79,7 @@ class SchedulerAddressTest {
 
     private static SchedulerService service(InMemoryStorage<String, Schedule> store) {
         return new SchedulerService(new InMemoryStorage<>(), store,
-                new RegionResolver(REGION, "000000000000"));
+                new RegionResolver(REGION, "000000000000"), AllowingAuthorizers.allowSchedulerRoles());
     }
 
     private static ScheduleRequest request(String name, String group, String input) {

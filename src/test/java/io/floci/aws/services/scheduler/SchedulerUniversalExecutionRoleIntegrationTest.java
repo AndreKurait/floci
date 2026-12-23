@@ -189,16 +189,18 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
     }
 
     @Test
-    void roleNotTrustingScheduler_callsNothingAndSendsNoDeadLetter() {
+    void roleThatStopsTrustingScheduler_callsNothingAndSendsNoDeadLetter() {
         Topic topic = snsService.createTopic(uniqueName("sched-uni-topic"), Map.of(), Map.of(), REGION);
         try {
             String dlqName = uniqueName("sched-uni-dlq");
             String dlqUrl = harness.createQueue(dlqName);
-            Role role = role(trust("events.amazonaws.com", null), "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}");
+            Role role = role(trust(SCHEDULER, null), "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}");
 
             harness.fireOnce(UNIVERSAL_PREFIX + "sns:tagResource", role.arn(),
                     "{\"ResourceArn\":\"" + topic.getTopicArn() + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}",
-                    dlqName);
+                    dlqName,
+                    () -> iam.updateAssumeRolePolicy(r -> r.roleName(role.name())
+                            .policyDocument(trust("events.amazonaws.com", null))));
 
             assertEquals(0, sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).size());
             assertEquals(Map.of(), snsService.listTagsForResource(topic.getTopicArn(), REGION));
