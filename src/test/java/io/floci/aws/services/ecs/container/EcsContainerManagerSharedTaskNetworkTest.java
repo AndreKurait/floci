@@ -257,8 +257,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
 
         manager.startTask(awsvpcTask(), taskDef(ROLE_ARN, container("app", 80)), List.of(), "us-east-1");
 
-        verify(firewallManager).runNamespaceSetup(eq("helper-id"),
-                eq(EcsCredentialsEndpointRouting.commands("172.18.0.3")), anyString());
+        verify(firewallManager).runNamespaceSetup(eq("helper-id"), eq(SecurityGroupFirewallManager.LOCALHOST_ON_IPV4
+                + " || exit 1\n" + EcsCredentialsEndpointRouting.commands("172.18.0.3")), anyString());
     }
 
     @Test

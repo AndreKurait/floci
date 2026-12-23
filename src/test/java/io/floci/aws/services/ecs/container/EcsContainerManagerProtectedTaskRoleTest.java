@@ -151,8 +151,9 @@ class EcsContainerManagerProtectedTaskRoleTest {
         manager.startTask(awsvpcTask(), taskDef(ROLE_ARN, container("app", 0)), List.of(), "us-east-1");
 
         // Before any workload joins: an internal network drops link-local traffic on its bridge.
-        verify(firewallManager).runNamespaceSetup("helper-id", EcsCredentialsEndpointRouting.commands(PROXY_ADDRESS),
-                "route the ECS credentials endpoint");
+        verify(firewallManager).runNamespaceSetup("helper-id", SecurityGroupFirewallManager.LOCALHOST_ON_IPV4
+                + " || exit 1\n" + EcsCredentialsEndpointRouting.commands(PROXY_ADDRESS),
+                "keep localhost on 127.0.0.1 and route the ECS credentials endpoint");
     }
 
     @Test
@@ -170,7 +171,8 @@ class EcsContainerManagerProtectedTaskRoleTest {
     void aProtectedTaskWithNoRoleRoutesNoEndpoint() {
         manager.startTask(awsvpcTask(), taskDef(null, container("app", 0)), List.of(), "us-east-1");
 
-        verify(firewallManager, never()).runNamespaceSetup(any(), any(), any());
+        verify(firewallManager).runNamespaceSetup("helper-id", SecurityGroupFirewallManager.LOCALHOST_ON_IPV4,
+                "keep localhost on 127.0.0.1");
     }
 
     @Test

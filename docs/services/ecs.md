@@ -1521,7 +1521,8 @@ removed at startup with the task's other containers. It uses the security-group 
 `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_HELPER_IMAGE`, which Floci builds locally by default.
 
 As on AWS, two containers in one task can no longer listen on the same port, and a container
-reaches its siblings only on `localhost`, not at an address of its own.
+reaches its siblings only on `localhost`, not at an address of its own. In both kinds of shared
+namespace `localhost` is 127.0.0.1 alone, as in the hosts file of a Fargate task, although `::1` works too.
 
 ### Host access to awsvpc task ports
 
