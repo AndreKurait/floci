@@ -78,6 +78,13 @@ class PreInitializedEnvironmentsTest {
         return new ContainerHandle(id, "orders", mock(RuntimeApiServer.class), ContainerState.COLD);
     }
 
+    private static ContainerHandle environmentThatFailsToInitialize(String id) throws Exception {
+        ContainerHandle environment = environment(id);
+        doThrow(new ExecutionException("init failed", null)).when(environment.getRuntimeApiServer())
+                .awaitInitialization(anyLong());
+        return environment;
+    }
+
     /** Set under the locks a call needs to take the environment, so the call then finds it. */
     private static void awaitWaiting(ContainerHandle environment) {
         await().until(() -> environment.getState() == ContainerState.WARM);
@@ -114,18 +121,35 @@ class PreInitializedEnvironmentsTest {
     }
 
     @Test
-    void anEnvironmentThatFailsToInitializeIsStoppedAndTheCallStartsItsOwn() throws Exception {
+    void anEnvironmentThatFailsToInitializeIsStoppedAndStartedOnceMore() throws Exception {
         start("orders");
         LambdaFunction orders = function("orders");
-        ContainerHandle broken = environment("broken");
-        ContainerHandle own = environment("own");
-        when(launcher.launch(orders)).thenReturn(broken, own);
-        doThrow(new ExecutionException("init failed", null)).when(broken.getRuntimeApiServer()).awaitInitialization(anyLong());
+        ContainerHandle broken = environmentThatFailsToInitialize("broken");
+        ContainerHandle second = environment("second");
+        when(launcher.launch(orders)).thenReturn(broken, second);
 
         pool.deployed(orders, null);
 
-        verify(launcher, timeout(5000)).stop(broken);
+        awaitWaiting(second);
+        verify(launcher).stop(broken);
+        assertSame(second, pool.acquire(orders));
+        verify(launcher, times(2)).launch(orders);
+    }
+
+    @Test
+    void aSecondFailureLeavesTheCallToStartItsOwn() throws Exception {
+        start("orders");
+        LambdaFunction orders = function("orders");
+        ContainerHandle broken = environmentThatFailsToInitialize("broken");
+        ContainerHandle brokenAgain = environmentThatFailsToInitialize("broken-again");
+        ContainerHandle own = environment("own");
+        when(launcher.launch(orders)).thenReturn(broken, brokenAgain, own);
+
+        pool.deployed(orders, null);
+
+        verify(launcher, timeout(5000)).stop(brokenAgain);
         assertSame(own, pool.acquire(orders));
+        verify(launcher, times(3)).launch(orders);
     }
 
     @Test
