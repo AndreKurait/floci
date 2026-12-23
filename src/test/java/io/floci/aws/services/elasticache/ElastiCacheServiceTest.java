@@ -23,6 +23,7 @@ import io.floci.aws.services.elasticache.model.ClusterNode;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
+import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
@@ -2027,6 +2028,142 @@ class ElastiCacheServiceTest {
         assertEquals(0, stored.getSnapshotRetentionLimit());
         assertTrue(stored.getTags().isEmpty());
         assertEquals(ReplicationGroupSettings.DEFAULT_SNAPSHOT_WINDOW, stored.getSnapshotWindow());
+        assertTrue(stored.isAutoMinorVersionUpgrade());
+        assertEquals("mon:00:00-mon:03:00", stored.getPreferredMaintenanceWindow());
+        assertNull(stored.getNotificationTopicArn());
+        assertEquals("ipv4", stored.getIpDiscovery());
+        assertEquals("ipv4", stored.getNetworkType());
+        assertEquals(List.of(), stored.getLogDeliveryConfigurations());
+    }
+
+    private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:cache-alerts";
+
+    private static ReplicationGroupSettings maintenanceSettings(Boolean autoMinorVersionUpgrade, String window,
+                                                                String topic, String ipDiscovery,
+                                                                String networkType) {
+        return new ReplicationGroupSettings(null, null, null, null, null, null, autoMinorVersionUpgrade, window,
+                topic, ipDiscovery, networkType);
+    }
+
+    private static ElastiCacheService.CreateReplicationGroupRequest requestWithLogDelivery(
+            String groupId, LogDeliveryConfiguration... configurations) {
+        return new ElastiCacheService.CreateReplicationGroupRequest(groupId, "test",
+                AuthMode.NO_AUTH, null, "us-east-1", null, null, null,
+                null, null, null, null, null,
+                null, null, null, null, ReplicationGroupSettings.defaults(), Map.of(), null, null,
+                List.of(configurations));
+    }
+
+    @Test
+    void createReplicationGroupStoresTheMaintenanceNotificationAndNetworkSettings() {
+        service.createReplicationGroup("g1", "d", AuthMode.NO_AUTH, null, "us-east-1",
+                maintenanceSettings(false, "SUN:23:00-MON:01:30", TOPIC_ARN, "ipv6", "dual_stack"), Map.of());
+
+        ReplicationGroup stored = service.getReplicationGroup("g1");
+        assertFalse(stored.isAutoMinorVersionUpgrade());
+        assertEquals("sun:23:00-mon:01:30", stored.getPreferredMaintenanceWindow());
+        assertEquals(TOPIC_ARN, stored.getNotificationTopicArn());
+        assertEquals("ipv6", stored.getIpDiscovery());
+        assertEquals("dual_stack", stored.getNetworkType());
+    }
+
+    @Test
+    void createReplicationGroupRejectsMaintenanceNotificationAndNetworkValuesItCannotUse() {
+        for (ReplicationGroupSettings refused : List.of(
+                maintenanceSettings(null, "funday:23:00-mon:01:30", null, null, null),
+                maintenanceSettings(null, "sun:23:00-sun:23:20", null, null, null),
+                maintenanceSettings(null, null, "arn:aws:sqs:us-east-1:000000000000:queue", null, null),
+                maintenanceSettings(null, null, "not-an-arn", null, null),
+                maintenanceSettings(null, null, null, "ipv5", null),
+                maintenanceSettings(null, null, null, null, "dual-stack"))) {
+            AwsException exception = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                    "g1", "d", AuthMode.NO_AUTH, null, "us-east-1", refused, Map.of()), refused.toString());
+            assertEquals("InvalidParameterValue", exception.getErrorCode(), refused.toString());
+        }
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("g1"));
+        verify(containerManager, never()).start(anyString(), anyString(), any());
+    }
+
+    @Test
+    void modifyReplicationGroupChangesTheMaintenanceNotificationAndNetworkSettingsAndClearsTheTopic() {
+        service.createReplicationGroup("g1", "d", AuthMode.NO_AUTH, null, "us-east-1",
+                maintenanceSettings(null, null, TOPIC_ARN, null, null), Map.of());
+
+        service.modifyReplicationGroup("g1", null, null,
+                maintenanceSettings(false, "Sun:23:00-Mon:01:30", null, "ipv6", null));
+        ReplicationGroup stored = service.getReplicationGroup("g1");
+        assertFalse(stored.isAutoMinorVersionUpgrade());
+        assertEquals("sun:23:00-mon:01:30", stored.getPreferredMaintenanceWindow());
+        assertEquals(TOPIC_ARN, stored.getNotificationTopicArn());
+        assertEquals("ipv6", stored.getIpDiscovery());
+        assertEquals("ipv4", stored.getNetworkType());
+
+        service.modifyReplicationGroup("g1", null, null, maintenanceSettings(null, null, "", null, null));
+        assertNull(service.getReplicationGroup("g1").getNotificationTopicArn());
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.modifyReplicationGroup("g1", null, null,
+                maintenanceSettings(true, "sun:23:00-sun:23:20", null, null, null)));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertFalse(service.getReplicationGroup("g1").isAutoMinorVersionUpgrade());
+    }
+
+    @Test
+    void createReplicationGroupStoresLogDeliveryAndRefusesValuesAWSRefuses() {
+        LogDeliveryConfiguration engine = new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null,
+                "engine", "text", "active", null);
+        service.createReplicationGroup(requestWithLogDelivery("g1", engine));
+        assertEquals(List.of(engine), service.getReplicationGroup("g1").getLogDeliveryConfigurations());
+
+        for (LogDeliveryConfiguration refused : List.of(
+                new LogDeliveryConfiguration("audit-log", "kinesis-firehose", null, "engine", "text", "active", null),
+                new LogDeliveryConfiguration("engine-log", "s3", null, "engine", "text", "active", null),
+                new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null, "engine", "xml", "active",
+                        null))) {
+            AwsException exception = assertThrows(AwsException.class,
+                    () -> service.createReplicationGroup(requestWithLogDelivery("g2", refused)), refused.toString());
+            assertEquals("InvalidParameterValue", exception.getErrorCode(), refused.toString());
+        }
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("g2"));
+    }
+
+    @Test
+    void modifyReplicationGroupReplacesLogDeliveryOnlyWhenItIsNamed() {
+        LogDeliveryConfiguration engine = new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null,
+                "engine", "text", "active", null);
+        LogDeliveryConfiguration slow = new LogDeliveryConfiguration("slow-log", "kinesis-firehose", null,
+                "slow", "json", "active", null);
+        service.createReplicationGroup(requestWithLogDelivery("g1", engine));
+
+        service.modifyReplicationGroup("g1", null, null, false, false, ReplicationGroupSettings.unchanged(), null,
+                null);
+        assertEquals(List.of(engine), service.getReplicationGroup("g1").getLogDeliveryConfigurations());
+
+        service.modifyReplicationGroup("g1", null, null, false, false, ReplicationGroupSettings.unchanged(), null,
+                List.of(slow));
+        assertEquals(List.of(slow), service.getReplicationGroup("g1").getLogDeliveryConfigurations());
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.modifyReplicationGroup("g1", null, null,
+                false, false, ReplicationGroupSettings.unchanged(), null, List.of(new LogDeliveryConfiguration(
+                        "audit-log", "kinesis-firehose", null, "slow", "json", "active", null))));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals(List.of(slow), service.getReplicationGroup("g1").getLogDeliveryConfigurations());
+
+        service.modifyReplicationGroup("g1", null, null, false, false, ReplicationGroupSettings.unchanged(), null,
+                List.of());
+        assertEquals(List.of(), service.getReplicationGroup("g1").getLogDeliveryConfigurations());
+    }
+
+    @Test
+    void modifyReplicationGroupSettlesALogGroupThatDoesNotExistToError() {
+        service.createReplicationGroup("g1", "d", AuthMode.NO_AUTH, null, "us-east-1");
+
+        service.modifyReplicationGroup("g1", null, null, false, false, ReplicationGroupSettings.unchanged(), null,
+                List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/missing", null, "json",
+                        "active", null)));
+
+        LogDeliveryConfiguration stored = service.getReplicationGroup("g1").getLogDeliveryConfigurations().getFirst();
+        assertEquals("error", stored.status());
+        assertEquals("/cache/missing", stored.logGroup());
     }
 
     @Test

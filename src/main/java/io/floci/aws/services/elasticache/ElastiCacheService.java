@@ -304,6 +304,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         ReplicationGroupSettings settings = request.settings() != null
                 ? request.settings() : ReplicationGroupSettings.defaults();
         settings.validate();
+        request.logDeliveryConfigurations().forEach(LogDeliveryConfiguration::validate);
         // In AWS ElastiCache, auth tokens require in-transit encryption.
         // Issue #4502: Reject upfront before provisioning rather than creating plaintext cache.
         requireTransitEncryptionWithAuthToken(request.authMode(), request.authToken(),
@@ -2445,7 +2446,24 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                                                     boolean removeUserGroups, boolean deleteAuthToken,
                                                     ReplicationGroupSettings settings,
                                                     List<String> securityGroupIds) {
+        return modifyReplicationGroup(groupId, userGroupIdsToAdd, userGroupIdsToRemove, removeUserGroups,
+                deleteAuthToken, settings, securityGroupIds, null);
+    }
+
+    /**
+     * {@code logDeliveryConfigurations} is the whole set the group ends up with, an empty list
+     * switching log delivery off; a null leaves it as it was.
+     */
+    public ReplicationGroup modifyReplicationGroup(String groupId, List<String> userGroupIdsToAdd,
+                                                    List<String> userGroupIdsToRemove,
+                                                    boolean removeUserGroups, boolean deleteAuthToken,
+                                                    ReplicationGroupSettings settings,
+                                                    List<String> securityGroupIds,
+                                                    List<LogDeliveryConfiguration> logDeliveryConfigurations) {
         settings.validate();
+        if (logDeliveryConfigurations != null) {
+            logDeliveryConfigurations.forEach(LogDeliveryConfiguration::validate);
+        }
         synchronized (lockFor("rg:" + groupId)) {
             ReplicationGroup group = getReplicationGroup(groupId);
             boolean encryptedInTransit = settings.transitEncryptionEnabled() != null
@@ -2524,6 +2542,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 }
                 if (securityGroupIds != null) {
                     group.setSecurityGroupIds(securityGroupIds);
+                }
+                if (logDeliveryConfigurations != null) {
+                    group.setLogDeliveryConfigurations(logDeliveryConfigurations.stream()
+                            .map(c -> settleLogDelivery(c, group.getRegion())).toList());
                 }
                 if (hadUserGroups && nextUserGroupIds.isEmpty()) {
                     group.setTransitEncryptionEnabled(group.isEncryptedInTransit());

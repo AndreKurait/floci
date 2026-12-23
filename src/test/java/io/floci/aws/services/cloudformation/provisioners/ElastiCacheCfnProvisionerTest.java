@@ -14,7 +14,9 @@ import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
+import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
+import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -326,6 +329,258 @@ class ElastiCacheCfnProvisionerTest {
                 template, template);
 
         assertEquals(List.of(), warnings);
+    }
+
+    private static final String REPLICATION_GROUP_TOPIC = "arn:aws:sns:us-east-1:000000000000:cache-alerts";
+    private static final String REPLICATION_GROUP_PRIOR =
+            "{\"ReplicationGroupId\":\"app-redis\",\"ReplicationGroupDescription\":\"d\"}";
+
+    private ElastiCacheService.CreateReplicationGroupRequest provisionedReplicationGroupRequest(String props)
+            throws Exception {
+        ReplicationGroup created = replicationGroup("app-redis", 1);
+        when(cache.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(created);
+        provisioner.provision(resource("AWS::ElastiCache::ReplicationGroup", "Redis"), props(props), ctx(null));
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> request =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(cache).createReplicationGroup(request.capture());
+        return request.getValue();
+    }
+
+    private ReplicationGroup storedReplicationGroup() {
+        ReplicationGroup existing = replicationGroup("app-redis", 1);
+        existing.setCacheNodeType("cache.t3.micro");
+        when(cache.getReplicationGroup("app-redis")).thenReturn(existing);
+        when(cache.modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any()))
+                .thenReturn(existing);
+        return existing;
+    }
+
+    @Test
+    void replicationGroupPassesTheMaintenanceNotificationAndNetworkSettingsToTheService() throws Exception {
+        ElastiCacheService.CreateReplicationGroupRequest sent = provisionedReplicationGroupRequest("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","AutoMinorVersionUpgrade":"false",
+                 "PreferredMaintenanceWindow":"sun:23:00-mon:01:30",
+                 "NotificationTopicArn":"arn:aws:sns:us-east-1:000000000000:cache-alerts",
+                 "IpDiscovery":"ipv6","NetworkType":"dual_stack"}
+                """);
+
+        assertEquals(Boolean.FALSE, sent.settings().autoMinorVersionUpgrade());
+        assertEquals("sun:23:00-mon:01:30", sent.settings().preferredMaintenanceWindow());
+        assertEquals(REPLICATION_GROUP_TOPIC, sent.settings().notificationTopicArn());
+        assertEquals("ipv6", sent.settings().ipDiscovery());
+        assertEquals("dual_stack", sent.settings().networkType());
+        assertEquals(List.of(), sent.logDeliveryConfigurations());
+    }
+
+    @Test
+    void replicationGroupWithoutTheSettingsLeavesThemUnset() throws Exception {
+        ElastiCacheService.CreateReplicationGroupRequest sent = provisionedReplicationGroupRequest("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d"}
+                """);
+
+        assertNull(sent.settings().autoMinorVersionUpgrade());
+        assertNull(sent.settings().preferredMaintenanceWindow());
+        assertNull(sent.settings().notificationTopicArn());
+        assertNull(sent.settings().ipDiscovery());
+        assertNull(sent.settings().networkType());
+        assertEquals(List.of(), sent.logDeliveryConfigurations());
+    }
+
+    @Test
+    void replicationGroupMapsLogDeliveryConfigurationsToTheService() throws Exception {
+        ElastiCacheService.CreateReplicationGroupRequest sent = provisionedReplicationGroupRequest("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","LogDeliveryConfigurations":[
+                 {"LogType":"slow-log","LogFormat":"json","DestinationType":"cloudwatch-logs",
+                  "DestinationDetails":{"CloudWatchLogsDetails":{"LogGroup":"/cache/slow"}}},
+                 {"LogType":"engine-log","LogFormat":"text","DestinationType":"kinesis-firehose",
+                  "DestinationDetails":{"KinesisFirehoseDetails":{"DeliveryStream":"cache-engine"}}}]}
+                """);
+
+        assertEquals(List.of(
+                new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/slow", null, "json", "active",
+                        null),
+                new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null, "cache-engine", "text",
+                        "active", null)), sent.logDeliveryConfigurations());
+    }
+
+    @Test
+    void replicationGroupWithASnapshotNameRestoresFromThatSnapshot() throws Exception {
+        ReplicationGroup created = replicationGroup("app-redis", 1);
+        when(cache.createReplicationGroupFromSnapshot(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                any())).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ElastiCache::ReplicationGroup", "Redis"), props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","SnapshotName":"nightly"}
+                """), ctx(null));
+
+        verify(cache).createReplicationGroupFromSnapshot(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                eq("nightly"));
+        verify(cache, never()).createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class));
+    }
+
+    @Test
+    void replicationGroupUpdateAppliesTheChangedSettingsInPlace() throws Exception {
+        storedReplicationGroup();
+        StackResource r = resource("AWS::ElastiCache::ReplicationGroup", "Redis");
+
+        provisioner.provision(r, props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","AutoMinorVersionUpgrade":false,
+                 "PreferredMaintenanceWindow":"sun:23:00-mon:01:30",
+                 "NotificationTopicArn":"arn:aws:sns:us-east-1:000000000000:cache-alerts","IpDiscovery":"ipv6",
+                 "LogDeliveryConfigurations":[{"LogType":"slow-log","LogFormat":"json",
+                  "DestinationType":"cloudwatch-logs",
+                  "DestinationDetails":{"CloudWatchLogsDetails":{"LogGroup":"/cache/slow"}}}]}
+                """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
+
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+                new ReplicationGroupSettings(null, null, null, null, null, null, false, "sun:23:00-mon:01:30",
+                        REPLICATION_GROUP_TOPIC, "ipv6", null),
+                null, List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/slow", null, "json",
+                        "active", null)));
+        verify(cache, never()).createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class));
+        assertEquals("app-redis", r.getPhysicalId());
+    }
+
+    @Test
+    void replicationGroupUpdateSendsOnlyTheSettingsThatChanged() throws Exception {
+        storedReplicationGroup();
+
+        provisioner.provision(resource("AWS::ElastiCache::ReplicationGroup", "Redis"), props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","AutoMinorVersionUpgrade":true,
+                 "PreferredMaintenanceWindow":"MON:00:00-MON:03:00","IpDiscovery":"ipv6"}
+                """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
+
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+                new ReplicationGroupSettings(null, null, null, null, null, null, null, null, null, "ipv6", null),
+                null, null);
+    }
+
+    @Test
+    void replicationGroupUpdateWithAnEmptyTopicTakesTheTopicOff() throws Exception {
+        ReplicationGroup existing = storedReplicationGroup();
+        existing.setNotificationTopicArn(REPLICATION_GROUP_TOPIC);
+
+        provisioner.provision(resource("AWS::ElastiCache::ReplicationGroup", "Redis"), props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","NotificationTopicArn":""}
+                """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
+
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+                new ReplicationGroupSettings(null, null, null, null, null, null, null, null, "", null, null),
+                null, null);
+    }
+
+    @Test
+    void replicationGroupUpdateWithAnEmptyLogDeliveryListTurnsLogDeliveryOff() throws Exception {
+        ReplicationGroup existing = storedReplicationGroup();
+        existing.setLogDeliveryConfigurations(List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs",
+                "/cache/slow", null, "json", "active", null)));
+
+        provisioner.provision(resource("AWS::ElastiCache::ReplicationGroup", "Redis"), props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","LogDeliveryConfigurations":[]}
+                """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
+
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+                new ReplicationGroupSettings(null, null, null, null, null, null, null, null, null, null, null),
+                null, List.of());
+    }
+
+    @Test
+    void replicationGroupUpdateWithTheSettingsAsStoredChangesNothing() throws Exception {
+        ReplicationGroup existing = storedReplicationGroup();
+        existing.setAutoMinorVersionUpgrade(false);
+        existing.setPreferredMaintenanceWindow("sun:23:00-mon:01:30");
+        existing.setNotificationTopicArn(REPLICATION_GROUP_TOPIC);
+        existing.setIpDiscovery("ipv6");
+        existing.setLogDeliveryConfigurations(List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs",
+                "/missing", null, "json", "error", "The log group does not exist")));
+        StackResource r = resource("AWS::ElastiCache::ReplicationGroup", "Redis");
+
+        provisioner.provision(r, props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","AutoMinorVersionUpgrade":"false",
+                 "PreferredMaintenanceWindow":"SUN:23:00-MON:01:30",
+                 "NotificationTopicArn":"arn:aws:sns:us-east-1:000000000000:cache-alerts","IpDiscovery":"ipv6",
+                 "LogDeliveryConfigurations":[{"LogType":"slow-log","LogFormat":"json",
+                  "DestinationType":"cloudwatch-logs",
+                  "DestinationDetails":{"CloudWatchLogsDetails":{"LogGroup":"/missing"}}}]}
+                """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
+
+        verify(cache, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(),
+                any());
+        assertTrue(r.getAttributes().keySet().stream().noneMatch(key -> key.startsWith("__Floci")));
+    }
+
+    @Test
+    void replicationGroupUpdateLeavesTheSettingsTheTemplateDropsAsTheyAre() throws Exception {
+        ReplicationGroup existing = storedReplicationGroup();
+        existing.setAutoMinorVersionUpgrade(false);
+        existing.setNotificationTopicArn(REPLICATION_GROUP_TOPIC);
+        existing.setLogDeliveryConfigurations(List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs",
+                "/cache/slow", null, "json", "active", null)));
+
+        provisioner.provision(resource("AWS::ElastiCache::ReplicationGroup", "Redis"), props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d"}
+                """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
+
+        verify(cache, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(),
+                any());
+    }
+
+    @Test
+    void replicationGroupSettingsUpdateCanBeRolledBackFromSnapshot() throws Exception {
+        ReplicationGroup existing = storedReplicationGroup();
+        existing.setNotificationTopicArn(null);
+        existing.setLogDeliveryConfigurations(List.of(new LogDeliveryConfiguration("engine-log",
+                "kinesis-firehose", null, "cache-engine", "text", "active", null)));
+        StackResource r = resource("AWS::ElastiCache::ReplicationGroup", "Redis");
+        provisioner.provision(r, props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","AutoMinorVersionUpgrade":false,
+                 "PreferredMaintenanceWindow":"sun:23:00-mon:01:30",
+                 "NotificationTopicArn":"arn:aws:sns:us-east-1:000000000000:cache-alerts","IpDiscovery":"ipv6",
+                 "LogDeliveryConfigurations":[]}
+                """), ctx("app-redis", REPLICATION_GROUP_PRIOR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+                new ReplicationGroupSettings(null, null, null, null, null, null, true, "mon:00:00-mon:03:00", "",
+                        "ipv4", null),
+                null, List.of(new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null, "cache-engine",
+                        "text", "active", null)));
+    }
+
+    @Test
+    void replicationGroupSettingsUpdateThatFailsCanStillBeRolledBack() throws Exception {
+        ReplicationGroup existing = storedReplicationGroup();
+        AwsException failure = new AwsException("InvalidParameterValue", "bad topic", 400);
+        when(cache.modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any()))
+                .thenThrow(failure).thenReturn(existing);
+        StackResource r = resource("AWS::ElastiCache::ReplicationGroup", "Redis");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","IpDiscovery":"ipv6"}
+                """), ctx("app-redis", REPLICATION_GROUP_PRIOR)));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
+                new ReplicationGroupSettings(null, null, null, null, null, null, true, "mon:00:00-mon:03:00", "",
+                        "ipv4", null),
+                null, List.of());
+    }
+
+    @Test
+    void committedReplicationGroupUpdateClearsRollbackSnapshot() {
+        StackResource committed = resource("AWS::ElastiCache::ReplicationGroup", "Redis");
+        committed.getAttributes().put("__FlociReplicationGroupUpdateSnapshot", "snapshot-data");
+        committed.setStatus("UPDATE_COMPLETE");
+
+        provisioner.completeUpdate(committed);
+        assertNull(committed.getAttributes().get("__FlociReplicationGroupUpdateSnapshot"));
+
+        StackResource cleared = resource("AWS::ElastiCache::ReplicationGroup", "Redis");
+        cleared.getAttributes().put("__FlociReplicationGroupUpdateSnapshot", "snapshot-data");
+        provisioner.clearUpdate(cleared);
+        assertNull(cleared.getAttributes().get("__FlociReplicationGroupUpdateSnapshot"));
     }
 
     @Test

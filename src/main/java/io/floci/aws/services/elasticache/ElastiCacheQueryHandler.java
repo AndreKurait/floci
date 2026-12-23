@@ -35,9 +35,12 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Query-protocol handler for all ElastiCache actions (form-encoded POST, XML response).
@@ -177,12 +180,15 @@ public class ElastiCacheQueryHandler {
                 params.getFirst("KmsKeyId"),
                 optionalInt(params.getFirst("SnapshotRetentionLimit")),
                 params.getFirst("SnapshotWindow"), params.getFirst("TransitEncryptionMode"),
-                boolParam(params, "TransitEncryptionEnabled"));
+                boolParam(params, "TransitEncryptionEnabled"),
+                boolParam(params, "AutoMinorVersionUpgrade"), params.getFirst("PreferredMaintenanceWindow"),
+                params.getFirst("NotificationTopicArn"), params.getFirst("IpDiscovery"),
+                params.getFirst("NetworkType"));
     }
 
-    private static final List<String> LOG_TYPES = List.of("slow-log", "engine-log");
-    private static final List<String> LOG_DESTINATION_TYPES = List.of("cloudwatch-logs", "kinesis-firehose");
-    private static final List<String> LOG_FORMATS = List.of("text", "json");
+    private static final List<String> LOG_TYPES = LogDeliveryConfiguration.LOG_TYPES;
+    private static final List<String> LOG_DESTINATION_TYPES = LogDeliveryConfiguration.DESTINATION_TYPES;
+    private static final List<String> LOG_FORMATS = LogDeliveryConfiguration.LOG_FORMATS;
 
     private static List<LogDeliveryConfiguration> parseLogDeliveryConfigurations(
             MultivaluedMap<String, String> params) {
@@ -202,6 +208,42 @@ public class ElastiCacheQueryHandler {
                     "active", null));
         }
         return configurations;
+    }
+
+    private static Set<String> disabledLogTypes(MultivaluedMap<String, String> params) {
+        Set<String> logTypes = new LinkedHashSet<>();
+        for (AwsQueryLists.IndexedMember entry
+                : AwsQueryLists.members(params, "LogDeliveryConfigurations", "LogDeliveryConfigurationRequest")) {
+            String member = entry.prefix() + ".";
+            if ("false".equalsIgnoreCase(params.getFirst(member + "Enabled"))) {
+                logTypes.add(oneOf(params, member + "LogType", "LogType", LOG_TYPES));
+            }
+        }
+        return logTypes;
+    }
+
+    /**
+     * ModifyReplicationGroup names the log types it changes: a request entry replaces the group's
+     * configuration of that type, or ends it when Enabled is false, and the other types stay.
+     * Null when the request names none.
+     */
+    private List<LogDeliveryConfiguration> modifiedLogDelivery(MultivaluedMap<String, String> params,
+                                                               String groupId) {
+        List<LogDeliveryConfiguration> requested = parseLogDeliveryConfigurations(params);
+        Set<String> disabled = disabledLogTypes(params);
+        if (requested.isEmpty() && disabled.isEmpty()) {
+            return null;
+        }
+        Set<String> replaced = new HashSet<>(disabled);
+        requested.forEach(c -> replaced.add(c.logType()));
+        List<LogDeliveryConfiguration> merged = new ArrayList<>();
+        for (LogDeliveryConfiguration current : service.getReplicationGroup(groupId).getLogDeliveryConfigurations()) {
+            if (!replaced.contains(current.logType())) {
+                merged.add(current);
+            }
+        }
+        merged.addAll(requested);
+        return merged;
     }
 
     private static String oneOf(MultivaluedMap<String, String> params, String param, String field,
@@ -287,12 +329,14 @@ public class ElastiCacheQueryHandler {
         List<String> userGroupIdsToAdd = extractMemberList(params, "UserGroupIdsToAdd.member.");
         List<String> userGroupIdsToRemove = extractMemberList(params, "UserGroupIdsToRemove.member.");
         try {
-            // AtRestEncryptionEnabled and KmsKeyId are fixed at create and not in the modify shape
+            // AtRestEncryptionEnabled, KmsKeyId and NetworkType are fixed at create and not in the modify shape
             ReplicationGroupSettings settings = new ReplicationGroupSettings(null, null,
                     optionalInt(params.getFirst("SnapshotRetentionLimit")), params.getFirst("SnapshotWindow"),
                     params.getFirst("TransitEncryptionMode"),
                     params.containsKey("TransitEncryptionEnabled")
-                            ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null);
+                            ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null,
+                    boolParam(params, "AutoMinorVersionUpgrade"), params.getFirst("PreferredMaintenanceWindow"),
+                    params.getFirst("NotificationTopicArn"), params.getFirst("IpDiscovery"), null);
             // AuthToken with ROTATE or SET is not modelled yet; DELETE moves the cache to user groups
             ReplicationGroup group = service.modifyReplicationGroup(groupId,
                     userGroupIdsToAdd.isEmpty() ? null : userGroupIdsToAdd,
@@ -300,7 +344,8 @@ public class ElastiCacheQueryHandler {
                     Boolean.parseBoolean(params.getFirst("RemoveUserGroups")),
                     "DELETE".equals(params.getFirst("AuthTokenUpdateStrategy")),
                     settings,
-                    optionalSecurityGroupIds(params));
+                    optionalSecurityGroupIds(params),
+                    modifiedLogDelivery(params, groupId));
             String result = replicationGroupXml(group);
             return Response.ok(AwsQueryResponse.envelope("ModifyReplicationGroup", AwsNamespaces.EC, result)).build();
         } catch (AwsException e) {
@@ -624,10 +669,19 @@ public class ElastiCacheQueryHandler {
                   .elem("CacheClusterStatus", memberCacheClusterStatus(g))
                   .elem("NumCacheNodes", 1L)
                   .elem("ReplicationGroupId", g.getReplicationGroupId())
-                  .elem("AutoMinorVersionUpgrade", true)
+                  .elem("AutoMinorVersionUpgrade", g.isAutoMinorVersionUpgrade())
                   .elem("AuthTokenEnabled", authTokenEnabled)
                   .elem("TransitEncryptionEnabled", transitEncryptionEnabled(g))
-                  .elem("AtRestEncryptionEnabled", g.isAtRestEncryptionEnabled());
+                  .elem("AtRestEncryptionEnabled", g.isAtRestEncryptionEnabled())
+                  .elem("PreferredMaintenanceWindow", g.getPreferredMaintenanceWindow())
+                  .elem("NetworkType", g.getNetworkType())
+                  .elem("IpDiscovery", g.getIpDiscovery());
+        if (g.getNotificationTopicArn() != null) {
+            xml.start("NotificationConfiguration")
+               .elem("TopicArn", g.getNotificationTopicArn())
+               .elem("TopicStatus", "active")
+               .end("NotificationConfiguration");
+        }
         if (g.getTransitEncryptionMode() != null) {
             xml.elem("TransitEncryptionMode", g.getTransitEncryptionMode());
         }
@@ -1379,6 +1433,9 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                   .elem("ClusterMode", g.isClusterEnabled() ? "enabled" : "disabled")
                   .elem("MultiAZ", g.isMultiAzEnabled() ? "enabled" : "disabled")
                   .elem("AutomaticFailover", g.isAutomaticFailoverEnabled() ? "enabled" : "disabled")
+                  .elem("AutoMinorVersionUpgrade", g.isAutoMinorVersionUpgrade())
+                  .elem("NetworkType", g.getNetworkType())
+                  .elem("IpDiscovery", g.getIpDiscovery())
                   .elem("SnapshotRetentionLimit", (long) g.getSnapshotRetentionLimit());
         if (g.getTransitEncryptionMode() != null) {
             xml.elem("TransitEncryptionMode", g.getTransitEncryptionMode());

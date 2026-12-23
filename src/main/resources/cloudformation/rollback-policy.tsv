@@ -140,7 +140,7 @@ AWS::EMR::StudioSessionMapping	own
 AWS::EMRContainers::VirtualCluster	own
 AWS::EMRServerless::Application	own
 AWS::ElastiCache::CacheCluster	none:an update changes nothing
-AWS::ElastiCache::ReplicationGroup	none:an update changes nothing
+AWS::ElastiCache::ReplicationGroup	own
 AWS::ElastiCache::ServerlessCache	own
 AWS::ElastiCache::SubnetGroup	own
 AWS::ElastiCache::User	own

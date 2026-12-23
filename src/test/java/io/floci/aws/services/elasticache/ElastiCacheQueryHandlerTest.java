@@ -9,6 +9,7 @@ import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.ClusterNode;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.Endpoint;
+import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
@@ -385,6 +386,146 @@ class ElastiCacheQueryHandlerTest {
         assertTrue(body.contains("<ARN>arn:aws:elasticache:us-east-1:000000000000:replicationgroup:g1</ARN>"), body);
     }
 
+    private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:cache-alerts";
+
+    private static void addLogDelivery(MultivaluedMap<String, String> p, int index, String logType,
+                                       String destinationType, String enabled) {
+        String member = "LogDeliveryConfigurations.LogDeliveryConfigurationRequest." + index + ".";
+        p.add(member + "LogType", logType);
+        p.add(member + "DestinationType", destinationType);
+        p.add(member + "LogFormat", "json");
+        if ("cloudwatch-logs".equals(destinationType)) {
+            p.add(member + "DestinationDetails.CloudWatchLogsDetails.LogGroup", "/cache/" + logType);
+        } else {
+            p.add(member + "DestinationDetails.KinesisFirehoseDetails.DeliveryStream", "stream-" + logType);
+        }
+        p.add(member + "Enabled", enabled);
+    }
+
+    @Test
+    void createReplicationGroup_passesTheMaintenanceNotificationNetworkAndLogDeliverySettings() {
+        when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("AutoMinorVersionUpgrade", "false");
+        p.add("PreferredMaintenanceWindow", "sun:23:00-mon:01:30");
+        p.add("NotificationTopicArn", TOPIC_ARN);
+        p.add("IpDiscovery", "ipv6");
+        p.add("NetworkType", "dual_stack");
+        addLogDelivery(p, 1, "slow-log", "cloudwatch-logs", "true");
+        addLogDelivery(p, 2, "engine-log", "kinesis-firehose", "true");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(service).createReplicationGroup(captor.capture());
+        assertEquals(new ReplicationGroupSettings(null, null, null, null, null, null, false, "sun:23:00-mon:01:30",
+                TOPIC_ARN, "ipv6", "dual_stack"), captor.getValue().settings());
+        assertEquals(List.of(
+                new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/slow-log", null, "json",
+                        "active", null),
+                new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null, "stream-engine-log", "json",
+                        "active", null)), captor.getValue().logDeliveryConfigurations());
+    }
+
+    @Test
+    void modifyReplicationGroup_passesTheSettingsAndReplacesLogDeliveryByType() {
+        ReplicationGroup g = group("g1");
+        LogDeliveryConfiguration slow = new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/old",
+                null, "text", "active", null);
+        LogDeliveryConfiguration engine = new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null,
+                "old-stream", "text", "active", null);
+        g.setLogDeliveryConfigurations(List.of(slow, engine));
+        when(service.getReplicationGroup("g1")).thenReturn(g);
+        when(service.modifyReplicationGroup(eq("g1"), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any()))
+                .thenReturn(g);
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("AutoMinorVersionUpgrade", "false");
+        p.add("PreferredMaintenanceWindow", "sun:23:00-mon:01:30");
+        p.add("NotificationTopicArn", TOPIC_ARN);
+        p.add("IpDiscovery", "ipv6");
+        addLogDelivery(p, 1, "slow-log", "cloudwatch-logs", "false");
+        addLogDelivery(p, 2, "engine-log", "kinesis-firehose", "true");
+
+        assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
+
+        verify(service).modifyReplicationGroup("g1", null, null, false, false,
+                new ReplicationGroupSettings(null, null, null, null, null, null, false, "sun:23:00-mon:01:30",
+                        TOPIC_ARN, "ipv6", null),
+                null, List.of(new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null,
+                        "stream-engine-log", "json", "active", null)));
+    }
+
+    @Test
+    void modifyReplicationGroup_leavesLogDeliveryAloneWhenItNamesNone() {
+        ReplicationGroup g = group("g1");
+        when(service.modifyReplicationGroup(eq("g1"), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any()))
+                .thenReturn(g);
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("NotificationTopicArn", "");
+
+        assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
+
+        verify(service).modifyReplicationGroup("g1", null, null, false, false,
+                new ReplicationGroupSettings(null, null, null, null, null, null, null, null, "", null, null),
+                null, null);
+    }
+
+    @Test
+    void modifyReplicationGroup_refusesAnUnknownLogTypeBeforeTouchingTheGroup() {
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        addLogDelivery(p, 1, "audit-log", "cloudwatch-logs", "true");
+
+        Response response = handler.handle("ModifyReplicationGroup", p, "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("InvalidParameterValue"));
+        verify(service, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(),
+                any());
+    }
+
+    @Test
+    void describeReplicationGroups_emitsTheMaintenanceNotificationAndNetworkSettings() {
+        ReplicationGroup g = group("g1");
+        g.setEngine("valkey");
+        g.setEngineVersion("8.2");
+        g.setCacheNodeType("cache.t4g.micro");
+        g.setAutoMinorVersionUpgrade(false);
+        g.setPreferredMaintenanceWindow("sun:23:00-mon:01:30");
+        g.setNotificationTopicArn(TOPIC_ARN);
+        g.setIpDiscovery("ipv6");
+        g.setNetworkType("dual_stack");
+        when(service.listReplicationGroups("g1")).thenReturn(List.of(g));
+        when(service.memberCacheClusters(g)).thenReturn(List.of(
+                new ElastiCacheService.MemberCacheCluster(g, "g1-001", 6379, true)));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+
+        String body = (String) handler.handle("DescribeReplicationGroups", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<AutoMinorVersionUpgrade>false</AutoMinorVersionUpgrade>"), body);
+        assertTrue(body.contains("<NetworkType>dual_stack</NetworkType>"), body);
+        assertTrue(body.contains("<IpDiscovery>ipv6</IpDiscovery>"), body);
+
+        when(service.listMemberCacheClusters("g1-001")).thenReturn(List.of(
+                new ElastiCacheService.MemberCacheCluster(g, "g1-001", 6379, true)));
+        MultivaluedMap<String, String> clusters = params();
+        clusters.add("CacheClusterId", "g1-001");
+        String member = (String) handler.handle("DescribeCacheClusters", clusters, "us-east-1").getEntity();
+
+        assertTrue(member.contains("<AutoMinorVersionUpgrade>false</AutoMinorVersionUpgrade>"), member);
+        assertTrue(member.contains("<PreferredMaintenanceWindow>sun:23:00-mon:01:30</PreferredMaintenanceWindow>"),
+                member);
+        assertTrue(member.contains("<NotificationConfiguration><TopicArn>" + TOPIC_ARN
+                + "</TopicArn><TopicStatus>active</TopicStatus></NotificationConfiguration>"), member);
+    }
+
     /**
      * A group created with TransitEncryptionEnabled=true and no auth token is recorded as
      * AuthMode.IAM. Reporting the auth-token flag as TransitEncryptionEnabled answered false for
@@ -471,8 +612,8 @@ class ElastiCacheQueryHandlerTest {
 
     @Test
     void modifyReplicationGroup_passesSnapshotSettingsOnly() {
-        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(false), any(), isNull()))
-                .thenReturn(group("g1"));
+        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(false), any(), isNull(),
+                isNull())).thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
         p.add("SnapshotRetentionLimit", "3");
@@ -482,12 +623,12 @@ class ElastiCacheQueryHandlerTest {
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
         verify(service).modifyReplicationGroup("g1", null, null, false, false,
-                new ReplicationGroupSettings(null, null, 3, "01:00-02:00"), null);
+                new ReplicationGroupSettings(null, null, 3, "01:00-02:00"), null, null);
     }
 
     @Test
     void modifyReplicationGroup_passesRemoveUserGroupsAndAuthTokenDelete() {
-        when(service.modifyReplicationGroup(eq("g1"), any(), isNull(), eq(true), eq(true), any(), isNull()))
+        when(service.modifyReplicationGroup(eq("g1"), any(), isNull(), eq(true), eq(true), any(), isNull(), isNull()))
                 .thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
@@ -497,13 +638,13 @@ class ElastiCacheQueryHandlerTest {
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
         verify(service).modifyReplicationGroup("g1", List.of("new-users"), null, true, true,
-                new ReplicationGroupSettings(null, null, null, null), null);
+                new ReplicationGroupSettings(null, null, null, null), null, null);
     }
 
     @Test
     void modifyReplicationGroup_passesNamedSecurityGroupIdsAndUnchangedOtherwise() {
-        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(false), any(), any()))
-                .thenReturn(group("g1"));
+        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(false), any(), any(),
+                isNull())).thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
         p.add("SecurityGroupIds.SecurityGroupId.1", "sg-1");
@@ -511,7 +652,7 @@ class ElastiCacheQueryHandlerTest {
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
         verify(service).modifyReplicationGroup("g1", null, null, false, false,
-                new ReplicationGroupSettings(null, null, null, null), List.of("sg-1", "sg-2"));
+                new ReplicationGroupSettings(null, null, null, null), List.of("sg-1", "sg-2"), null);
     }
 
     @Test
