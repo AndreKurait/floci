@@ -62,6 +62,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             provisionLoggingConfiguration(resource, props, ctx);
             return;
         }
+        ReplacementCleanup.endRollbackRetry(resource);
         JsonNode resolved = ctx.engine().resolveNode(props);
         String scope = required(text(resolved, "Scope"), WEB_ACL, "Scope");
         required(raw(resolved, "DefaultAction"), WEB_ACL, "DefaultAction");
@@ -153,6 +154,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         if (!destinations.isArray() || destinations.isEmpty()) {
             throw new AwsException("ValidationError", LOGGING_CONFIGURATION + " requires LogDestinationConfigs", 400);
         }
+        WafV2Service.requireLoggingSettings(resolved.path("LoggingFilter"), resolved.path("RedactedFields"));
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         NamedChange change = ctx.changes(LOGGING_CONFIGURATION, props, resourceArn, resource.getLogicalId(),
                 0, false, UnaryOperator.identity());
@@ -313,7 +315,8 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         WebAcl acl = new WebAcl();
         acl.setDescription(text(props, "Description"));
         acl.setDefaultAction(raw(props, "DefaultAction"));
-        acl.setRules(raw(props, "Rules"));
+        JsonNode rules = props.path("Rules");
+        acl.setRules(rules.isEmpty() ? null : WafV2Rules.ofTemplate(rules).toString());
         acl.setVisibilityConfig(raw(props, "VisibilityConfig"));
         acl.setCustomResponseBodies(raw(props, "CustomResponseBodies"));
         acl.setCaptchaConfig(raw(props, "CaptchaConfig"));

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.wafv2.WafV2Service;
@@ -32,6 +33,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -78,6 +80,27 @@ class WafV2CfnProvisionerTest {
     }
 
     @Test
+    void webAclRulesReachTheServiceAsTheWafApiHasThem() {
+        ObjectNode props = requiredProps("portal");
+        props.set("Rules", mapper.readTree("""
+                [{"Name":"r","Statement":{"OrStatement":{"Statements":[
+                  {"IPSetReferenceStatement":{"Arn":"arn:set"}},
+                  {"ByteMatchStatement":{"SearchString":"bad"}},
+                  {"ByteMatchStatement":{"SearchStringBase64":"d29yc2U="}}]}}}]"""));
+        when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal"), eq("us-east-1")))
+                .thenReturn(acl("portal", "acl-1", "REGIONAL", "lock-1"));
+
+        provisioner.provision(resource(), props, context());
+
+        ArgumentCaptor<WebAcl> desired = ArgumentCaptor.forClass(WebAcl.class);
+        verify(wafV2).createWebAcl(desired.capture(), eq("REGIONAL"), eq("portal"), eq("us-east-1"));
+        assertEquals("[{\"Name\":\"r\",\"Statement\":{\"OrStatement\":{\"Statements\":["
+                + "{\"IPSetReferenceStatement\":{\"ARN\":\"arn:set\"}},"
+                + "{\"ByteMatchStatement\":{\"SearchString\":\"YmFk\"}},"
+                + "{\"ByteMatchStatement\":{\"SearchString\":\"d29yc2U=\"}}]}}}]", desired.getValue().getRules());
+    }
+
+    @Test
     void sameNamedWebAclUpdatesInPlace() {
         WebAcl existing = acl("portal", "acl-123", "REGIONAL", "lock-1");
         WebAcl updated = acl("portal", "acl-123", "REGIONAL", "lock-2");
@@ -91,6 +114,46 @@ class WafV2CfnProvisionerTest {
 
         verify(wafV2).updateWebAcl(any(), eq("REGIONAL"), eq("acl-123"), eq("portal"), eq("lock-1"));
         assertEquals("portal|acl-123|REGIONAL", resource.getPhysicalId());
+    }
+
+    @Test
+    void webAclCreateHandsItsAnalyticsApplicationMonetizationAndDdosSettingsToTheService() {
+        WebAcl created = acl("portal", "acl-1", "REGIONAL", "lock-1");
+        when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal"), eq("us-east-1"))).thenReturn(created);
+
+        provisioner.provision(resource(), webAclSettingsProps("portal", "DISABLED", "one"), context());
+
+        ArgumentCaptor<WebAcl> desired = ArgumentCaptor.forClass(WebAcl.class);
+        verify(wafV2).createWebAcl(desired.capture(), eq("REGIONAL"), eq("portal"), eq("us-east-1"));
+        assertEquals("{\"Mode\":\"DISABLED\"}", desired.getValue().getAnalyticsConfig());
+        assertEquals("{\"Attributes\":[{\"Name\":\"app\",\"Values\":[\"one\"]}]}",
+                desired.getValue().getApplicationConfig());
+        assertEquals("{\"CurrencyMode\":\"TEST\"}", desired.getValue().getMonetizationConfig());
+        assertEquals("{\"ALBLowReputationMode\":\"ALWAYS_ON\"}", desired.getValue().getOnSourceDDoSProtectionConfig());
+    }
+
+    @Test
+    void webAclUpdateHandsTheChangedSettingsToTheServiceAndADroppedOneAsNone() {
+        WebAcl existing = acl("portal", "acl-1", "REGIONAL", "lock-1");
+        when(wafV2.listWebAcls("REGIONAL")).thenReturn(List.of(existing));
+        when(wafV2.getWebAcl("REGIONAL", "acl-1", "portal")).thenReturn(existing);
+        StackResource resource = resource();
+        resource.setPhysicalId("portal|acl-1|REGIONAL");
+
+        provisioner.provision(resource, webAclSettingsProps("portal", "CROSS_REGION", "two"), context());
+        provisioner.provision(resource, requiredProps("portal"), context());
+
+        ArgumentCaptor<WebAcl> desired = ArgumentCaptor.forClass(WebAcl.class);
+        verify(wafV2, times(2))
+                .updateWebAcl(desired.capture(), eq("REGIONAL"), eq("acl-1"), eq("portal"), eq("lock-1"));
+        WebAcl changed = desired.getAllValues().get(0);
+        assertEquals("{\"Mode\":\"CROSS_REGION\"}", changed.getAnalyticsConfig());
+        assertEquals("{\"Attributes\":[{\"Name\":\"app\",\"Values\":[\"two\"]}]}", changed.getApplicationConfig());
+        WebAcl dropped = desired.getAllValues().get(1);
+        assertNull(dropped.getAnalyticsConfig());
+        assertNull(dropped.getApplicationConfig());
+        assertNull(dropped.getMonetizationConfig());
+        assertNull(dropped.getOnSourceDDoSProtectionConfig());
     }
 
     @Test
@@ -178,7 +241,7 @@ class WafV2CfnProvisionerTest {
 
     private CfnResourceDispatcher dispatcher() {
         return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
-                mock(CfnDynamicReferences.class), null);
+                mock(CfnDynamicReferences.class), null, CfnResourceAccesses.unchecked());
     }
 
     private StackResource renameThroughDispatcher(CfnResourceDispatcher dispatcher) {
@@ -673,6 +736,61 @@ class WafV2CfnProvisionerTest {
     }
 
     @Test
+    void loggingConfigurationStoresItsFilterAndRedactedFields() {
+        ObjectNode props = loggingProps(ACL_A, "arn:logs:a");
+        props.set("RedactedFields", mapper.readTree(
+                "[{\"SingleHeader\":{\"Name\":\"authorization\"}},{\"Method\":{}}]"));
+        props.set("LoggingFilter", validLoggingFilter());
+
+        provisioner.provision(loggingResource(), props, context());
+
+        verify(wafV2).putLoggingConfiguration(ACL_A, props.toString());
+    }
+
+    @Test
+    void loggingConfigurationWithAnInvalidLoggingFilterFailsBeforeAnythingIsStored() {
+        ObjectNode props = loggingProps(ACL_A, "arn:logs:a");
+        props.set("LoggingFilter", mapper.readTree(
+                "{\"DefaultBehavior\":\"MAYBE\",\"Filters\":[{\"Behavior\":\"KEEP\",\"Requirement\":\"MEETS_ALL\","
+                        + "\"Conditions\":[{\"ActionCondition\":{\"Action\":\"BLOCK\"}}]}]}"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(loggingResource(), props, context()));
+
+        assertEquals("WAFInvalidParameterException", failure.getErrorCode());
+        verifyNoInteractions(wafV2);
+    }
+
+    @Test
+    void loggingConfigurationWithAFieldWafCannotRedactFailsBeforeAnythingIsStored() {
+        ObjectNode props = loggingProps(ACL_A, "arn:logs:a");
+        props.set("RedactedFields", mapper.readTree(
+                "[{\"JsonBody\":{\"MatchPattern\":{\"All\":{}},\"MatchScope\":\"ALL\"}}]"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(loggingResource(), props, context()));
+
+        assertEquals("WAFInvalidParameterException", failure.getErrorCode());
+        verifyNoInteractions(wafV2);
+    }
+
+    @Test
+    void loggingConfigurationUpdateThatDropsItsFilterStoresNoFilter() {
+        ObjectNode previous = loggingProps(ACL_A, "arn:logs:a");
+        previous.set("LoggingFilter", validLoggingFilter());
+        when(wafV2.getLoggingConfiguration(ACL_A)).thenReturn(previous.toString());
+        StackResource resource = loggingResource();
+        resource.setPhysicalId(ACL_A);
+        ObjectNode without = loggingProps(ACL_A, "arn:logs:a");
+
+        provisioner.provision(resource, without, updateContext(ACL_A, previous));
+
+        ArgumentCaptor<String> stored = ArgumentCaptor.forClass(String.class);
+        verify(wafV2).putLoggingConfiguration(eq(ACL_A), stored.capture());
+        assertFalse(stored.getValue().contains("LoggingFilter"));
+    }
+
+    @Test
     void loggingConfigurationCreateDoesNotOverwriteExistingConfiguration() {
         String existing = loggingProps(ACL_A, "arn:logs:external").toString();
         when(wafV2.getLoggingConfiguration(ACL_A)).thenReturn(existing);
@@ -821,6 +939,13 @@ class WafV2CfnProvisionerTest {
         return props;
     }
 
+    private JsonNode validLoggingFilter() {
+        return mapper.readTree(
+                "{\"DefaultBehavior\":\"KEEP\",\"Filters\":[{\"Behavior\":\"DROP\",\"Requirement\":\"MEETS_ANY\","
+                        + "\"Conditions\":[{\"ActionCondition\":{\"Action\":\"ALLOW\"}},"
+                        + "{\"LabelNameCondition\":{\"LabelName\":\"awswaf:a:b\"}}]}]}");
+    }
+
     private StackResource loggingResource() {
         StackResource resource = new StackResource();
         resource.setLogicalId("Logging");
@@ -908,6 +1033,17 @@ class WafV2CfnProvisionerTest {
         assertEquals("ValidationError", failure.getErrorCode());
         assertEquals("AWS::WAFv2::WebACL requires " + property, failure.getMessage());
         verifyNoInteractions(wafV2);
+    }
+
+    private ObjectNode webAclSettingsProps(String name, String analyticsMode, String attributeValue) {
+        ObjectNode props = requiredProps(name);
+        props.set("AnalyticsConfig", mapper.createObjectNode().put("Mode", analyticsMode));
+        props.set("ApplicationConfig", mapper.createObjectNode().set("Attributes", mapper.createArrayNode()
+                .add(mapper.createObjectNode().put("Name", "app")
+                        .set("Values", mapper.createArrayNode().add(attributeValue)))));
+        props.set("MonetizationConfig", mapper.createObjectNode().put("CurrencyMode", "TEST"));
+        props.set("OnSourceDDoSProtectionConfig", mapper.createObjectNode().put("ALBLowReputationMode", "ALWAYS_ON"));
+        return props;
     }
 
     private ObjectNode requiredProps(String name) {
