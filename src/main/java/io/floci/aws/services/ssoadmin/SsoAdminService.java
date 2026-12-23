@@ -14,6 +14,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.DenyStatements;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.identitystore.IdentityStoreResourceType;
 import io.floci.aws.services.identitystore.IdentityStoreService;
@@ -1118,6 +1119,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (statements == null) {
             return false;
         }
+        statements = DenyStatements.readable(statements);
         List<JsonNode> statementList = new ArrayList<>();
         if (statements.isArray()) {
             statements.forEach(statementList::add);

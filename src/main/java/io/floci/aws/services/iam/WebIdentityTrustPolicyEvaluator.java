@@ -122,6 +122,7 @@ public class WebIdentityTrustPolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return false;
         }
+        statements = DenyStatements.readable(statements);
         Map<String, List<String>> context = context(issuerKeyPrefix, claims, roleSessionName, roleTags);
         String version = JsonNodes.asText(root.path("Version"), null);
 

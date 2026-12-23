@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.DenyStatements;
 import io.floci.aws.services.oam.model.OamLink;
 import io.floci.aws.services.oam.model.OamSink;
 import io.floci.core.storage.StorageBackend;
@@ -300,7 +301,7 @@ public class OamService implements StoredResourceArns {
         }
         try {
             JsonNode root = objectMapper.readTree(sink.getPolicy());
-            JsonNode statements = root.path("Statement");
+            JsonNode statements = DenyStatements.readable(root.path("Statement"));
             if (!statements.isArray()) statements = objectMapper.createArrayNode().add(statements);
             boolean allowed = false;
             for (JsonNode statement : statements) {

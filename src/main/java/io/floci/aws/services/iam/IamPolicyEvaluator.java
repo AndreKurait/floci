@@ -2697,7 +2697,7 @@ public class IamPolicyEvaluator {
 
     private List<PolicyStatement> parseStatements(String document) throws Exception {
         JsonNode root = objectMapper.readTree(document);
-        JsonNode stmtNode = root.path("Statement");
+        JsonNode stmtNode = DenyStatements.readable(root.path("Statement"));
         String version = JsonNodes.asText(root.path("Version"), null);
         List<PolicyStatement> result = new ArrayList<>();
         if (stmtNode.isArray()) {
@@ -2816,7 +2816,8 @@ public class IamPolicyEvaluator {
      * {@code <principal_id_string>}, so an entry that is no string names no value and is left out.
      * A bare non-string element was read that way already, while a list carrying one took its text
      * for a pattern, so {@code "Resource": 123} named no resource and {@code "Resource": [123]}
-     * named the pattern {@code 123}. The list is read like the bare element now.
+     * named the pattern {@code 123}. The list is read like the bare element now. A {@code Deny} comes
+     * here with such entries already read as strings ({@link DenyStatements}).
      *
      * <p>It tells most where a pattern carves an exception out, since the element the statement
      * matches on is whichever of the two it names: a {@code NotAction} or {@code NotResource} whose

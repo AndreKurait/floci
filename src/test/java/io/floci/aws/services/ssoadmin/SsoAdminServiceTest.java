@@ -840,7 +840,13 @@ class SsoAdminServiceTest {
                 new ApplicationAuthenticationMethod(application.applicationArn(), "IAM", method.deepCopy()));
         assertFalse(service.iamActorPolicyAllows(application.applicationArn(), ACCOUNT_ID));
         assertTrue(service.iamActorPolicyAllows(application.applicationArn(), "999999999999"));
+
+        deny.putObject("Principal").putArray("AWS").addArray().add(ACCOUNT_ID);
+        applicationAuthenticationMethods.put(key,
+                new ApplicationAuthenticationMethod(application.applicationArn(), "IAM", method.deepCopy()));
+        assertFalse(service.iamActorPolicyAllows(application.applicationArn(), ACCOUNT_ID));
     }
+
     @Test
     void deleteApplicationAuthenticationMethodDeletesIamMethodAndValidatesType() {
         SsoApplication application = createApplication("Authentication App", "authentication-app-token");
