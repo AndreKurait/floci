@@ -3,15 +3,19 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.EcsParameters;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.HttpParameters;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -42,12 +46,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** The Events CFN provisioner in isolation, with only {@link EventBridgeService} mocked. */
@@ -58,7 +64,9 @@ class EventsCfnProvisionerTest {
 
     private final EventBridgeService events = mock(EventBridgeService.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final EventsCfnProvisioner provisioner = new EventsCfnProvisioner(events);
+    private final EventBusKeyAuthorizer busKeys = AllowingAuthorizers.allowBusKeys();
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final EventsCfnProvisioner provisioner = new EventsCfnProvisioner(events, busKeys, operationCaller);
 
     private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -105,6 +113,49 @@ class EventsCfnProvisionerTest {
 
     private static Target storedTarget(String id) {
         return new Target(id, "arn:aws:sqs:us-east-1:000000000000:q-" + id, null, null);
+    }
+
+    // ── an encrypted bus's key ────────────────────────────────────────────────
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PutRule", "PutTargets"})
+    void whoeverRunsTheStackNeedsTheBusKeyBeforeTheRuleIsTouched(String refused) {
+        Caller caller = Caller.role("arn:aws:iam::000000000000:role/stacks");
+        when(operationCaller.caller(REGION)).thenReturn(caller);
+        AwsException denied = new AwsException("AccessDeniedException", "no kms:Decrypt", 400);
+        doThrow(denied).when(busKeys).require(caller, refused, "orders", REGION);
+        ObjectNode props = mapper.createObjectNode().put("EventBusName", "orders");
+        props.putArray("Targets").add(target("q", "arn:aws:sqs:us-east-1:000000000000:q"));
+
+        assertSame(denied, assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::Events::Rule", "Rule"), props, ctx(null))));
+
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    void aRuleLeftAsItWasNeedsTheBusKeyAgainOnlyWhenAValueItNamesChanged() {
+        stubPutRule();
+        Caller caller = Caller.role("arn:aws:iam::000000000000:role/stacks");
+        when(operationCaller.caller(REGION)).thenReturn(caller);
+        StackResource r = resource("AWS::Events::Rule", "Rule");
+        ObjectNode props = mapper.createObjectNode().put("Name", "nightly").put("EventBusName", "orders");
+        props.putObject("Description").put("Fn::ImportValue", "text");
+        provisioner.provision(r, props, importing("first", props, null));
+        clearInvocations(busKeys);
+
+        provisioner.provision(r, props, importing("first", props, "orders|nightly"));
+        verifyNoInteractions(busKeys);
+
+        provisioner.provision(r, props, importing("second", props, "orders|nightly"));
+        verify(busKeys).require(caller, "PutRule", "orders", REGION);
+    }
+
+    /** A context whose template is the previous one and whose {@code Fn::ImportValue} reads {@code value}. */
+    private ProvisionContext importing(String value, ObjectNode props, String priorPhysicalId) {
+        CloudFormationTemplateEngine engine = ctx(null).engine();
+        when(engine.resolve(props.get("Description"))).thenReturn(value);
+        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId, event -> {}, props);
     }
 
     // ── the rule keeps its identity across an update ──────────────────────────

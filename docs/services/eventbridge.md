@@ -605,6 +605,9 @@ for the bus the request's `EventBusName` names (a name or an ARN, the default bu
 - A refusal is answered as `AccessDeniedException` with HTTP status 400, naming the action and the key; with IAM
   enforcement on, a key KMS holds nothing under is refused the same way. A bus without a customer managed key, and a
   bus that does not exist, are not checked.
+- An `AWS::Events::Rule` of a CloudFormation stack is checked in the same way, as `PutRule` and, with targets,
+  `PutTargets`: against the stack's service role, or the caller of the stack operation without one. An update that
+  leaves the rule as it was needs no permission for it.
 - The list comes from the guide's page through `tools/aws/fetch_eventbridge_kms_permissions.py`, which writes
   `tools/aws/sources/eventbridge-kms-permissions.json`; `tools/aws/regen_iam_authorized_actions.py` turns it into the
   `events` entries of `iam-authorized-actions.json`.
