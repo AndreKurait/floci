@@ -4293,7 +4293,7 @@ public class Ec2QueryHandler {
         // not exist" for one well-formed ID, with no input that tells the two apart; Floci gives the first.
         String account = service.callerAccountId();
         XmlBuilder unsuccessful = new XmlBuilder();
-        for (String notFound : service.deleteEachVpcEndpoint(region, endpointIds).notFound()) {
+        for (String notFound : service.startVpcEndpointDeletion(region, endpointIds).notFound()) {
             // The ID is echoed as the request gave it, a character XML 1.0 can't carry replaced, so the response
             // stays readable after the others were deleted.
             String endpointId = XmlBuilder.cleaned(notFound);
