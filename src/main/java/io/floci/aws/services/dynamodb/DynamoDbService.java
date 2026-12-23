@@ -7087,7 +7087,7 @@ public class DynamoDbService {
 
     /** AWS uploads every export file in one part, so each ETag ends in "-1". */
     private String writeExportFile(ExportFiles files, String key, byte[] data) {
-        return files.s3Access().write(DynamoDbS3Access.EXPORT, files.bucket(), key,
+        return files.s3Access().write(DynamoDbS3Access.EXPORT, files.bucket(), key, files.encryption(),
                 () -> uploadExportFile(files.bucket(), key, data, files.encryption()));
     }
 

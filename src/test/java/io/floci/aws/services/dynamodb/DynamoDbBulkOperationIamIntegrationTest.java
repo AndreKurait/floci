@@ -16,7 +16,9 @@ import software.amazon.awssdk.services.dynamodb.model.BulkOperationDescription;
 import software.amazon.awssdk.services.dynamodb.model.BulkOperationInputFormat;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.OutputS3Configuration;
 import software.amazon.awssdk.services.dynamodb.model.OutputTypeEnum;
+import software.amazon.awssdk.services.dynamodb.model.S3SseAlgorithm;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 
@@ -24,6 +26,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.StepFunctionsTestClient.STATES_TRUST;
@@ -159,6 +162,25 @@ class DynamoDbBulkOperationIamIntegrationTest extends DynamoDbS3IamTestSupport {
     }
 
     @Test
+    void aBucketPolicyCanAskForTheOutputsEncryption() {
+        String output = emptyBucket(ACCOUNT);
+        String input = input(ACCOUNT);
+        AwsCredentials caller = user(DYNAMODB, S3, statement("Allow", "kms:GenerateDataKey", "*"));
+        bucketPolicy(ACCOUNT, output, requires(output, "s3:x-amz-server-side-encryption", "AES256"));
+        assertRefused(load(caller, input, null, output, null), "s3:PutObject on resource");
+        assertEquals(List.of(), keys(ACCOUNT, output));
+        assertLoaded(load(caller, input, output, S3SseAlgorithm.AES256, null));
+
+        String key = kmsKey();
+        bucketPolicy(ACCOUNT, output, requires(output, "s3:x-amz-server-side-encryption", "aws:kms"),
+                requires(output, "s3:x-amz-server-side-encryption-aws-kms-key-id", key));
+        assertRefused(load(caller, input, output, S3SseAlgorithm.AES256, null), "s3:PutObject on resource");
+        assertRefused(load(caller, input, output, S3SseAlgorithm.KMS, kmsKey()), "s3:PutObject on resource");
+        assertLoaded(load(caller, input, output, S3SseAlgorithm.KMS, key));
+        assertLoaded(load(caller, input, output, S3SseAlgorithm.KMS, key.substring(key.lastIndexOf('/') + 1)));
+    }
+
+    @Test
     void aStateMachinesRoleNeedsTheBucketsToo() throws Exception {
         StepFunctionsTestClient states = new StepFunctionsTestClient(endpoint.getPort(), cleanup);
         assertRefused(loadedBy(states, policy(START, putItems(), statement("Allow", "s3:ListBucket", "*"))),
@@ -232,11 +254,20 @@ class DynamoDbBulkOperationIamIntegrationTest extends DynamoDbS3IamTestSupport {
 
     private BulkOperationDescription load(AwsCredentials caller, String input, String inputOwner, String output,
                                           String outputOwner) {
+        return load(caller, input, inputOwner, c -> c.s3Bucket(output).s3BucketOwner(outputOwner));
+    }
+
+    private BulkOperationDescription load(AwsCredentials caller, String input, String output, S3SseAlgorithm algorithm,
+                                          String key) {
+        return load(caller, input, null, c -> c.s3Bucket(output).s3SseAlgorithm(algorithm).s3SseKmsKeyId(key));
+    }
+
+    private BulkOperationDescription load(AwsCredentials caller, String input, String inputOwner,
+                                          Consumer<OutputS3Configuration.Builder> output) {
         return awaitDone(dynamoDb(caller, db -> db.startBulkPutItems(r -> r.tableName(table)
                 .inputS3Configuration(c -> c.s3Bucket(input).s3BucketOwner(inputOwner)
                         .inputFormat(BulkOperationInputFormat.DYNAMODB_JSON))
-                .outputS3Configuration(c -> c.s3Bucket(output).s3BucketOwner(outputOwner)
-                        .outputType(OutputTypeEnum.ERROR))))
+                .outputS3Configuration(output.andThen(c -> c.outputType(OutputTypeEnum.ERROR)))))
                 .bulkOperationDescription().bulkOperationArn());
     }
 

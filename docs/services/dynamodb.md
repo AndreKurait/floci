@@ -757,7 +757,9 @@ on each object the export writes: `s3:PutObject`, `s3:AbortMultipartUpload` and 
 key, the export's or the bucket's, also takes `kms:GenerateDataKey` and `kms:Decrypt` on it. The caller's policies and the
 bucket's decide together, and another account's bucket needs a grant in both and `S3BucketOwner` naming that account. A
 refusal ends the export as `FAILED` with the code `S3AccessDenied`. A Step Functions task or an API Gateway integration
-exports with its role's permissions, though not with a customer managed key.
+exports with its role's permissions, though not with a customer managed key. A policy can ask for the export's encryption
+with `s3:x-amz-server-side-encryption` and `s3:x-amz-server-side-encryption-aws-kms-key-id`; as in a request to S3,
+neither is there when the export names no encryption, even if the bucket has a default.
 
 The export holds the items as they were at `ExportTime`, or at the request time when `ExportTime` is not set. As on AWS, `ExportTime` must not be before `EarliestRestorableDateTime` or the table creation, and must not be in the future. A time after `LatestRestorableDateTime` is accepted. As on AWS, a repeated request with the same `ClientToken` returns the export it started instead of starting another, and a reused `ClientToken` with different parameters returns `ExportConflictException`. Unlike AWS, a token does not expire after 8 hours.
 
@@ -868,8 +870,9 @@ The operation uses S3
 that started it, which needs [`s3:ListBucket` and `s3:GetObject`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
 on the input, `s3:PutObject` and `s3:AbortMultipartUpload` on the output, and the use of the KMS keys the objects are
 encrypted with. Its policies and the buckets' decide together, and another account's bucket needs a grant in both and
-`S3BucketOwner` naming that account. A refusal ends the operation as `FAILED` with the code `S3AccessDenied`, and what was
-written to the table before it stays.
+`S3BucketOwner` naming that account. A policy can ask for the output's encryption, `S3SseAlgorithm` and `S3SseKmsKeyId`, as
+it can for an export's. A refusal ends the operation as `FAILED` with the code `S3AccessDenied`, and what was written to
+the table before it stays.
 
 A table takes one operation at a time (`ResourceInUseException`), and an account runs at most five per performance
 tier in a Region (`LimitExceededException`). A `ClientToken` reused within 8 hours returns the same operation, or
@@ -877,10 +880,9 @@ tier in a Region (`LimitExceededException`). A `ClientToken` reused within 8 hou
 operation stops before its next record and ends `CANCELLED` with `FailureCode` `RequestCancelled`. Cancelling an
 operation that already ended returns the status it ended in. A missing input bucket fails the operation with
 `S3NoSuchBucket`, an empty prefix with `ValidationException`, and a table deleted (or deleted and created again under
-the same name) with `DynamoDBResourceNotFoundException`. An input or output bucket another account owns, or an
-`S3BucketOwner` other than the bucket's owner, fails it with `S3AccessDenied`: AWS reads and writes another account's
-bucket only when its bucket policy grants it, and Floci keeps no bucket policies. An emulator reset stops running
-operations before it clears them.
+the same name) with `DynamoDBResourceNotFoundException`. An `S3BucketOwner` other than the bucket's owner fails it with
+`S3AccessDenied`, and so does every bucket of another account while IAM enforcement is off, since AWS uses one only when
+its bucket policy grants it. An emulator reset stops running operations before it clears them.
 
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted;
 `ION` and `ZSTD` are rejected with a `ValidationException`. `MaxWriteRequestUnits` and `PerformanceTier` are stored
