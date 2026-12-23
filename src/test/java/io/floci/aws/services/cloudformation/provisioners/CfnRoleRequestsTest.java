@@ -217,6 +217,24 @@ class CfnRoleRequestsTest {
         assertEquals("AccessDenied", refused.getErrorCode());
     }
 
+    /** Some provisioners read either spelling, or a list as its text, so the role they get would not be the one asked for. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "AWS::CodeBuild::Project | {\"serviceRole\":\"@a\"}",
+            "AWS::CodeBuild::Project | {\"ServiceRole\":\"@a\",\"serviceRole\":\"@b\"}",
+            "AWS::CodeBuild::Project | {\"BuildBatchConfig\":{\"ServiceRole\":\"@a\",\"serviceRole\":\"@b\"}}",
+            "AWS::ECS::TaskDefinition | {\"taskRoleArn\":\"@a\"}",
+            "AWS::StepFunctions::StateMachine | {\"RoleArn\":{\"Fn::Split\":[\"|\",\"@a\"]}}",
+            "AWS::StepFunctions::StateMachine | {\"RoleArn\":[\"@a\"]}",
+            "AWS::Scheduler::Schedule | {\"Target\":{\"RoleArn\":{\"Fn::Split\":[\"|\",\"@a\"]}}}"})
+    void aRoleGivenInAnotherSpellingOrAsAListIsRefused(String resource) {
+        String[] row = resource.split(" \\| ");
+
+        AwsException refused = assertThrows(AwsException.class, () -> passed(row[0], row[1], UnaryOperator.identity()));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+    }
+
     @Test
     void onlyTheResolvedPropertiesAreTheOnesThatNameRoles() {
         assertEquals("a>rds", passed("AWS::RDS::DBProxy", """

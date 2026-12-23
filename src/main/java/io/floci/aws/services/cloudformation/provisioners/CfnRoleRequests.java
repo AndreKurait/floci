@@ -10,10 +10,13 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 import static java.util.Map.entry;
 
@@ -31,6 +34,10 @@ final class CfnRoleRequests {
 
     /** Properties holding a list of role ARNs, which a list function or a comma-joined value can give as well. */
     private static final Set<String> ROLE_LISTS = Set.of("IamRoles");
+
+    /** The members of a structure that name a role, or the instance profile that holds one. */
+    private static final Pattern ROLE_MEMBER =
+            Pattern.compile("role|credentials|instanceprofile", Pattern.CASE_INSENSITIVE);
 
     /**
      * How a type's roles are read: the only properties that are resolved for it, since resolving one can be a request
@@ -141,19 +148,22 @@ final class CfnRoleRequests {
      *
      * @throws AwsException {@code AccessDenied} when a resolved value still holds a dynamic reference. CloudFormation
      *         resolves none a value brings with it, but a provisioner that resolves a member of its own again would, to
-     *         a role nothing here has seen.
+     *         a role nothing here has seen. Also when a property is spelled in another case, or one role is given as a
+     *         list: some provisioners read either, and the role they get would not be the one asked for.
      */
     static List<RoleRequest> of(String resourceType, JsonNode props, CloudFormationTemplateEngine engine) {
         Roles roles = BY_TYPE.get(resourceType);
         if (roles == null || props == null) {
             return List.of();
         }
+        refuseOtherSpellings(roles.properties(), props);
         ObjectNode resolved = JsonNodeFactory.instance.objectNode();
         for (String property : roles.properties()) {
             if (props.hasNonNull(property)) {
                 JsonNode value = value(property, props.get(property), engine);
                 if (value != null && !value.isMissingNode()) {
                     refuseReferences(property, value);
+                    refuseUnclearRoles(property, value, true);
                     resolved.set(property, value);
                 }
             }
@@ -168,6 +178,38 @@ final class CfnRoleRequests {
         ArrayNode roles = JsonNodeFactory.instance.arrayNode();
         engine.resolveStringList(engine.omitNoValue(declared)).forEach(roles::add);
         return roles;
+    }
+
+    private static void refuseOtherSpellings(List<String> properties, JsonNode props) {
+        for (String name : props.propertyNames()) {
+            if (!properties.contains(name) && properties.stream().anyMatch(name::equalsIgnoreCase)) {
+                throw unclear("The type has no property " + name);
+            }
+        }
+    }
+
+    /** Refuses a list of texts where one role is expected, and two members whose names differ in case alone. */
+    private static void refuseUnclearRoles(String name, JsonNode value, boolean oneText) {
+        if (value.isArray()) {
+            for (JsonNode element : value) {
+                if (element.isString() && oneText && !ROLE_LISTS.contains(name)) {
+                    throw unclear("The value of " + name + " is a list");
+                }
+                refuseUnclearRoles(name, element, oneText);
+            }
+            return;
+        }
+        Set<String> names = new HashSet<>();
+        value.properties().forEach(member -> {
+            if (!names.add(member.getKey().toLowerCase(Locale.ROOT))) {
+                throw unclear("The value of " + name + " has the member " + member.getKey() + " twice");
+            }
+            refuseUnclearRoles(member.getKey(), member.getValue(), ROLE_MEMBER.matcher(member.getKey()).find());
+        });
+    }
+
+    private static AwsException unclear(String reason) {
+        return new AwsException("AccessDenied", reason + ", so the role it gives is not known.", 403);
     }
 
     private static void refuseReferences(String property, JsonNode value) {
