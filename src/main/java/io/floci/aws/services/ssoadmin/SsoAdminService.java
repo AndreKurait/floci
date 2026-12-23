@@ -1,6 +1,7 @@
 package io.floci.aws.services.ssoadmin;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -76,7 +77,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class SsoAdminService implements Resettable, StoredResourceArns {
+public class SsoAdminService implements Resettable, StoredResourceArns, AccountPurgeable {
     private static final String BOOTSTRAP_INSTANCE = SsoResourceType.INSTANCE.resource("ssoins-7223b02a5d9f7c8e");
     private static final String IDENTITY_STORE_ID = "d-9067f2a3c1";
     /** The service principal an organization registers a delegated administrator for IAM Identity Center under. */
@@ -2886,6 +2887,24 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         trustedTokenIssuerUpdateOverrides.clear();
         trustedTokenIssuerClientTokens.clear();
         ensureBootstrapInstance(defaultAccountId, defaultRegion);
+    }
+
+    /**
+     * Drops the users, groups and memberships of the identity store the closed account's own instance holds.
+     *
+     * <p>Identity Store keeps every store's records under one shared partition, keyed by the store id, so the
+     * storage purge of a closed account never reaches them, and only the instance says whose a store is. The
+     * store the seeded instance holds is shared by every account that has no instance of its own and is left
+     * alone. {@code identityStoreOwners} needs no purge: each entry is checked against the stored instance of
+     * the account it names before it is used, so once the instance is gone the entry is only ever searched
+     * past.
+     */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        AccountAwareStorageBackend.getInAccount(instances, accountId, accountId)
+                .map(SsoInstance::identityStoreId)
+                .filter(identityStoreId -> !IDENTITY_STORE_ID.equals(identityStoreId))
+                .ifPresent(identityStoreService::deleteIdentityStore);
     }
 
 }
