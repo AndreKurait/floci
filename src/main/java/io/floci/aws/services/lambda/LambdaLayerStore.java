@@ -39,12 +39,23 @@ public class LambdaLayerStore {
     }
 
     LambdaLayerStore(StorageBackend<String, LambdaLayerVersion> backend) {
+        this(backend, backend instanceof AccountAwareStorageBackend<LambdaLayerVersion> aware
+                ? AccountAwareStorageBackend.inMemory(aware.defaultAccountId()) : new InMemoryStorage<>());
+    }
+
+    LambdaLayerStore(StorageBackend<String, LambdaLayerVersion> backend, StorageBackend<String, Long> deletedVersions) {
         this.backend = backend;
-        this.deletedVersions = new InMemoryStorage<>();
+        this.deletedVersions = deletedVersions;
     }
 
     public void save(String region, LambdaLayerVersion layerVersion) {
         backend.put(key(region, layerVersion.getLayerName(), layerVersion.getVersion()), layerVersion);
+    }
+
+    /** As {@link #save}, in the account {@code accountId} that owns the version, for a caller of another account. */
+    public void saveForAccount(String accountId, String region, LambdaLayerVersion layerVersion) {
+        AccountAwareStorageBackend.putInAccount(backend, accountId,
+                key(region, layerVersion.getLayerName(), layerVersion.getVersion()), layerVersion);
     }
 
     public Optional<LambdaLayerVersion> get(String region, String layerName, long version) {
@@ -122,6 +133,14 @@ public class LambdaLayerStore {
         String layer = layerKey(region, layerName);
         deletedVersions.put(layer, Math.max(version, deletedVersions.get(layer).orElse(0L)));
         backend.delete(key(region, layerName, version));
+    }
+
+    /** As {@link #delete}, in the account {@code accountId} that owns the version, for a caller of another account. */
+    public void deleteForAccount(String accountId, String region, String layerName, long version) {
+        String layer = layerKey(region, layerName);
+        long highest = AccountAwareStorageBackend.getInAccount(deletedVersions, accountId, layer).orElse(0L);
+        AccountAwareStorageBackend.putInAccount(deletedVersions, accountId, layer, Math.max(version, highest));
+        AccountAwareStorageBackend.deleteInAccount(backend, accountId, key(region, layerName, version));
     }
 
     /**

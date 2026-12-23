@@ -7,9 +7,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
@@ -27,9 +29,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -94,7 +98,17 @@ public class LambdaLayerService implements AccountPurgeable {
                               RegionResolver regionResolver,
                               S3Service s3Service,
                               LambdaPackageAccess packageAccess) {
-        this(layerStore, zipExtractor, config, regionResolver, s3Service, packageAccess, null);
+        this(layerStore, null, zipExtractor, config, regionResolver, s3Service, packageAccess);
+    }
+
+    LambdaLayerService(LambdaLayerStore layerStore,
+                       LambdaFunctionStore functionStore,
+                       ZipExtractor zipExtractor,
+                       EmulatorConfig config,
+                       RegionResolver regionResolver,
+                       S3Service s3Service,
+                       LambdaPackageAccess packageAccess) {
+        this(layerStore, functionStore, zipExtractor, config, regionResolver, s3Service, packageAccess, null);
     }
 
     @Inject
@@ -383,7 +397,8 @@ public class LambdaLayerService implements AccountPurgeable {
         }
         String layerRegion = AwsArnUtils.parse(lv.getLayerVersionArn()).region();
         synchronized (versionLock(lv.getLayerVersionArn())) {
-            if (isInUse(lv)) {
+            if (isInUse(lv, null)) {
+                keepForHolders(lv);
                 lv.setDeleted(true);
                 layerStore.save(layerRegion, lv);
             } else {
@@ -394,24 +409,87 @@ public class LambdaLayerService implements AccountPurgeable {
     }
 
     /**
-     * Removes those of {@code layerVersionArns} that are deleted and that no function has any more. Called once a function
-     * or version of {@code accountId} that had them is gone, or has other layers.
+     * Records the accounts whose functions have {@code lv} and that its policy shares it with now, so that they keep
+     * it once the owner takes the permission back or deletes the version: "Event Functions that already use the layer
+     * version can continue to use it" (Lambda Developer Guide, "Providing access to layers"). Called, holding the
+     * lock of the version ({@link #versionLock}), before the policy statement goes or the version is marked deleted,
+     * and saved by the caller. A function that only has the ARN, as one created with an unresolved external layer
+     * ARN does, is not recorded: the layer was never shared with it.
+     */
+    void keepForHolders(LambdaLayerVersion lv) {
+        if (sharedLayers == null || functionStore == null) {
+            return;
+        }
+        String owner = AwsArnUtils.accountOrDefault(lv.getLayerVersionArn(), "");
+        List<String> kept = new ArrayList<>(lv.getKeptForAccounts() == null ? List.of() : lv.getKeptForAccounts());
+        for (LambdaFunction fn : functionStore.listAll()) {
+            String account = LambdaService.ownerAccount(fn);
+            if (!holds(fn, lv.getLayerVersionArn()) || account.equals(owner) || kept.contains(account)) {
+                continue;
+            }
+            String functionRegion = AwsArnUtils.regionOrDefault(fn.getFunctionArn(), regionResolver.getRegion());
+            if (sharedLayers.sharedWithAccount(lv.getLayerVersionArn(), account, functionRegion).isPresent()) {
+                kept.add(account);
+            }
+        }
+        if (!kept.isEmpty()) {
+            lv.setKeptForAccounts(kept);
+        }
+    }
+
+    /**
+     * Removes those of {@code layerVersionArns} that are deleted and that no function has any more, in the account
+     * that owns each. Called once a function or version of {@code accountId} that had them is gone, or has other
+     * layers. A version that is not deleted, which {@code accountId} had the owner's permission to keep, stops being
+     * kept for the account with its last function there.
      */
     void release(List<String> layerVersionArns, String accountId, String functionRegion) {
         for (String arn : layerVersionArns) {
             // Also for one that is not deleted: its deletion may be under way and have seen the function still.
             synchronized (versionLock(arn)) {
-                LambdaLayerVersion lv = resolveLayerByArnForAccount(arn, accountId, functionRegion);
-                if (lv != null && lv.isDeleted() && !isInUse(lv)) {
+                LambdaLayerVersion lv = storedVersion(arn, functionRegion);
+                if (lv == null) {
+                    continue;
+                }
+                if (lv.isDeleted() && !isInUse(lv, null)) {
                     remove(AwsArnUtils.parse(arn).region(), lv);
+                } else if (!isInUseBy(lv, accountId)) {
+                    stopKeeping(lv, accountId);
                 }
             }
         }
     }
 
-    private boolean isInUse(LambdaLayerVersion lv) {
-        return functionStore.listAll().stream()
-                .anyMatch(fn -> fn.getLayers() != null && fn.getLayers().contains(lv.getLayerVersionArn()));
+    /**
+     * Whether a function of an account other than {@code ignoredAccount} has the version, in any of its versions of
+     * the function. Functions of every account count: a layer version is kept for the functions that have it wherever
+     * they are, and one of another account has it through the permission its owner gave.
+     */
+    private boolean isInUse(LambdaLayerVersion lv, String ignoredAccount) {
+        return functionStore != null && functionStore.listAll().stream()
+                .anyMatch(fn -> holds(fn, lv.getLayerVersionArn())
+                        && !LambdaService.ownerAccount(fn).equals(ignoredAccount));
+    }
+
+    private static boolean holds(LambdaFunction fn, String layerVersionArn) {
+        return fn.getLayers() != null && fn.getLayers().contains(layerVersionArn);
+    }
+
+    private boolean isInUseBy(LambdaLayerVersion lv, String accountId) {
+        return functionStore == null || functionStore.listAll().stream()
+                .anyMatch(fn -> holds(fn, lv.getLayerVersionArn()) && LambdaService.ownerAccount(fn).equals(accountId));
+    }
+
+    /** Drops {@code accountId} from the accounts {@code lv} is kept for, in the account that owns the version. */
+    private void stopKeeping(LambdaLayerVersion lv, String accountId) {
+        if (lv.getKeptForAccounts() == null || !lv.getKeptForAccounts().contains(accountId)) {
+            return;
+        }
+        List<String> remaining = new ArrayList<>(lv.getKeptForAccounts());
+        remaining.remove(accountId);
+        lv.setKeptForAccounts(remaining);
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(lv.getLayerVersionArn());
+        layerStore.saveForAccount(arn.accountId(), arn.region(), lv);
     }
 
     private void remove(String layerRegion, LambdaLayerVersion lv) {
@@ -421,7 +499,8 @@ public class LambdaLayerService implements AccountPurgeable {
             deleteDirectory(codePath);
         }
 
-        layerStore.delete(layerRegion, lv.getLayerName(), lv.getVersion());
+        layerStore.deleteForAccount(AwsArnUtils.parse(lv.getLayerVersionArn()).accountId(), layerRegion,
+                lv.getLayerName(), lv.getVersion());
         deleteLayerArchive(layerRegion, lv);
     }
 
@@ -429,10 +508,14 @@ public class LambdaLayerService implements AccountPurgeable {
         if (s3Service == null) {
             return;
         }
+        String account = AwsArnUtils.accountOrDefault(lv.getLayerVersionArn(), "000000000000");
         try {
-            String account = AwsArnUtils.accountOrDefault(lv.getLayerVersionArn(), "000000000000");
-            s3Service.deleteObject(LambdaService.tasksBucketName(region),
-                    LambdaService.layerObjectKey(account, lv.getLayerName(), lv.getVersion()));
+            // The archive is in the tasks bucket of the account that owns the version, whoever releases it.
+            RequestScopes.callInAccount(account, region, () -> {
+                s3Service.deleteObject(LambdaService.tasksBucketName(region),
+                        LambdaService.layerObjectKey(account, lv.getLayerName(), lv.getVersion()));
+                return null;
+            });
         } catch (Exception e) {
             LOG.debugv("Could not delete stored layer archive for {0} v{1}: {2}",
                     lv.getLayerName(), lv.getVersion(), e.getMessage());
@@ -517,23 +600,42 @@ public class LambdaLayerService implements AccountPurgeable {
     /**
      * Resolves initialization input against the stored function's scope. Provisioned workers
      * run outside a request; the ambient account must not select another account's layer. A layer of another
-     * account resolves only when its policy shares it with the root of {@code accountId}
-     * ({@link LambdaSharedLayers#sharedWithAccount}). Finds a version of the account's own that was deleted
-     * since the function got it, too.
+     * account resolves when its policy shares it with the root of {@code accountId}
+     * ({@link LambdaSharedLayers#sharedWithAccount}), and when its owner keeps it for the account because a function
+     * there had it when the permission was taken back or the version deleted
+     * ({@link LambdaSharedLayers#keptForAccount}). Finds a version of the account's own that was deleted since the
+     * function got it, too.
      */
     public LambdaLayerVersion resolveLayerByArnForAccount(
             String layerVersionArn, String accountId, String functionRegion) {
-        AwsArnUtils.Arn arn = parseLayerVersionArn(layerVersionArn);
-        if (arn == null || accountId == null || accountId.isBlank()
-                || functionRegion == null || functionRegion.isBlank()
-                || !"lambda".equals(arn.service())
-                || AwsArnUtils.isForeignPartition(arn, regionResolver.partitionForRegion(functionRegion))) {
+        if (accountId == null || accountId.isBlank()) {
+            return null;
+        }
+        AwsArnUtils.Arn arn = layerVersionArnIn(layerVersionArn, functionRegion);
+        if (arn == null) {
             return null;
         }
         if (AwsArnUtils.isForeignAccount(arn, accountId)) {
             return sharedLayers == null ? null
-                    : sharedLayers.sharedWithAccount(layerVersionArn, accountId, functionRegion).orElse(null);
+                    : sharedLayers.sharedWithAccount(layerVersionArn, accountId, functionRegion)
+                            .or(() -> sharedLayers.keptForAccount(layerVersionArn, accountId, functionRegion))
+                            .orElse(null);
         }
+        return storedVersion(layerVersionArn, arn, accountId);
+    }
+
+    /**
+     * The layer version a function in {@code functionRegion} has, in the account that owns it, deleted or not and
+     * whoever it is shared with, for the bookkeeping of the functions that have it ({@link #release}); null for an ARN
+     * that is not a layer version of the function's partition or a version that is not stored.
+     */
+    private LambdaLayerVersion storedVersion(String layerVersionArn, String functionRegion) {
+        AwsArnUtils.Arn arn = layerVersionArnIn(layerVersionArn, functionRegion);
+        return arn == null || arn.accountId().isEmpty() ? null
+                : storedVersion(layerVersionArn, arn, arn.accountId());
+    }
+
+    private LambdaLayerVersion storedVersion(String layerVersionArn, AwsArnUtils.Arn arn, String accountId) {
         String[] resourceParts = arn.resource().split(":");
         if (resourceParts.length != 3) {
             return null;
@@ -547,6 +649,17 @@ public class LambdaLayerService implements AccountPurgeable {
         return layerStore.getForFunction(accountId, arn.region(), resourceParts[1], version)
                 .filter(layer -> layerVersionArn.equals(layer.getLayerVersionArn()))
                 .orElse(null);
+    }
+
+    /** The parsed ARN of a layer version in the partition of {@code functionRegion}; null for any other value. */
+    private AwsArnUtils.Arn layerVersionArnIn(String layerVersionArn, String functionRegion) {
+        AwsArnUtils.Arn arn = parseLayerVersionArn(layerVersionArn);
+        if (arn == null || functionRegion == null || functionRegion.isBlank()
+                || !"lambda".equals(arn.service())
+                || AwsArnUtils.isForeignPartition(arn, regionResolver.partitionForRegion(functionRegion))) {
+            return null;
+        }
+        return arn;
     }
 
     /**
@@ -661,13 +774,50 @@ public class LambdaLayerService implements AccountPurgeable {
         return sanitized.isEmpty() || sanitized.chars().allMatch(c -> c == '.') ? "_" : sanitized;
     }
 
-    /** Deletes the content of every layer version of the account. */
+    /**
+     * Deletes the content of every layer version of the account, and lets go of the versions of other accounts that its
+     * functions have: a version their owner deleted goes with the last function that had it, and the account is no
+     * longer kept as one that may use a version that is not deleted. The records of the account's own layer versions and
+     * of their deleted numbers go with the rest of its storage, once every purge hook has run.
+     */
     @Override
     public void purgeAccount(String accountId) {
+        releaseHeldLayers(accountId);
         try {
             FileTrees.delete(layersRoot().resolve(pathSegment(accountId)));
         } catch (IOException e) {
             throw new UncheckedIOException("Could not delete the layers of account " + accountId, e);
+        }
+    }
+
+    /**
+     * Lets go of the layer versions of other accounts that the functions of {@code accountId} have, while those
+     * functions are still stored: they are gone once the storage of the account is purged, and nothing would release
+     * a deleted version they alone had.
+     */
+    private void releaseHeldLayers(String accountId) {
+        if (functionStore == null) {
+            return;
+        }
+        Set<String> held = new LinkedHashSet<>();
+        for (LambdaFunction fn : functionStore.listAll()) {
+            if (fn.getLayers() != null && LambdaService.ownerAccount(fn).equals(accountId)) {
+                fn.getLayers().stream().filter(arn -> actsInItsAccount(arn, accountId)).forEach(held::add);
+            }
+        }
+        for (String arn : held) {
+            synchronized (versionLock(arn)) {
+                AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+                LambdaLayerVersion lv = storedVersion(arn, parsed.region());
+                if (lv == null) {
+                    continue;
+                }
+                if (lv.isDeleted() && !isInUse(lv, accountId)) {
+                    remove(parsed.region(), lv);
+                } else {
+                    stopKeeping(lv, accountId);
+                }
+            }
         }
     }
 

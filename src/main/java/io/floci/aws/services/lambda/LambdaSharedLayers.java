@@ -82,8 +82,36 @@ public class LambdaSharedLayers {
         return shared(layerVersionArn, accountId, partition, () -> rootOf(accountId, partition));
     }
 
+    /**
+     * The layer version {@code layerVersionArn} names when it is another account's and its owner keeps it for
+     * {@code accountId}, the account of a function in {@code functionRegion} that had it when the owner took the
+     * permission back or deleted the version ({@link LambdaLayerVersion#getKeptForAccounts()}): "Event Functions that
+     * already use the layer version can continue to use it", and "any Event Function that already references the
+     * deleted layer version continues to run with that layer content" (Lambda Developer Guide, "Providing access to
+     * layers" and "Deleting a layer version"). Finds a deleted version, which {@link #sharedWithAccount} does not, and
+     * answers for no account that is not recorded, whatever the policy says.
+     */
+    public Optional<LambdaLayerVersion> keptForAccount(String layerVersionArn, String accountId,
+                                                       String functionRegion) {
+        return reference(layerVersionArn, accountId, regionResolver.partitionForRegion(functionRegion))
+                .flatMap(ref -> layerStore.getForFunction(ref.arn().accountId(), ref.arn().region(), ref.layerName(),
+                        ref.version()))
+                .filter(layer -> layerVersionArn.equals(layer.getLayerVersionArn()))
+                .filter(layer -> layer.getKeptForAccounts() != null && layer.getKeptForAccounts().contains(accountId));
+    }
+
     private Optional<LambdaLayerVersion> shared(String layerVersionArn, String callerAccount, String partition,
                                                 Supplier<CallerArns> caller) {
+        return reference(layerVersionArn, callerAccount, partition)
+                .flatMap(ref -> layerStore.getForAccount(ref.arn().accountId(), ref.arn().region(), ref.layerName(),
+                                ref.version())
+                        .filter(layer -> layerVersionArn.equals(layer.getLayerVersionArn()))
+                        .filter(layer -> layer.getPolicy() != null && !layer.getPolicy().isEmpty())
+                        .filter(layer -> allows(layer.getPolicy(), ref.arn(), callerAccount, caller.get())));
+    }
+
+    /** The layer version of another account in {@code partition} that {@code layerVersionArn} names, if it does. */
+    private static Optional<Reference> reference(String layerVersionArn, String callerAccount, String partition) {
         if (layerVersionArn == null || !LAYER_VERSION_ARN.matcher(layerVersionArn).matches()) {
             return Optional.empty();
         }
@@ -96,16 +124,14 @@ public class LambdaSharedLayers {
         if (AwsArnUtils.isForeignPartition(arn, partition) || !AwsArnUtils.isForeignAccount(arn, callerAccount)) {
             return Optional.empty();
         }
-        long version;
         try {
-            version = Long.parseLong(parts[2]);
+            return Optional.of(new Reference(arn, parts[1], Long.parseLong(parts[2])));
         } catch (NumberFormatException e) {
             return Optional.empty();
         }
-        return layerStore.getForAccount(arn.accountId(), arn.region(), parts[1], version)
-                .filter(layer -> layerVersionArn.equals(layer.getLayerVersionArn()))
-                .filter(layer -> layer.getPolicy() != null && !layer.getPolicy().isEmpty())
-                .filter(layer -> allows(layer.getPolicy(), arn, callerAccount, caller.get()));
+    }
+
+    private record Reference(AwsArnUtils.Arn arn, String layerName, long version) {
     }
 
     private boolean allows(List<Map<String, Object>> statements, AwsArnUtils.Arn arn, String callerAccount,
