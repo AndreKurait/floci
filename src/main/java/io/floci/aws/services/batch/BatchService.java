@@ -213,6 +213,14 @@ public class BatchService {
         env.setStatusReason("Compute environment is available");
         env.setComputeResources(map(request.path("computeResources")));
         env.setServiceRole(textOrNull(request, "serviceRole"));
+        env.setContext(BatchComputeEnvironmentSettings.context(request.get("context")));
+        env.setUnmanagedvCpus(BatchComputeEnvironmentSettings.unmanagedvCpus(request.get("unmanagedvCpus")));
+        if (request.hasNonNull("ecsSettings")) {
+            env.setEcsSettings(BatchComputeEnvironmentSettings.ecsSettings(request.get("ecsSettings")));
+        }
+        if (request.hasNonNull("eksConfiguration")) {
+            env.setEksConfiguration(BatchComputeEnvironmentSettings.eksConfiguration(request.get("eksConfiguration")));
+        }
         env.setTags(stringMap(request.path("tags")));
         validateTags(env.getTags());
         env.setCreatedAt(now());
@@ -259,6 +267,21 @@ public class BatchService {
 
     public synchronized ObjectNode updateComputeEnvironment(JsonNode request) {
         BatchComputeEnvironment env = resolveComputeEnvironment(requiredText(request, "computeEnvironment"));
+        String context = BatchComputeEnvironmentSettings.context(request.get("context"));
+        Integer unmanagedvCpus = BatchComputeEnvironmentSettings.unmanagedvCpus(request.get("unmanagedvCpus"));
+        Map<String, Object> updatePolicy = request.hasNonNull("updatePolicy")
+                ? BatchComputeEnvironmentSettings.updatePolicy(request.get("updatePolicy")) : null;
+        Map<String, Object> ecsSettings = request.hasNonNull("ecsSettings")
+                ? BatchComputeEnvironmentSettings.ecsSettings(request.get("ecsSettings")) : null;
+        Map<String, Object> accessEntry = null;
+        if (request.hasNonNull("eksConfiguration")) {
+            BatchComputeEnvironmentSettings.requireUpdatableEksConfiguration(request.get("eksConfiguration"));
+            accessEntry = BatchComputeEnvironmentSettings.accessEntry(request.get("eksConfiguration"));
+            if (accessEntry != null && env.getEksConfiguration() == null) {
+                throw client("Compute environment has no EKS configuration to update: "
+                        + env.getComputeEnvironmentName());
+            }
+        }
         if (request.hasNonNull("state")) {
             String state = JsonNodes.asText(request.path("state"));
             validateComputeEnvironmentState(state);
@@ -266,6 +289,23 @@ public class BatchService {
         }
         if (request.hasNonNull("serviceRole")) {
             env.setServiceRole(JsonNodes.asText(request.path("serviceRole")));
+        }
+        if (context != null) {
+            env.setContext(context);
+        }
+        if (unmanagedvCpus != null) {
+            env.setUnmanagedvCpus(unmanagedvCpus);
+        }
+        if (updatePolicy != null) {
+            env.setUpdatePolicy(updatePolicy);
+        }
+        if (ecsSettings != null) {
+            env.setEcsSettings(ecsSettings);
+        }
+        if (accessEntry != null) {
+            Map<String, Object> eksConfiguration = new LinkedHashMap<>(env.getEksConfiguration());
+            eksConfiguration.put("accessEntry", accessEntry);
+            env.setEksConfiguration(eksConfiguration);
         }
         if (request.hasNonNull("computeResources")) {
             // Partial update: AWS only overwrites the compute-resource fields the caller sends
@@ -2418,6 +2458,21 @@ public class BatchService {
         }
         if (env.getServiceRole() != null) {
             detail.put("serviceRole", env.getServiceRole());
+        }
+        if (env.getContext() != null) {
+            detail.put("context", env.getContext());
+        }
+        if (env.getUnmanagedvCpus() != null) {
+            detail.put("unmanagedvCpus", env.getUnmanagedvCpus());
+        }
+        if (env.getEcsSettings() != null) {
+            detail.set("ecsSettings", objectMapper.valueToTree(env.getEcsSettings()));
+        }
+        if (env.getEksConfiguration() != null) {
+            detail.set("eksConfiguration", objectMapper.valueToTree(env.getEksConfiguration()));
+        }
+        if (env.getUpdatePolicy() != null) {
+            detail.set("updatePolicy", objectMapper.valueToTree(env.getUpdatePolicy()));
         }
         if (env.getTags() != null && !env.getTags().isEmpty()) {
             detail.set("tags", objectMapper.valueToTree(env.getTags()));

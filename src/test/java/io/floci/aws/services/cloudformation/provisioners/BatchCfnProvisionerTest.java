@@ -576,6 +576,137 @@ class BatchCfnProvisionerTest {
         assertEquals(JD_ARN, r.getPhysicalId(), "the resource names the prior revision again");
     }
 
+    // ── compute environment settings ─────────────────────────────────────────
+
+    private ObjectNode environmentSettingsProps() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("ComputeEnvironmentName", "envy");
+        props.put("Type", "UNMANAGED");
+        props.put("Context", "team-a");
+        props.put("UnmanagedvCpus", 8);
+        props.putObject("EcsSettings").put("ContainerInsights", "ENHANCED");
+        ObjectNode eks = props.putObject("EksConfiguration");
+        eks.put("EksClusterArn", "arn:aws:eks:us-east-1:000000000000:cluster/c1");
+        eks.put("KubernetesNamespace", "batch");
+        eks.putObject("AccessEntry").put("DesiredState", "ENABLED");
+        props.putObject("UpdatePolicy").put("TerminateJobsOnUpdate", true).put("JobExecutionTimeoutMinutes", 60);
+        return props;
+    }
+
+    private void assertEnvironmentSettings(JsonNode request) {
+        assertEquals("team-a", request.path("context").asString());
+        assertEquals(8, request.path("unmanagedvCpus").asInt());
+        assertEquals("ENHANCED", request.path("ecsSettings").path("containerInsights").asString());
+        JsonNode eks = request.path("eksConfiguration");
+        assertEquals("arn:aws:eks:us-east-1:000000000000:cluster/c1", eks.path("eksClusterArn").asString());
+        assertEquals("batch", eks.path("kubernetesNamespace").asString());
+        assertEquals("ENABLED", eks.path("accessEntry").path("desiredState").asString());
+    }
+
+    private void assertEnvironmentUpdatePolicy(JsonNode request) {
+        assertTrue(request.path("updatePolicy").path("terminateJobsOnUpdate").asBoolean());
+        assertEquals(60, request.path("updatePolicy").path("jobExecutionTimeoutMinutes").asInt());
+    }
+
+    @Test
+    void computeEnvironmentCreateCarriesItsContextCpusEcsSettingsAndEksConfiguration() {
+        when(batch.createComputeEnvironment(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("computeEnvironmentArn", CE_ARN));
+
+        provisioner.provision(resource("AWS::Batch::ComputeEnvironment", "Compute"),
+                environmentSettingsProps(), ctx());
+
+        ArgumentCaptor<JsonNode> req = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).createComputeEnvironment(req.capture(), anyString());
+        assertEnvironmentSettings(req.getValue());
+        assertFalse(req.getValue().has("updatePolicy"), "CreateComputeEnvironment has no update policy");
+    }
+
+    @Test
+    void computeEnvironmentCreateSetsItsUpdatePolicyWithAnUpdateStraightAfter() {
+        when(batch.createComputeEnvironment(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("computeEnvironmentArn", CE_ARN));
+
+        provisioner.provision(resource("AWS::Batch::ComputeEnvironment", "Compute"),
+                environmentSettingsProps(), ctx());
+
+        ArgumentCaptor<JsonNode> update = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).updateComputeEnvironment(update.capture());
+        assertEquals(CE_ARN, update.getValue().path("computeEnvironment").asString());
+        assertEnvironmentUpdatePolicy(update.getValue());
+    }
+
+    @Test
+    void aComputeEnvironmentWhoseUpdatePolicyIsRefusedIsTornDownAgain() {
+        when(batch.createComputeEnvironment(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("computeEnvironmentArn", CE_ARN));
+        when(batch.updateComputeEnvironment(any()))
+                .thenThrow(new AwsException("ClientException", "refused", 400));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::Batch::ComputeEnvironment", "Compute"), environmentSettingsProps(), ctx()));
+
+        verify(batch).teardownComputeEnvironment(CE_ARN);
+    }
+
+    @Test
+    void computeEnvironmentSendsNoneOfTheSettingsTheTemplateDoesNotDeclare() {
+        when(batch.createComputeEnvironment(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("computeEnvironmentArn", CE_ARN));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("ComputeEnvironmentName", "envy");
+        props.put("Type", "MANAGED");
+
+        provisioner.provision(resource("AWS::Batch::ComputeEnvironment", "Compute"), props, ctx());
+
+        ArgumentCaptor<JsonNode> req = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).createComputeEnvironment(req.capture(), anyString());
+        for (String member : new String[] {"context", "unmanagedvCpus", "ecsSettings", "eksConfiguration",
+            "updatePolicy"}) {
+            assertFalse(req.getValue().has(member), member);
+        }
+        verify(batch, never()).updateComputeEnvironment(any());
+    }
+
+    @Test
+    void updatingAComputeEnvironmentCarriesTheSettingsInPlace() {
+        StackResource r = resource("AWS::Batch::ComputeEnvironment", "Compute");
+        r.getAttributes().put("ComputeEnvironmentName", "envy");
+
+        provisioner.provision(r, environmentSettingsProps(), updateCtx(CE_ARN));
+
+        ArgumentCaptor<JsonNode> update = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).updateComputeEnvironment(update.capture());
+        verify(batch, never()).createComputeEnvironment(any(), anyString());
+        assertEquals(CE_ARN, update.getValue().path("computeEnvironment").asString());
+        assertEnvironmentSettings(update.getValue());
+        assertEnvironmentUpdatePolicy(update.getValue());
+    }
+
+    @Test
+    void rollingBackAComputeEnvironmentUpdateRestoresTheSettingsItFound() {
+        ObjectNode described = mapper.createObjectNode();
+        ObjectNode before = described.putArray("computeEnvironments").addObject();
+        before.put("arn", CE_ARN).put("state", "ENABLED").put("context", "team-before").put("unmanagedvCpus", 2);
+        before.putObject("ecsSettings").put("containerInsights", "DISABLED");
+        before.putObject("updatePolicy").put("terminateJobsOnUpdate", false).put("jobExecutionTimeoutMinutes", 30);
+        when(batch.describeComputeEnvironments(any())).thenReturn(described);
+        StackResource r = resource("AWS::Batch::ComputeEnvironment", "Compute");
+        r.getAttributes().put("ComputeEnvironmentName", "envy");
+        provisioner.provision(r, environmentSettingsProps(), updateCtx(CE_ARN));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<JsonNode> calls = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch, Mockito.times(2)).updateComputeEnvironment(calls.capture());
+        JsonNode restore = calls.getAllValues().get(1);
+        assertEquals("team-before", restore.path("context").asString());
+        assertEquals(2, restore.path("unmanagedvCpus").asInt());
+        assertEquals("DISABLED", restore.path("ecsSettings").path("containerInsights").asString());
+        assertFalse(restore.path("updatePolicy").path("terminateJobsOnUpdate").asBoolean());
+        assertEquals(30, restore.path("updatePolicy").path("jobExecutionTimeoutMinutes").asInt());
+    }
+
     // ── required properties ──────────────────────────────────────────────────
 
     @Test

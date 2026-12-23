@@ -36,6 +36,11 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     private static final int PRIORITY_MIN = 0;
     private static final int PRIORITY_MAX = 1000;
 
+    // What an in-place update of a compute environment can change, and so what its rollback restores.
+    private static final String[] COMPUTE_ENVIRONMENT_UPDATABLE = {
+        "state", "serviceRole", "computeResources", "context", "unmanagedvCpus", "updatePolicy",
+        "ecsSettings", "eksConfiguration"};
+
     // Held rather than injected: AGENTS.md has a provisioner inject only the service it wraps, and
     // the snapshot below needs nothing the configured mapper adds.
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -109,11 +114,12 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
      *
      * <p><strong>Known limitation, compute environments only.</strong> The restore is exact for
      * every value the environment already carried, and cannot remove one the failed update
-     * introduced. A {@code serviceRole}, or a {@code computeResources} key, that was absent before
-     * the update is absent from the snapshot too, so the restore call simply omits it, and
-     * UpdateComputeEnvironment leaves an omitted field alone and merges {@code computeResources}
-     * rather than replacing it. The value therefore survives a rollback the stack reports as
-     * successful.
+     * introduced. A {@code serviceRole}, a {@code computeResources} key, or a {@code context},
+     * {@code unmanagedvCpus}, {@code updatePolicy}, {@code ecsSettings} or {@code eksConfiguration}
+     * that was absent before the update is absent from the snapshot too, so the restore call simply
+     * omits it, and UpdateComputeEnvironment leaves an omitted field alone and merges
+     * {@code computeResources} rather than replacing it. The value therefore survives a rollback
+     * the stack reports as successful.
      *
      * <p>This is not a gap that can be closed here. UpdateComputeEnvironment is the only way to
      * put the environment back, and its request shape has no removal: every member other than
@@ -155,7 +161,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             case "AWS::Batch::ComputeEnvironment" -> {
                 ObjectNode update = JsonNodeFactory.instance.objectNode();
                 update.put("computeEnvironment", priorId);
-                copySnapshotted(update, snapshot, "state", "serviceRole", "computeResources");
+                copySnapshotted(update, snapshot, COMPUTE_ENVIRONMENT_UPDATABLE);
                 batchService.updateComputeEnvironment(update);
             }
             case "AWS::Batch::JobQueue" -> {
@@ -274,17 +280,20 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
 
         String arn;
         if (reusesPriorEntity(r, ctx, name, "ComputeEnvironmentName")) {
-            // UpdateComputeEnvironment is the schema's update handler and takes only these three;
-            // ComputeEnvironmentName, Type and Tags are createOnly, so a change to those is a
-            // replacement the engine drives, not something to push through here.
+            // UpdateComputeEnvironment is the schema's update handler and takes these members;
+            // ComputeEnvironmentName, Type and Tags (and the cluster and namespace of
+            // EksConfiguration) are createOnly, so a change to those is a replacement the engine
+            // drives, not something to push through here.
             snapshotBeforeUpdate(r, "AWS::Batch::ComputeEnvironment", ctx.priorPhysicalId(),
                     "computeEnvironments", req -> batchService.describeComputeEnvironments(req),
-                    "state", "serviceRole", "computeResources");
+                    COMPUTE_ENVIRONMENT_UPDATABLE);
             ObjectNode update = JsonNodeFactory.instance.objectNode();
             update.put("computeEnvironment", ctx.priorPhysicalId());
             putResolvedText(update, "state", props, "State", ctx);
             putResolvedText(update, "serviceRole", props, "ServiceRole", ctx);
             putResolvedObject(update, "computeResources", props, "ComputeResources", ctx);
+            putComputeEnvironmentSettings(update, props, ctx);
+            putResolvedStructure(update, "updatePolicy", props, "UpdatePolicy", ctx);
             batchService.updateComputeEnvironment(update);
             arn = ctx.priorPhysicalId();
         } else {
@@ -294,9 +303,11 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             putResolvedText(req, "state", props, "State", ctx);
             putResolvedText(req, "serviceRole", props, "ServiceRole", ctx);
             putResolvedObject(req, "computeResources", props, "ComputeResources", ctx);
+            putComputeEnvironmentSettings(req, props, ctx);
             putTags(req, props, ctx);
             arn = JsonNodes.asText(batchService.createComputeEnvironment(req, ctx.region())
                     .path("computeEnvironmentArn"));
+            setUpdatePolicyAfterCreate(arn, props, ctx);
         }
         r.setPhysicalId(arn);
         r.getAttributes().put("Arn", arn);
@@ -305,6 +316,38 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         // An in-place update kept the prior ARN, so this records nothing; a rename minted a new
         // one, and the environment it displaced is owed a delete once the update commits.
         ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /** The settings CreateComputeEnvironment and UpdateComputeEnvironment both take, under the API's names. */
+    private void putComputeEnvironmentSettings(ObjectNode req, JsonNode props, ProvisionContext ctx) {
+        putResolvedText(req, "context", props, "Context", ctx);
+        putResolvedScalar(req, "unmanagedvCpus", props, "UnmanagedvCpus", ctx);
+        putResolvedStructure(req, "ecsSettings", props, "EcsSettings", ctx);
+        putResolvedStructure(req, "eksConfiguration", props, "EksConfiguration", ctx);
+    }
+
+    /**
+     * CreateComputeEnvironment has no update policy, so the one a template declares is set by an
+     * update straight after the create. An environment whose policy the service refuses is torn
+     * down again, so the failed create leaves nothing behind.
+     */
+    private void setUpdatePolicyAfterCreate(String arn, JsonNode props, ProvisionContext ctx) {
+        ObjectNode update = JsonNodeFactory.instance.objectNode();
+        putResolvedStructure(update, "updatePolicy", props, "UpdatePolicy", ctx);
+        if (update.isEmpty()) {
+            return;
+        }
+        update.put("computeEnvironment", arn);
+        try {
+            batchService.updateComputeEnvironment(update);
+        } catch (RuntimeException refused) {
+            try {
+                batchService.teardownComputeEnvironment(arn);
+            } catch (RuntimeException cleanup) {
+                refused.addSuppressed(cleanup);
+            }
+            throw refused;
+        }
     }
 
     private void provisionJobQueue(StackResource r, JsonNode props, ProvisionContext ctx,

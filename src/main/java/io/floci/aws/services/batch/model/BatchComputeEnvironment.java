@@ -19,6 +19,11 @@ public class BatchComputeEnvironment {
     private String statusReason;
     private Map<String, Object> computeResources = new HashMap<>();
     private String serviceRole;
+    private String context;
+    private Integer unmanagedvCpus;
+    private Map<String, Object> ecsSettings;
+    private Map<String, Object> eksConfiguration;
+    private Map<String, Object> updatePolicy;
     private volatile Map<String, String> tags = new HashMap<>();
     private long createdAt;
     private String region;
@@ -86,6 +91,46 @@ public class BatchComputeEnvironment {
 
     public void setServiceRole(String serviceRole) {
         this.serviceRole = serviceRole;
+    }
+
+    public String getContext() {
+        return context;
+    }
+
+    public void setContext(String context) {
+        this.context = context;
+    }
+
+    public Integer getUnmanagedvCpus() {
+        return unmanagedvCpus;
+    }
+
+    public void setUnmanagedvCpus(Integer unmanagedvCpus) {
+        this.unmanagedvCpus = unmanagedvCpus;
+    }
+
+    public Map<String, Object> getEcsSettings() {
+        return ecsSettings;
+    }
+
+    public void setEcsSettings(Map<String, Object> ecsSettings) {
+        this.ecsSettings = ecsSettings;
+    }
+
+    public Map<String, Object> getEksConfiguration() {
+        return eksConfiguration;
+    }
+
+    public void setEksConfiguration(Map<String, Object> eksConfiguration) {
+        this.eksConfiguration = eksConfiguration;
+    }
+
+    public Map<String, Object> getUpdatePolicy() {
+        return updatePolicy;
+    }
+
+    public void setUpdatePolicy(Map<String, Object> updatePolicy) {
+        this.updatePolicy = updatePolicy;
     }
 
     public Map<String, String> getTags() {
