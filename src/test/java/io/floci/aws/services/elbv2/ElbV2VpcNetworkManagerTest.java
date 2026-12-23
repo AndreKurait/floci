@@ -28,8 +28,14 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -458,6 +464,60 @@ class ElbV2VpcNetworkManagerTest {
         assertEquals(Set.of("alb-eni-subnet-a", "alb-eni-subnet-b", "alb-eni-subnet-c"), ended);
         assertEquals(List.of("eni-subnet-a", "eni-subnet-b", "eni-subnet-c"), balancer.getBackendNetworkInterfaceIds(),
                 "every interface stays recorded for the delete that cleans up");
+    }
+
+    @Test
+    void loadBalancersStartSideBySideAndAResetWaitsForTheirEnd() throws Exception {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
+                .thenAnswer(invocation -> {
+                    NetworkInterface eni = new NetworkInterface();
+                    eni.setNetworkInterfaceId("eni-" + invocation.getArgument(1));
+                    eni.setSubnetId(invocation.getArgument(1));
+                    return eni;
+                });
+        CountDownLatch starting = new CountDownLatch(2);
+        CountDownLatch finish = new CountDownLatch(1);
+        AtomicInteger ended = new AtomicInteger();
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenAnswer(invocation -> {
+                    starting.countDown();
+                    assertTrue(finish.await(10, TimeUnit.SECONDS));
+                    ended.incrementAndGet();
+                    throw new IllegalStateException("the test ends here");
+                });
+        try (ExecutorService callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> starts = Stream.of("first", "second").<Future<?>>map(name -> callers.submit(
+                    () -> manager.reconcile(networkLoadBalancer(name), () -> {}))).toList();
+            assertTrue(starting.await(10, TimeUnit.SECONDS), "both must start at once");
+
+            Future<Integer> reset = callers.submit(() -> {
+                manager.beforeReset();
+                return ended.get();
+            });
+            TimeUnit.MILLISECONDS.sleep(200);
+            assertFalse(reset.isDone(), "a reset waits for the starts that have begun");
+            finish.countDown();
+
+            assertEquals(2, reset.get(10, TimeUnit.SECONDS));
+            for (Future<?> start : starts) {
+                assertEquals("the test ends here", assertThrows(ExecutionException.class, start::get).getCause().getMessage());
+            }
+        }
+        assertThrows(IllegalStateException.class, () -> manager.reconcile(networkLoadBalancer("late"), () -> {}));
+        assertEquals(2, ended.get(), "nothing starts during a reset");
+    }
+
+    private static LoadBalancer networkLoadBalancer(String name) {
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setType("network");
+        balancer.setRegion("us-east-1");
+        balancer.setVpcId("vpc-a");
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/" + name + "/123");
+        balancer.setSecurityGroups(List.of("sg-node"));
+        balancer.setAvailabilityZones(List.of(zone("subnet-" + name)));
+        return balancer;
     }
 
     private static AvailabilityZone zone(String subnet) {

@@ -54,6 +54,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -77,7 +78,13 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     private final Map<String, String> probeVpcs = new ConcurrentHashMap<>();
     private final Map<String, List<Attachment>> attachments = new ConcurrentHashMap<>();
     private final AtomicInteger selection = new AtomicInteger();
-    private boolean draining;
+    /**
+     * Changes of load balancers hold the read lock and run side by side; the monitor of a load balancer, always taken
+     * first, keeps those of one apart. A shutdown and a reset hold the write lock: they wait for the changes that have
+     * begun, and {@link #draining} refuses the starts that have not.
+     */
+    private final ReentrantReadWriteLock changes = new ReentrantReadWriteLock();
+    private volatile boolean draining;
     private volatile boolean shuttingDown;
 
     public ElbV2VpcNetworkManager(EmulatorConfig config, Ec2Service ec2,
@@ -210,8 +217,13 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     /** The owner persists ENI identities before starting their network processes. */
     void reconcile(LoadBalancer balancer, Runnable persist) {
         long asked = System.nanoTime();
-        synchronized (this) {
-            reconcile(balancer, persist, System.nanoTime() - asked);
+        synchronized (balancer) {
+            changes.readLock().lock();
+            try {
+                reconcile(balancer, persist, System.nanoTime() - asked);
+            } finally {
+                changes.readLock().unlock();
+            }
         }
     }
 
@@ -606,14 +618,21 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         }
     }
 
-    synchronized void release(LoadBalancer balancer, Runnable persist) {
-        probeVpcs.remove(balancer.getLoadBalancerArn());
-        attachments.remove(balancer.getLoadBalancerArn());
-        String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
-        RequestScopes.callAs(account, balancer.getRegion(), () -> {
-            releaseInterfaces(balancer, List.copyOf(balancer.getBackendNetworkInterfaceIds()), persist);
-            return null;
-        });
+    void release(LoadBalancer balancer, Runnable persist) {
+        synchronized (balancer) {
+            changes.readLock().lock();
+            try {
+                probeVpcs.remove(balancer.getLoadBalancerArn());
+                attachments.remove(balancer.getLoadBalancerArn());
+                String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
+                RequestScopes.callAs(account, balancer.getRegion(), () -> {
+                    releaseInterfaces(balancer, List.copyOf(balancer.getBackendNetworkInterfaceIds()), persist);
+                    return null;
+                });
+            } finally {
+                changes.readLock().unlock();
+            }
+        }
     }
 
     private void releaseInterfaces(LoadBalancer balancer, List<String> enis, Runnable persist) {
@@ -645,8 +664,17 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
 
     /** Retire runtime helpers while preserving the stored load balancers and their ENIs for restart. */
     @Override
-    public synchronized void stopManagedContainers() {
+    public void stopManagedContainers() {
         draining = true;
+        changes.writeLock().lock();
+        try {
+            retireHelpers();
+        } finally {
+            changes.writeLock().unlock();
+        }
+    }
+
+    private void retireHelpers() {
         if (!enabled()) {
             return;
         }
@@ -727,21 +755,29 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return -10;
     }
 
+    /** Returns once every change that has begun has ended. */
     @Override
-    public synchronized void beforeReset() {
+    public void beforeReset() {
         draining = true;
+        changes.writeLock().lock();
+        changes.writeLock().unlock();
     }
 
     @Override
-    public synchronized void clear() {
-        privateLinks.clear();
-        stopManagedContainers();
-        probeVpcs.clear();
-        attachments.clear();
+    public void clear() {
+        changes.writeLock().lock();
+        try {
+            privateLinks.clear();
+            stopManagedContainers();
+            probeVpcs.clear();
+            attachments.clear();
+        } finally {
+            changes.writeLock().unlock();
+        }
     }
 
     @Override
-    public synchronized void afterReset() {
+    public void afterReset() {
         draining = false;
     }
 
