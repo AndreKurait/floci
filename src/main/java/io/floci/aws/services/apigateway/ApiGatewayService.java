@@ -67,6 +67,7 @@ import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.parser.core.models.ParseOptions;
 import io.swagger.v3.parser.core.models.SwaggerParseResult;
+import io.swagger.v3.parser.util.DeserializationUtils;
 import io.swagger.v3.parser.util.OpenAPIDeserializer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -6355,9 +6356,51 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     private record ParsedOpenApi(OpenAPI openAPI, List<String> warnings) {}
 
+    /**
+     * Refuses a requirement whose scopes are not an array of strings. The parser leaves such a requirement out of its
+     * operation without a message, and the method would then be created with no authorizer, so it is public. The HTTP
+     * API import refuses the same document before it changes anything.
+     */
+    private static void requireReadableScopes(String specBody) {
+        if (!(Json.mapper().convertValue(DeserializationUtils.deserializeIntoTree(specBody, null), Object.class)
+                instanceof Map<?, ?> root)) {
+            return;
+        }
+        requireReadableScopes("the document", root.get("security"));
+        if (root.get("paths") instanceof Map<?, ?> paths) {
+            for (Map.Entry<?, ?> path : paths.entrySet()) {
+                if (!(path.getValue() instanceof Map<?, ?> items)) {
+                    continue;
+                }
+                for (Map.Entry<?, ?> item : items.entrySet()) {
+                    String method = String.valueOf(item.getKey());
+                    if (item.getValue() instanceof Map<?, ?> operation
+                            && (!method.startsWith("x-") || "x-amazon-apigateway-any-method".equals(method))) {
+                        requireReadableScopes(method + " " + path.getKey(), operation.get("security"));
+                    }
+                }
+            }
+        }
+    }
+
+    private static void requireReadableScopes(String owner, Object security) {
+        // A security that is not an array is the parser's own warning, as it was before this check.
+        if (!(security instanceof List<?> requirements)) {
+            return;
+        }
+        for (Object requirement : requirements) {
+            if (requirement instanceof Map<?, ?> schemes && schemes.values().stream()
+                    .anyMatch(scopes -> !(scopes instanceof List<?> names
+                            && names.stream().allMatch(String.class::isInstance)))) {
+                throw new AwsException("BadRequestException", "The security of " + owner + " must be an array of "
+                        + "objects that map the name of a security scheme to an array of strings", 400);
+            }
+        }
+    }
+
     private ParsedOpenApi parseOpenApiSpec(String region, String specBody, boolean failOnWarnings) {
-        SwaggerParseResult result = new OpenAPIParser()
-                .readContents(resolveOpenApiAwsVariables(region, specBody), null, null);
+        String resolved = resolveOpenApiAwsVariables(region, specBody);
+        SwaggerParseResult result = new OpenAPIParser().readContents(resolved, null, null);
         if (result.getOpenAPI() == null) {
             // ponytail: AWS names the parser that refused the document; a leading "swagger" key tells
             // the two apart for the truncated bodies seen so far, a real version probe if that stops holding.
@@ -6365,6 +6408,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     SWAGGER_FIRST_KEY.matcher(specBody).find() ? "Invalid OpenAPI input." : "Invalid OAS input", 400);
         }
         OpenAPI openAPI = result.getOpenAPI();
+        requireReadableScopes(resolved);
         validateImportedAuthorizers(openAPI);
         List<String> warnings = result.getMessages() != null ? new ArrayList<>(result.getMessages()) : new ArrayList<>();
         if (!warnings.isEmpty()) {
