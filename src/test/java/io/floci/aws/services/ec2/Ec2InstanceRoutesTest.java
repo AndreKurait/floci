@@ -181,6 +181,22 @@ class Ec2InstanceRoutesTest {
         assertEquals(List.of(new VpcRoutes.Entry("10.98.0.0/16", null, null)), routes.routesOf(app));
     }
 
+    /** Floci carries no traffic to a NAT gateway, and without the route it would go straight to its destination. */
+    @Test
+    void aRouteInsideTheVpcToANatGatewayIsABlackholeInTheInstance() {
+        Route toNat = new Route();
+        toNat.setDestinationCidrBlock("10.0.2.0/24");
+        toNat.setNatGatewayId("nat-1");
+        subnetTable.getRoutes().add(toNat);
+        when(ec2.isInsideVpc(ACCOUNT, REGION, VPC, "10.0.2.0/24")).thenReturn(true);
+        List<VpcRoutes.Entry> blackhole = List.of(new VpcRoutes.Entry("10.0.2.0/24", null, null));
+
+        assertEquals(blackhole, routes.routesOf(app));
+        routes.namespaceReady(app, false);
+
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(blackhole, FLOCI_HOSTS)), anyInt());
+    }
+
     @Test
     void anInstanceOfASubnetWithoutItsOwnTableGetsTheMainTablesRoutes() {
         Instance other = instance("i-other", "subnet-b", "10.0.2.4");
@@ -459,12 +475,41 @@ class Ec2InstanceRoutesTest {
                 fi
                 floci="$floci $addresses"
                 floci="$floci $(ip -4 route show default | awk '{print $3}')"
+                apart="$floci 10.0.0.3 $(ip -4 route show proto kernel | awk 'split($1, c, "/") == 2 && c[2] < 31 \
+                { split(c[1], p, "."); print p[1] "." p[2] "." p[3] "." p[4] + 1 }')"
                 covers() {
                   echo $floci | awk -v cidr="$1" 'function n(a, p) { split(a, p, "."); return ((p[1] * 256 + p[2]) \
                 * 256 + p[3]) * 256 + p[4] }
                     { split(cidr, c, "/"); base = n(c[1]); size = 2 ^ (32 - c[2]); for (i = 1; i <= NF; i++) { x = \
                 n($i); if (x >= base && x < base + size) found = 1 } }
                     END { exit !found }'
+                }
+                around() {
+                  echo $apart | awk -v cidr="$1" 'function n(a, p) { split(a, p, "."); return ((p[1] * 256 + p[2]) \
+                * 256 + p[3]) * 256 + p[4] }
+                    function put(base, prefix, size, i) { size = 2 ^ (32 - prefix);
+                      for (i = 1; i <= NF; i++) if (n($i) >= base && n($i) < base + size) {
+                        if (prefix < 32) { put(base, prefix + 1); put(base + size / 2, prefix + 1) }
+                        return }
+                      printf "%d.%d.%d.%d/%d\\n", base / 16777216, base / 65536 % 256, base / 256 % 256, base % 256, \
+                prefix }
+                    { split(cidr, c, "/"); put(n(c[1]), c[2] + 0) }'
+                }
+                blackhole_around() {
+                  ip -4 route show match "$1" | grep -q 'proto kernel' || return 1
+                  blocks=$(around "$1")
+                  [ -n "$blocks" ] && [ "$blocks" != "$1" ] || return 1
+                  whole=yes
+                  for block in $blocks; do
+                    keep="${keep}$block ${block%/32} "
+                    case "$(ip -4 route show exact "$block")" in
+                      ''|*'proto 252'*) ip route replace blackhole "$block" proto 252 || { echo "could not route \
+                $block blackhole" >&2; whole=''; status=1; } ;;
+                      *) echo "kept the route to $block that is not Floci's" >&2; whole='' ;;
+                    esac
+                  done
+                  [ -z "$whole" ] || echo "set the route to $1"
+                  return 0
                 }
                 tunnel() {
                   src=$(ip -4 route get "$1" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')
@@ -483,7 +528,9 @@ class Ec2InstanceRoutesTest {
                 else
                   keep="${keep}10.99.0.0/16 "
                 fi
-                if covers 192.0.2.7/32; then
+                if blackhole_around 192.0.2.7/32; then
+                  :
+                elif covers 192.0.2.7/32; then
                   echo 'left out the route to 192.0.2.7/32: it covers an address the namespace reaches Floci at' >&2
                 else
                   keep="${keep}192.0.2.7/32 192.0.2.7 "
