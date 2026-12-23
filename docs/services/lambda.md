@@ -1116,7 +1116,7 @@ tags the update started from.
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_API_BASE_PORT` | `12000` | First port in the Lambda Runtime API range |
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_API_BIND_HOST` | (unset) | The one local listener address for runtime connections; unset follows `QUARKUS_HTTP_HOST` (see below) |
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_API_MAX_PORT` | `12499` | Last port in the Lambda Runtime API range. One port is held per running container, so the range width caps concurrent executions. Each running container also holds two streaming Docker connections plus one per extension, so a wider range needs a matching `FLOCI_DOCKER_STREAMING_MAX_CONNECTIONS` |
-| `FLOCI_SERVICES_LAMBDA_CODE_PATH` | `./data/lambda-code` | Directory where Lambda ZIP files are stored |
+| `FLOCI_SERVICES_LAMBDA_CODE_PATH` | `./data/lambda-code` | Directory where the code of functions is unpacked. Functions and versions with the same package share its files there, so don't edit them in place; use [hot reload](#hot-reload-via-bind-mount) for that |
 | `FLOCI_SERVICES_LAMBDA_POLL_INTERVAL_MS` | `1000` | Event-source mapping poll interval (milliseconds) |
 | `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/Lambda` event source mapping metrics of a mapping with `MetricsConfig` `EventCount` |
 | `FLOCI_SERVICES_LAMBDA_ASYNC_RETRY_DELAY_SECONDS` | `60` | Wait before the first retry of a failed asynchronous invocation (seconds); the second waits twice this, `0` retries back to back |

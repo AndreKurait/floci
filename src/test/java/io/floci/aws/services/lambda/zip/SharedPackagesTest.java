@@ -37,6 +37,7 @@ class SharedPackagesTest {
             SharedPackages.Destination first = new SharedPackages.Destination(region.resolve("first"), "tasks", "first");
             try (DeploymentPackage unpacked = packages.open(source, first, () -> DeploymentPackage.of(zip))) {
                 unpacked.putObject(s3, "tasks", "first", "application/zip");
+                Files.createDirectory(first.codePath());
                 packages.installed(unpacked, first);
             }
 

@@ -2610,9 +2610,7 @@ class LambdaServiceTest {
 
         assertTrue(Files.isDirectory(v1Path), "a published version must have its own code directory");
         assertEquals("v1", Files.readString(v1Path.resolve("index.js")).trim());
-        assertFalse(Files.isSameFile(v1Path.resolve("index.js"),
-                Path.of(service.getFunction(REGION, "version-code-isolation-fn").getCodeLocalPath())
-                        .resolve("index.js")));
+        assertNotEquals(v1Path.toString(), service.getFunction(REGION, "version-code-isolation-fn").getCodeLocalPath());
 
         // Redeploy $LATEST. Extraction replaces its directory wholesale, which is what used to take
         // the published version's code with it.
@@ -3206,8 +3204,8 @@ class LambdaServiceTest {
         Path firstFile = Path.of(first.getCodeLocalPath()).resolve("index.js");
         Path secondFile = Path.of(second.getCodeLocalPath()).resolve("index.js");
         Path latestFile = Path.of(latest.getCodeLocalPath()).resolve("index.js");
-        assertFalse(Files.isSameFile(firstFile, secondFile));
-        assertFalse(Files.isSameFile(secondFile, latestFile));
+        assertNotEquals(firstFile, secondFile);
+        assertNotEquals(secondFile, latestFile);
 
         service.deleteFunction(REGION, name, first.getVersion());
 
