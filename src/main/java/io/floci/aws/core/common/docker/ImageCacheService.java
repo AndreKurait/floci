@@ -26,6 +26,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -50,6 +51,11 @@ public class ImageCacheService implements ImageProvider {
     private static final Pattern IMAGE_ID = Pattern.compile("sha256:[0-9a-f]{64}");
     private static final String DIGEST_STATUS = "Digest: ";
     private static final String PULL_TIMED_OUT = "Timed out pulling image ";
+    /** What Docker says when it gets no connection to a registry, as on a host without the internet. */
+    private static final Pattern NO_CONNECTION = Pattern.compile("dial tcp|no such host|network is unreachable|i/o timeout"
+            + "|request canceled while waiting for connection|Client\\.Timeout exceeded while awaiting headers");
+    /** How long a registry without a connection is not asked again for an image that a local one can stand in for. */
+    private static final long UNREACHABLE_NANOS = TimeUnit.MINUTES.toNanos(5);
 
     private final DockerClient dockerClient;
     private final List<EmulatorConfig.DockerConfig.RegistryCredential> registryCredentials;
@@ -58,7 +64,11 @@ public class ImageCacheService implements ImageProvider {
     private final Map<ImageKey, String> resolvedImages = new ConcurrentHashMap<>();
     private final Set<ImageKey> pulledImages = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
+    private final Map<String, Unreachable> unreachable = new ConcurrentHashMap<>();
     private volatile String daemonPlatform;
+
+    /** The last pull from a registry that got no connection. */
+    private record Unreachable(long since, String reason) {}
 
     @Inject
     public ImageCacheService(DockerClient dockerClient, EmulatorConfig config) {
@@ -207,22 +217,39 @@ public class ImageCacheService implements ImageProvider {
      * Pulls an image one of Floci's own containers runs. Where no registry can be reached, an image named by a tag and
      * its digest is the local one of that tag: {@code docker load} keeps an image's tags and drops its digests, so it
      * may well be the same, which nothing local can show.
+     *
+     * <p>Docker can need a long time to find out that it gets no connection. With such a local image at hand it is asked
+     * for one only once, and not again for the registry's other images in the next minutes.
      */
     private LocalImage pullOrUseTag(ImageKey imageKey, String platform) {
-        try {
+        String tagged = tagOfDigestReference(imageKey.imageUri());
+        InspectImageResponse local = tagged == null ? null : cachedImage(new ImageKey(tagged, imageKey.platform()));
+        if (local == null) {
             return pull(imageKey, platform, null);
-        } catch (RuntimeException failure) {
-            String tagged = tagOfDigestReference(imageKey.imageUri());
-            InspectImageResponse local = tagged == null || !registryUnreachable(failure)
-                    || Thread.currentThread().isInterrupted() ? null
-                    : cachedImage(new ImageKey(tagged, imageKey.platform()));
-            if (local == null) {
-                throw failure;
-            }
-            LOG.warnv("Could not pull image {0} ({1}). Using the local image {2} ({3}), which may be another version.",
-                    imageKey.imageUri(), failure.getMessage(), tagged, local.getId());
-            return new LocalImage(local, null);
         }
+        String registry = extractRegistryHost(imageKey.imageUri());
+        Unreachable last = unreachable.get(registry);
+        String reason = last != null && System.nanoTime() - last.since() < UNREACHABLE_NANOS ? last.reason() : null;
+        if (reason == null) {
+            try {
+                return pull(imageKey, platform, null, failure -> !withoutConnection(failure));
+            } catch (RuntimeException failure) {
+                if (!registryUnreachable(failure) || Thread.currentThread().isInterrupted()) {
+                    throw failure;
+                }
+                reason = failure.getMessage();
+                if (withoutConnection(failure)) {
+                    unreachable.put(registry, new Unreachable(System.nanoTime(), reason));
+                }
+            }
+        }
+        LOG.warnv("Could not pull image {0} ({1}). Using the local image {2} ({3}), which may be another version.",
+                imageKey.imageUri(), reason, tagged, local.getId());
+        return new LocalImage(local, null);
+    }
+
+    private static boolean withoutConnection(RuntimeException failure) {
+        return failure.getMessage() != null && NO_CONNECTION.matcher(failure.getMessage()).find();
     }
 
     /** {@code name:tag} of a {@code name:tag@digest} reference, null for any other. */
@@ -262,11 +289,16 @@ public class ImageCacheService implements ImageProvider {
      * @param platform the platform to ask the registry for, or null for the daemon's own
      */
     private LocalImage pull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials) {
+        return pull(imageKey, platform, credentials, failure -> true);
+    }
+
+    private LocalImage pull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials,
+                            Predicate<RuntimeException> repeats) {
         String imageUri = imageKey.imageUri();
         LOG.infov("Pulling image: {0}", imageUri);
         AtomicReference<ManifestDigestCallback> lastAttempt = new AtomicReference<>();
         try {
-            runWithRetry(imageUri, MAX_PULL_ATTEMPTS, INITIAL_BACKOFF_MS, () -> {
+            runWithRetry(imageUri, MAX_PULL_ATTEMPTS, INITIAL_BACKOFF_MS, repeats, () -> {
                 AuthConfig attemptCredentials = credentials == null ? null
                         : Objects.requireNonNull(credentials.get(), "Pull credential source returned null");
                 PullImageCmd pullImage = dockerClient.pullImageCmd(imageUri);
@@ -366,13 +398,19 @@ public class ImageCacheService implements ImageProvider {
      */
     static void runWithRetry(String imageUri, int maxAttempts, long initialBackoffMs,
                              PullAttempt attempt) throws InterruptedException {
+        runWithRetry(imageUri, maxAttempts, initialBackoffMs, failure -> true, attempt);
+    }
+
+    /** As above, but only while {@code repeats} accepts the failure. */
+    private static void runWithRetry(String imageUri, int maxAttempts, long initialBackoffMs,
+                                     Predicate<RuntimeException> repeats, PullAttempt attempt) throws InterruptedException {
         long backoffMs = initialBackoffMs;
         for (int i = 1; i <= maxAttempts; i++) {
             try {
                 attempt.run();
                 return;
             } catch (RuntimeException e) {
-                if (!isTransientPullFailure(e) || i == maxAttempts) {
+                if (!isTransientPullFailure(e) || i == maxAttempts || !repeats.test(e)) {
                     throw e;
                 }
                 LOG.warnv(e, "Transient image pull failure for {0} (attempt {1}/{2}). "
