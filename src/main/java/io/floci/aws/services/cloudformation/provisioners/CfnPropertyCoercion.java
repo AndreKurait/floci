@@ -42,10 +42,10 @@ public final class CfnPropertyCoercion {
 
     static JsonNode coerce(RequestShapeModel model, String resourceType, JsonNode props) {
         String shape = model.operations().get(resourceType);
-        return shape == null || props == null || !props.isObject() ? props : coerce(model, shape, props);
+        return shape == null || props == null || !props.isObject() ? props : coerceShape(model, shape, props);
     }
 
-    private static JsonNode coerce(RequestShapeModel model, String shapeName, JsonNode value) {
+    private static JsonNode coerceShape(RequestShapeModel model, String shapeName, JsonNode value) {
         Shape shape = model.shapes().get(shapeName);
         if (shape == null || value == null || CloudFormationTemplateEngine.callsIntrinsic(value)) {
             return value;
@@ -65,7 +65,7 @@ public final class CfnPropertyCoercion {
         for (Map.Entry<String, JsonNode> member : value.properties()) {
             String memberShape = shape.members().get(member.getKey());
             out.set(member.getKey(), memberShape == null ? member.getValue()
-                    : coerce(model, memberShape, member.getValue()));
+                    : coerceShape(model, memberShape, member.getValue()));
         }
         return out;
     }
@@ -73,7 +73,7 @@ public final class CfnPropertyCoercion {
     private static JsonNode map(RequestShapeModel model, Shape shape, JsonNode value) {
         ObjectNode out = JsonNodeFactory.instance.objectNode();
         for (Map.Entry<String, JsonNode> entry : value.properties()) {
-            out.set(entry.getKey(), coerce(model, shape.element(), entry.getValue()));
+            out.set(entry.getKey(), coerceShape(model, shape.element(), entry.getValue()));
         }
         return out;
     }
@@ -81,7 +81,7 @@ public final class CfnPropertyCoercion {
     private static JsonNode list(RequestShapeModel model, Shape shape, JsonNode value) {
         ArrayNode out = JsonNodeFactory.instance.arrayNode();
         for (JsonNode item : value) {
-            out.add(coerce(model, shape.element(), item));
+            out.add(coerceShape(model, shape.element(), item));
         }
         return out;
     }
