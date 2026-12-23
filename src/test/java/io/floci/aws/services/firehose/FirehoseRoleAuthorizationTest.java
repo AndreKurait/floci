@@ -258,6 +258,18 @@ class FirehoseRoleAuthorizationTest {
     }
 
     @Test
+    void theGlueTableIsCheckedInTheLowerCaseGlueStoresItsNamesIn() {
+        SchemaConfiguration spelled = schema(ROLE);
+        spelled.setDatabaseName("DB");
+        spelled.setTableName("Events");
+        String glue = "arn:aws:glue:eu-west-1:" + ACCOUNT + ":";
+        allowOn(List.of("glue:GetTable"), glue + "catalog\",\"" + glue + "database/db\",\"" + glue + "table/db/events");
+        assertEquals(Optional.empty(), access.tableReadRefusal(stream, spelled, "eu-west-1"));
+        allowOn(List.of("glue:GetTable"), glue + "catalog\",\"" + glue + "database/DB\",\"" + glue + "table/DB/Events");
+        assertTrue(access.tableReadRefusal(stream, spelled, "eu-west-1").isPresent());
+    }
+
+    @Test
     void aSchemaRoleThatDoesNotTrustFirehoseOrDoesNotExistReadsNoTable() {
         allow(List.of("glue:GetTable"));
         assertEquals("DataFormatConversion.InvalidGlueRole", tableRefusal(ROLE + "-deleted", "us-east-1").code());

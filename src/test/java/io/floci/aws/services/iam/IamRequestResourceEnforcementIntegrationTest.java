@@ -4381,6 +4381,59 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(getTable(user, database, "orders"), "glue:GetTable");
     }
 
+    /**
+     * Glue finds a database, a table and a function by its name in any case and stores it in lower case, so a request
+     * is checked on the stored name however it spells it: an allow and a deny on it both hold, for a name, for the
+     * name a create gives and for a whole ARN, whose tags are the stored resource's.
+     */
+    @Test
+    void aGlueNameIsCheckedInTheLowerCaseGlueStoresItIn() {
+        String database = "res_case_" + suffix();
+        String spelled = database.toUpperCase(Locale.ROOT);
+        String glueArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT + ":";
+        String table = glueArn + "table/" + database + "/orders";
+        String function = glueArn + "userDefinedFunction/" + database + "/mask";
+        glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"" + database + "\"}}").statusCode(200);
+        cleanup.register(() -> glue("DeleteDatabase", "{\"Name\":\"" + database + "\"}"));
+        glue("CreateTable", "{\"DatabaseName\":\"" + database + "\",\"TableInput\":{\"Name\":\"orders\"}}")
+                .statusCode(200);
+        glue("CreateUserDefinedFunction", "{\"DatabaseName\":\"" + database + "\",\"FunctionInput\":{"
+                + "\"FunctionName\":\"mask\",\"ClassName\":\"example.Mask\"}}").statusCode(200);
+        glue("TagResource", "{\"ResourceArn\":\"" + glueArn + "database/" + database
+                + "\",\"TagsToAdd\":{\"team\":\"data\"}}").statusCode(200);
+
+        String getFunction = "{\"DatabaseName\":\"" + spelled + "\",\"FunctionName\":\"Mask\"}";
+        User user = user("res-glue-case");
+        user.policy(allowOn("glue:GetTable", List.of(glueArn + "catalog", glueArn + "database/" + database, table))
+                + "," + allowOn("glue:GetUserDefinedFunction",
+                List.of(glueArn + "catalog", glueArn + "database/" + database, function)));
+        getTable(user, spelled, "Orders").statusCode(200);
+        glue(user, "GetUserDefinedFunction", getFunction).statusCode(200);
+
+        user.policy(allowOn("glue:*", "*") + "," + denyOn("glue:*", table) + "," + denyOn("glue:*", function));
+        refusedJson(getTable(user, spelled, "Orders"), "glue:GetTable");
+        refusedJson(glue(user, "DeleteTable", "{\"DatabaseName\":\"" + spelled + "\",\"Name\":\"Orders\"}"),
+                "glue:DeleteTable");
+        refusedJson(glue(user, "BatchDeleteTable", "{\"DatabaseName\":\"" + spelled
+                + "\",\"TablesToDelete\":[\"Orders\"]}"), "glue:BatchDeleteTable");
+        refusedJson(glue(user, "GetUserDefinedFunction", getFunction), "glue:GetUserDefinedFunction");
+        refusedJson(glue(user, "DeleteUserDefinedFunction", getFunction), "glue:DeleteUserDefinedFunction");
+
+        String denied = "res_case_new_" + suffix();
+        String spelledArn = "{\"ResourceArn\":\"" + glueArn + "database/" + spelled + "\"";
+        user.policy(allowOn("glue:*", "*") + "," + denyOn("glue:CreateDatabase", glueArn + "database/" + denied) + ","
+                + denyOn("glue:TagResource", glueArn + "database/" + database));
+        refusedJson(glue(user, "CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"" + denied.toUpperCase(Locale.ROOT)
+                + "\"}}"), "glue:CreateDatabase");
+        refusedJson(glue(user, "TagResource", spelledArn + ",\"TagsToAdd\":{\"team\":\"web\"}}"),
+                "glue:TagResource");
+        glue(user, "GetTags", spelledArn + "}").statusCode(200).body("Tags.team", equalTo("data"));
+
+        user.policy(allowOn("glue:*", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"glue:GetDatabase\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        refusedJson(glue(user, "GetDatabase", "{\"Name\":\"" + spelled + "\"}"), "glue:GetDatabase");
+    }
+
     /** A Glue database is checked on the catalog and {@code database/<name>}, and a job on {@code job/<name>}. */
     /**
      * A request is checked on an ARN two structures deep in it too, of a type the Service Reference lists for its
@@ -5744,6 +5797,10 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     private static ValidatableResponse glue(String operation, String body) {
         return adminJson("glue", "AWSGlue." + operation).body(body).post("/").then();
+    }
+
+    private static ValidatableResponse glue(User user, String operation, String body) {
+        return send(user, "glue", "AWSGlue." + operation, "1.1", body);
     }
 
     private static ValidatableResponse getTable(User user, String database, String table) {

@@ -1846,6 +1846,32 @@ class GlueServiceTest {
         assertEquals(Map.of(), glueService.storedTags(functionArn));
     }
 
+    @Test
+    void anArnSpellingALowerCaseNameAnotherWayTagsTheStoredResource() {
+        String glue = "arn:aws:glue:" + REGION + ":000000000000:";
+        createTaggedTableAndFunction(glue + "table/DB1/Tagged", glue + "userDefinedFunction/Db1/TAGGED_FN");
+
+        assertEquals(Map.of("team", "data"), glueService.storedTags(glue + "table/db1/tagged"));
+        assertEquals(Map.of("team", "data"), glueService.getTags(glue + "userDefinedFunction/db1/tagged_fn", REGION));
+        assertEquals(Map.of("team", "data"), glueService.getTags(glue + "table/db1/TAGGED", REGION));
+        glueService.untagResource(glue + "table/Db1/tagged", List.of("team"), REGION);
+        assertEquals(Map.of(), glueService.storedTags(glue + "table/db1/tagged"));
+    }
+
+    @Test
+    void aStoredArnLowersOnlyTheNamesGlueStoresInLowerCase() {
+        String glue = "arn:aws:glue:us-east-1:111122223333:";
+        assertEquals(glue + "database/sales", GlueService.storedArn(glue + "database/Sales"));
+        assertEquals(glue + "table/sales/orders", GlueService.storedArn(glue + "table/Sales/ORDERS"));
+        assertEquals(glue + "userDefinedFunction/sales/mask",
+                GlueService.storedArn(glue + "userDefinedFunction/Sales/Mask"));
+        for (String other : List.of(glue + "job/Nightly", glue + "crawler/Daily", glue + "registry/Events",
+                glue + "schema/Events/Order", glue + "catalog", "arn:aws:athena:us-east-1:111122223333:database/Sales",
+                "Sales")) {
+            assertEquals(other, GlueService.storedArn(other));
+        }
+    }
+
     private void createTaggedTableAndFunction(String tableArn, String functionArn) {
         Table table = new Table();
         table.setName("tagged");

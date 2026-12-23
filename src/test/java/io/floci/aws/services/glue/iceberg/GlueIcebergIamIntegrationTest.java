@@ -89,6 +89,9 @@ class GlueIcebergIamIntegrationTest {
                         + "\"Resource\":\"arn:aws:glue:us-east-1:000000000000:table/refused/t\"}"))) {
             refused(send(user.signer("glue"), "GET", "/iceberg/v1/catalogs/:/namespaces/refused/tables/t", null),
                     "glue:GetTable");
+            // Glue stores both names in lower case, and the check names them so.
+            refused(send(user.signer("glue"), "GET", "/iceberg/v1/catalogs/:/namespaces/Refused/tables/T", null),
+                    "glue:GetTable");
         }
         send(AwsRequestSigner.signedAs("test", "test", "glue"), "GET", "/iceberg/v1/config", null).then()
                 .statusCode(200).body("overrides.prefix", equalTo("catalogs/:"));

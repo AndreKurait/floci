@@ -1050,15 +1050,23 @@ def test_a_create_making_a_type_nested_under_its_parent_names_it_from_the_parent
 
 def test_a_member_documented_as_stored_as_a_lowercase_string_fills_its_variable_in_lower_case(isolated, tmp_path):
     formats = {"group": "arn:${Partition}:svc:${Region}:${Account}:group:${GroupName}",
+               "store": "arn:${Partition}:svc:${Region}:${Account}:store:${StoreName}",
+               "table": "arn:${Partition}:svc:${Region}:${Account}:table:${TableName}",
                "thing": "arn:${Partition}:svc:${Region}:${Account}:thing:${ThingId}"}
-    api = model({"CreateGroup": {"GroupName": "String"}, "GetThing": {"ThingId": "String"}})
+    api = model({"CreateGroup": {"GroupName": "String"}, "GetTable": {"TableName": "String"},
+                 "GetThing": {"ThingId": "String"}, "UpdateStore": {"StoreName": "String"}})
     api["shapes"]["CreateGroupIn"]["members"]["GroupName"]["documentation"] = (
         "<p>The name of the group. This value is stored as a lowercase string.</p>")
+    api["shapes"]["GetTableIn"]["members"]["TableName"]["documentation"] = (
+        "<p>The name of the table. For Hive compatibility, this name is entirely lowercase.</p>")
+    api["shapes"]["UpdateStoreIn"]["members"]["StoreName"]["documentation"] = (
+        "<p>The name of the store. For Hive compatibility, this is folded to lowercase.</p>")
     api["shapes"]["GetThingIn"]["members"]["ThingId"]["documentation"] = "<p>The id of the thing.</p>"
     write_models(tmp_path, {"svc": api})
-    document = r.build([reference("svc", {"CreateGroup": ["group"], "GetThing": ["thing"]}, formats)], "test",
-                       tmp_path, "botocore test")
-    assert document["lowercasedVariables"] == {"svc": {"group": ["GroupName"]}}
+    document = r.build([reference("svc", {"CreateGroup": ["group"], "GetTable": ["table"], "GetThing": ["thing"],
+                                          "UpdateStore": ["store"]}, formats)], "test", tmp_path, "botocore test")
+    assert document["lowercasedVariables"] == {"svc": {"group": ["GroupName"], "store": ["StoreName"],
+                                                       "table": ["TableName"]}}
     assert r.derive(document, tmp_path) == []
     document["lowercasedVariables"] = {}
     assert any("lowercasedVariables differs from botocore" in problem for problem in r.derive(document, tmp_path))
