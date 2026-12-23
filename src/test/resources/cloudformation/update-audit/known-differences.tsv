@@ -8,7 +8,7 @@ EventSource	ba	lambda-esm.functionResponseTypes	open: no AWS page says what drop
 EventSource	ba	lambda-esm.parallelizationFactor	the default is written instead of none
 EventSource	ba	lambda-esm.reportBatchItemFailures	open: no AWS page says what dropping it does
 FileSystem	ba	efs-lifecycle	an empty configuration is no lifecycle policy
-Firehose	ba	streams.Destinations	gap: a dropped Prefix, BufferingHints or CompressionFormat stays
+Firehose	ba	streams.Destinations	open: UpdateDestination keeps what a call leaves out, but no AWS page says what a stack update sends
 GlobalTable	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of its attribute
 Group	ba	autoscaling-groups.defaultInstanceWarmup	open: no AWS page says what dropping it does
 Group	ba	autoscaling-groups.healthCheckType	open: no AWS page says what dropping it does
@@ -24,9 +24,9 @@ PrefixList	both	ec2-managed-prefix-lists	an update makes new versions
 PrefixListSize	both	ec2-managed-prefix-lists.state	the state names the last change
 Queue	ba	sqs-queues.attributes	the queue has the default without storing it
 QueueFifo	ab	sqs-queues.attributes	the queue has the default without storing it
-QueueFifo	ba	sqs-queues.attributes.DeduplicationScope	gap: a dropped DeduplicationScope stays
+QueueFifo	ba	sqs-queues.attributes.DeduplicationScope	AWS keeps it when an update drops it
 QueueFifo	ba	sqs-queues.attributes.DelaySeconds	the queue has the default without storing it
-QueueFifo	ba	sqs-queues.attributes.FifoThroughputLimit	gap: a dropped FifoThroughputLimit stays
+QueueFifo	ba	sqs-queues.attributes.FifoThroughputLimit	AWS keeps it when an update drops it
 QueueFifo	ba	sqs-queues.attributes.MaximumMessageSize	the queue has the default without storing it
 QueueFifo	ba	sqs-queues.attributes.ReceiveMessageWaitTimeSeconds	the queue has the default without storing it
 QueueFifo	ba	sqs-queues.attributes.VisibilityTimeout	the queue has the default without storing it
