@@ -1033,6 +1033,103 @@ class VpcPublicPeerRoutingTest {
         assertTrue(latest("peer").contains("accept"), "what the failed pass closed is routed again");
     }
 
+    @Test
+    void frontendsPublishTogetherInOnePassAndNothingTwice() {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        clearInvocations(ec2);
+        List<VpcRoutingManager.FrontendListeners> open = List.of(listeners("zone-a", 2, Set.of(443)),
+                listeners("zone-b", 3, Set.of(443)));
+
+        manager.publishFrontendListeners(open);
+
+        assertEquals(1, passes());
+        for (int host : List.of(2, 3)) {
+            String helper = host == 2 ? "zone-a" : "zone-b";
+            assertTrue(latest(helper).contains("ip daddr 172.18.0." + host + " tcp dport { 443 }"));
+            assertEquals(Optional.of("172.18.0." + host), manager.publicFrontendTransport(ACCOUNT, REGION, helper));
+        }
+        manager.publishFrontendListeners(open);
+        assertEquals(1, passes(), "what is published already needs no pass");
+        manager.publishFrontendListeners(List.of(listeners("zone-a", 2, Set.of(443)), listeners("zone-b", 3, Set.of())));
+        assertEquals(2, passes());
+        assertFalse(latest("zone-b").contains("tcp dport { 443 }"));
+    }
+
+    // Catches: a pass the shutdown ended or left out counted as finished, so that this one is left out too.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void publishingTheSamePortsWritesWhatTheShutdownLeftOut(boolean duringThePass) {
+        frontend("zone-a", 2);
+        String route = frontend("leaving", 3) + "/32 via";
+        List<VpcRoutingManager.FrontendListeners> open = List.of(listeners("zone-a", 2, Set.of(443)));
+        manager.publishFrontendListeners(open);
+        if (duringThePass) {
+            when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenAnswer(invocation -> {
+                manager.beginShutdown();
+                return List.of(gateway);
+            });
+        } else {
+            manager.beginShutdown();
+        }
+        manager.prepareNamespaceRemoval("leaving");
+        assertTrue(latest("zone-a").contains(route), "the shutdown left its routes alone");
+
+        manager.publishFrontendListeners(open);
+
+        assertFalse(latest("zone-a").contains(route));
+        assertTrue(latest("zone-a").contains("tcp dport { 443 }"));
+    }
+
+    @Test
+    void aFrontendThatMayNotPublishLeavesTheOthersOfItsBatchClosed() {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+
+        assertThrows(IllegalArgumentException.class, () -> manager.publishFrontendListeners(
+                List.of(listeners("zone-a", 2, Set.of(443)), listeners("zone-b", 4, Set.of(443)))));
+
+        assertFalse(latest("zone-a").contains("tcp dport { 443 }"));
+        manager.reconcile();
+        assertFalse(latest("zone-a").contains("tcp dport { 443 }"));
+    }
+
+    @Test
+    void aFrontendsInterfaceIsMadeWithoutHoldingUpOtherRoutesAndIsRoutedOnlyOnceComplete() throws Exception {
+        frontend("peer", 9);
+        prepareNamespace("frontend", 2, true);
+        CountDownLatch connecting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(docker.connectToNetworkCmd().withNetworkId(anyString()).withContainerId("frontend").exec())
+                .thenAnswer(invocation -> {
+                    connecting.countDown();
+                    assertTrue(release.await(10, TimeUnit.SECONDS));
+                    return null;
+                });
+        CompletableFuture<String> attached = CompletableFuture.supplyAsync(() -> manager.attachPublicFrontend(
+                ACCOUNT, REGION, interfaceFor("frontend", 2), "frontend"), Thread::startVirtualThread);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        try {
+            assertTrue(connecting.await(5, TimeUnit.SECONDS));
+            routes.add(route("192.0.2.0/24", "missing-gateway", "blackhole"));
+            Thread pass = reconcileInBackground(failure);
+            pass.join(5000);
+            assertFalse(pass.isAlive(), "a pass waited for another frontend's interface");
+            assertFalse(latest("peer").contains("198.51.100.2"));
+            assertTrue(manager.publicFrontendTransport(ACCOUNT, REGION, "frontend").isEmpty());
+        } finally {
+            release.countDown();
+        }
+        assertNull(failure.get());
+        assertEquals("198.51.100.2", attached.get(5, TimeUnit.SECONDS));
+        manager.register(identity("frontend", 2), "frontend", List.of());
+        assertTrue(latest("peer").contains("198.51.100.2/32 via 240.0.0.2"));
+    }
+
+    private static VpcRoutingManager.FrontendListeners listeners(String helper, int host, Set<Integer> ports) {
+        return new VpcRoutingManager.FrontendListeners(ACCOUNT, REGION, helper, helper, ports, "172.18.0." + host, null);
+    }
+
     private String frontend(String helper, int host) {
         prepareNamespace(helper, host, true);
         String address = manager.attachPublicFrontend(ACCOUNT, REGION, interfaceFor(helper, host), helper);

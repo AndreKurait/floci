@@ -25,6 +25,8 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -58,6 +60,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** The route passes of namespaces that arrive in a burst or leave in a shutdown. */
@@ -163,6 +167,41 @@ class VpcRoutingArrivalBurstTest {
         }
         assertEquals(burst, waves.get());
         assertEquals(burst + 1, routed.size(), "each namespace's routes are written once: " + routed);
+    }
+
+    @Test
+    void namespacesThatStartTogetherAreGuardedSideBySideAndRoutedInOnePass() throws Exception {
+        CountDownLatch guarding = new CountDownLatch(3);
+        CountDownLatch routing = new CountDownLatch(3);
+        beforeExec = (helper, guard) -> {
+            // Each wave gets past here only when all three run at once.
+            CountDownLatch wave = guard ? guarding : routing;
+            assertTrue(guard || guarded.size() == 3, "no routes before every guard");
+            wave.countDown();
+            await(wave);
+        };
+
+        CompletableFuture.runAsync(() -> manager.registerAll(List.of(namespace(1), namespace(2), namespace(3)),
+                List.of()), threads).get(15, TimeUnit.SECONDS);
+
+        assertEquals(Set.of("helper-1", "helper-2", "helper-3"), Set.copyOf(routed));
+        assertEquals(3, routed.size());
+        verify(ec2, times(1)).describeRouteTables(REGION, List.of(), Map.of());
+    }
+
+    @Test
+    void oneNamespaceThatCannotBeGuardedLeavesNoneOfItsBatchRouted() throws Exception {
+        beforeExec = (helper, guard) -> {
+            if (helper.equals("helper-2")) {
+                throw new IllegalStateException("Docker is unavailable");
+            }
+        };
+
+        assertThrows(IllegalStateException.class,
+                () -> manager.registerAll(List.of(namespace(1), namespace(2), namespace(3)), List.of()));
+        register(4).get(15, TimeUnit.SECONDS);
+
+        assertEquals(List.of("helper-4"), routed);
     }
 
     @Test
@@ -308,6 +347,27 @@ class VpcRoutingArrivalBurstTest {
         assertEquals(List.of("helper-0"), routed);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aBatchTheShutdownOvertakesIsRefusedAsALaterOneIs(boolean guarding) throws Exception {
+        registerOneByOne(1);
+        beforeExec = (helper, guard) -> {
+            if (guard == guarding) {
+                manager.beginShutdown();
+            }
+        };
+
+        IllegalStateException overtaken = assertThrows(IllegalStateException.class,
+                () -> manager.registerAll(List.of(namespace(1), namespace(2)), List.of()));
+        IllegalStateException late = assertThrows(IllegalStateException.class,
+                () -> manager.registerAll(List.of(namespace(3), namespace(4)), List.of()));
+
+        assertTrue(overtaken.getMessage().contains("shutting down"), overtaken.getMessage());
+        assertTrue(late.getMessage().contains("shutting down"), late.getMessage());
+        assertEquals(List.of("helper-0", "helper-1", "helper-2"), guarded);
+        assertEquals(guarding ? List.of() : List.of("helper-1"), written(1));
+    }
+
     // Catches: one failure and stack trace per namespace, when Docker answers for none of them.
     @Test
     void namespacesThatCannotBeQuarantinedAreNamedInOneError() throws Exception {
@@ -357,13 +417,17 @@ class VpcRoutingArrivalBurstTest {
     }
 
     private CompletableFuture<Void> register(int index) {
-        SecurityGroupNftCompiler.Endpoint identity = new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc",
-                "eni-" + index, "10.0.0.1" + index, "172.18.0.1" + index, Set.of("sg"), List.of(), List.of(), false,
-                Set.of("10.0.0.1" + index));
+        SecurityGroupNftCompiler.Endpoint identity = namespace(index).identity();
         return CompletableFuture.runAsync(() -> {
             arrivalThreads.add(Thread.currentThread());
             manager.register(identity, "helper-" + index, List.of());
         }, threads);
+    }
+
+    private static VpcRoutingManager.Namespace namespace(int index) {
+        return new VpcRoutingManager.Namespace(new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc",
+                "eni-" + index, "10.0.0.1" + index, "172.18.0.1" + index, Set.of("sg"), List.of(), List.of(), false,
+                Set.of("10.0.0.1" + index)), "helper-" + index);
     }
 
     private ExecCreateCmd create(String helper) {

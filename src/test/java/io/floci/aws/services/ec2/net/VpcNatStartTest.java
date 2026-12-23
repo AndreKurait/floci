@@ -39,6 +39,8 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -342,13 +344,15 @@ class VpcNatStartTest {
         assertEquals(Set.of(), running);
     }
 
-    @Test
-    void aRestartBringsBackAVpcsGatewaysTogetherBeforeItsFirstNamespaceIsRouted() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRestartBringsBackAVpcsGatewaysTogetherBeforeItsFirstNamespaceIsRouted(boolean batch) throws Exception {
         for (String id : List.of("nat-1", "nat-12", "nat-13")) {
             declare(1, id).setState("available");
         }
         Block block = blockStarts();
-        CompletableFuture<Void> first = register(1);
+        CompletableFuture<Void> first = batch ? async(() -> manager.registerAll(
+                List.of(new VpcRoutingManager.Namespace(identity(1), "helper-1")), List.of())) : register(1);
         block.entered(3);
         register(2).get(15, TimeUnit.SECONDS);
         assertFalse(first.isDone());
@@ -565,10 +569,13 @@ class VpcNatStartTest {
     }
 
     private CompletableFuture<Void> register(int number) {
-        SecurityGroupNftCompiler.Endpoint identity = new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION,
+        return async(() -> manager.register(identity(number), "helper-" + number, List.of()));
+    }
+
+    private static SecurityGroupNftCompiler.Endpoint identity(int number) {
+        return new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION,
                 "vpc-" + number, "eni-" + number, "10." + number + ".0.10", "172.18.0." + number, Set.of("sg"),
                 List.of(), List.of(), false, Set.of("10." + number + ".0.10"));
-        return async(() -> manager.register(identity, "helper-" + number, List.of()));
     }
 
     private CompletableFuture<Void> async(Runnable call) {

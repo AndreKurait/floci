@@ -55,6 +55,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
@@ -184,6 +185,58 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                         vpc.equals(attachment.getVpcId()) && "available".equals(attachment.getState())));
     }
 
+    /** A protected namespace to route: the endpoint it serves and its helper. */
+    public record Namespace(SecurityGroupNftCompiler.Endpoint identity, String helper) {}
+
+    /**
+     * {@link #register} for new namespaces that start together, such as a load balancer's zones: their devices are
+     * found side by side and one pass writes all their routes. None is routed when the guard of one fails.
+     */
+    public void registerAll(List<Namespace> batch, List<String> resolvers) {
+        if (!enabled() || batch.isEmpty()) {
+            return;
+        }
+        requireRunning();
+        validateConfiguration();
+        Map<Namespace, String> subnets = new LinkedHashMap<>();
+        batch.forEach(member -> subnets.put(member, nativeSubnet(member.identity())));
+        requireActive();
+        if (batch.stream().anyMatch(member -> holds(key(member.identity()), member.helper()))) {
+            throw new IllegalStateException("A protected namespace is routed already");
+        }
+        Map<Namespace, Endpoint> guarded = new ConcurrentHashMap<>();
+        PolicyApplyBatch.run(batch.stream().<Runnable>map(member -> () -> guarded.put(member, new Endpoint(
+                member.identity(), subnets.get(member), member.helper(),
+                guardedDevice(member.helper(), member.identity().logicalAddress()), List.copyOf(resolvers)))).toList(),
+                routeWriteConcurrency());
+        for (Namespace member : batch) {
+            SecurityGroupNftCompiler.Endpoint identity = member.identity();
+            RequestScopes.runAs(identity.accountId(), identity.region(),
+                    () -> restoreNats(identity.accountId(), identity.region(), identity.vpcId()));
+        }
+        synchronized (this) {
+            requireActive();
+            batch.forEach(member -> endpoints.put(key(member.identity()), guarded.get(member)));
+            reconcileUnlessStopping();
+            if (guarded.values().stream().anyMatch(endpoint -> endpoint.applied == null)) {
+                requireRunning();
+            }
+        }
+    }
+
+    /** The subnet of the native interface {@code identity} names, which must be the one it describes. */
+    private String nativeSubnet(SecurityGroupNftCompiler.Endpoint identity) {
+        return RequestScopes.callAs(identity.accountId(), identity.region(), () -> {
+            NetworkInterface eni = ec2.describeNetworkInterfaces(identity.accountId(), identity.region(),
+                    List.of(identity.eniId()), Map.of()).networkInterfaces().getFirst();
+            if (!identity.vpcId().equals(eni.getVpcId())
+                    || !identity.logicalAddress().equals(eni.getPrivateIpAddress())) {
+                throw new IllegalStateException("Protected namespace does not match its native network interface");
+            }
+            return eni.getSubnetId();
+        });
+    }
+
     /**
      * Called before the namespace's workload starts. Returns once its routes are installed: a burst of new namespaces
      * finds its devices side by side, and one pass then writes all their routes.
@@ -194,27 +247,22 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
         requireRunning();
         validateConfiguration();
+        String subnet = nativeSubnet(identity);
         RequestScopes.runAs(identity.accountId(), identity.region(), () -> {
-            NetworkInterface eni = ec2.describeNetworkInterfaces(identity.accountId(), identity.region(),
-                    List.of(identity.eniId()), Map.of()).networkInterfaces().getFirst();
-            if (!identity.vpcId().equals(eni.getVpcId())
-                    || !identity.logicalAddress().equals(eni.getPrivateIpAddress())) {
-                throw new IllegalStateException("Protected namespace does not match its native network interface");
-            }
-            String key = key(identity.accountId(), identity.region(), identity.eniId());
+            String key = key(identity);
             requireActive();
             if (holds(key, helper)) {
                 synchronized (this) {
                     requireActive();
                     if (holds(key, helper)) {
-                        registerRetained(key, endpoints.get(key), identity, eni.getSubnetId(), resolvers);
+                        registerRetained(key, endpoints.get(key), identity, subnet, resolvers);
                         return;
                     }
                 }
             }
             // Nothing else names a new namespace yet, so guarding it and finding its device need no monitor, and do not
             // wait for a pass in progress.
-            Endpoint endpoint = new Endpoint(identity, eni.getSubnetId(), helper,
+            Endpoint endpoint = new Endpoint(identity, subnet, helper,
                     guardedDevice(helper, identity.logicalAddress()), List.copyOf(resolvers));
             // Before a pass can take the namespace up, so that the routes it gets include its gateways.
             restoreNats(identity.accountId(), identity.region(), identity.vpcId());
@@ -466,28 +514,43 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         publishPublicInstances();
     }
 
-    public synchronized String attachPublicFrontend(String account, String region, NetworkInterface eni,
-                                                   String helper) {
+    /**
+     * Gives the helper of a public frontend an address and an interface on the public transport network. The interface
+     * is made without the monitor, so the zones of a load balancer make theirs at once; until it is complete no
+     * namespace, not even its own, is routed to it.
+     */
+    public String attachPublicFrontend(String account, String region, NetworkInterface eni, String helper) {
         if (!enabled()) {
             throw new AwsException("UnsupportedOperation", "Public protected frontends require VPC packet routing.", 400);
         }
         requireActive();
         validateConfiguration();
-        String key = key(account, region, eni.getNetworkInterfaceId());
-        if (publicAddresses.containsKey(key)) {
-            throw new IllegalStateException("This interface already owns a public address");
-        }
-        String publicIp = allocateFrontendAddress();
         NetworkNamespaceLease namespace = namespace(helper);
-        PublicAddress address = new PublicAddress(publicIp, namespace);
-        publicAddresses.put(key, address);
-        String network = publicNetwork();
+        PublicAddress address;
+        String network;
+        synchronized (this) {
+            requireActive();
+            String key = key(account, region, eni.getNetworkInterfaceId());
+            if (publicAddresses.containsKey(key)) {
+                throw new IllegalStateException("This interface already owns a public address");
+            }
+            address = new PublicAddress(allocateFrontendAddress(), namespace);
+            publicAddresses.put(key, address);
+            network = publicNetwork();
+        }
         docker.connectToNetworkCmd().withNetworkId(network).withContainerId(helper).exec();
-        address.transport = networkAddress(helper, network);
-        address.device = deviceFor(helper, address.transport);
-        run(helper, VpcRoutingCommands.publicAddress(publicIp, eni.getPrivateIpAddress(), address.device));
-        address.dnsTransport = address.transport;
-        return publicIp;
+        String transport = networkAddress(helper, network);
+        String device = deviceFor(helper, transport);
+        run(helper, VpcRoutingCommands.publicAddress(address.address, eni.getPrivateIpAddress(), device));
+        synchronized (this) {
+            requireActive();
+            address.device = device;
+            address.transport = transport;
+            address.dnsTransport = transport;
+            // Every namespace's routes name it from the next pass on.
+            lastPassFinished = false;
+        }
+        return address.address;
     }
 
     public synchronized Optional<String> publicAddress(String account, String region, String eni) {
@@ -548,14 +611,59 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
 
     public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
                                                        Set<Integer> ports, String externalTransport, String externalIpv6) {
+        publishFrontendListeners(List.of(new FrontendListeners(account, region, eni, helper, ports, externalTransport,
+                externalIpv6)));
+    }
+
+    /** The listening ports one frontend publishes, and the control transport it is also reached at, or null. */
+    public record FrontendListeners(String account, String region, String eni, String helper, Set<Integer> ports,
+                                    String externalTransport, String externalIpv6) {
+        public FrontendListeners {
+            ports = VpcFrontendIngress.checkedPorts(ports);
+        }
+    }
+
+    /** Publishes for frontends that change together, in one pass, or in none when they publish all of it already. */
+    public synchronized void publishFrontendListeners(List<FrontendListeners> batch) {
         requireActive();
-        String identity = key(account, region, eni);
+        Map<FrontendListeners, PublicAddress> addresses = new LinkedHashMap<>();
+        batch.forEach(listeners -> addresses.put(listeners, publishingAddress(listeners)));
+        if (settled() && addresses.entrySet().stream().allMatch(entry -> entry.getValue().publishes(entry.getKey()))) {
+            return;
+        }
+        // Every frontend is checked before any of them changes.
+        Map<FrontendListeners, String> externalDevices = new HashMap<>();
+        addresses.forEach((listeners, address) -> externalDevices.put(listeners, externalDevice(listeners, address)));
+        addresses.forEach((listeners, address) -> {
+            address.listeners = listeners.ports();
+            address.dnsTransport = null;
+            address.externalTransport = listeners.externalTransport();
+            address.externalDevice = externalDevices.get(listeners);
+            address.externalIpv6 = listeners.externalIpv6();
+        });
+        reconcile();
+        addresses.values().forEach(address -> address.dnsTransport =
+                address.externalTransport == null ? address.transport : address.externalTransport);
+    }
+
+    private PublicAddress publishingAddress(FrontendListeners listeners) {
+        String helper = listeners.helper();
+        String identity = key(listeners.account(), listeners.region(), listeners.eni());
         PublicAddress address = publicAddresses.get(identity);
         Endpoint endpoint = endpoints.get(identity);
-        if (address == null || endpoint == null || !helper.equals(address.namespace.id())
+        if (address == null || address.transport == null || endpoint == null || !helper.equals(address.namespace.id())
                 || !helper.equals(endpoint.helper) || unavailableNamespaces.contains(helper) || namespaceUnavailable(helper)) {
             throw new IllegalStateException("Public listeners have no matching protected frontend");
         }
+        return address;
+    }
+
+    /** The device of the frontend's external transport, which must be its own; null when it has none. */
+    private String externalDevice(FrontendListeners listeners, PublicAddress address) {
+        String helper = listeners.helper();
+        String externalTransport = listeners.externalTransport();
+        String externalIpv6 = listeners.externalIpv6();
+        Endpoint endpoint = endpoints.get(key(listeners.account(), listeners.region(), listeners.eni()));
         String externalDevice = null;
         if (externalTransport != null) {
             String literal = VpcRouteSelection.ipv4(externalTransport);
@@ -576,13 +684,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 || !sameIpv6(externalIpv6, endpoint.identity.transportIpv6Address()))) {
             throw new IllegalArgumentException("External IPv6 listener must use its registered helper transport");
         }
-        address.listeners = VpcFrontendIngress.checkedPorts(ports);
-        address.dnsTransport = null;
-        address.externalTransport = externalTransport;
-        address.externalDevice = externalDevice;
-        address.externalIpv6 = externalIpv6;
-        reconcile();
-        address.dnsTransport = externalTransport == null ? address.transport : externalTransport;
+        return externalDevice;
     }
 
     private static boolean sameIpv6(String address, String observed) {
@@ -1093,6 +1195,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         Topology topology = reads.topology(account, region);
         List<VpcRouteSelection.Entry> routes = routes(region, vpc, endpoint.subnet, topology);
         PublicAddress own = publicAddresses.get(key(account, region, identity.eniId()));
+        if (own != null && own.transport == null) {
+            // Its interface is still being made.
+            own = null;
+        }
         List<VpcRoutingCommands.Hop> hops = new ArrayList<>();
         List<String> denied = new ArrayList<>();
         for (PublicAddress destination : publicAddresses.values()) {
@@ -1805,6 +1911,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         return ContainerStorageHelper.ownerIdentity(config);
     }
 
+    private String key(SecurityGroupNftCompiler.Endpoint identity) {
+        return key(identity.accountId(), identity.region(), identity.eniId());
+    }
+
     private String key(String account, String region, String id) {
         return account + "/" + region + "/" + id;
     }
@@ -1915,6 +2025,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         PublicAddress(String address, NetworkNamespaceLease namespace) {
             this.address = address;
             this.namespace = namespace;
+        }
+
+        boolean publishes(FrontendListeners wanted) {
+            return dnsTransport != null && listeners.equals(wanted.ports())
+                    && Objects.equals(externalTransport, wanted.externalTransport())
+                    && Objects.equals(externalIpv6, wanted.externalIpv6());
         }
     }
 

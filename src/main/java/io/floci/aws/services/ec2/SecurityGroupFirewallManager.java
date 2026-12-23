@@ -1025,6 +1025,57 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
     }
 
+    /** One endpoint of a {@link #registerAll} batch: its helper, and the prefix lists its groups' rules name. */
+    public record Protection(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
+                             Map<String, List<String>> prefixLists) {}
+
+    /**
+     * {@link #register(SecurityGroupNftCompiler.Endpoint, String, Map)} for endpoints that start together, such as a
+     * load balancer's zones. All of them hold their own policy before one refresh teaches every peer all of them, and
+     * one route pass then routes them. When one fails, none stays registered.
+     */
+    public void registerAll(List<Protection> batch) {
+        Map<Arrival, Protection> arrivals = new LinkedHashMap<>();
+        batch.forEach(member -> arrivals.put(new Arrival(), member));
+        // All at once and before any waits for the monitor, as register does, so no refresh starts between two of them.
+        arrivals.forEach((arrival, member) -> registering.put(arrival, member.endpoint()));
+        arriving.addAndGet(arrivals.size());
+        List<Registration> registrations = new ArrayList<>();
+        try {
+            synchronized (this) {
+                arrivals.forEach((arrival, member) -> registrations.add(admitRegistration(member.endpoint(),
+                        member.helperId(), member.prefixLists(), false, arrival)));
+                awaitPeers(registrations.stream().map(Registration::registered).toList());
+            }
+            if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+                vpcRouting.get().registerAll(batch.stream().map(member ->
+                        new VpcRoutingManager.Namespace(member.endpoint(), member.helperId())).toList(), vpcResolvers());
+            }
+            completeRegistrations(registrations);
+        } catch (RuntimeException failure) {
+            for (Registration registration : registrations) {
+                try {
+                    revertRegistration(registration);
+                } catch (RuntimeException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
+        } finally {
+            arrivals.keySet().forEach(arrival -> {
+                registering.remove(arrival);
+                arrived(arrival);
+                clearArrival(arrival);
+            });
+        }
+    }
+
+    /** All or none: an endpoint retired meanwhile fails the batch before any of it is published to DNS. */
+    private synchronized void completeRegistrations(List<Registration> registrations) {
+        registrations.forEach(this::requireAdmitted);
+        registrations.forEach(this::completeRegistration);
+    }
+
     /**
      * Whether an interface of {@code accountId} in {@code region} that is protected, attached to a protected namespace
      * or being registered holds any of {@code groupIds}. Only such an interface's policy is built from those groups'
@@ -1141,13 +1192,9 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
 
     /** Publishes the endpoint to DNS and retires the helper it replaced, once both its policy and its routes are in place. */
     private synchronized void completeRegistration(Registration registration) {
-        ProtectedEndpoint registered = registration.registered();
-        String eniId = registered.endpoint().eniId();
-        String helperId = registered.helperId();
-        ProtectedEndpoint admitted = endpoints.get(eniId);
-        if (admitted == null || admitted.dnsOrigin() != registered.dnsOrigin()) {
-            throw new IllegalStateException("Protected endpoint " + eniId + " was retired before its routes were ready");
-        }
+        ProtectedEndpoint admitted = requireAdmitted(registration);
+        String eniId = admitted.endpoint().eniId();
+        String helperId = admitted.helperId();
         ProtectedEndpoint previous = registration.previous();
         if (previous != null) {
             removeDnsOrigin(previous);
@@ -1162,11 +1209,20 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         forgetHelperCleanup(helperId);
     }
 
+    private ProtectedEndpoint requireAdmitted(Registration registration) {
+        String eniId = registration.registered().endpoint().eniId();
+        ProtectedEndpoint admitted = endpoints.get(eniId);
+        if (admitted == null || admitted.dnsOrigin() != registration.registered().dnsOrigin()) {
+            throw new IllegalStateException("Protected endpoint " + eniId + " was retired before its routes were ready");
+        }
+        return admitted;
+    }
+
     private synchronized void revertRegistration(Registration registration) {
         ProtectedEndpoint registered = registration.registered();
         String eniId = registered.endpoint().eniId();
         String helperId = registered.helperId();
-        removeRouteOrigin(registered.dnsOrigin());
+        removeDnsOrigin(registered);
         ProtectedEndpoint holder = endpoints.get(eniId);
         // Revert only this registration: a concurrent one for the same ENI may have replaced it.
         if (holder != null && holder.dnsOrigin() == registered.dnsOrigin()) {
@@ -1208,15 +1264,27 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             schedulePeerRefresh();
             return;
         }
+        awaitPeers(List.of(target));
+    }
+
+    /** Waits, with the monitor held, until each of {@code targets} and its peers enforce their complete policies. */
+    private void awaitPeers(List<ProtectedEndpoint> targets) {
         long failures = peerRefreshFailures;
         long deadline = System.nanoTime() + ADMISSION_TIMEOUT_NANOS;
         while (true) {
             requireRunning();
-            ProtectedEndpoint current = endpoints.get(eniId);
-            if (current == null || !current.helperId().equals(target.helperId())) {
-                throw new IllegalStateException("Protected endpoint " + eniId + " was retired before admission");
+            ProtectedEndpoint incomplete = null;
+            for (ProtectedEndpoint target : targets) {
+                String eniId = target.endpoint().eniId();
+                ProtectedEndpoint current = endpoints.get(eniId);
+                if (current == null || !current.helperId().equals(target.helperId())) {
+                    throw new IllegalStateException("Protected endpoint " + eniId + " was retired before admission");
+                }
+                if (incomplete == null && !complete(current)) {
+                    incomplete = current;
+                }
             }
-            if (complete(current)) {
+            if (incomplete == null) {
                 return;
             }
             if (peerRefreshFailures != failures) {
@@ -1226,7 +1294,8 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             schedulePeerRefresh();
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) {
-                throw new IllegalStateException("Protected endpoint " + eniId + " was not admitted by its peers");
+                throw new IllegalStateException("Protected endpoint " + incomplete.endpoint().eniId()
+                        + " was not admitted by its peers");
             }
             try {
                 TimeUnit.NANOSECONDS.timedWait(this, remaining);
