@@ -1535,7 +1535,8 @@ class WarmPoolTest {
         ContainerHandle foreign = new ContainerHandle("foreign", "shared", null, ContainerState.WARM);
         when(containerLauncher.launch(any())).thenReturn(idle, busy, foreign);
         when(containerLauncher.isAlive(foreign)).thenReturn(true);
-        doThrow(new IllegalStateException("removal failed")).doNothing().when(containerLauncher).stop(idle);
+        // Lenient, because the two stop side by side: a strict stub fails the stop of the other one when that comes first.
+        lenient().doThrow(new IllegalStateException("removal failed")).doNothing().when(containerLauncher).stop(idle);
         try {
             pool.release(pool.acquire(idleOwner));
             assertSame(busy, pool.acquire(busyOwner));
