@@ -9,6 +9,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -140,6 +141,40 @@ class SamHttpApiAuthTest {
         // Only the route outside the document needs an authorizer besides the document's own.
         assertEquals("ApiJwtAuthorizer", route(resources, "GET /outside").path("AuthorizerId").path("Ref").asString());
         assertFalse(resources.has("ApiLambdaAuthorizer"));
+    }
+
+    /** What is written beside an {@code Fn::If} is lost, so each branch asks for the authorizer and has the function. */
+    @Test
+    void everyBranchOfAConditionalOperationAsksForTheAuthorizerItsEventNames() throws Exception {
+        JsonNode body = expand("""
+                "Auth":{"Authorizers":{%s}},"DefinitionBody":{"openapi":"3.0.1","paths":{
+                  "/a":{"get":{"Fn::If":["On",{"summary":"on"},{"summary":"off"}]}},
+                  "/b":{"Fn::If":["On",{"get":{}},{"post":{}}]},
+                  "/c":{"get":{"Fn::If":["On",{},{"Ref":"AWS::NoValue"}]}}}}""".formatted(JWT),
+                event("A", "/a", "{\"Authorizer\":\"Jwt\"}"), event("B", "/b", "{\"Authorizer\":\"Jwt\"}"),
+                event("C", "/c", "{\"Authorizer\":\"Jwt\"}")).at("/Api/Properties/Body");
+
+        assertEquals(1, body.at("/paths/~1a/get").size());
+        assertEquals("on", body.at("/paths/~1a/get/Fn::If/1/summary").asString());
+        for (String operation : List.of("/paths/~1a/get/Fn::If/1", "/paths/~1a/get/Fn::If/2",
+                "/paths/~1b/Fn::If/1/get", "/paths/~1b/Fn::If/2/get", "/paths/~1c/get/Fn::If/1")) {
+            assertEquals("[{\"Jwt\":[\"read\"]}]", body.at(operation + "/security").toString(), operation);
+            assertEquals("aws_proxy", body.at(operation + "/x-amazon-apigateway-integration/type").asString(),
+                    operation);
+        }
+        assertEquals("{\"Ref\":\"AWS::NoValue\"}", body.at("/paths/~1c/get/Fn::If/2").toString());
+        assertFalse(body.at("/paths/~1b/Fn::If/2/post").has("security"));
+    }
+
+    @Test
+    void anEventOnAnOperationThatIsNotWrittenInlineIsRefused() {
+        AwsException refused = assertThrows(AwsException.class, () -> expand("""
+                "Auth":{"Authorizers":{%s}},"DefinitionBody":{"openapi":"3.0.1","paths":{
+                  "/a":{"get":{"Fn::FindInMap":["Operations","a","get"]}}}}""".formatted(JWT),
+                event("A", "/a", "{\"Authorizer\":\"Jwt\"}")));
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("does not write every path and operation inline"),
+                refused.getMessage());
     }
 
     @ParameterizedTest

@@ -421,17 +421,17 @@ final class SamHttpApiAuth {
             return;
         }
         for (JsonNode path : body.path("paths")) {
-            for (JsonNode pathItem : branches(path)) {
+            for (ObjectNode pathItem : branches(path)) {
                 for (Map.Entry<String, JsonNode> entry : pathItem.properties()) {
                     Guard guard = ofDefault(entry.getKey());
                     if (guard.isPublic() || !entry.getValue().isObject()) {
                         continue;
                     }
-                    for (JsonNode operation : branches(entry.getValue())) {
+                    for (ObjectNode operation : branches(entry.getValue())) {
                         if (SamTransformProcessor.isTruthy(operation.path("x-amazon-apigateway-integration"))
                                 && !SamTransformProcessor.isTruthy(operation.path("security"))
                                 && !opened.contains(operation)) {
-                            guard((ObjectNode) operation, guard);
+                            guard(operation, guard);
                         }
                     }
                 }
@@ -439,23 +439,24 @@ final class SamHttpApiAuth {
         }
     }
 
-    /** What {@code node} may turn out to be: the node itself, or both branches of an {@code Fn::If}. */
-    private List<JsonNode> branches(JsonNode node) {
-        List<JsonNode> branches = new ArrayList<>();
+    /** What a path or operation may turn out to be: {@code node} itself, or both branches of an {@code Fn::If}. */
+    List<ObjectNode> branches(JsonNode node) {
+        List<JsonNode> written = new ArrayList<>();
         if (node.path("Fn::If").isArray()) {
             for (int i = 1; i < node.path("Fn::If").size(); i++) {
                 if (!SamTransformProcessor.isNoValue(node.path("Fn::If").get(i))) {
-                    branches.add(node.path("Fn::If").get(i));
+                    written.add(node.path("Fn::If").get(i));
                 }
             }
         } else {
-            branches.add(node);
+            written.add(node);
         }
-        for (JsonNode branch : branches) {
-            if (!branch.isObject() || CloudFormationTemplateEngine.callsIntrinsic(branch)) {
-                throw invalid("Unable to add Auth configuration because 'DefinitionBody' does not write every path "
-                        + "and operation inline.");
+        List<ObjectNode> branches = new ArrayList<>();
+        for (JsonNode branch : written) {
+            if (!(branch instanceof ObjectNode object) || CloudFormationTemplateEngine.callsIntrinsic(object)) {
+                throw invalid("'DefinitionBody' does not write every path and operation inline.");
             }
+            branches.add(object);
         }
         return branches;
     }

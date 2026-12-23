@@ -619,16 +619,17 @@ class SamTransformProcessor {
             SamHttpApiAuth.Guard guard = auth.ofEvent(route.functionLogicalId(), route.eventId(), route.httpMethod(),
                     route.event().path("Auth"));
             String condition = conditions.both(route.condition(), apiCondition);
-            JsonNode operation = httpApiOperation(body, route);
-            if (operation instanceof ObjectNode merged) {
-                mergeHttpApiRoute(merged, route, conditions);
+            List<ObjectNode> operations = httpApiOperations(body, route, auth);
+            for (ObjectNode operation : operations) {
+                mergeHttpApiRoute(operation, route, conditions);
                 if (isTruthy(route.event().path("Auth"))) {
-                    auth.guard(merged, guard);
+                    auth.guard(operation, guard);
                     if (guard.isPublic()) {
-                        opened.add(merged);
+                        opened.add(operation);
                     }
                 }
-            } else {
+            }
+            if (operations.isEmpty()) {
                 ObjectNode routeProps = expandHttpApiRoute(logicalId, route, condition, resources);
                 auth.apply(guard, routeProps);
                 if (auth.usesAuthorizer(guard)) {
@@ -768,11 +769,27 @@ class SamTransformProcessor {
         });
     }
 
-    /** The operation of a {@code DefinitionBody} that an event declares as well, or a node that is no object. */
-    private JsonNode httpApiOperation(JsonNode definitionBody, HttpApiRoute route) {
-        JsonNode pathItem = definitionBody.path("paths").path(route.path());
-        String operationName = "ANY".equalsIgnoreCase(route.httpMethod()) ? ANY_METHOD : route.httpMethod();
-        return pathItem.isObject() ? fieldIgnoreCase(pathItem, operationName) : objectMapper.missingNode();
+    /**
+     * The operations of a {@code DefinitionBody} that an event declares as well, none if the document lacks the route.
+     * An {@code Fn::If} that chooses the path or the operation has one in each branch, and SAM adds the event to all of
+     * them, also to a path that lacks the operation. What is written beside the {@code Fn::If} would be lost.
+     */
+    private List<ObjectNode> httpApiOperations(JsonNode definitionBody, HttpApiRoute route, SamHttpApiAuth auth) {
+        JsonNode path = definitionBody.path("paths").path(route.path());
+        String method = "ANY".equalsIgnoreCase(route.httpMethod()) ? ANY_METHOD : route.httpMethod();
+        List<ObjectNode> operations = new ArrayList<>();
+        if (!path.isObject() || !path.has("Fn::If") && !fieldIgnoreCase(path, method).isObject()) {
+            return operations;
+        }
+        for (ObjectNode item : auth.branches(path)) {
+            JsonNode declared = fieldIgnoreCase(item, method);
+            if (declared.isObject()) {
+                operations.addAll(auth.branches(declared));
+            } else {
+                operations.add(item.putObject(method.toLowerCase(Locale.ROOT)));
+            }
+        }
+        return operations;
     }
 
     /**
