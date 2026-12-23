@@ -25,6 +25,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -131,7 +132,11 @@ class CloudFormationUpdateAuditTest {
     public static class Profile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
+            // S3 objects, metric data points and log events are journaled, and their file changes only when the journal
+            // is compacted, a minute after the store opened in a test. A run that takes longer than that would have the
+            // compaction put everything written since the start into whichever case it falls in.
             return Map.of("floci.storage.mode", "persistent", "floci.services.rds.mock", "true",
+                    "floci.storage.wal.compaction-interval-ms", String.valueOf(Duration.ofHours(1).toMillis()),
                     "floci.storage.persistent-path", "target/update-audit-" + UUID.randomUUID());
         }
     }
