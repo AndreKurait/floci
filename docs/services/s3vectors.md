@@ -126,7 +126,8 @@ Tag changes use the configured storage backend and survive restarts in persisten
 `AWS::S3Vectors::VectorBucket` and `AWS::S3Vectors::Index` create real S3 Vectors
 resources. Both return their ARN from `Ref` and expose `CreationTime` through
 `Fn::GetAtt`. The ARN attributes are `VectorBucketArn` and `IndexArn`, respectively.
-An index accepts either `VectorBucketName` or `VectorBucketArn`.
+An index accepts either `VectorBucketName` or `VectorBucketArn`. A bucket's policy is set with
+[`AWS::S3Vectors::VectorBucketPolicy`](cloudformation.md#resource-policy-types).
 
 ```yaml
 Resources:

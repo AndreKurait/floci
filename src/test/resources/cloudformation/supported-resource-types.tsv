@@ -50,6 +50,7 @@ AWS::Batch::JobDefinition	BatchCfnProvisioner
 AWS::Batch::JobQueue	BatchCfnProvisioner
 AWS::Bedrock::ApplicationInferenceProfile	BedrockCfnProvisioner
 AWS::BedrockAgentCore::Memory	BedrockAgentCoreCfnProvisioner
+AWS::BedrockAgentCore::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::BedrockAgentCore::Runtime	BedrockAgentCoreCfnProvisioner
 AWS::BedrockAgentCore::RuntimeEndpoint	BedrockAgentCoreCfnProvisioner
 AWS::CDK::Metadata	CdkMetadataCfnProvisioner
@@ -123,6 +124,7 @@ AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner
 AWS::EC2::VPCEndpointService	Ec2VpcEndpointServiceCfnProvisioner
 AWS::EC2::VPCEndpointServicePermissions	Ec2VpcEndpointServiceCfnProvisioner
 AWS::EC2::VPCGatewayAttachment	Ec2VpcGatewayAttachmentCfnProvisioner
+AWS::ECR::RegistryPolicy	ResourcePolicyCfnProvisioner
 AWS::ECR::Repository	EcrCfnProvisioner
 AWS::ECS::CapacityProvider	EcsCapacityCfnProvisioner
 AWS::ECS::Cluster	EcsCfnProvisioner
@@ -250,6 +252,7 @@ AWS::S3::Bucket	S3CfnProvisioner
 AWS::S3::BucketPolicy	S3CfnProvisioner
 AWS::S3Vectors::Index	S3VectorsCfnProvisioner
 AWS::S3Vectors::VectorBucket	S3VectorsCfnProvisioner
+AWS::S3Vectors::VectorBucketPolicy	ResourcePolicyCfnProvisioner
 AWS::SES::ConfigurationSet	SesCfnProvisioner
 AWS::SES::ConfigurationSetEventDestination	SesEventDestinationCfnProvisioner
 AWS::SES::EmailIdentity	SesCfnProvisioner

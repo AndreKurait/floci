@@ -50,6 +50,7 @@ AWS::Batch::JobDefinition	own
 AWS::Batch::JobQueue	own
 AWS::Bedrock::ApplicationInferenceProfile	own
 AWS::BedrockAgentCore::Memory	own
+AWS::BedrockAgentCore::ResourcePolicy	own
 AWS::BedrockAgentCore::Runtime	own
 AWS::BedrockAgentCore::RuntimeEndpoint	own
 AWS::CDK::Metadata	none:an update changes nothing
@@ -123,6 +124,7 @@ AWS::EC2::VPCEndpoint	none:no property is updated in place
 AWS::EC2::VPCEndpointService	replay
 AWS::EC2::VPCEndpointServicePermissions	replay
 AWS::EC2::VPCGatewayAttachment	none:no property is updated in place
+AWS::ECR::RegistryPolicy	own
 AWS::ECR::Repository	own
 AWS::ECS::CapacityProvider	unchecked:replaying the previous properties is not checked yet
 AWS::ECS::Cluster	own
@@ -250,6 +252,7 @@ AWS::S3::Bucket	own
 AWS::S3::BucketPolicy	replay
 AWS::S3Vectors::Index	own
 AWS::S3Vectors::VectorBucket	own
+AWS::S3Vectors::VectorBucketPolicy	own
 AWS::SES::ConfigurationSet	own
 AWS::SES::ConfigurationSetEventDestination	own
 AWS::SES::EmailIdentity	own

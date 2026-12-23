@@ -509,6 +509,19 @@
     "a": {"ResourcePolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "kinesis:PutRecord", "Resource": "*"}]}},
     "b": {"ResourcePolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "kinesis:DescribeStreamSummary", "Resource": "*"}]}}
   },
+  "VectorBucketPolicy": {
+    "type": "AWS::S3Vectors::VectorBucketPolicy",
+    "extra": {"Owner": {"Type": "AWS::S3Vectors::VectorBucket"}},
+    "fixed": {"VectorBucketArn": {"Ref": "Owner"}},
+    "a": {"Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "s3vectors:GetVectorBucket", "Resource": "*"}]}},
+    "b": {"Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "s3vectors:ListIndexes", "Resource": "*"}]}}
+  },
+  "AgentCoreResourcePolicy": {
+    "type": "AWS::BedrockAgentCore::ResourcePolicy",
+    "fixed": {"ResourceArn": "arn:aws:bedrock-agentcore:us-east-1:000000000000:gateway/g-{S}"},
+    "a": {"Policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"222222222222\"}, \"Action\": \"bedrock-agentcore:InvokeGateway\", \"Resource\": \"*\"}]}"},
+    "b": {"Policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"333333333333\"}, \"Action\": \"bedrock-agentcore:GetGateway\", \"Resource\": \"*\"}]}"}
+  },
   "Ingress": {
     "type": "AWS::EC2::SecurityGroupIngress",
     "extra": {"G": {"Type": "AWS::EC2::SecurityGroup", "Properties": {"VpcId": "@{Vpc}", "GroupDescription": "g"}}},

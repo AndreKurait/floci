@@ -18,6 +18,7 @@ import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
+import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePolicyService;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaPermissionCfnProvisioner;
@@ -773,7 +774,8 @@ final class CfnProvisionerFixture {
             if (secretsManagerService != null && sqsService != null && snsService != null && logsService != null
                     && kinesisService != null) {
                 discovered.add(new ResourcePolicyCfnProvisioner(new CfnResourcePolicies(secretsManagerService,
-                        sqsService, snsService, logsService, kinesisService, CfnResourceAccesses.unchecked())));
+                        sqsService, snsService, logsService, kinesisService, s3VectorsService, ecrService,
+                        mock(BedrockAgentCoreResourcePolicyService.class), CfnResourceAccesses.unchecked())));
             }
             if (wafV2Service != null) {
                 discovered.add(new WafV2CfnProvisioner(wafV2Service));

@@ -50,6 +50,7 @@ AWS::Batch::JobDefinition	own:A new revision of the same definition changes the 
 AWS::Batch::JobQueue	provisioner
 AWS::Bedrock::ApplicationInferenceProfile	engine
 AWS::BedrockAgentCore::Memory	provisioner
+AWS::BedrockAgentCore::ResourcePolicy	engine
 AWS::BedrockAgentCore::Runtime	provisioner
 AWS::BedrockAgentCore::RuntimeEndpoint	provisioner
 AWS::CDK::Metadata	unchecked:not read yet
@@ -123,6 +124,7 @@ AWS::EC2::VPCEndpoint	provisioner
 AWS::EC2::VPCEndpointService	own:Every property updates in place, so no resource is displaced.
 AWS::EC2::VPCEndpointServicePermissions	inline:Provision revokes the previous service's permissions when ServiceId changes.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
+AWS::ECR::RegistryPolicy	engine
 AWS::ECR::Repository	provisioner
 AWS::ECS::CapacityProvider	engine
 AWS::ECS::Cluster	engine
@@ -250,6 +252,7 @@ AWS::S3::Bucket	own:Rollback preserves a bucket the account already owned.
 AWS::S3::BucketPolicy	unchecked:not read yet
 AWS::S3Vectors::Index	engine
 AWS::S3Vectors::VectorBucket	engine
+AWS::S3Vectors::VectorBucketPolicy	engine
 AWS::SES::ConfigurationSet	own:Recovery restores the prior tag keys before taking the replacement snapshot.
 AWS::SES::ConfigurationSetEventDestination	own:Cleanup addresses the destination by configuration set and name.
 AWS::SES::EmailIdentity	own:Recovery can restore the prior physical id and attributes before recording the new attempt.

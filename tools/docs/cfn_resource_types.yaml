@@ -134,7 +134,7 @@ type_order:
   AWS::Events: [Rule, EventBus, EventBusPolicy]
   AWS::EventsV2: [EventBus, ResourcePolicy, Subscriber]
   AWS::CloudFormation: [CustomResource, WaitCondition, WaitConditionHandle]
-  AWS::BedrockAgentCore: [Runtime, RuntimeEndpoint, Memory]
+  AWS::BedrockAgentCore: [Runtime, RuntimeEndpoint, Memory, ResourcePolicy]
 
 # Namespace -> the service name shown in the Service column.
 service_labels:
