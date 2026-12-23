@@ -561,7 +561,7 @@
     "type": "AWS::ApiGateway::Authorizer",
     "fixed": {"RestApiId": "@{Api}", "Type": "TOKEN"},
     "a": {"Name": "one{S}", "IdentitySource": "method.request.header.a", "AuthorizerUri": "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/@{FunctionAArn}/invocations"},
-    "b": {"Name": "two{S}", "IdentitySource": "method.request.header.b", "AuthorizerResultTtlInSeconds": 10, "AuthorizerCredentials": "@{RoleAArn}", "IdentityValidationExpression": "a.*", "AuthorizerUri": "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/@{FunctionBArn}/invocations"}
+    "b": {"Name": "two{S}", "IdentitySource": "method.request.header.b", "AuthorizerResultTtlInSeconds": 10, "AuthorizerCredentials": "@{RoleAArn}", "IdentityValidationExpression": "a.*", "AuthType": "custom", "AuthorizerUri": "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/@{FunctionBArn}/invocations"}
   },
   "Model": {
     "type": "AWS::ApiGateway::Model",

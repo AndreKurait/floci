@@ -2726,6 +2726,12 @@ public class ApiGatewayController {
             node.put("authorizerCredentials", a.getAuthorizerCredentials());
         }
         if (a.getIdentitySource() != null) node.put("identitySource", a.getIdentitySource());
+        if (a.getIdentityValidationExpression() != null) {
+            node.put("identityValidationExpression", a.getIdentityValidationExpression());
+        }
+        if (a.getAuthType() != null) {
+            node.put("authType", a.getAuthType());
+        }
         node.put("authorizerResultTtlInSeconds", Integer.parseInt(a.getAuthorizerResultTtlInSeconds()));
         if (a.getProviderARNs() != null && !a.getProviderARNs().isEmpty()) {
             ArrayNode arns = node.putArray("providerARNs");

@@ -915,6 +915,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         req.put("authorizerUri", ctx.resolveOptional(props, "AuthorizerUri"));
         req.put("authorizerCredentials", ctx.resolveOptional(props, "AuthorizerCredentials"));
         req.put("identitySource", ctx.resolveOptional(props, "IdentitySource"));
+        req.put("identityValidationExpression", ctx.resolveOptional(props, "IdentityValidationExpression"));
+        req.put("authType", ctx.resolveOptional(props, "AuthType"));
         String ttl = ctx.resolveOptional(props, "AuthorizerResultTtlInSeconds");
         if (ttl != null) {
             req.put("authorizerResultTtlInSeconds", ttl);
@@ -939,7 +941,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Patches the authorizer to the template. A declared property is set; a dropped one goes back to
-     * its create default (the TTL, 300) or is cleared (credentials, identity source, Cognito pools), except the URI,
+     * its create default (the TTL, 300) or is cleared (credentials, identity source, validation
+     * expression, auth type, Cognito pools), except the URI,
      * which the patch cannot remove and which is kept; one the
      * template never declared keeps what the authorizer has.
      */
@@ -954,6 +957,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("authorizerUri", live.getAuthorizerUri());
         snapshot.put("authorizerCredentials", live.getAuthorizerCredentials());
         snapshot.put("identitySource", live.getIdentitySource());
+        snapshot.put("identityValidationExpression", live.getIdentityValidationExpression());
+        snapshot.put("authType", live.getAuthType());
         snapshot.put("authorizerResultTtlInSeconds", live.getAuthorizerResultTtlInSeconds());
         ArrayNode providers = snapshot.putArray("providerARNs");
         providerArns(live).forEach(providers::add);
@@ -965,6 +970,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String uri = ctx.resolveOptional(props, "AuthorizerUri");
         String credentials = ctx.resolveOptional(props, "AuthorizerCredentials");
         String identity = ctx.resolveOptional(props, "IdentitySource");
+        String expression = ctx.resolveOptional(props, "IdentityValidationExpression");
+        String authType = ctx.resolveOptional(props, "AuthType");
         String ttl = ctx.resolveOptional(props, "AuthorizerResultTtlInSeconds");
         List<String> arns = props != null && props.has("ProviderARNs")
                 ? ctx.resolveStringList(props, "ProviderARNs") : null;
@@ -978,7 +985,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                         ? orLive(identity, live.getIdentitySource()) : null,
                 ttl != null ? ttl : dropped.contains("AuthorizerResultTtlInSeconds") ? "300"
                         : live.getAuthorizerResultTtlInSeconds(),
-                arns != null ? arns : dropped.contains("ProviderARNs") ? List.of() : providerArns(live));
+                arns != null ? arns : dropped.contains("ProviderARNs") ? List.of() : providerArns(live),
+                expression != null || !dropped.contains("IdentityValidationExpression")
+                        ? orLive(expression, live.getIdentityValidationExpression()) : null,
+                authType != null || !dropped.contains("AuthType")
+                        ? orLive(authType, live.getAuthType()) : null);
         r.setPhysicalId(live.getId());
         r.getAttributes().put("AuthorizerId", live.getId());
         recordLocation(r, ctx, new Location(apiId, live.getId(), AUTHORIZER_KIND));
@@ -998,7 +1009,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      */
     private void applyAuthorizer(String region, String apiId, Authorizer live, String name, String type,
                                  String uri, String credentials, String identitySource, String ttl,
-                                 List<String> providerArns) {
+                                 List<String> providerArns, String expression, String authType) {
         List<Map<String, String>> ops = new ArrayList<>();
         addIfChanged(ops, "/name", live.getName(), name);
         addIfChanged(ops, "/type", live.getType(), type);
@@ -1012,6 +1023,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     : replacePatchOp("/authorizerCredentials", credentials));
         }
         addIfChanged(ops, "/identitySource", live.getIdentitySource(), identitySource);
+        addIfChanged(ops, "/identityValidationExpression", live.getIdentityValidationExpression(), expression);
+        addIfChanged(ops, "/authType", live.getAuthType(), authType);
         addIfChanged(ops, "/authorizerResultTtlInSeconds", live.getAuthorizerResultTtlInSeconds(), ttl);
         for (String arn : providerArns) {
             if (!providerArns(live).contains(arn)) {
@@ -1055,6 +1068,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         prior.setAuthorizerUri(CfnRollback.snapshotText(snapshot, "authorizerUri"));
         prior.setAuthorizerCredentials(CfnRollback.snapshotText(snapshot, "authorizerCredentials"));
         prior.setIdentitySource(CfnRollback.snapshotText(snapshot, "identitySource"));
+        prior.setIdentityValidationExpression(CfnRollback.snapshotText(snapshot, "identityValidationExpression"));
+        prior.setAuthType(CfnRollback.snapshotText(snapshot, "authType"));
         prior.setAuthorizerResultTtlInSeconds(CfnRollback.snapshotText(snapshot, "authorizerResultTtlInSeconds"));
         prior.setProviderARNs(arns);
         apiGatewayService.restoreAuthorizer(region, apiId, prior);

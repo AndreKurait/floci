@@ -2024,6 +2024,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         authorizer.setAuthorizerUri((String) request.get("authorizerUri"));
         authorizer.setAuthorizerCredentials((String) request.get("authorizerCredentials"));
         authorizer.setIdentitySource((String) request.get("identitySource"));
+        authorizer.setIdentityValidationExpression((String) request.get("identityValidationExpression"));
+        authorizer.setAuthType((String) request.get("authType"));
         authorizer.setAuthorizerResultTtlInSeconds(String.valueOf(request.getOrDefault("authorizerResultTtlInSeconds", "300")));
         validateAuthorizerIdentitySource(authorizer.getType(), authorizer.getIdentitySource(),
                 authorizer.getAuthorizerResultTtlInSeconds(), false);
@@ -2096,6 +2098,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         String newAuthorizerUri = authorizer.getAuthorizerUri();
         String newCredentials = authorizer.getAuthorizerCredentials();
         String newIdentitySource = authorizer.getIdentitySource();
+        String newExpression = authorizer.getIdentityValidationExpression();
+        String newAuthType = authorizer.getAuthType();
         String newTtl = authorizer.getAuthorizerResultTtlInSeconds();
         boolean identityOrTypePatched = false;
         List<String> newProviderArns = authorizer.getProviderARNs() == null
@@ -2115,8 +2119,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 newCredentials = value;
                 continue;
             }
-            // remove clears the identity source and takes one pool ARN off the list.
-            boolean clearable = "/identitySource".equals(path);
+            // remove clears the identity source, the validation expression and the auth type, and takes
+            // one pool ARN off the list.
+            boolean clearable = "/identitySource".equals(path) || "/identityValidationExpression".equals(path)
+                    || "/authType".equals(path);
             boolean providerArns = "/providerARNs".equals(path);
             boolean remove = "remove".equals(opType) && (clearable || providerArns);
             boolean add = "add".equals(opType) || ("replace".equals(opType) && !providerArns);
@@ -2136,6 +2142,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             } else if ("/identitySource".equals(path)) {
                 newIdentitySource = remove ? null : value;
                 identityOrTypePatched = true;
+            } else if ("/identityValidationExpression".equals(path)) {
+                newExpression = remove ? null : value;
+            } else if ("/authType".equals(path)) {
+                newAuthType = remove ? null : value;
             } else if (providerArns) {
                 newProviderArns = newProviderArns == null ? new ArrayList<>() : newProviderArns;
                 if (remove) {
@@ -2161,7 +2171,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         validateAuthorizerIdentitySource(newType, newIdentitySource, newTtl, identityOrTypePatched);
         return writeAuthorizer(region, apiId, authorizer, newName, newType, newAuthorizerUri,
-                newIdentitySource, newTtl, newProviderArns, newCredentials);
+                newIdentitySource, newTtl, newProviderArns, newCredentials, newExpression, newAuthType);
     }
 
     /** The authorizer types AWS accepts; a missing type is left to the caller, as create always did. */
@@ -2182,12 +2192,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 snapshot.getType(), snapshot.getAuthorizerUri(), snapshot.getIdentitySource(),
                 snapshot.getAuthorizerResultTtlInSeconds(),
                 snapshot.getProviderARNs() == null ? null : new ArrayList<>(snapshot.getProviderARNs()),
-                snapshot.getAuthorizerCredentials());
+                snapshot.getAuthorizerCredentials(), snapshot.getIdentityValidationExpression(),
+                snapshot.getAuthType());
     }
 
     private Authorizer writeAuthorizer(String region, String apiId, Authorizer authorizer, String name,
                                        String type, String authorizerUri, String identitySource, String ttl,
-                                       List<String> providerArns, String credentials) {
+                                       List<String> providerArns, String credentials, String expression,
+                                       String authType) {
         authorizer.setName(name);
         authorizer.setType(type);
         authorizer.setAuthorizerUri(authorizerUri);
@@ -2195,6 +2207,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         authorizer.setAuthorizerResultTtlInSeconds(ttl);
         authorizer.setProviderARNs(providerArns);
         authorizer.setAuthorizerCredentials(credentials);
+        authorizer.setIdentityValidationExpression(expression);
+        authorizer.setAuthType(authType);
         authorizerStore.put(authorizerKey(region, apiId, authorizer.getId()), authorizer);
         return authorizer;
     }

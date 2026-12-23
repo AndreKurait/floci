@@ -990,6 +990,57 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void authorizerForwardsItsIdentityValidationExpressionAndAuthType() throws Exception {
+        Authorizer authorizer = new Authorizer();
+        authorizer.setId("auth-1");
+        when(api.createAuthorizer(eq("us-east-1"), eq("api-1"), anyMap())).thenReturn(authorizer);
+
+        StackResource r = resource("AWS::ApiGateway::Authorizer", "Auth");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "token", "Type": "TOKEN",
+                 "IdentitySource": "method.request.header.Authorization",
+                 "IdentityValidationExpression": "^Bearer .*", "AuthType": "custom"}
+                """), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createAuthorizer(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals("^Bearer .*", request.getValue().get("identityValidationExpression"));
+        assertEquals("custom", request.getValue().get("authType"));
+    }
+
+    @Test
+    void authorizerUpdatePatchesItsIdentityValidationExpressionAndAuthType() throws Exception {
+        Authorizer live = new Authorizer();
+        live.setId("auth-1");
+        live.setName("token");
+        live.setType("TOKEN");
+        live.setIdentitySource("method.request.header.Authorization");
+        live.setAuthorizerResultTtlInSeconds("300");
+        live.setIdentityValidationExpression("^Old .*");
+        live.setAuthType("old");
+        when(api.getAuthorizer("us-east-1", "api-1", "auth-1")).thenReturn(live);
+
+        StackResource r = resource("AWS::ApiGateway::Authorizer", "Auth");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "token", "Type": "TOKEN",
+                 "IdentitySource": "method.request.header.Authorization",
+                 "IdentityValidationExpression": "^Bearer .*"}
+                """), ctx("auth-1", props("""
+                {"RestApiId": "api-1", "Name": "token", "Type": "TOKEN",
+                 "IdentitySource": "method.request.header.Authorization",
+                 "IdentityValidationExpression": "^Old .*", "AuthType": "old"}
+                """)));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Map<String, String>>> ops = ArgumentCaptor.forClass(List.class);
+        verify(api).updateAuthorizer(eq("us-east-1"), eq("api-1"), eq("auth-1"), ops.capture());
+        assertTrue(ops.getValue().contains(
+                Map.of("op", "replace", "path", "/identityValidationExpression", "value", "^Bearer .*")));
+        assertTrue(ops.getValue().contains(Map.of("op", "remove", "path", "/authType")));
+    }
+
+    @Test
     void methodUsesTheCompositePhysicalIdAndProvisionsItsIntegration() throws Exception {
         StackResource r = resource("AWS::ApiGateway::Method", "Get");
         provisioner.provision(r, props("""

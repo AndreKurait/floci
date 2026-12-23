@@ -14,6 +14,8 @@ public class Authorizer {
     private String authorizerUri;
     private String authorizerCredentials;
     private String identitySource;
+    private String identityValidationExpression;
+    private String authType; // customer-defined, carried by OpenAPI imports and exports
     private String authorizerResultTtlInSeconds;
     private List<String> providerARNs; // COGNITO_USER_POOLS
 
@@ -36,6 +38,12 @@ public class Authorizer {
 
     public String getIdentitySource() { return identitySource; }
     public void setIdentitySource(String identitySource) { this.identitySource = identitySource; }
+
+    public String getIdentityValidationExpression() { return identityValidationExpression; }
+    public void setIdentityValidationExpression(String expression) { this.identityValidationExpression = expression; }
+
+    public String getAuthType() { return authType; }
+    public void setAuthType(String authType) { this.authType = authType; }
 
     public String getAuthorizerResultTtlInSeconds() { return authorizerResultTtlInSeconds; }
     public void setAuthorizerResultTtlInSeconds(String ttl) { this.authorizerResultTtlInSeconds = ttl; }
