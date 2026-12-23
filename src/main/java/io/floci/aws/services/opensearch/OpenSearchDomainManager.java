@@ -3,6 +3,7 @@ package io.floci.aws.services.opensearch;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -24,8 +25,10 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Manages the Docker lifecycle of OpenSearch containers for real-mode domains.
@@ -46,6 +49,8 @@ public class OpenSearchDomainManager {
     private final PortAllocator portAllocator;
     private final OpenSearchSecurityFronts securityFronts;
     private final EmulatorConfig config;
+    /** The domains whose container this process started or kept, by container ID. */
+    private final Map<String, Domain> running = new ConcurrentHashMap<>();
     private volatile boolean dockerUnavailableLogged;
     private boolean shuttingDown;
 
@@ -169,8 +174,8 @@ public class OpenSearchDomainManager {
                 // child rather than exec'ing it. As PID 1 that script ignores SIGTERM, so every
                 // DeleteDomain, and every shutdown for each domain, waited out the whole stop timeout.
                 .withInit()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "opensearch", domain.getDomainName(), arn.accountId(), arn.region()));
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(
+                        config, "opensearch", domain.getDomainName(), arn.accountId(), arn.region()));
 
         // Container-name DNS only resolves on a user-defined Docker network, and
         // nothing guarantees the spawned OpenSearch container and floci itself land
@@ -238,6 +243,7 @@ public class OpenSearchDomainManager {
             domain.setContainerId(info.containerId());
             domain.setHostPort(hostPort);
             domain.setSecurityPluginEnabled(securityPlugin);
+            running.put(info.containerId(), domain);
         }
 
         EndpointInfo endpoint = info.getEndpoint(OPENSEARCH_PORT);
@@ -329,6 +335,7 @@ public class OpenSearchDomainManager {
                 return false;
             }
         }
+        running.put(containerId, domain);
         LOG.infov("Kept the running container {0} of OpenSearch domain {1} at {2}", containerId,
                 domain.getDomainName(), domain.getEndpoint());
         return true;
@@ -343,6 +350,7 @@ public class OpenSearchDomainManager {
         securityFronts.stop(domain);
         if (domain.getContainerId() != null && !domain.getContainerId().isBlank()) {
             lifecycleManager.removeIfExistsStrict(domain.getContainerId());
+            running.remove(domain.getContainerId());
         }
         String containerName = containerName(domain);
         lifecycleManager.removeIfExistsStrict(containerName);
@@ -355,6 +363,49 @@ public class OpenSearchDomainManager {
             portAllocator.release(domain.getHostPort());
             domain.setHostPort(null);
         }
+    }
+
+    /**
+     * Removes a stored domain's front and container, and its volume as a delete does, or throws while its container or
+     * volume may still be there: the record then still names them, and the host port stays taken. The container is
+     * looked for under the domain's name too, as a start that Floci did not live to record leaves one there. A domain
+     * with none on record where no Docker daemon answers was made without one, as {@link #tryStartDomain} says.
+     */
+    public void removeDomain(Domain domain) {
+        securityFronts.stop(domain);
+        String containerId = domain.getContainerId();
+        if (hasText(containerId)) {
+            lifecycleManager.stopAndRemoveStrict(containerId, null);
+        } else if (!isDockerReachable()) {
+            return;
+        }
+        // A record without a readable ARN gives no name to look under.
+        if (AwsArnUtils.isArn(domain.getArn())) {
+            ContainerStorageHelper.adoptableContainerId(config, lifecycleManager, containerName(domain), "opensearch")
+                    .ifPresent(unrecorded -> lifecycleManager.stopAndRemoveStrict(unrecorded, null));
+        }
+        if (!keepsOperatorStorage(domain)) {
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager, resolveVolumeName(domain));
+        }
+        // Only the start or the restore of this process reserved a port, and only once is it given back.
+        Domain started = hasText(containerId) ? running.remove(containerId) : null;
+        if (started != null && started.getHostPort() != null) {
+            portAllocator.release(started.getHostPort());
+        }
+    }
+
+    /** As {@link #removeDomain}, unless a reset gives up the container of an earlier run of Floci. */
+    public void removeDomainForReset(Domain domain) {
+        String name = AwsArnUtils.isArn(domain.getArn()) ? containerName(domain) : domain.getDomainName();
+        boolean held = hasText(domain.getContainerId()) && running.containsKey(domain.getContainerId());
+        if (!lifecycleManager.givesUpForReset(name, held)) {
+            removeDomain(domain);
+        }
+    }
+
+    /** Removes the containers this process still runs, for a reset, once those of the stored domains are gone. */
+    public void removeContainersForReset() {
+        ContainerTeardowns.stopForReset(List.copyOf(running.values()), this::removeDomain);
     }
 
     /** Stops every domain's SigV4 front: Floci is shutting down, whether its containers keep running or not. */
@@ -446,6 +497,7 @@ public class OpenSearchDomainManager {
             return;
         }
         lifecycleManager.stopAndRemove(domain.getContainerId(), null);
+        running.remove(domain.getContainerId());
         // The container no longer holds the binding, so the reservation must go with
         // it. Repeated create/delete would otherwise exhaust the configured range.
         if (domain.getHostPort() != null) {
@@ -489,21 +541,27 @@ public class OpenSearchDomainManager {
      * configured data volumes, so their volumes are always Floci-managed.
      */
     public void removeDomainStorage(Domain domain) {
+        if (!keepsOperatorStorage(domain)) {
+            ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, resolveVolumeName(domain));
+        }
+    }
+
+    /** Whether the domain's data is on storage the operator named, which stays, as the log then says. */
+    private boolean keepsOperatorStorage(Domain domain) {
         VolumeOwnership ownership = domain.getVolumeOwnership();
         if (ownership == VolumeOwnership.OPERATOR_BIND) {
             LOG.infov("Retained the bind-mounted data directory of domain {0}. It was named by "
                     + "floci.services.opensearch.data-volume, which Floci never removes.",
                     domain.getDomainName());
-            return;
+            return true;
         }
-        String volumeName = resolveVolumeName(domain);
         if (ownership == VolumeOwnership.OPERATOR_NAMED) {
             LOG.infov("Retained Docker volume {0}. It was named by "
                     + "floci.services.opensearch.data-volume, which Floci never removes. "
-                    + "Remove manually: docker volume rm {0}", volumeName);
-            return;
+                    + "Remove manually: docker volume rm {0}", resolveVolumeName(domain));
+            return true;
         }
-        ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, volumeName);
+        return false;
     }
 
     /**

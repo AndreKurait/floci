@@ -41,11 +41,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -320,7 +322,8 @@ class OpenSearchDomainManagerTest {
                 "io.floci.service", "opensearch",
                 "io.floci.resource-id", "my-domain",
                 "io.floci.account", "111111111111",
-                "io.floci.region", "eu-west-1"));
+                "io.floci.region", "eu-west-1",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)));
     }
 
     @ParameterizedTest
@@ -1080,6 +1083,139 @@ class OpenSearchDomainManagerTest {
         assertThrows(IllegalStateException.class, () -> manager.removeDomainContainers(domain));
 
         assertEquals("kept-id", domain.getContainerId());
+    }
+
+    // Catches: a domain taken for removed, or its port handed on, while its container or its volume is still there.
+    @Test
+    void removingADomainThrowsAndKeepsItsPortWhileItsContainerOrVolumeStays() {
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setDockerVolumeName("floci-aws-opensearch-abc123");
+        manager.startDomain(domain);
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict("container-id", null);
+        doThrow(new IllegalStateException("volume in use")).doNothing()
+                .when(lifecycleManager).removeOwnedVolumeStrict("floci-aws-opensearch-abc123");
+
+        assertThrows(IllegalStateException.class, () -> manager.removeDomain(domain));
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+        assertThrows(IllegalStateException.class, () -> manager.removeDomain(domain));
+        verify(portAllocator, never()).release(9400);
+        manager.removeDomain(domain);
+        // The port may be another domain's by now.
+        manager.removeDomain(domain);
+
+        verify(securityFronts, times(4)).stop(domain);
+        verify(portAllocator, times(1)).release(9400);
+        assertEquals("container-id", domain.getContainerId());
+    }
+
+    // Catches: a container the record does not name left behind, one that is not a domain's removed for its name, or a
+    // reset that a record without a readable ARN fails for good.
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRemovedDomainsContainerIsLookedForByItsNameAndItsLabels() {
+        ArgumentCaptor<Predicate<Map<String, String>>> labels = ArgumentCaptor.forClass(Predicate.class);
+        when(lifecycleManager.flociCreatedContainerId(
+                eq("floci-aws-opensearch-000000000000-us-east-1-my-domain"), labels.capture()))
+                .thenReturn(Optional.of("unrecorded"));
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setContainerId("recorded");
+
+        manager.removeDomain(domain);
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).stopAndRemoveStrict("recorded", null);
+        order.verify(lifecycleManager).stopAndRemoveStrict("unrecorded", null);
+        Map<String, String> fromBefore = ContainerStorageHelper.resourceIdentityLabels("opensearch", "my-domain",
+                "000000000000", "us-east-1");
+        Map<String, String> another = new HashMap<>(fromBefore);
+        another.put(ContainerStorageHelper.OWNER_LABEL, "another-floci");
+        assertTrue(labels.getValue().test(fromBefore));
+        assertFalse(labels.getValue().test(another));
+        assertFalse(labels.getValue().test(Map.of()));
+
+        domain.setArn("unreadable");
+        manager.removeDomainForReset(domain);
+        verify(lifecycleManager, times(1)).flociCreatedContainerId(anyString(), any());
+        verify(lifecycleManager, times(2)).stopAndRemoveStrict("recorded", null);
+    }
+
+    // Catches: storage the operator named removed by a reset.
+    @Test
+    void removingADomainKeepsTheStorageTheOperatorNamed() {
+        Domain named = domain("000000000000", "us-east-1");
+        named.setContainerId("named-id");
+        named.setDockerVolumeName("operators-volume");
+        named.setVolumeOwnership(VolumeOwnership.OPERATOR_NAMED);
+        Domain bound = domain("000000000000", "eu-west-1");
+        bound.setContainerId("bound-id");
+        bound.setVolumeOwnership(VolumeOwnership.OPERATOR_BIND);
+
+        manager.removeDomain(named);
+        manager.removeDomain(bound);
+
+        verify(lifecycleManager).stopAndRemoveStrict("named-id", null);
+        verify(lifecycleManager).stopAndRemoveStrict("bound-id", null);
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+    }
+
+    // Catches: a container of this process given up for want of Docker, a reset that fails for one that is not, or one
+    // no record names left running.
+    @Test
+    void aResetGivesUpOnlyWhatThisProcessDoesNotRunAndRemovesTheRest() {
+        Domain domain = domain("000000000000", "us-east-1");
+        manager.startDomain(domain);
+        when(lifecycleManager.givesUpForReset(anyString(), eq(false))).thenReturn(true);
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict("container-id", null);
+        Domain earlier = domain("000000000000", "eu-west-1");
+        earlier.setContainerId("of-an-earlier-run");
+
+        manager.removeDomainForReset(earlier);
+        manager.removeDomainForReset(domain("000000000000", "eu-west-2"));
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any());
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+
+        assertThrows(IllegalStateException.class, () -> manager.removeDomainForReset(domain));
+        manager.removeContainersForReset();
+        manager.removeContainersForReset();
+        verify(lifecycleManager, times(2)).stopAndRemoveStrict("container-id", null);
+        verify(portAllocator, times(1)).release(9400);
+    }
+
+    // Catches: a container kept from before a restart that a reset gives up, or a deleted one it still looks for.
+    @Test
+    void aKeptContainerIsThisProcesssUntilItsDomainIsDeleted() {
+        Domain kept = domain("000000000000", "us-east-1");
+        kept.setContainerId("kept-id");
+        when(lifecycleManager.adopt(eq("kept-id"), any(), any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+                "kept-id", Map.of(9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.9", 9200)),
+                Map.of(9200, 9412)));
+        assertTrue(manager.adoptRunningDomain(kept));
+
+        manager.removeDomainForReset(kept);
+        verify(lifecycleManager).givesUpForReset(anyString(), eq(true));
+        manager.removeDomainForReset(kept);
+        verify(lifecycleManager).givesUpForReset(anyString(), eq(false));
+
+        assertTrue(manager.adoptRunningDomain(kept));
+        manager.stopDomain(kept);
+        Mockito.clearInvocations(lifecycleManager);
+        manager.removeContainersForReset();
+        Mockito.verifyNoInteractions(lifecycleManager);
+    }
+
+    @Test
+    void aDomainMadeWithoutDockerAsksNothingOfItWhenRemoved() {
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setDockerVolumeName("floci-aws-opensearch-abc123");
+
+        manager.removeDomain(domain);
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+
+        when(lifecycleManager.isDockerReachable()).thenReturn(true);
+        manager.removeDomain(domain);
+        verify(lifecycleManager).removeOwnedVolumeStrict("floci-aws-opensearch-abc123");
     }
 
     // Answers with the status and body "<status> <body>" gives.

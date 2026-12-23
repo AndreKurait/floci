@@ -1,6 +1,7 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -8,6 +9,7 @@ import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -27,6 +29,7 @@ import io.floci.aws.services.opensearch.model.OffPeakWindowOptions;
 import io.floci.aws.services.opensearch.model.SoftwareUpdateOptions;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.services.opensearch.model.VpcOptions;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -59,7 +62,7 @@ import java.util.function.Function;
  * region from the domain's ARN, which has always carried it.
  */
 @ApplicationScoped
-public class OpenSearchService implements ResourceProvider, StoredResourceArns {
+public class OpenSearchService implements ResourceProvider, StoredResourceArns, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(OpenSearchService.class);
 
@@ -86,6 +89,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
      * through, so the restore never writes a deleted domain back or leaves its container running.
      */
     private final StripedLocks storedDomainLocks = new StripedLocks(256);
+    // What starts or removes a domain's container is inside, so that a reset or a purge can wait for it.
+    ResetGate gate = new ResetGate("OpenSearch");
 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
@@ -168,8 +173,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                     break;
                 }
                 Domain domain = restoring.domain();
-                try {
-                    restoreDomain(restoring);
+                try (ResetGate.Pass pass = restoring.pass()) {
+                    pass.call(() -> {
+                        restoreDomain(restoring);
+                        return null;
+                    });
                 } catch (OpenSearchDomainManager.ShuttingDownException e) {
                     LOG.debugv("OpenSearch domain {0} not restored: {1}", domain.getDomainName(), e.getMessage());
                 } catch (RuntimeException e) {
@@ -205,14 +213,13 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                         domain.getDomainName(), domain.getArn());
                 return null;
             }
-            RestoringDomain restoring = new RestoringDomain(accountId, key, region, domain, false);
-            restoringDomains.add(restoring.lockKey());
+            restoringDomains.add(accountId + "/" + key);
             // A domain still Deleted was deleted during a restore Floci did not live to finish: the delete stands.
             if (!domain.isDeleted()) {
                 domain.setProcessing(true);
                 domainStore.putForAccount(accountId, key, domain);
             }
-            return restoring;
+            return new RestoringDomain(accountId, key, region, domain, false, gate.enter(accountId));
         }
     }
 
@@ -223,12 +230,15 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
      * after a create that fails while the caller waits.
      */
     private void startAfterImagePull(Domain domain, String accountId, String key, String region) {
-        RestoringDomain starting = new RestoringDomain(accountId, key, region, domain, true);
-        restoringDomains.add(starting.lockKey());
+        restoringDomains.add(accountId + "/" + key);
         domainStore.putForAccount(accountId, key, domain);
+        RestoringDomain starting = new RestoringDomain(accountId, key, region, domain, true, gate.enter(accountId));
         CompletableFuture.runAsync(() -> {
-            try {
-                restoreDomain(starting);
+            try (ResetGate.Pass pass = starting.pass()) {
+                pass.call(() -> {
+                    restoreDomain(starting);
+                    return null;
+                });
             } catch (OpenSearchDomainManager.ShuttingDownException e) {
                 LOG.debugv("OpenSearch domain {0} not started: {1}", domain.getDomainName(), e.getMessage());
             } catch (RuntimeException e) {
@@ -371,8 +381,12 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         return storedDomainLocks.lockFor(accountId + "/" + key);
     }
 
-    /** A domain the restore brings back, with the account, storage key and Region it is stored under. */
-    private record RestoringDomain(String accountId, String key, String region, Domain domain, boolean created) {
+    /**
+     * A domain the restore brings back, with the account, storage key and Region it is stored under. Its pass is held
+     * from the start of the restore, so that a reset waits for the domains not reached yet too.
+     */
+    private record RestoringDomain(String accountId, String key, String region, Domain domain, boolean created,
+                                   ResetGate.Pass pass) {
         String lockKey() {
             return accountId + "/" + key;
         }
@@ -423,6 +437,12 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     public Domain createDomain(String domainName, String engineVersion, ClusterConfig clusterConfig,
                                 EbsOptions ebsOptions, Map<String, String> tags, String accessPolicies,
                                 DomainOptions options, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> create(domainName, engineVersion, clusterConfig,
+                ebsOptions, tags, accessPolicies, options, region));
+    }
+
+    private Domain create(String domainName, String engineVersion, ClusterConfig clusterConfig, EbsOptions ebsOptions,
+                          Map<String, String> tags, String accessPolicies, DomainOptions options, String region) {
         validateDomainName(domainName);
         OpenSearchVersions.validate(engineVersion);
         validateOptions(options);
@@ -663,6 +683,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     public Domain deleteDomain(String domainName, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> delete(domainName, region));
+    }
+
+    private Domain delete(String domainName, String region) {
         Domain domain = describeDomain(domainName, region);
         String accountId = regionResolver.getAccountId();
         String key = storageKey(region, domainName);
@@ -736,6 +760,56 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             LOG.infov("Deleted OpenSearch domain: {0}", current.getDomainName());
             return current;
         }
+    }
+
+    @Override
+    public void checkReset() {
+        gate.close();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes every account's fronts and containers, and their volumes as a delete does, while the domains still name
+     * them. A domain whose container or volume stays is kept and fails the reset, which can then run again.
+     */
+    @Override
+    public void beforeReset() {
+        if (config.services().opensearch().mock()) {
+            return;
+        }
+        ContainerTeardowns.stopForReset(domainStore.scanAllAccountEntries(key -> true), entry -> {
+            domainManager.removeDomainForReset(entry.value());
+            // Under the lock every writer of a stored domain takes, so that none writes it back.
+            synchronized (storedDomainLock(entry.accountId(), entry.key())) {
+                AccountAwareStorageBackend.deleteInRecordAccount(domainStore, entry.accountId(), entry.key());
+            }
+        });
+        domainManager.removeContainersForReset();
+    }
+
+    @Override
+    public void clear() {
+        gate.openAccounts();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
+    }
+
+    /** Removes the fronts and containers of the account's domains, and their volumes as a delete does. */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (config.services().opensearch().mock()) {
+            return;
+        }
+        gate.closeAccount(accountId);
+        AccountPurgeable.purgeEach(AccountAwareStorageBackend.readAllInAccount(domainStore, accountId, key -> true),
+                domainManager::removeDomain);
     }
 
     /** Gives the domain a new map, its tags with {@code tags} added, one tag call at a time. */
