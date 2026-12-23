@@ -263,7 +263,21 @@ public class KmsService implements ResourceProvider {
 
     public KmsKey createKey(String description, String keyUsage, String keySpec, String policy,
                             Map<String, String> tags, String origin, boolean multiRegion, String region) {
+        return createKey(description, keyUsage, keySpec, policy, tags, origin, multiRegion, region, null);
+    }
+
+    /**
+     * Creates a key, refusing a {@code policy} that would keep {@code caller} from a later
+     * {@code PutKeyPolicy} ({@link KmsPolicyLockout}).
+     *
+     * @param caller who makes the request, or {@code null} when the policy is not checked: the request set
+     *               {@code BypassPolicyLockoutSafetyCheck}, or Floci creates the key for itself
+     */
+    public KmsKey createKey(String description, String keyUsage, String keySpec, String policy,
+                            Map<String, String> tags, String origin, boolean multiRegion, String region,
+                            GrantCaller caller) {
         KmsPolicyPrincipals.requireExisting(policy, principalExists);
+        KmsPolicyLockout.require(policy, caller);
         String keyId = resolveKeyId(tags, multiRegion);
         if (keyStore.get(region + "::" + keyId).isPresent()) {
             throw new AwsException("AlreadyExistsException", "Key already exists", 400);
@@ -429,7 +443,15 @@ public class KmsService implements ResourceProvider {
 
     public KmsKey replicateKey(String keyId, String description, String policy,
                                Map<String, String> tags, String replicaRegion, String primaryRegion) {
+        return replicateKey(keyId, description, policy, tags, replicaRegion, primaryRegion, null);
+    }
+
+    /** Replicates a key; {@code caller} is as for {@code createKey}: who it must leave able to PutKeyPolicy. */
+    public KmsKey replicateKey(String keyId, String description, String policy,
+                               Map<String, String> tags, String replicaRegion, String primaryRegion,
+                               GrantCaller caller) {
         KmsPolicyPrincipals.requireExisting(policy, principalExists);
+        KmsPolicyLockout.require(policy, caller);
         if (replicaRegion == null || replicaRegion.isBlank()) {
             throw new AwsException("ValidationException", "ReplicaRegion is required.", 400);
         }
@@ -1067,11 +1089,17 @@ public class KmsService implements ResourceProvider {
     }
 
     public void putKeyPolicy(String keyId, String policy, String region) {
+        putKeyPolicy(keyId, policy, region, null);
+    }
+
+    /** Replaces a key's policy; {@code caller} is as for {@code createKey}: who it must leave able to PutKeyPolicy. */
+    public void putKeyPolicy(String keyId, String policy, String region, GrantCaller caller) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
             requireCustomerManaged(key, "kms:PutKeyPolicy");
             KmsPolicyPrincipals.requireExisting(policy, principalExists);
+            KmsPolicyLockout.require(policy, caller);
             // The policy is an authorization input that IAM reads from the stored key without this lock. It is changed
             // on a copy and the copy is stored, so a refused write leaves the stored key, and every reader of it, on
             // the policy it held, and a reader never sees a policy the store has not accepted.
@@ -1698,6 +1726,19 @@ public class KmsService implements ResourceProvider {
         boolean is(String principal) {
             return principal != null && principals.contains(principal);
         }
+    }
+
+    /**
+     * The caller of a request that this request's account makes as {@code principalArns} (a user, or a
+     * session and the role it assumed), with the account's root, which a key policy names for the whole account.
+     * With none it is the root alone, which is what a request signed by an account-id access key is.
+     */
+    public GrantCaller callerOf(List<String> principalArns) {
+        String account = regionResolver.getAccountId();
+        String root = regionResolver.buildGlobalArn("iam", account, IamResourceType.ROOT.prefix());
+        Set<String> principals = new LinkedHashSet<>(principalArns);
+        principals.add(root);
+        return new GrantCaller(account, principalArns.isEmpty() ? root : principalArns.get(0), principals);
     }
 
     /**

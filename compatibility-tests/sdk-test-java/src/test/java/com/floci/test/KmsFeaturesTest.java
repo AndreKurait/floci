@@ -154,7 +154,9 @@ class KmsFeaturesTest {
                 "\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:root\"}," +
                 "\"Action\":\"kms:Decrypt\",\"Resource\":\"*\"}]}";
 
-        kms.putKeyPolicy(b -> b.keyId(keyId).policy(newPolicy));
+        // The policy does not let its caller call PutKeyPolicy again, which the lockout safety check refuses
+        // unless it is bypassed.
+        kms.putKeyPolicy(b -> b.keyId(keyId).policy(newPolicy).bypassPolicyLockoutSafetyCheck(true));
 
         GetKeyPolicyResponse policyResp = kms.getKeyPolicy(b -> b.keyId(keyId));
         assertThat(policyResp.policy()).isEqualTo(newPolicy);

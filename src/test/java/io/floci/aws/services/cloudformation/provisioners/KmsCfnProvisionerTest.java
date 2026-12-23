@@ -11,6 +11,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -18,7 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -127,6 +132,35 @@ class KmsCfnProvisionerTest {
                     () -> provisioner.provision(resource(), props, create)).getErrorCode());
         }
         verifyNoInteractions(kms);
+    }
+
+    @Test
+    void aNewKeyIsCheckedForTheCallerOfTheStackUnlessTheTemplateBypassesTheLockoutCheck() {
+        KmsService.GrantCaller caller = new KmsService.GrantCaller("000000000000",
+                "arn:aws:iam::000000000000:root", Set.of("arn:aws:iam::000000000000:root"));
+        when(kms.callerOf(List.of())).thenReturn(caller);
+        when(kms.createKey(any(), any(), any(), any(), any(), any(), anyBoolean(), anyString(), any()))
+                .thenReturn(key(""));
+        ProvisionContext create = new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000",
+                "stack");
+
+        provisioner.provision(resource(), mapper.createObjectNode(), create);
+
+        verify(kms).createKey(any(), any(), any(), any(), any(), any(), anyBoolean(), eq(REGION), eq(caller));
+    }
+
+    @Test
+    void aNewKeyWhoseTemplateBypassesTheLockoutCheckIsCreatedWithNoCallerToCheck() {
+        when(kms.createKey(any(), any(), any(), any(), any(), any(), anyBoolean(), anyString(), any()))
+                .thenReturn(key(""));
+        ProvisionContext create = new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000",
+                "stack");
+
+        provisioner.provision(resource(),
+                mapper.createObjectNode().put("BypassPolicyLockoutSafetyCheck", true), create);
+
+        verify(kms).createKey(any(), any(), any(), any(), any(), any(), anyBoolean(), eq(REGION), isNull());
+        verify(kms, never()).callerOf(any());
     }
 
     private static KmsKey rotated(int periodInDays) {

@@ -295,6 +295,7 @@ AWS::IAM::Role	PermissionsBoundary	clear	also when the template never declared i
 AWS::IAM::Role	Policies	clear	removes the inline policies the stack wrote; ones written outside the stack stay
 AWS::IAM::Role	RoleName	create-only
 AWS::IAM::Role	Tags	clear	removes the stack's own tag keys; tags added outside the stack stay
+AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	default:false	the CloudFormation page: BypassPolicyLockoutSafetyCheck defaults to false; each create or update reads it for the check alone and the key keeps nothing of it
 AWS::KMS::Key	Description	clear	cleared to the empty description, KMS's own empty state; the CloudFormation page lists no default
 AWS::KMS::Key	EnableKeyRotation	default:false	the CloudFormation page: EnableKeyRotation defaults to false
 AWS::KMS::Key	Enabled	default:true	the CloudFormation page: Enabled defaults to true

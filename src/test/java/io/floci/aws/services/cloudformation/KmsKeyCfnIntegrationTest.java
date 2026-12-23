@@ -92,6 +92,8 @@ class KmsKeyCfnIntegrationTest {
         ObjectNode properties = key.putObject("Properties");
         properties.put("Enabled", initiallyEnabled);
         properties.put("Description", "before");
+        // A policy with no statement keeps its caller out of PutKeyPolicy, which the lockout safety check refuses.
+        properties.put("BypassPolicyLockoutSafetyCheck", true);
         properties.putObject("KeyPolicy").putArray("Statement");
         properties.putArray("Tags").addObject().put("Key", "original").put("Value", "before");
         withStack(stack, (cfn, kms) -> {
@@ -159,6 +161,7 @@ class KmsKeyCfnIntegrationTest {
         ObjectNode template = mapper.createObjectNode();
         ObjectNode properties = keyProperties(template);
         String originalPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"original\"}";
+        properties.put("BypassPolicyLockoutSafetyCheck", true);
         properties.put("KeyPolicy", originalPolicy);
         if (includeTags) {
             properties.putArray("Tags").addObject().put("Key", "state").put("Value", "original");
@@ -258,6 +261,7 @@ class KmsKeyCfnIntegrationTest {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"${AWS::StackName}\"}";
         ObjectNode template = mapper.createObjectNode();
         ObjectNode properties = keyProperties(template);
+        properties.put("BypassPolicyLockoutSafetyCheck", true);
         properties.putObject("KeyPolicy").put("Fn::Sub", policy);
         withStack(stack, (cfn, kms) -> {
             cfn.createStack(request -> request.stackName(stack).templateBody(template.toString()));
@@ -281,6 +285,7 @@ class KmsKeyCfnIntegrationTest {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"${AWS::StackName}\"}";
         ObjectNode template = mapper.createObjectNode();
         ObjectNode properties = keyProperties(template);
+        properties.put("BypassPolicyLockoutSafetyCheck", true);
         properties.putObject("KeyPolicy").put("Fn::Sub", policy);
         properties.putArray("Tags").addObject().put("Key", "floci:override-id").put("Value", stack);
         withStack(stack, (cfn, kms) -> {
@@ -331,6 +336,7 @@ class KmsKeyCfnIntegrationTest {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode template = mapper.createObjectNode();
         ObjectNode properties = keyProperties(template);
+        properties.put("BypassPolicyLockoutSafetyCheck", true);
         properties.putObject("KeyPolicy").putArray("Statement");
         withStack(stack, (cfn, kms) -> {
             cfn.createStack(request -> request.stackName(stack).templateBody(template.toString()));

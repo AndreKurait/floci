@@ -139,7 +139,11 @@ describe('KMS features (#258 #259 #269)', () => {
       }],
     });
 
-    await kms.send(new PutKeyPolicyCommand({ KeyId: keyId, Policy: newPolicy }));
+    // The policy does not let its caller call PutKeyPolicy again, which the lockout safety check refuses
+    // unless it is bypassed.
+    await kms.send(new PutKeyPolicyCommand({
+      KeyId: keyId, Policy: newPolicy, BypassPolicyLockoutSafetyCheck: true,
+    }));
 
     const policyResp = await kms.send(new GetKeyPolicyCommand({ KeyId: keyId }));
     expect(policyResp.Policy).toBe(newPolicy);
