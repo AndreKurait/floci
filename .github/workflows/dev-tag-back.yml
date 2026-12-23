@@ -1,0 +1,35 @@
+name: Point dev back
+
+# Once, by hand: the images after e02d693033 refuse buckets that S3 creates. The next good image run of dev moves the tag on.
+on:
+  push:
+    branches: ["trial/dev-tag-back"]
+
+permissions: {}
+
+jobs:
+  back:
+    if: github.repository == 'AndreKurait/floci'
+    name: Point dev at the last good image
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: fork-dev-tag
+      cancel-in-progress: false
+    permissions:
+      packages: write
+    env:
+      GOOD: ghcr.io/andrekurait/floci@sha256:4fe5ff5d3b91b563710d07a508996a3facb197171adfaf9d18e1f257fa0772d1
+    steps:
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Point dev at the last good image
+        run: |
+          docker buildx imagetools create --tag ghcr.io/andrekurait/floci:dev "$GOOD"
+          docker buildx imagetools inspect ghcr.io/andrekurait/floci:dev | head -5
