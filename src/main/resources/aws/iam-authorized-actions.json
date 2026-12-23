@@ -6437,6 +6437,104 @@
           }
         }
       ]
+    },
+    "airflow": {
+      "CreateEnvironment": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "CreateGrant",
+              "DescribeKey",
+              "RetireGrant"
+            ],
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com"
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey",
+              "RetireGrant"
+            ],
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com"
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey"
+            ],
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com"
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey",
+              "RetireGrant"
+            ],
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com"
+          }
+        }
+      ]
     }
   },
   "forwardedKeys": {

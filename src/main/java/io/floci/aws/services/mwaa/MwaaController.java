@@ -2,6 +2,7 @@ package io.floci.aws.services.mwaa;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -24,8 +25,11 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -51,22 +55,30 @@ public class MwaaController {
     private final IamService iamService;
     private final RegionResolver regionResolver;
     private final RequestContext requestContext;
+    private final MwaaEnvironmentKeys keys;
 
     @Inject
     public MwaaController(MwaaService mwaaService, ObjectMapper objectMapper, IamService iamService,
-                          RegionResolver regionResolver, RequestContext requestContext) {
+                          RegionResolver regionResolver, RequestContext requestContext, MwaaEnvironmentKeys keys) {
         this.mwaaService = mwaaService;
         this.objectMapper = objectMapper;
         this.iamService = iamService;
         this.regionResolver = regionResolver;
         this.requestContext = requestContext;
+        this.keys = keys;
     }
 
     @PUT
     @Path("/environments/{name}")
-    public Response createEnvironment(@PathParam("name") String name, JsonNode body) {
-        Environment environment = mwaaService.createEnvironment(name,
-                checked("CreateEnvironment", name, body, CreateEnvironmentRequest.class));
+    public Response createEnvironment(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                      @PathParam("name") String name, JsonNode body) {
+        CreateEnvironmentRequest request = checked("CreateEnvironment", name, body, CreateEnvironmentRequest.class);
+        // What the caller needs of a customer managed key is decided as the caller, signed in the Authorization header
+        // or the query string, once the request is valid and before the key is read or anything is stored.
+        String authorization = IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
+        Environment environment = mwaaService.createEnvironment(name, request,
+                environmentArn -> keys.authorize(request.getKmsKey(), environmentArn, authorization));
         return Response.ok(Map.of("Arn", environment.getArn())).build();
     }
 

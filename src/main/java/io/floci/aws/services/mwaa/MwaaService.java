@@ -65,6 +65,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -755,6 +756,14 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     public Environment createEnvironment(String name, CreateEnvironmentRequest request) {
+        return createEnvironment(name, request, environmentArn -> { });
+    }
+
+    /**
+     * Creates the environment {@code name}, once {@code authorizeKey} has passed for its ARN where the request names a
+     * customer managed key: it decides what the caller needs of that key, before anything is read of it or stored.
+     */
+    public Environment createEnvironment(String name, CreateEnvironmentRequest request, Consumer<String> authorizeKey) {
         String accountId = regionResolver.getAccountId();
         String region = regionResolver.getRegion();
         if (getStoredEnvironment(accountId, region, name).isPresent()) {
@@ -770,9 +779,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String environmentClass = request.getEnvironmentClass() != null ? request.getEnvironmentClass() : "mw1.small";
         ServerCounts serverCounts = serverCounts(environmentClass, request.getSchedulers(), request.getMinWebservers(),
                 request.getMaxWebservers(), ServerCounts.defaultsOf(environmentClass));
-        kmsKeys.check(request.getKmsKey(), region);
-
         String arn = AwsArnUtils.Arn.of("airflow", region, accountId, MwaaResourceType.ENVIRONMENT.prefix() + name).toString();
+        authorizeKey.accept(arn);
+        kmsKeys.check(request.getKmsKey(), region);
 
         Environment environment = new Environment();
         environment.setName(name);
