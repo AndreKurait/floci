@@ -1342,7 +1342,7 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 | `arn:aws:states:::aws-sdk:ecs:updateService` | `{Service}` | `Ecs.ServiceNotFoundException` |
 | `arn:aws:states:::aws-sdk:ecs:listServices` | `{ServiceArns, NextToken?}` | `Ecs.ClusterNotFoundException` |
 | `arn:aws:states:::aws-sdk:ecs:describeServices` | `{Services, Failures}` | Missing services appear in `Failures` |
-| `arn:aws:states:::aws-sdk:lambda:invoke` | `{ExecutedVersion, Payload, StatusCode, FunctionError?}`, with `Payload` the function's output as a string; a function that failed is an answer with its `FunctionError`, not a failed task | `Lambda.ResourceNotFoundException` for a missing function |
+| `arn:aws:states:::aws-sdk:lambda:invoke` | `{ExecutedVersion, Payload, StatusCode, FunctionError?, LogResult?}`, with `Payload` the function's output as a string; a function that failed is an answer with its `FunctionError`, not a failed task | `Lambda.ResourceNotFoundException` for a missing function |
 | `arn:aws:states:::aws-sdk:lambda:listEventSourceMappings` | `{EventSourceMappings, NextMarker?}`, paged by `MaxItems` and `Marker` | `Lambda.InvalidParameterValueException` |
 | `arn:aws:states:::aws-sdk:lambda:updateEventSourceMapping` | mapping metadata, including `UUID` | `Lambda.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:secretsmanager:describeSecret` | secret metadata, including `VersionIdsToStages` | `SecretsManager.ResourceNotFoundException` |
@@ -1361,8 +1361,21 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 `aws-sdk:lambda:invoke` takes `FunctionName`, `Qualifier` and `Payload` as the optimized `lambda:invoke` does, and
 invokes the function the same way: as the execution role under IAM enforcement, in the Region of the state machine,
 and in the execution's trace when it is traced. A `Payload` that is a string is sent as it is, anything else as its
-JSON, and a task without one sends `{}`. `InvocationType`, `LogType` and `ClientContext` are not read: the function
-is always invoked and waited for, and the answer has no `LogResult`.
+JSON, and a task without one sends `{}`.
+
+Both integrations read `InvocationType` and `ClientContext` as Lambda's `Invoke` does:
+
+- `RequestResponse`, the default, waits for the function. A value Floci does not know is read as `RequestResponse`,
+  as its Lambda API does.
+- `Event` starts the function and does not wait: the answer has `StatusCode` 202 and an empty `Payload`, and the
+  function's result and errors do not reach the state. An asynchronous invocation carries no trace.
+- `DryRun` checks the call and runs nothing: the answer has `StatusCode` 204 and an empty `Payload`.
+- `ClientContext`, base64-encoded JSON, reaches the function's context for a synchronous invocation only, and a value
+  that is not base64 JSON fails the task with `Lambda.InvalidRequestContentException`.
+
+`aws-sdk:lambda:invoke` also reads `LogType`: `Tail`, for a synchronous invocation, adds the last 4 KB of the
+function's log to the answer as `LogResult`, base64-encoded. The optimized `lambda:invoke` takes no `LogType`.
+The optimized integration answers an `Event` or `DryRun` invocation with `Payload` as an empty string.
 
 Callback tokens are owned by the execution account and region. Foreign-account callbacks return
 `AccessDeniedException`; callbacks sent to another region and unknown tokens return `InvalidToken`.

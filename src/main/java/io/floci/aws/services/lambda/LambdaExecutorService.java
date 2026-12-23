@@ -298,6 +298,23 @@ public class LambdaExecutorService implements Resettable {
     }
 
     /**
+     * An invocation made on behalf of a Step Functions task that calls Lambda's Invoke with the request members it
+     * takes: {@code type}, the client context as the request carries it (base64 JSON) and a log tail. As the API
+     * reads them, the client context and the log tail go to a synchronous invocation only, so {@code Event} and
+     * {@code DryRun} carry neither, and an {@code Event} invocation carries no trace.
+     *
+     * @throws AwsException {@code InvalidRequestContentException} for a client context that is not base64 JSON
+     */
+    public InvokeResult invokeForTask(LambdaFunction fn, byte[] payload, InvocationType type, String invokedQualifier,
+                                      String encodedClientContext, String traceId, boolean logTail) {
+        boolean synchronous = type == InvocationType.RequestResponse;
+        String clientContext = synchronous ? LambdaController.decodeClientContext(objectMapper, encodedClientContext)
+                : null;
+        return invoke(fn, payload, type, 0, invokedQualifier, clientContext, UUID.randomUUID().toString(), null,
+                traceId, synchronous && logTail);
+    }
+
+    /**
      * Invokes {@code fn}, carrying the number of invocations that the same originating event has
      * already caused. A direct invoke starts at zero; each destination delivery adds one, whether
      * it names the next function outright or reaches it back through SNS or EventBridge.

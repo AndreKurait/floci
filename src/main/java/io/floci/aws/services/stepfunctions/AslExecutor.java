@@ -100,6 +100,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -1880,6 +1881,9 @@ public class AslExecutor {
         JsonNode lambdaPayload = input;
         boolean lambdaInvokeIntegration = false;
         boolean sdkLambdaInvoke = false;
+        InvocationType invocationType = InvocationType.RequestResponse;
+        String clientContext = null;
+        boolean logTail = false;
         StatesIntegration integration = StatesIntegration.parse(resource).orElse(null);
 
         if (resource.contains(":lambda:") && resource.contains(":" + LambdaResourceType.FUNCTION.prefix())) { // partition-literal[arn-contains]: probes the service and resource-type words of a Task Resource, which carry no partition
@@ -1901,6 +1905,11 @@ public class AslExecutor {
             } else if (sdkLambdaInvoke) {
                 lambdaPayload = objectMapper.createObjectNode();
             }
+            // As Lambda's Invoke reads them: a type it does not know is RequestResponse, and only LogType Tail
+            // asks for the log. The optimized integration takes no LogType.
+            invocationType = InvocationType.parse(JsonNodes.asText(input.path("InvocationType"), null));
+            clientContext = JsonNodes.asText(input.path("ClientContext"), null);
+            logTail = sdkLambdaInvoke && "Tail".equals(JsonNodes.asText(input.path("LogType"), null));
         }
 
         if (functionName != null) {
@@ -1964,8 +1973,13 @@ public class AslExecutor {
             reportCustomResourceLiveness(payloadBytes);
             InvokeResult result;
             String traceHeader = traceHeader(executionArn);
+            boolean plainInvoke = invocationType == InvocationType.RequestResponse && !logTail
+                    && (clientContext == null || clientContext.isEmpty());
             try {
-                if (traceHeader != null) {
+                if (!plainInvoke) {
+                    result = lambdaExecutor.invokeForTask(fn, payloadBytes, invocationType, invokedQualifier,
+                            clientContext, traceHeader, logTail);
+                } else if (traceHeader != null) {
                     result = lambdaExecutor.invokeInTrace(fn, payloadBytes, invokedQualifier, traceHeader);
                 } else {
                     result = invokedQualifier == null
@@ -1986,6 +2000,9 @@ public class AslExecutor {
                 if (result.getFunctionError() != null) {
                     invokeResponse.put("FunctionError", result.getFunctionError());
                 }
+                if (logTail && result.getLogResult() != null) {
+                    invokeResponse.put("LogResult", result.getLogResult());
+                }
                 invokeResponse.put("Payload",
                         responseBytes == null ? "" : new String(responseBytes, StandardCharsets.UTF_8));
                 invokeResponse.put("StatusCode", result.getStatusCode());
@@ -1996,9 +2013,11 @@ public class AslExecutor {
                 throw lambdaFunctionFailure(functionName, result);
             }
 
+            // An asynchronous or dry-run invocation answers with no payload, which the optimized integration
+            // reports as an empty string.
             JsonNode functionOutput = responseBytes != null && responseBytes.length > 0
                     ? objectMapper.readTree(responseBytes)
-                    : NullNode.getInstance();
+                    : invocationType == InvocationType.RequestResponse ? NullNode.getInstance() : StringNode.valueOf("");
 
             // A direct function ARN yields only the function output, while the optimized
             // integration nests it in the Invoke response metadata.

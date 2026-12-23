@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -23,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -70,10 +72,14 @@ class StepFunctionsSdkLambdaInvokeTest {
     }
 
     private JsonNode run(String functionName, String payloadMember) {
+        return runTask("aws-sdk:lambda:invoke", functionName, payloadMember);
+    }
+
+    private JsonNode runTask(String integration, String functionName, String payloadMember) {
         String definition = """
-                {"StartAt": "Call", "States": {"Call": {"Type": "Task", "Resource": "arn:aws:states:::aws-sdk:lambda:invoke",
+                {"StartAt": "Call", "States": {"Call": {"Type": "Task", "Resource": "arn:aws:states:::%s",
                 "Parameters": {"FunctionName": "%s"%s}, "End": true}}}
-                """.formatted(functionName, payloadMember);
+                """.formatted(integration, functionName, payloadMember);
         String machine = sfn.createStateMachine("calls", definition);
         return sfn.awaitEnded(sfn.startExecution(machine, "{}"));
     }
@@ -155,5 +161,116 @@ class StepFunctionsSdkLambdaInvokeTest {
 
         assertEquals("FAILED", described.path("status").asString());
         assertEquals("Lambda.InvalidParameterValueException", described.path("error").asString());
+    }
+
+    private void invokeForTaskAnswers(InvocationType type, boolean logTail, int status, String logResult) {
+        when(lambdaExecutor.invokeForTask(eq(function), any(byte[].class), eq(type), isNull(), any(), any(),
+                eq(logTail))).thenReturn(new InvokeResult(status, null, new byte[0], logResult, "request-id"));
+    }
+
+    @Test
+    void anEventInvocationIsAnAsynchronousOneAnsweredWithTheEmptyPayloadOfItsAcceptance() {
+        invokeForTaskAnswers(InvocationType.Event, false, 202, null);
+
+        JsonNode described = run(FUNCTION_ARN, ", \"Payload\": {}, \"InvocationType\": \"Event\"");
+
+        assertEquals("SUCCEEDED", described.path("status").asString());
+        JsonNode output = sfn.mapper().readTree(described.path("output").asString());
+        assertEquals(202, output.path("StatusCode").asInt());
+        assertEquals("", output.path("Payload").asString());
+        assertEquals("$LATEST", output.path("ExecutedVersion").asString());
+        assertEquals(3, output.size());
+    }
+
+    @Test
+    void aDryRunInvocationIsAnsweredWithItsStatusCodeAndNoPayload() {
+        invokeForTaskAnswers(InvocationType.DryRun, false, 204, null);
+
+        JsonNode described = run(FUNCTION_ARN, ", \"Payload\": {}, \"InvocationType\": \"DryRun\"");
+
+        JsonNode output = sfn.mapper().readTree(described.path("output").asString());
+        assertEquals(204, output.path("StatusCode").asInt());
+        assertEquals("", output.path("Payload").asString());
+    }
+
+    @Test
+    void aLogTypeOfTailAsksForTheLogAndTheAnswerCarriesItAsLogResult() {
+        invokeForTaskAnswers(InvocationType.RequestResponse, true, 200, "bG9n");
+
+        JsonNode described = run(FUNCTION_ARN, ", \"Payload\": {}, \"LogType\": \"Tail\"");
+
+        JsonNode output = sfn.mapper().readTree(described.path("output").asString());
+        assertEquals("bG9n", output.path("LogResult").asString());
+        assertEquals(4, output.size());
+    }
+
+    @Test
+    void aLogTypeOtherThanTailAsksForNoLog() {
+        functionAnswers(null, "{}");
+
+        JsonNode described = run(FUNCTION_ARN, ", \"Payload\": {}, \"LogType\": \"None\"");
+
+        JsonNode output = sfn.mapper().readTree(described.path("output").asString());
+        assertFalse(output.has("LogResult"));
+        assertEquals(3, output.size());
+    }
+
+    @Test
+    void aClientContextIsPassedOnAsTheRequestCarriesIt() {
+        invokeForTaskAnswers(InvocationType.RequestResponse, false, 200, null);
+        ArgumentCaptor<String> context = ArgumentCaptor.forClass(String.class);
+
+        run(FUNCTION_ARN, ", \"Payload\": {}, \"ClientContext\": \"eyJjdXN0b20iOnt9fQ==\"");
+
+        verify(lambdaExecutor).invokeForTask(eq(function), any(byte[].class), eq(InvocationType.RequestResponse),
+                isNull(), context.capture(), any(), eq(false));
+        assertEquals("eyJjdXN0b20iOnt9fQ==", context.getValue());
+    }
+
+    @Test
+    void aClientContextTheApiRefusesFailsTheTaskWithItsError() {
+        when(lambdaExecutor.invokeForTask(eq(function), any(byte[].class), eq(InvocationType.RequestResponse),
+                isNull(), any(), any(), eq(false))).thenThrow(new AwsException("InvalidRequestContentException",
+                "Could not parse the client context: it must be base64-encoded JSON.", 400));
+
+        JsonNode described = run(FUNCTION_ARN, ", \"Payload\": {}, \"ClientContext\": \"not base64 json\"");
+
+        assertEquals("FAILED", described.path("status").asString());
+        assertEquals("Lambda.InvalidRequestContentException", described.path("error").asString());
+    }
+
+    @Test
+    void anInvocationTypeTheApiDoesNotKnowIsASynchronousOne() {
+        functionAnswers(null, "{}");
+
+        JsonNode described = run(FUNCTION_ARN, ", \"Payload\": {}, \"InvocationType\": \"Later\"");
+
+        assertEquals(200, sfn.mapper().readTree(described.path("output").asString()).path("StatusCode").asInt());
+    }
+
+    @Test
+    void theOptimizedIntegrationReadsInvocationTypeAndClientContextAndNotLogType() {
+        invokeForTaskAnswers(InvocationType.Event, false, 202, null);
+
+        JsonNode described = runTask("lambda:invoke", FUNCTION_ARN,
+                ", \"Payload\": {}, \"InvocationType\": \"Event\", \"LogType\": \"Tail\"");
+
+        assertEquals("SUCCEEDED", described.path("status").asString());
+        JsonNode output = sfn.mapper().readTree(described.path("output").asString());
+        assertEquals(202, output.path("StatusCode").asInt());
+        assertTrue(output.path("Payload").isString());
+        assertEquals("", output.path("Payload").asString());
+        assertFalse(output.has("LogResult"));
+    }
+
+    @Test
+    void theOptimizedIntegrationRunsASynchronousInvocationWithItsLogTypeIgnored() {
+        functionAnswers(null, "{\"ok\":true}");
+
+        JsonNode described = runTask("lambda:invoke", FUNCTION_ARN, ", \"Payload\": {}, \"LogType\": \"Tail\"");
+
+        JsonNode output = sfn.mapper().readTree(described.path("output").asString());
+        assertTrue(output.path("Payload").path("ok").asBoolean());
+        assertFalse(output.has("LogResult"));
     }
 }

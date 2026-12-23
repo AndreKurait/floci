@@ -34,9 +34,11 @@ import org.mockito.quality.Strictness;
 
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
@@ -480,6 +482,45 @@ class LambdaExecutorServiceTest {
         executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse, 0, null, clientContext);
 
         assertEquals(clientContext, seen.get());
+    }
+
+    @Test
+    void aTaskInvocationDecodesItsClientContextAndPlacesItOnTheEnqueuedInvocation() {
+        RuntimeApiServer rtas = mock(RuntimeApiServer.class);
+        ContainerHandle handle = new ContainerHandle("cid-task-ctx", "test-fn", rtas, ContainerState.WARM);
+        when(warmPool.acquire(any())).thenReturn(handle);
+        AtomicReference<String> seen = new AtomicReference<>();
+        doAnswer(inv -> {
+            PendingInvocation pi = inv.getArgument(0);
+            seen.set(pi.getClientContext());
+            pi.getResultFuture().complete(new InvokeResult(200, null, "{}".getBytes(), null, "req-task-ctx"));
+            return pi.getResultFuture();
+        }).when(rtas).enqueue(any(PendingInvocation.class));
+
+        String clientContext = "{\"custom\":{\"origin\":\"a-task\"}}";
+        InvokeResult result = executor.invokeForTask(fn, "{}".getBytes(), InvocationType.RequestResponse, null,
+                Base64.getEncoder().encodeToString(clientContext.getBytes(StandardCharsets.UTF_8)), null, false);
+
+        assertEquals(200, result.getStatusCode());
+        assertEquals(clientContext, seen.get());
+    }
+
+    @Test
+    void aTaskInvocationWhoseClientContextIsNotBase64JsonIsRefusedBeforeTheFunctionRuns() {
+        AwsException refused = assertThrows(AwsException.class, () -> executor.invokeForTask(fn, "{}".getBytes(),
+                InvocationType.RequestResponse, null, "not base64 json", null, false));
+
+        assertEquals("InvalidRequestContentException", refused.getErrorCode());
+        verify(warmPool, never()).acquire(any());
+    }
+
+    @Test
+    void aTaskDryRunTakesNoClientContextAndRunsNothing() {
+        InvokeResult result = executor.invokeForTask(fn, "{}".getBytes(), InvocationType.DryRun, null,
+                "not base64 json", null, true);
+
+        assertEquals(204, result.getStatusCode());
+        verify(warmPool, never()).acquire(any());
     }
 
     @ParameterizedTest
