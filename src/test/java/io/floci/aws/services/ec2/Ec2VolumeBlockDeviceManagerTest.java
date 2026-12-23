@@ -6,6 +6,8 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.ListVolumesCmd;
 import com.github.dockerjava.api.command.ListVolumesResponse;
+import com.github.dockerjava.api.command.RemoveVolumeCmd;
+import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Device;
 import com.github.dockerjava.api.model.Info;
@@ -45,11 +47,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -1316,6 +1320,81 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertEquals(List.of("release", " ", "/volumes/vol-kept.raw"), command.subList(3, command.size()));
         assertEquals(List.of("detached /dev/loop-released"), runReleaseScript(command, directory));
         verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
+    }
+
+    /**
+     * The storage of the volumes and snapshots whose records end with the process ends with it. A volume in use, one
+     * whose Docker volume Docker does not remove and one whose loop device does not detach keep theirs. So does what no
+     * record names: an earlier run that kept its records may have left it, or another Floci may use it.
+     */
+    @Test
+    void shutdownDeletesTheStorageOfForgottenVolumesAndSnapshotsAlone(@TempDir Path directory) throws Exception {
+        InspectVolumeResponse released = ownVolume("vol-released");
+        listedVolumes(List.of(ownVolume("vol-used"), released, ownVolume("vol-refused"), ownVolume("vol-earlier")));
+        List<String> removed = Collections.synchronizedList(new ArrayList<>());
+        when(dockerClient.removeVolumeCmd(anyString())).thenAnswer(call -> {
+            RemoveVolumeCmd remove = mock(RemoveVolumeCmd.class);
+            when(remove.exec()).thenAnswer(ignored -> {
+                if (call.<String>getArgument(0).endsWith("vol-refused")) {
+                    throw new ConflictException("volume is in use");
+                }
+                removed.add(call.getArgument(0));
+                return null;
+            });
+            return remove;
+        });
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        when(lifecycleManager.probeContainer("node")).thenReturn(ContainerLiveness.RUNNING);
+
+        manager.beginShutdown();
+        manager.attachedAtShutdown(Map.of("vol-used", "node"));
+        manager.forgottenAtShutdown(List.of("vol-used", "vol-released", "vol-refused", "vol-plain", "vol-stuck"),
+                List.of("snap-1"));
+        manager.stopManagedContainers();
+
+        assertEquals(List.of(released.getName()), removed);
+        List<String> kept = List.of("snapshots/snap-2.raw.zst", "vol-2.raw", "vol-2.raw.part", "vol-earlier.raw",
+                "vol-refused.raw", "vol-stuck.raw", "vol-used.raw");
+        List<String> deleted = List.of("snapshots/snap-1.raw.zst", "snapshots/snap-1.raw.zst.src.zst", "vol-plain.raw",
+                "vol-plain.raw.part", "vol-plain.raw.src", "vol-released.raw");
+        Path volumes = Files.createDirectories(directory.resolve("volumes"));
+        Files.createDirectory(volumes.resolve("snapshots"));
+        for (String file : Stream.concat(kept.stream(), deleted.stream()).toList()) {
+            Files.createFile(volumes.resolve(file));
+        }
+        String fakeCommands = """
+                losetup() {
+                  case "$1 $2" in
+                    -j*) [ -e "$2.detached" ] || echo "$2: 0 $2" ;;
+                    *vol-stuck*) return 1 ;;
+                    -d*) : > "$2.detached" ;;
+                    *) return 1 ;;
+                  esac
+                }
+                """;
+        assertEquals(2, commands.size());
+        assertEquals(0, helperScriptExitCode(commands.getFirst(), fakeCommands, directory));
+        assertEquals("", HelperShellFixture.output(directory));
+        assertEquals(1, helperScriptExitCode(commands.getLast(), fakeCommands, directory));
+        assertTrue(HelperShellFixture.output(directory).contains("could not detach"));
+        try (Stream<Path> files = Files.walk(volumes)) {
+            List<String> left = files.filter(Files::isRegularFile).map(file -> volumes.relativize(file).toString())
+                    .sorted().toList();
+            assertEquals(kept, left.stream().filter(file -> !file.endsWith(".detached")).toList());
+            assertEquals(List.of("vol-2.raw.detached", "vol-plain.raw.detached", "vol-released.raw.detached"),
+                    left.stream().filter(file -> file.endsWith(".detached") && !file.startsWith("snapshots")).toList());
+        }
+    }
+
+    private InspectVolumeResponse ownVolume(String volumeId) {
+        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
+        labels.put(ContainerStorageHelper.SERVICE_LABEL, "ec2");
+        labels.put(ContainerStorageHelper.RESOURCE_ID_LABEL, volumeId);
+        String name = ContainerStorageHelper.resourceName(config, "ec2", null, volumeId);
+        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+        when(volume.getLabels()).thenReturn(labels);
+        when(volume.getName()).thenReturn(name);
+        return volume;
     }
 
     /** A reset or nuke, which deletes the records, releases every loop device, those of running instances too. */
