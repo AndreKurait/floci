@@ -165,6 +165,8 @@ class SamTransformProcessor {
         Map<String, String> generatedReferences = new LinkedHashMap<>();
         SamDeploymentPreferences deployments = new SamDeploymentPreferences(objectMapper, expanded);
         Map<String, List<String>> apiStageDependencies = new LinkedHashMap<>();
+        SamHttpApiDomains httpApiDomains = new SamHttpApiDomains(objectMapper, expandedResources, parameters,
+                value -> samHashSuffix(value, "an HTTP API's domain"));
 
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
@@ -199,10 +201,12 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::HttpApi" -> {
-                    String stageId = expandServerlessHttpApi(logicalId, resDef,
-                            mergeGlobals(globals, "HttpApi", properties), httpApiRoutes, expandedResources,
-                            parameters, apiStageDependencies, conditions);
+                    JsonNode httpApiProperties = mergeGlobals(globals, "HttpApi", properties);
+                    String stageId = expandServerlessHttpApi(logicalId, resDef, httpApiProperties, httpApiRoutes,
+                            expandedResources, parameters, apiStageDependencies, conditions);
                     generatedReferences.put(logicalId + ".Stage", stageId);
+                    httpApiDomains.expand(logicalId, stageId, resDef, httpApiProperties.path("Domain"))
+                            .ifPresent(domainId -> generatedReferences.put(logicalId + ".DomainName", domainId));
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::StateMachine" ->
@@ -889,7 +893,7 @@ class SamTransformProcessor {
     }
 
     /** Gives a generated resource the attributes SAM hands on to it, unless it has one of its own. */
-    private static void passThrough(JsonNode source, ObjectNode generated) {
+    static void passThrough(JsonNode source, ObjectNode generated) {
         for (String attribute : List.of("Condition", "DeletionPolicy", "UpdateReplacePolicy")) {
             if (source.hasNonNull(attribute) && !generated.has(attribute)) {
                 generated.set(attribute, source.path(attribute).deepCopy());
@@ -1217,7 +1221,7 @@ class SamTransformProcessor {
         return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 
-    private String uniqueId(String base, ObjectNode resources) {
+    static String uniqueId(String base, ObjectNode resources) {
         String id = base;
         int i = 2;
         while (resources.has(id)) {

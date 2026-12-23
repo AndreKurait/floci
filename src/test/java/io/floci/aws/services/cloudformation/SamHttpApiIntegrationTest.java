@@ -4,6 +4,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stack;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -22,6 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** An {@code AWS::Serverless::HttpApi} deployed as a stack, read back and called through API Gateway. */
 @QuarkusTest
 class SamHttpApiIntegrationTest {
+
+    @Inject
+    CloudFormationService cloudFormationService;
 
     private final String stackName = "sam-http-api-" + UUID.randomUUID();
 
@@ -268,6 +273,63 @@ class SamHttpApiIntegrationTest {
         assertEquals("AWS_IAM", routeValue(apiId, "POST /items", "authorizationType"));
         assertEquals(Map.of("from", "globals"), get("/v2/apis/" + apiId + "/stages/$default").getMap("stageVariables"));
         given().post("/execute-api/" + apiId + "/$default/items").then().statusCode(403);
+    }
+
+    @Test
+    void aDomainRoutesToTheApiAndHasItsRecords() {
+        String zone = UUID.randomUUID().toString().substring(0, 8) + ".example.com";
+        String domain = "api." + zone;
+        deploy("CreateStack", """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Zone: {Type: AWS::Route53::HostedZone, Properties: {Name: %3$s}}
+                  Certificate:
+                    Type: AWS::CertificateManager::Certificate
+                    Properties: {DomainName: %2$s, ValidationMethod: DNS}
+                  Api:
+                    Type: AWS::Serverless::HttpApi
+                    Properties:
+                      Name: %1$s
+                      Auth:
+                        DefaultAuthorizer: Jwt
+                        Authorizers:
+                          Jwt:
+                            IdentitySource: $request.header.Authorization
+                            JwtConfiguration: {issuer: 'https://issuer.example.com', audience: [client]}
+                      Domain:
+                        DomainName: %2$s
+                        CertificateArn: !Ref Certificate
+                        BasePath: [/, orders/v1]
+                        Route53: {HostedZoneId: !Ref Zone, IpV6: true}
+                  Handler:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      Runtime: python3.12
+                      Handler: index.handler
+                      InlineCode: 'def handler(e,c): return {}'
+                      Events:
+                        Item: {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: /items, Method: GET}}
+                Outputs:
+                  Domain: {Value: !Ref Api.DomainName}
+                """.formatted(stackName, domain, zone), "CREATE_COMPLETE");
+
+        String apiId = apiId();
+        String regionalName = get("/v2/domainnames/" + domain)
+                .getString("domainNameConfigurations[0].apiGatewayDomainName");
+        JsonPath mappings = get("/v2/domainnames/" + domain + "/apimappings");
+        assertEquals(Set.of("", "orders/v1"), Set.copyOf(mappings.getList("items.apiMappingKey")));
+        assertEquals(Set.of(apiId), Set.copyOf(mappings.getList("items.apiId")));
+        for (String path : List.of("/items", "/orders/v1/items")) {
+            given().header("Host", domain).get(path).then().statusCode(401);
+        }
+
+        String zoneId = stack(cloudFormationService, stackName).getResources().get("Zone").getPhysicalId();
+        String records = given().header("Authorization",
+                        "AWS4-HMAC-SHA256 Credential=test/20261002/us-east-1/route53/aws4_request")
+                .get("/2013-04-01/hostedzone/" + zoneId + "/rrset").then().statusCode(200).extract().asString();
+        assertTrue(records.contains("<Type>AAAA</Type>"), records);
+        assertEquals(3, records.split("<DNSName>" + regionalName, -1).length, records);
     }
 
     private static Set<String> routeKeys(String apiId) {

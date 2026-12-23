@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -223,6 +224,64 @@ class SamHttpApiTransformTest {
         if (definition != null) {
             assertEquals(definition, template.path("Conditions").path(condition).toString());
         }
+    }
+
+    @Test
+    void aDomainExpandsIntoItsNameMappingsAndRecords() throws Exception {
+        JsonNode resources = expandAll("""
+                "Api":{"Type":"AWS::Serverless::HttpApi","Condition":"On","Properties":{"StageName":"live","Domain":{
+                  "DomainName":{"Ref":"Name"},"CertificateArn":"arn:c","OwnershipVerificationCertificateArn":"arn:o",
+                  "SecurityPolicy":"TLS_1_2","BasePath":["/orders/v1/","a-b"],
+                  "MutualTlsAuthentication":{"TruststoreUri":"s3://b/k","TruststoreVersion":"3"},
+                  "Route53":{"HostedZoneId":"Z1","IpV6":true,"EvaluateTargetHealth":false,"Region":"eu-west-1",
+                    "SetIdentifier":"one"}}}},
+                "Second":{"Type":"AWS::Serverless::HttpApi","Properties":{"Domain":{"DomainName":"two.test",
+                  "CertificateArn":"arn:c","Route53":{"HostedZoneId":"Z1"}}}},
+                "Reader":{"Type":"AWS::SSM::Parameter","Properties":{"Value":{"Ref":"Api.DomainName"}}}""")
+                .path("Resources");
+
+        String domainId = "ApiGatewayDomainNameV2" + Digests.sha1Hex("live").substring(0, 10);
+        assertEquals("""
+                {"Type":"AWS::ApiGatewayV2::DomainName","Properties":{"DomainName":{"Ref":"Name"},\
+                "DomainNameConfigurations":[{"CertificateArn":"arn:c","EndpointType":"REGIONAL",\
+                "OwnershipVerificationCertificateArn":"arn:o","SecurityPolicy":"TLS_1_2"}],\
+                "MutualTlsAuthentication":{"TruststoreUri":"s3://b/k","TruststoreVersion":"3"},\
+                "Tags":{"httpapi:createdBy":"SAM"}},"Condition":"On"}""", resources.path(domainId).toString());
+        assertEquals(domainId, resources.at("/Reader/Properties/Value/Ref").asString());
+        assertEquals("""
+                {"Type":"AWS::ApiGatewayV2::ApiMapping","Properties":{"DomainName":{"Ref":"%s"},"ApiId":{"Ref":"Api"},\
+                "Stage":{"Ref":"ApiApiDefaultStage"},"ApiMappingKey":"orders/v1"},"Condition":"On"}"""
+                .formatted(domainId), resources.path("Apiordersv1ApiMapping").toString());
+        assertEquals("a-b", resources.at("/ApiabApiMapping/Properties/ApiMappingKey").asString());
+        assertFalse(resources.at("/SecondApiMapping/Properties").has("ApiMappingKey"));
+
+        JsonNode group = resources.path("RecordSetGroup" + Digests.sha1Hex("Z1").substring(0, 10)).path("Properties");
+        assertEquals("Z1", group.path("HostedZoneId").asString());
+        assertEquals("[\"A\",\"AAAA\",\"A\"]", mapper.valueToTree(group.findValuesAsString("Type")).toString());
+        assertEquals("""
+                {"Name":{"Ref":"Name"},"Type":"AAAA","AliasTarget":{"EvaluateTargetHealth":false,\
+                "HostedZoneId":{"Fn::GetAtt":["%1$s","RegionalHostedZoneId"]},\
+                "DNSName":{"Fn::GetAtt":["%1$s","RegionalDomainName"]}},"Region":"eu-west-1","SetIdentifier":"one"}"""
+                .formatted(domainId), group.at("/RecordSets/1").toString());
+        assertEquals("two.test", group.at("/RecordSets/2/Name").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "\"DomainName\":\"a.test\" | Custom Domains only works if both DomainName and CertificateArn",
+        "\"CertificateArn\":\"c\" | Custom Domains only works if both DomainName and CertificateArn",
+        "%s,\"EndpointConfiguration\":\"EDGE\" | must be one of ['REGIONAL']",
+        "%s,\"MutualTlsAuthentication\":{\"Truststore\":\"s3://b/k\"} | Available MutualTlsAuthentication fields are",
+        "%s,\"MutualTlsAuthentication\":\"s3://b/k\" | MutualTlsAuthentication must be a map",
+        "%s,\"BasePath\":\"a b\" | Invalid Basepath name provided",
+        "%s,\"BasePath\":[{\"Fn::Sub\":\"a\"}] | Basepath must be a string",
+        "%s,\"Route53\":{\"IpV6\":true} | HostedZoneId or HostedZoneName is required",
+        "%s,\"Route53\":\"Z1\" | Property 'Domain.Route53' should be a map",
+    })
+    void aDomainThatSamCannotExpandIsRefused(String domain, String message) {
+        AwsException refused = assertThrows(AwsException.class, () -> expand("\"Domain\":{"
+                + domain.formatted("\"DomainName\":\"a.test\",\"CertificateArn\":\"c\"") + "}", ""));
+        assertTrue(refused.getMessage().contains(message), refused.getMessage());
     }
 
     @Test
