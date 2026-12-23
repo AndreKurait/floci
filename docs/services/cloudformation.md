@@ -2782,6 +2782,10 @@ A `CreateStackInstances` / `UpdateStackSet` operation reports `FAILED` if any of
 to deploy (the instance is marked `INOPERABLE`), so polling `DescribeStackSetOperation` reflects real
 provisioning outcomes rather than always returning `SUCCEEDED`.
 
+An operation that was running when Floci stopped is `FAILED` after the restart, and the stack set
+takes new operations. Instances it had not finished are not in `ListStackInstances`, or have the
+status from before the operation.
+
 ## Configuration
 
 | Variable | Default | Description |

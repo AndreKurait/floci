@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
@@ -10,6 +11,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -17,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -29,6 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -40,12 +45,14 @@ class StackSetServiceTest {
     private static final String TEMPLATE = "{\"Resources\":{}}";
     private static final Instant START = Instant.parse("2031-05-06T07:08:09Z");
 
+    private final InMemoryStorageFactory storage = new InMemoryStorageFactory("000000000000");
+    private CloudFormationService cfnService;
     private ManualClock clock;
     private StackSetService service;
 
     @BeforeEach
     void setUp() {
-        CloudFormationService cfnService = mock(CloudFormationService.class);
+        cfnService = mock(CloudFormationService.class);
         when(cfnService.executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         when(cfnService.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
@@ -57,9 +64,56 @@ class StackSetServiceTest {
         when(cfnService.describeStacks(anyString(), anyString())).thenReturn(List.of(created));
 
         clock = new ManualClock(START);
-        service = new StackSetService(cfnService, new InMemoryStorageFactory("000000000000"), null,
-                new RegionResolver("us-east-1", "000000000000"), clock);
+        service = start();
         service.createStackSet(SET, TEMPLATE, null, null, null, "original");
+    }
+
+    private StackSetService start() {
+        StackSetService started = new StackSetService(cfnService, storage, null,
+                new RegionResolver("us-east-1", "000000000000"), clock);
+        started.endInterruptedOperations();
+        return started;
+    }
+
+    @Test
+    void anOperationAStoppedFlociLeftRunningFailsAtTheNextStartAndTheStackSetTakesNewOnes() {
+        Stack deployed = new Stack();
+        deployed.setStatus("CREATE_COMPLETE");
+        when(cfnService.describeStacks(anyString(), anyString(), anyString())).thenReturn(List.of(deployed));
+        String finished = service.createStackInstances(SET, List.of(ACCOUNT), List.of(REGION)).getOperationId();
+        Instant finishedAt = service.describeStackSetOperation(SET, finished).getEndTimestamp();
+        // An Error passes the operation's own handling, so the operation stays as a kill leaves it.
+        doThrow(new Killed()).when(cfnService)
+                .executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean());
+        assertThrows(Killed.class, () -> service.updateStackSet(SET, TEMPLATE, null, null, null, null,
+                "killed", null, null, null));
+        assertEquals("RUNNING", service.describeStackSetOperation(SET, "killed").getStatus());
+        AccountAwareStorageBackend<StackSetOperation> stored = storage.create("cloudformation",
+                "cloudformation-stackset-operations.json", new TypeReference<Map<String, StackSetOperation>>() {});
+        StackSetOperation elsewhere = new StackSetOperation("elsewhere", "other-set", "CREATE");
+        elsewhere.setStatus("RUNNING");
+        stored.putForAccount(ACCOUNT, "eu-west-1/other-set:elsewhere", elsewhere);
+        doReturn(CompletableFuture.completedFuture(null)).when(cfnService)
+                .executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean());
+        clock.advance(Duration.ofMinutes(5));
+
+        StackSetService restarted = start();
+
+        StackSetOperation killed = restarted.describeStackSetOperation(SET, "killed");
+        assertEquals("FAILED", killed.getStatus());
+        assertEquals(clock.instant(), killed.getEndTimestamp());
+        StackSetOperation otherAccounts = stored.getForAccount(ACCOUNT, "eu-west-1/other-set:elsewhere").orElseThrow();
+        assertEquals("FAILED", otherAccounts.getStatus());
+        assertEquals(clock.instant(), otherAccounts.getEndTimestamp());
+        StackSetOperation before = restarted.describeStackSetOperation(SET, finished);
+        assertEquals("SUCCEEDED", before.getStatus());
+        assertEquals(finishedAt, before.getEndTimestamp());
+        assertEquals("SUCCEEDED", restarted.updateStackSet(SET, TEMPLATE, null, null, null, null).getStatus());
+        assertEquals("SUCCEEDED",
+                restarted.deleteStackInstances(SET, List.of(ACCOUNT), List.of(REGION), false).getStatus());
+    }
+
+    private static final class Killed extends Error {
     }
 
     @Test
