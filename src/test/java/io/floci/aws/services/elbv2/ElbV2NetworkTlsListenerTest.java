@@ -24,11 +24,13 @@ import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
+import io.vertx.core.net.PemKeyCertOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
@@ -88,13 +90,20 @@ class ElbV2NetworkTlsListenerTest {
     private static final String TG = "arn:aws:elasticloadbalancing:" + REGION + ":" + ACCOUNT
             + ":targetgroup/edge-tg/3";
 
-    @Test
+    /** A TLS target group's target speaks only TLS, with a certificate that nobody trusts, and AWS does not check it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"TCP", "TLS"})
     @Timeout(40)
-    void terminatesTlsWithTheListenersCertificateAndRelaysPlainBytesToTheTarget() throws Exception {
+    void terminatesTlsWithTheListenersCertificateAndRelaysTheBytesToTheTarget(String targetProtocol) throws Exception {
         Vertx vertx = Vertx.vertx();
         GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
                 "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
-        NetServer target = vertx.createNetServer(new NetServerOptions().setHost("127.0.0.1").setPort(0))
+        GeneratedCertificate ofTheTarget = new CertificateGenerator().generateSelfSignedCertificate(
+                "target.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        NetServer target = vertx.createNetServer(new NetServerOptions().setHost("127.0.0.1").setPort(0)
+                        .setSsl("TLS".equals(targetProtocol)).setKeyCertOptions(new PemKeyCertOptions()
+                                .addCertValue(Buffer.buffer(ofTheTarget.certificatePem()))
+                                .addKeyValue(Buffer.buffer(ofTheTarget.privateKeyPem()))))
                 .connectHandler(socket -> socket.handler(buffer ->
                         socket.write(Buffer.buffer("target got: ").appendBuffer(buffer))));
         int targetPort = target.listen().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS).actualPort();
@@ -118,7 +127,7 @@ class ElbV2NetworkTlsListenerTest {
             group.setTargetGroupArn(TG);
             group.setTargetType("ip");
             group.setPort(targetPort);
-            group.setProtocol("TCP");
+            group.setProtocol(targetProtocol);
             TargetDescription description = new TargetDescription();
             description.setId("127.0.0.1");
             description.setPort(targetPort);
