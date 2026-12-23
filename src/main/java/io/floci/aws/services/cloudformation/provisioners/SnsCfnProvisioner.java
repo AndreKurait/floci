@@ -10,6 +10,7 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import jakarta.enterprise.context.ApplicationScoped;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -30,6 +32,7 @@ import java.util.stream.Stream;
 @ApplicationScoped
 public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final Logger LOG = Logger.getLogger(SnsCfnProvisioner.class);
     private static final String DISPLAY_UNDO = "__FlociSnsDisplayUndo:";
     private static final String TOPIC = "AWS::SNS::Topic";
     private static final String SUBSCRIPTION = "AWS::SNS::Subscription";
@@ -44,6 +47,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String POLICY_TOPICS_ATTR = "__FlociTopicPolicyTopics";
 
     private static final String TOPIC_SNAPSHOT_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
+    private static final String POLICY_SNAPSHOT_ATTR = CfnRollback.SNS_TOPIC_POLICY_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** A topic attribute that goes back to unset, as a fresh topic has it, when the template drops its property. */
@@ -100,6 +104,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
@@ -108,6 +113,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(DISPLAY_UNDO));
         resource.getAttributes().remove(PRIOR_INLINE_ATTR);
         resource.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -167,6 +173,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (TOPIC_POLICY.equals(resource.getResourceType())) {
+            return rollbackTopicPolicy(resource);
+        }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, TOPIC_SNAPSHOT_ATTR);
         boolean restored = false;
         if (snapshot != null) {
@@ -235,6 +244,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 previous.getAttributes().put(key, value);
             }
         });
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, POLICY_SNAPSHOT_ATTR);
     }
 
     private void provisionTopic(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -641,6 +651,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
      * when it is deleted, get back the policy a new topic has.
      */
     private void provisionTopicPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
         List<String> topics = ctx.resolveStringList(props, "Topics");
         if (topics.isEmpty()) {
             throw new AwsException("ValidationError",
@@ -653,11 +664,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         // goes through resolveJsonAttribute like FilterPolicy above rather than the scalar resolve.
         String policy = ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
         List<String> priorTopics = policyTopics(r, ctx);
-        for (String topicArn : topics) {
-            snsService.setTopicAttributes(topicArn, "Policy", policy, ctx.region());
+        if (ctx.isUpdate()) {
+            snapshotTopicPolicies(r, priorTopics, topics, ctx.region());
         }
-        priorTopics.stream().filter(topicArn -> !topics.contains(topicArn))
-                .forEach(topicArn -> resetTopicPolicy(topicArn, ctx.region()));
+        Set<String> attempted = new HashSet<>();
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoTopicPolicyWrites(r, attempted),
+                () -> writeTopicPolicies(topics, priorTopics, policy, ctx.region(), attempted));
         r.getAttributes().put(POLICY_TOPICS_ATTR, String.join("\n", topics));
         String id = ctx.isUpdate()
                 ? ctx.priorPhysicalId()
@@ -677,8 +689,134 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void resetTopicPolicy(String topicArn, String region) {
+        writeTopicPolicy(topicArn, "", region);
+    }
+
+    /** Sets a topic's policy, an empty one giving back the default; a topic that is gone has nothing to write. */
+    private void writeTopicPolicy(String topicArn, String policy, String region) {
         CfnDeletes.safeDelete("topic policy", topicArn,
-                () -> snsService.setTopicAttributes(topicArn, "Policy", "", region), "NotFound");
+                () -> snsService.setTopicAttributes(topicArn, "Policy", policy, region), "NotFound");
+    }
+
+    /**
+     * Writes the policy to every listed topic, then gives the topics that left the list the default
+     * back. Each topic joins {@code attempted} before its write, so a failure knows how far it got.
+     */
+    private void writeTopicPolicies(List<String> topics, List<String> priorTopics, String policy, String region,
+                                    Set<String> attempted) {
+        for (String topicArn : topics) {
+            attempted.add(topicArn);
+            snsService.setTopicAttributes(topicArn, "Policy", policy, region);
+        }
+        for (String topicArn : priorTopics) {
+            if (!topics.contains(topicArn)) {
+                attempted.add(topicArn);
+                resetTopicPolicy(topicArn, region);
+            }
+        }
+    }
+
+    /**
+     * Records, before an update writes anything, the policy each topic it may touch holds and the
+     * saved topic list. A topic that no longer exists has nothing to restore and is left out.
+     */
+    private void snapshotTopicPolicies(StackResource r, List<String> priorTopics, List<String> topics,
+                                       String region) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("topics", r.getAttributes().get(POLICY_TOPICS_ATTR));
+        ObjectNode policies = snapshot.putObject("policies");
+        Set<String> touched = new LinkedHashSet<>(priorTopics);
+        touched.addAll(topics);
+        for (String topicArn : touched) {
+            try {
+                policies.put(topicArn, snsService.getTopicAttributes(topicArn, region).get("Policy"));
+            } catch (AwsException e) {
+                if (!"NotFound".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                LOG.debugv("Topic {0} is gone, no policy to snapshot for {1}", topicArn, r.getLogicalId());
+            }
+        }
+        r.getAttributes().put(POLICY_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    /**
+     * The in-place undo for {@link CfnRollback#guarded}: puts back the policies of the topics an update
+     * reached before it failed partway, and throws the first restore that failed. The topics still owed a
+     * restore stay in the snapshot, which {@link #mergeFailedUpdateResourceTracking} carries for a
+     * ContinueUpdateRollback. A create has no snapshot and nothing to undo.
+     */
+    private void undoTopicPolicyWrites(StackResource r, Set<String> attempted) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(r, POLICY_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return;
+        }
+        RuntimeException restoreFailure = restoreTopicPolicies(r, snapshot, attempted);
+        if (restoreFailure != null) {
+            throw restoreFailure;
+        }
+    }
+
+    /**
+     * Puts back what a topic policy's update changed once the stack update failed after it: the policy of
+     * every topic the update could have written, and the list of topics the policy is recorded against. A
+     * resource that holds no snapshot cannot say what the update changed, so it is not rolled back.
+     */
+    private boolean rollbackTopicPolicy(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, POLICY_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return false;
+        }
+        RuntimeException restoreFailure = restoreTopicPolicies(resource, snapshot, null);
+        if (restoreFailure != null) {
+            throw restoreFailure;
+        }
+        return true;
+    }
+
+    /**
+     * Restores the snapshot's policies, every one of them even when one fails, and the saved topic list.
+     * {@code onlyTopics} limits it to the topics an interrupted update reached; null restores all. The
+     * snapshot is spent when every restore succeeded. Otherwise it is narrowed to the topics still owed
+     * a restore, for a retry, and the first failure is returned.
+     */
+    private RuntimeException restoreTopicPolicies(StackResource resource, JsonNode snapshot,
+                                                  Set<String> onlyTopics) {
+        String region = JsonNodes.asText(snapshot.get("region"));
+        ObjectNode pending = MAPPER.createObjectNode();
+        RuntimeException firstFailure = null;
+        for (Map.Entry<String, JsonNode> entry : snapshot.path("policies").properties()) {
+            String topicArn = entry.getKey();
+            if (onlyTopics != null && !onlyTopics.contains(topicArn)) {
+                continue;
+            }
+            try {
+                writeTopicPolicy(topicArn, JsonNodes.asText(entry.getValue()), region);
+            } catch (RuntimeException restoreFailure) {
+                LOG.errorv("Could not restore the policy of topic {0} for {1}: {2}",
+                        topicArn, resource.getLogicalId(), restoreFailure.getMessage());
+                pending.set(topicArn, entry.getValue());
+                if (firstFailure == null) {
+                    firstFailure = restoreFailure;
+                }
+            }
+        }
+        if (snapshot.hasNonNull("topics")) {
+            resource.getAttributes().put(POLICY_TOPICS_ATTR, JsonNodes.asText(snapshot.get("topics")));
+        } else {
+            resource.getAttributes().remove(POLICY_TOPICS_ATTR);
+        }
+        if (firstFailure == null) {
+            resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
+            return null;
+        }
+        ObjectNode owed = MAPPER.createObjectNode();
+        owed.put("region", region);
+        owed.set("topics", snapshot.path("topics"));
+        owed.set("policies", pending);
+        resource.getAttributes().put(POLICY_SNAPSHOT_ATTR, owed.toString());
+        return firstFailure;
     }
 
     @Override

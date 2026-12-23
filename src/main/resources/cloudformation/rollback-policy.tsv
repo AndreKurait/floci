@@ -242,7 +242,7 @@ AWS::SES::EmailIdentity	own
 AWS::SES::ReceiptRule	own
 AWS::SNS::Subscription	unchecked:replaying the previous properties is not checked yet
 AWS::SNS::Topic	unchecked:replaying the previous properties is not checked yet
-AWS::SNS::TopicPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::SNS::TopicPolicy	own
 AWS::SQS::Queue	own
 AWS::SQS::QueuePolicy	own
 AWS::SSM::Association	own

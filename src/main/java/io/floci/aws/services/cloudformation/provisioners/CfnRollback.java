@@ -124,6 +124,13 @@ public final class CfnRollback {
     public static final String SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR = "__FlociSnsAdoptedTopicUpdateSnapshot";
 
     /**
+     * Holds the policy each topic carried and the topic list a topic policy had before an in-place
+     * update changed them, so a failed stack update can restore them. Written by
+     * {@code SnsCfnProvisioner} before its first write and spent by its {@code rollbackUpdate}.
+     */
+    public static final String SNS_TOPIC_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociSnsTopicPolicyUpdateSnapshot";
+
+    /**
      * Holds the targets an EventBridge rule carried before the update in flight reconciled them,
      * with the rule name, bus and region needed to address them again, so a failed stack update can
      * put them back. Written by {@code EventsCfnProvisioner} before its first target call and spent
