@@ -7,6 +7,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -131,6 +132,89 @@ class CloudMapServiceTest {
     void filterInstancesRejectsAnUnknownService() {
         AwsException error = assertThrows(AwsException.class,
                 () -> cloudMapService.filterInstances("srv-missing", "ALL", Map.of()));
+
+        assertEquals("ServiceNotFound", error.getErrorCode());
+    }
+
+    @Test
+    void updateServiceAttributesAddsNewKeysAndReplacesExistingOnes() {
+        Service service = createService(privateDnsNamespace(), "attrset", null, null);
+
+        cloudMapService.updateServiceAttributes(service.getId(), Map.of("a", "1", "b", "2"), REGION);
+        cloudMapService.updateServiceAttributes(service.getId(), Map.of("b", "3", "c", "4"), REGION);
+
+        assertEquals(Map.of("a", "1", "b", "3", "c", "4"), cloudMapService.getService(service.getId()).getAttributes());
+    }
+
+    @Test
+    void updateServiceAttributesRefusesAThirtyFirstKeyAndStoresNothingFromTheRequest() {
+        Service service = createService(privateDnsNamespace(), "attrlimit", null, null);
+        Map<String, String> thirty = new LinkedHashMap<>();
+        for (int i = 0; i < 30; i++) {
+            thirty.put("k" + i, "v");
+        }
+        cloudMapService.updateServiceAttributes(service.getId(), thirty, REGION);
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                cloudMapService.updateServiceAttributes(service.getId(), Map.of("k0", "changed", "extra", "v"), REGION));
+
+        assertEquals("ServiceAttributesLimitExceededException", error.getErrorCode());
+        Map<String, String> stored = cloudMapService.getService(service.getId()).getAttributes();
+        assertEquals(30, stored.size());
+        assertEquals("v", stored.get("k0"));
+        assertFalse(stored.containsKey("extra"));
+    }
+
+    @Test
+    void updateServiceAttributesOverwritingExistingKeysAtTheLimitIsAllowed() {
+        Service service = createService(privateDnsNamespace(), "attrfull", null, null);
+        Map<String, String> thirty = new LinkedHashMap<>();
+        for (int i = 0; i < 30; i++) {
+            thirty.put("k" + i, "v");
+        }
+        cloudMapService.updateServiceAttributes(service.getId(), thirty, REGION);
+
+        cloudMapService.updateServiceAttributes(service.getId(), Map.of("k0", "changed"), REGION);
+
+        assertEquals("changed", cloudMapService.getService(service.getId()).getAttributes().get("k0"));
+    }
+
+    @Test
+    void updateServiceAttributesRequiresAtLeastOneAttribute() {
+        Service service = createService(privateDnsNamespace(), "attrnone", null, null);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> cloudMapService.updateServiceAttributes(service.getId(), Map.of(), REGION));
+
+        assertEquals("InvalidInput", error.getErrorCode());
+    }
+
+    @Test
+    void deleteServiceAttributesRemovesTheNamedKeysAndIgnoresUnknownOnes() {
+        Service service = createService(privateDnsNamespace(), "attrdel", null, null);
+        cloudMapService.updateServiceAttributes(service.getId(), Map.of("a", "1", "b", "2"), REGION);
+
+        cloudMapService.deleteServiceAttributes(service.getId(), List.of("a", "never-there"), REGION);
+
+        assertEquals(Map.of("b", "2"), cloudMapService.getService(service.getId()).getAttributes());
+    }
+
+    @Test
+    void deleteServiceAttributesRequiresAtLeastOneKey() {
+        Service service = createService(privateDnsNamespace(), "attrdelnone", null, null);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> cloudMapService.deleteServiceAttributes(service.getId(), List.of(), REGION));
+
+        assertEquals("InvalidInput", error.getErrorCode());
+    }
+
+    @Test
+    void serviceAttributesOfAServiceInAnotherRegionAreNotFound() {
+        Service service = createService(privateDnsNamespace(), "attrregion", null, null);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> cloudMapService.updateServiceAttributes(service.getId(), Map.of("a", "1"), "eu-west-1"));
 
         assertEquals("ServiceNotFound", error.getErrorCode());
     }

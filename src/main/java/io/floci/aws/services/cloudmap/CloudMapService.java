@@ -73,6 +73,7 @@ public class CloudMapService implements StoredResourceArns {
     private static final int MAX_DNS_ANSWERS = 8;
     /** FailureThreshold is no longer supported: AWS always sets it to 1. */
     private static final String HEALTH_CHECK_CUSTOM_CONFIG = "{\"FailureThreshold\":1}";
+    private static final int SERVICE_ATTRIBUTES_LIMIT = 30;
 
     private final SecureRandom random = new SecureRandom();
 
@@ -435,6 +436,39 @@ public class CloudMapService implements StoredResourceArns {
 
     public void deleteService(String id) {
         deleteService(requireService(id));
+    }
+
+    /**
+     * Adds the attributes to the service, replacing the value of a key it already has, as
+     * UpdateServiceAttributes does. A service holds at most {@value #SERVICE_ATTRIBUTES_LIMIT}.
+     */
+    public synchronized Service updateServiceAttributes(String id, Map<String, String> attributes, String region) {
+        Service service = requireService(id, region);
+        if (attributes == null || attributes.isEmpty()) {
+            throw new AwsException("InvalidInput", "Attributes are required.", 400);
+        }
+        Map<String, String> merged = new LinkedHashMap<>(service.getAttributes());
+        merged.putAll(attributes);
+        if (merged.size() > SERVICE_ATTRIBUTES_LIMIT) {
+            throw new AwsException("ServiceAttributesLimitExceededException",
+                    "A service can have at most " + SERVICE_ATTRIBUTES_LIMIT + " attributes.", 400);
+        }
+        service.setAttributes(merged);
+        serviceStore.put(id, service);
+        return service;
+    }
+
+    /** Removes the attributes of the keys from the service; a key it does not have is ignored. */
+    public synchronized Service deleteServiceAttributes(String id, List<String> keys, String region) {
+        Service service = requireService(id, region);
+        if (keys == null || keys.isEmpty()) {
+            throw new AwsException("InvalidInput", "Attributes are required.", 400);
+        }
+        Map<String, String> remaining = new LinkedHashMap<>(service.getAttributes());
+        keys.forEach(remaining::remove);
+        service.setAttributes(remaining);
+        serviceStore.put(id, service);
+        return service;
     }
 
     /** Deletes the service of the id as DeleteService does in the Region: only one created there. */

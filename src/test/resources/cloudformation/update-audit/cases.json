@@ -722,8 +722,8 @@
     "type": "AWS::ServiceDiscovery::Service",
     "fixed": {"NamespaceId": {"Ref": "N"}, "Name": "s"},
     "extra": {"N": {"Type": "AWS::ServiceDiscovery::PrivateDnsNamespace", "Properties": {"Name": "{S}.local", "Vpc": "@{Vpc}"}}},
-    "a": {"DnsConfig": {"DnsRecords": [{"Type": "A", "TTL": 60}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"DnsConfig": {"DnsRecords": [{"Type": "A", "TTL": 70}]}, "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+    "a": {"DnsConfig": {"DnsRecords": [{"Type": "A", "TTL": 60}]}, "ServiceAttributes": {"kept": "1", "changed": "old", "dropped": "x"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DnsConfig": {"DnsRecords": [{"Type": "A", "TTL": 70}]}, "Description": "changed", "ServiceAttributes": {"kept": "1", "changed": "new", "added": "y"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
   "Namespace": {
     "type": "AWS::ServiceDiscovery::PrivateDnsNamespace",

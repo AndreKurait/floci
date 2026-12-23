@@ -19,6 +19,8 @@ import tools.jackson.databind.node.ObjectNode;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -29,10 +31,12 @@ import java.util.UUID;
  * {@code HttpNamespace}) and {@code AWS::ServiceDiscovery::Service}. {@code Ref} returns the id;
  * {@code Fn::GetAtt} exposes {@code Id} and {@code Arn}, plus {@code HostedZoneId} on a DNS
  * namespace and {@code Name} on a service.
- * Description, DnsConfig, HealthCheckConfig, Tags and a DNS namespace's SOA TTL update in place,
- * keeping the prior values to put back when a later resource fails the update; a createOnly
- * change replaces the resource, and the
- * dispatcher records it through {@link ReplacementCleanup}. A {@code Ref} to a Number parameter
+ * Description, DnsConfig, HealthCheckConfig, ServiceAttributes, Tags and a DNS namespace's SOA TTL
+ * update in place, keeping the prior values to put back when a later resource fails the update; a
+ * createOnly change replaces the resource, and the
+ * dispatcher records it through {@link ReplacementCleanup}. A service's ServiceAttributes, when the
+ * template declares them, are the whole set: a key the template no longer lists is deleted. A template
+ * that does not declare them leaves the service's attributes alone. A {@code Ref} to a Number parameter
  * resolves to text, so the numeric DnsConfig and health check fields are coerced back to JSON numbers.
  */
 @ApplicationScoped
@@ -82,7 +86,8 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             Namespace current = cloudMapService.getNamespace(ctx.priorPhysicalId());
-            snapshot(r, current.getDescription(), null, null, current.getTags(), dns ? current.getSoaTtl() : null);
+            snapshot(r, current.getDescription(), null, null, current.getTags(), dns ? current.getSoaTtl() : null,
+                    null);
             cloudMapService.updateNamespace(ctx.priorPhysicalId(), description, soaTtl);
             reconcileTags(r.getAttributes().get("Arn"), tags);
             return;
@@ -123,14 +128,18 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         String type = ctx.resolveOptional(props, "Type");
         String description = ctx.resolveOptional(props, "Description");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        Map<String, String> attributes = serviceAttributes(props, ctx);
         String createOnly = Arrays.asList(name, namespaceId, type, json(customConfig)).toString();
 
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             Service current = cloudMapService.getService(ctx.priorPhysicalId());
             snapshot(r, current.getDescription(), current.getDnsConfig(), current.getHealthCheckConfig(),
-                    current.getTags(), null);
+                    current.getTags(), null, attributes == null ? null : current.getAttributes());
             cloudMapService.updateService(ctx.priorPhysicalId(), description, json(dnsConfig),
                     json(healthCheckConfig));
+            if (attributes != null) {
+                replaceAttributes(current, attributes);
+            }
             reconcileTags(r.getAttributes().get("Arn"), tags);
             return;
         }
@@ -138,6 +147,14 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         String serviceName = name == null || name.isBlank() ? generatedName(r.getLogicalId()) : name;
         Service service = cloudMapService.createService(serviceName, namespaceId, null, description,
                 json(dnsConfig), json(healthCheckConfig), json(customConfig), type, tags, ctx.region());
+        if (attributes != null && !attributes.isEmpty()) {
+            try {
+                cloudMapService.updateServiceAttributes(service.getId(), attributes, ctx.region());
+            } catch (RuntimeException e) {
+                cloudMapService.deleteService(service.getId(), ctx.region());
+                throw e;
+            }
+        }
         r.setPhysicalId(service.getId());
         r.getAttributes().put("Id", service.getId());
         r.getAttributes().put("Arn", service.getArn());
@@ -161,14 +178,43 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
     /** Keeps what an in-place update overwrites, for {@link #rollbackUpdate} to put back. */
     private static void snapshot(StackResource r, String description, String dnsConfig,
-                                 String healthCheckConfig, Map<String, String> tags, Integer soaTtl) {
+                                 String healthCheckConfig, Map<String, String> tags, Integer soaTtl,
+                                 Map<String, String> attributes) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("Description", description);
         snapshot.put("SoaTtl", soaTtl);
         snapshot.put("DnsConfig", dnsConfig);
         snapshot.put("HealthCheckConfig", healthCheckConfig);
         snapshot.set("Tags", MAPPER.valueToTree(tags));
+        if (attributes != null) {
+            snapshot.set("Attributes", MAPPER.valueToTree(attributes));
+        }
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    /** The ServiceAttributes the template declares, or null when it declares none. */
+    private static Map<String, String> serviceAttributes(JsonNode props, ProvisionContext ctx) {
+        JsonNode declared = resolveJson(props, "ServiceAttributes", ctx);
+        if (!declared.isObject()) {
+            return null;
+        }
+        Map<String, String> attributes = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : declared.properties()) {
+            attributes.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
+        }
+        return attributes;
+    }
+
+    /** Leaves the service holding exactly {@code desired}: deletes the keys it lists no more, then writes the rest. */
+    private void replaceAttributes(Service service, Map<String, String> desired) {
+        List<String> stale = service.getAttributes().keySet().stream()
+                .filter(key -> !desired.containsKey(key)).toList();
+        if (!stale.isEmpty()) {
+            cloudMapService.deleteServiceAttributes(service.getId(), stale, service.getRegion());
+        }
+        if (!desired.isEmpty()) {
+            cloudMapService.updateServiceAttributes(service.getId(), desired, service.getRegion());
+        }
     }
 
     /** Resolves an object property to a fresh node, safe to mutate, or a MissingNode when absent. */
@@ -274,6 +320,13 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         if (SERVICE.equals(resource.getResourceType())) {
             cloudMapService.updateService(resource.getPhysicalId(), description,
                     snapshot.path("DnsConfig").stringValue(null), snapshot.path("HealthCheckConfig").stringValue(null));
+            if (snapshot.path("Attributes").isObject()) {
+                Map<String, String> attributes = new LinkedHashMap<>();
+                for (Map.Entry<String, JsonNode> entry : snapshot.path("Attributes").properties()) {
+                    attributes.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
+                }
+                replaceAttributes(cloudMapService.getService(resource.getPhysicalId()), attributes);
+            }
         } else {
             JsonNode soaTtl = snapshot.path("SoaTtl");
             cloudMapService.updateNamespace(resource.getPhysicalId(), description,

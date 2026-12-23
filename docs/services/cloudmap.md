@@ -121,6 +121,9 @@ listener on `127.0.0.1` set with `FLOCI_DNS_HOST_PORT`. See
 | `GetService` | Returns a service by `Id` |
 | `ListServices` | Lists services, optionally filtered by `NamespaceId` |
 | `DeleteService` | Deletes a service with no instances; fails with `ResourceInUse` otherwise |
+| `GetServiceAttributes` | Returns the attributes set on a service, with its `ServiceArn` |
+| `UpdateServiceAttributes` | Adds attributes to a service and replaces the value of a key it has; a service holds at most 30, and the 31st fails with `ServiceAttributesLimitExceededException` |
+| `DeleteServiceAttributes` | Removes the attributes of the given keys from a service; a key it does not have is ignored |
 | `RegisterInstance` | Registers an instance under a service; requires `InstanceId` and `Attributes`, bumps service revision |
 | `DeregisterInstance` | Removes a registered instance and bumps service revision |
 | `GetInstance` | Returns a registered instance by `ServiceId` and `InstanceId` |
@@ -150,7 +153,7 @@ Floci provisions these resource types:
 `Ref` returns the namespace or service id. `Fn::GetAtt` exposes `Id` and `Arn` on all of them,
 `HostedZoneId` on a DNS namespace, and `Name` on a service.
 
-`Description`, `DnsConfig`, `HealthCheckConfig`, and `Tags` update in place and keep the id. Only
+`Description`, `DnsConfig`, `HealthCheckConfig`, `ServiceAttributes`, and `Tags` update in place and keep the id. Only
 the TTLs in `DnsConfig` can change, as on AWS: an update that changes anything else in it, such as
 the record types or `RoutingPolicy`, fails with `InvalidInput`. A change to a createOnly property
 (`Name`, and `Vpc` on a private DNS namespace; `Name`, `NamespaceId`, `Type`, or
@@ -158,7 +161,8 @@ the record types or `RoutingPolicy`, fails with `InvalidInput`. A change to a cr
 one is deleted once the stack update completes. As on AWS, a replacement that keeps the same name
 fails, since the name is still taken.
 
-`ServiceAttributes` and `Properties.DnsProperties.SOA` are accepted but ignored.
+`ServiceAttributes`, when a template declares it, is the whole set of attributes: one that the template no longer lists
+is deleted on update. A template that does not declare it leaves the service's attributes as they are.
 
 ## Configuration
 

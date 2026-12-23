@@ -271,6 +271,97 @@ class CloudMapCfnProvisionerTest {
     }
 
     @Test
+    void serviceCreateWritesTheDeclaredServiceAttributesAsText() throws Exception {
+        stubServiceCreate("srv-1", SRV_ARN);
+        StackResource r = resource(SERVICE, "Svc");
+
+        provisioner.provision(r, props("""
+                {"Name": "main", "NamespaceId": "ns-1", "ServiceAttributes": {"a": "1", "b": 2}}"""), ctx(null));
+
+        verify(cloudMap).updateServiceAttributes("srv-1", Map.of("a", "1", "b", "2"), "us-east-1");
+        assertEquals("srv-1", r.getPhysicalId());
+    }
+
+    @Test
+    void serviceCreateWithoutServiceAttributesWritesNone() throws Exception {
+        stubServiceCreate("srv-1", SRV_ARN);
+
+        provisioner.provision(resource(SERVICE, "Svc"), props("""
+                {"Name": "main", "NamespaceId": "ns-1"}"""), ctx(null));
+
+        verify(cloudMap, never()).updateServiceAttributes(anyString(), any(), any());
+    }
+
+    @Test
+    void serviceCreateDeletesTheServiceWhenItsAttributesAreRefused() throws Exception {
+        stubServiceCreate("srv-1", SRV_ARN);
+        doThrow(new AwsException("ServiceAttributesLimitExceededException", "too many", 400))
+                .when(cloudMap).updateServiceAttributes(anyString(), any(), any());
+        StackResource r = resource(SERVICE, "Svc");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"Name": "main", "NamespaceId": "ns-1", "ServiceAttributes": {"a": "1"}}"""), ctx(null)));
+
+        assertEquals("ServiceAttributesLimitExceededException", failure.getErrorCode());
+        verify(cloudMap).deleteService("srv-1", "us-east-1");
+    }
+
+    @Test
+    void serviceInPlaceUpdateReplacesTheServiceAttributes() throws Exception {
+        Service stored = stubServiceCreate("srv-1", SRV_ARN);
+        StackResource r = resource(SERVICE, "Svc");
+        provisioner.provision(r, props("""
+                {"Name": "main", "NamespaceId": "ns-1", "ServiceAttributes": {"kept": "1", "dropped": "x"}}"""),
+                ctx(null));
+        stored.setRegion("us-east-1");
+        stored.setAttributes(new LinkedHashMap<>(Map.of("kept", "1", "dropped", "x")));
+
+        provisioner.provision(r, props("""
+                {"Name": "main", "NamespaceId": "ns-1", "ServiceAttributes": {"kept": "1", "added": "y"}}"""),
+                ctx("srv-1"));
+
+        verify(cloudMap).deleteServiceAttributes("srv-1", List.of("dropped"), "us-east-1");
+        verify(cloudMap).updateServiceAttributes("srv-1", Map.of("kept", "1", "added", "y"), "us-east-1");
+        assertEquals("srv-1", r.getPhysicalId());
+    }
+
+    @Test
+    void serviceInPlaceUpdateThatDeclaresNoServiceAttributesLeavesTheStoredOnes() throws Exception {
+        Service stored = stubServiceCreate("srv-1", SRV_ARN);
+        StackResource r = resource(SERVICE, "Svc");
+        provisioner.provision(r, props("""
+                {"Name": "main", "NamespaceId": "ns-1"}"""), ctx(null));
+        stored.setRegion("us-east-1");
+        stored.setAttributes(new LinkedHashMap<>(Map.of("kept", "1")));
+
+        provisioner.provision(r, props("""
+                {"Name": "main", "NamespaceId": "ns-1", "Description": "changed"}"""), ctx("srv-1"));
+
+        verify(cloudMap, never()).deleteServiceAttributes(anyString(), any(), any());
+        verify(cloudMap, never()).updateServiceAttributes(anyString(), any(), any());
+    }
+
+    @Test
+    void serviceInPlaceUpdateRollsBackTheServiceAttributes() throws Exception {
+        Service stored = stubServiceCreate("srv-1", SRV_ARN);
+        StackResource r = resource(SERVICE, "Svc");
+        provisioner.provision(r, props("""
+                {"Name": "main", "NamespaceId": "ns-1"}"""), ctx(null));
+        stored.setRegion("us-east-1");
+        stored.setAttributes(new LinkedHashMap<>(Map.of("kept", "1", "dropped", "x")));
+        provisioner.provision(r, props("""
+                {"Name": "main", "NamespaceId": "ns-1", "ServiceAttributes": {"kept": "1", "added": "y"}}"""),
+                ctx("srv-1"));
+        stored.setAttributes(new LinkedHashMap<>(Map.of("kept", "1", "added", "y")));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(cloudMap).deleteServiceAttributes("srv-1", List.of("added"), "us-east-1");
+        verify(cloudMap).updateServiceAttributes("srv-1", Map.of("kept", "1", "dropped", "x"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey(SNAPSHOT_ATTR));
+    }
+
+    @Test
     void namespaceInPlaceUpdateRollsBackToTheSnapshot() throws Exception {
         stubNamespaceCreate();
         Namespace stored = new Namespace();

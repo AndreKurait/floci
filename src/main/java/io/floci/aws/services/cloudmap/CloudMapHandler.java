@@ -65,6 +65,9 @@ public class CloudMapHandler {
                 case "GetService" -> handleGetService(request, region);
                 case "ListServices" -> handleListServices(request, region);
                 case "DeleteService" -> handleDeleteService(request, region);
+                case "GetServiceAttributes" -> handleGetServiceAttributes(request, region);
+                case "UpdateServiceAttributes" -> handleUpdateServiceAttributes(request, region);
+                case "DeleteServiceAttributes" -> handleDeleteServiceAttributes(request, region);
                 case "RegisterInstance" -> opResponse(service.registerInstance(
                         text(request, "ServiceId"), text(request, "InstanceId"),
                         text(request, "CreatorRequestId"), parseAttributes(request.path("Attributes")), region));
@@ -187,6 +190,27 @@ public class CloudMapHandler {
 
     private Response handleDeleteService(JsonNode request, String region) {
         service.deleteService(text(request, "Id"), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleGetServiceAttributes(JsonNode request, String region) {
+        Service s = service.getService(text(request, "ServiceId"), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ObjectNode node = response.putObject("ServiceAttributes");
+        node.put("ServiceArn", s.getArn());
+        node.set("Attributes", attributesNode(s.getAttributes()));
+        return Response.ok(response).build();
+    }
+
+    private Response handleUpdateServiceAttributes(JsonNode request, String region) {
+        service.updateServiceAttributes(text(request, "ServiceId"), parseAttributes(request.path("Attributes")), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDeleteServiceAttributes(JsonNode request, String region) {
+        List<String> keys = new ArrayList<>();
+        request.path("Attributes").forEach(n -> keys.add(JsonNodes.asText(n)));
+        service.deleteServiceAttributes(text(request, "ServiceId"), keys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
