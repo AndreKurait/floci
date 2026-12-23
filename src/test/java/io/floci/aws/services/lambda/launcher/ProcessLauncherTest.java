@@ -12,6 +12,7 @@ import io.floci.aws.services.lambda.model.PendingInvocation;
 import io.floci.aws.services.lambda.runtime.RuntimeApiPortAllocator;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Vertx;
 import org.awaitility.Awaitility;
@@ -86,6 +87,7 @@ class ProcessLauncherTest {
     private LaunchedContainerAwsEnv awsEnv;
     private ContainerLogStreamer logStreamer;
     private LambdaExecutionRoleCredentials roleCredentials;
+    private CodeStore codeStore;
     private ProcessLauncher launcher;
     private final List<ContainerHandle> launched = new ArrayList<>();
 
@@ -106,6 +108,7 @@ class ProcessLauncherTest {
 
         roleCredentials = mock(LambdaExecutionRoleCredentials.class);
 
+        codeStore = new CodeStore(tempDir.resolve("code-store"));
         launcher = launcherBoundTo("127.0.0.1");
     }
 
@@ -354,6 +357,29 @@ class ProcessLauncherTest {
         assertRejected(function(code), "has no bootstrap");
     }
 
+    /** The function is deleted once its start has begun to copy the package. */
+    @Test
+    void aPackageThatIsDeletedMeanwhileRunsNevertheless() throws IOException {
+        codeStore = new CodeStore(tempDir.resolve("code-store")) {
+            @Override
+            public Held hold(Path codePath) throws IOException {
+                Held held = super.hold(codePath);
+                delete(ACCOUNT, REGION, "fn");
+                return held;
+            }
+        };
+        launcher = launcherBoundTo("127.0.0.1");
+        Path code = codeDirectory(writeOutput("echo started", "deleted") + "exec sleep 30\n", false);
+        Path path = codeStore.getCodePath(ACCOUNT, REGION, "fn");
+        codeStore.deploy(path, directory -> Files.move(code, Files.createDirectories(directory.getParent())
+                .resolve(directory.getFileName())));
+
+        launch(function(path));
+
+        assertThat(awaitOutput("deleted")).containsExactly("started");
+        assertThat(tempDir.resolve("code-store").resolve(ACCOUNT).resolve("@packages")).isEmptyDirectory();
+    }
+
     private ProcessLauncher launcherBoundTo(String host) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn("000000000000");
@@ -362,7 +388,7 @@ class ProcessLauncherTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.regionOf(FUNCTION_ARN)).thenReturn(REGION);
         return new ProcessLauncher(config, regionResolver, runtimeApiServerFactory, awsEnv, logStreamer,
-                roleCredentials, host, 4566);
+                roleCredentials, codeStore, host, 4566);
     }
 
     private ContainerHandle launch(LambdaFunction fn) {

@@ -13,6 +13,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -33,6 +34,12 @@ final class CodeTree {
      */
     static Path of(LambdaFunction fn) throws IOException {
         return Path.of(fn.getCodeLocalPath()).toRealPath();
+    }
+
+    /** Tells this directory from the one a deployment puts in its place, whose file key and times are others. */
+    static String identity(Path root) throws IOException {
+        BasicFileAttributes attributes = Files.readAttributes(root, BasicFileAttributes.class);
+        return attributes.fileKey() + "/" + attributes.creationTime() + "/" + attributes.lastModifiedTime();
     }
 
     /** What a tree holds: the digest of every file's path and content, the same for equal trees wherever they are. */

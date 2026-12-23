@@ -48,6 +48,7 @@ import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.runtime.RuntimeApiPeers;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -106,6 +107,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private static final int MEMORY_MB_PER_VCPU = 1769;
     private static final String TASK_DIR = "/var/task";
     private static final String RUNTIME_DIR = "/var/runtime";
+    /** How often one launch starts over when its function's code is replaced while it is being copied. */
+    private static final int MAX_CODE_ATTEMPTS = 3;
 
     /**
      * Default base prefix for the containers and code volumes Lambda spawns: the prefix this
@@ -524,29 +527,47 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // Hot-reload functions use a bind-mount: the path is checked against the hot-reload
         // allow-list in force now, and the Docker daemon checks that it exists at start.
         // Image functions carry an imageUri rather than a local path.
-        String hotReloadMount = fn.isHotReload() ? HotReloadPathPolicy.launchPath(config, fn) : null;
-        Path code = null;
-        if (!fn.isHotReload() && !"Image".equals(fn.getPackageType())) {
-            if (fn.getCodeLocalPath() == null) {
-                // A null path used to skip validation entirely, which made the one state that
-                // always means "no code" the one state never checked: the container started
-                // empty, the runtime logged an ImportModuleError nobody saw, and the caller
-                // waited out the whole function timeout. Failing here surfaces a dropped code
-                // field at its cause instead of as a timeout somewhere else (#1987).
-                throw new RuntimeException("No code location for function '"
-                        + fn.getFunctionName() + "'"
-                        + ("$LATEST".equals(fn.getVersion()) ? "" : " version " + fn.getVersion())
-                        + " (function has no deployed code)");
-            }
-            try {
-                code = CodeTree.of(fn);
-            } catch (IOException e) {
-                throw new RuntimeException("Code directory not found for function '"
-                        + fn.getFunctionName() + "': " + fn.getCodeLocalPath()
-                        + " (function may have been deleted or updated)", e);
+        if (fn.isHotReload() || "Image".equals(fn.getPackageType())) {
+            return launch(fn, provisioned, null);
+        }
+        if (fn.getCodeLocalPath() == null) {
+            // A null path used to skip validation entirely, which made the one state that
+            // always means "no code" the one state never checked: the container started
+            // empty, the runtime logged an ImportModuleError nobody saw, and the caller
+            // waited out the whole function timeout. Failing here surfaces a dropped code
+            // field at its cause instead of as a timeout somewhere else (#1987).
+            throw new RuntimeException("No code location for function '"
+                    + fn.getFunctionName() + "'"
+                    + ("$LATEST".equals(fn.getVersion()) ? "" : " version " + fn.getVersion())
+                    + " (function has no deployed code)");
+        }
+        for (int attempt = 1; ; attempt++) {
+            try (CodeStore.Held code = holdCode(fn)) {
+                return launch(fn, provisioned, code.directory());
+            } catch (CodeChangedException e) {
+                if (attempt == MAX_CODE_ATTEMPTS) {
+                    throw e;
+                }
+                LOG.infov("Launching again with the code function {0} has now", fn.getFunctionName());
             }
         }
+    }
 
+    /** The function's code, whose package a deployment or a deletion leaves in place while this launch reads it. */
+    private CodeStore.Held holdCode(LambdaFunction fn) {
+        try {
+            return codeStore == null ? new CodeStore.Held(CodeTree.of(fn), () -> { })
+                    : codeStore.hold(Path.of(fn.getCodeLocalPath()));
+        } catch (IOException e) {
+            throw new RuntimeException("Code directory not found for function '"
+                    + fn.getFunctionName() + "': " + fn.getCodeLocalPath()
+                    + " (function may have been deleted or updated)", e);
+        }
+    }
+
+    /** @param code the function's files, null when it does not come from a .zip package */
+    private ContainerHandle launch(LambdaFunction fn, boolean provisioned, Path code) {
+        String hotReloadMount = fn.isHotReload() ? HotReloadPathPolicy.launchPath(config, fn) : null;
         removeLeftoverContainers();
         // Start Runtime API server first so container can connect on boot
         RuntimeApiServer runtimeApiServer = runtimeApiServerFactory.create();
@@ -763,7 +784,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         DockerClient dockerClient = lifecycleManager.getDockerClient();
         AdditionalDockerNetworks.attach(dockerClient, containerId, additionalNetworks);
         if (code != null && codeVolume == null) {
-            copyDirToContainer(dockerClient, containerId, code, TASK_DIR, fn.getFunctionName());
+            copyCodeToContainer(dockerClient, containerId, fn, code);
         }
 
         // 3. Copy layer contents into /opt (layers are merged in order)
@@ -1602,6 +1623,32 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     static final int COPY_MAX_ATTEMPTS = 6;
     static final long COPY_RETRY_BACKOFF_MS = 500L;
 
+    /**
+     * Copies all of the function's code, and that of one deployment only: a function that misses a file, or has another
+     * deployment's, may fail long after its start.
+     */
+    private static void copyCodeToContainer(DockerClient dockerClient, String containerId, LambdaFunction fn,
+                                            Path code) {
+        RuntimeException failure = null;
+        try {
+            String copied = CodeTree.identity(code);
+            try {
+                copyDirToContainerStrict(dockerClient, containerId, code, TASK_DIR, fn.getFunctionName(),
+                        CodeTree::writeTar);
+            } catch (RuntimeException e) {
+                failure = e;
+            }
+            if (!copied.equals(CodeTree.identity(code))) {
+                throw new CodeChangedException(fn, failure);
+            }
+        } catch (IOException gone) {
+            throw new CodeChangedException(fn, gone);
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
     private void copyDirToContainer(DockerClient dockerClient, String containerId,
                                     Path sourceDir, String remotePath, String functionName) {
         copyDirToContainer(dockerClient, containerId, sourceDir, remotePath, functionName,
@@ -1694,6 +1741,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private static boolean isJavaRuntime(String runtime) {
         return runtime != null && runtime.startsWith("java");
     }
+
+    /** Keeps a function's package on disk while a launch reads it. */
+    @Inject
+    CodeStore codeStore;
 
     /** Starts the relay that serves the AWS AppConfig agent on the function's loopback, when it attaches that layer. */
     @Inject

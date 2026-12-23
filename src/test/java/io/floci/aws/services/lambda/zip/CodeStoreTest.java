@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.FileSystem;
@@ -24,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -252,6 +254,75 @@ class CodeStoreTest {
         assertEquals(List.of(), packages(baseDir));
     }
 
+    /** A start that copies the package of a function that is deleted, or gets another package, meanwhile. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aPackageStaysAsLongAsItIsHeld(boolean afterARestart, @TempDir Path baseDir) throws IOException {
+        CodeStore first = new CodeStore(baseDir);
+        Path path = first.getCodePath(ACCOUNT_A, REGION, "fn");
+        deploy(first, path, "first");
+        CodeStore store = afterARestart ? new CodeStore(baseDir) : first;
+        store.hold(path).close();
+        assertEquals("first", Files.readString(path.resolve("index.js")), "the function has it still");
+
+        CodeStore.Held held = store.hold(path);
+        CodeStore.Held heldToo = store.hold(path);
+        deploy(store, path, "second");
+        CodeStore.Held next = store.hold(path);
+        store.delete(ACCOUNT_A, REGION, "fn");
+
+        held.close();
+        assertEquals("first", Files.readString(heldToo.directory().resolve("index.js")));
+        assertEquals("second", Files.readString(next.directory().resolve("index.js")));
+        heldToo.close();
+        assertEquals(List.of(next.directory()), packages(baseDir));
+        next.close();
+        assertEquals(List.of(), packages(baseDir));
+        assertThrows(NoSuchFileException.class, () -> store.hold(path));
+    }
+
+    @Test
+    void filesAtTheFunctionsPathItselfAreReadThereAndStay(@TempDir Path baseDir) throws IOException {
+        CodeStore store = new CodeStore(baseDir);
+        Path path = store.getCodePath(ACCOUNT_A, REGION, "fn");
+        writeHandler(path, "earlier");
+
+        try (CodeStore.Held held = store.hold(path)) {
+            assertEquals(path.toRealPath(), held.directory());
+        }
+
+        assertEquals("earlier", Files.readString(path.resolve("index.js")));
+    }
+
+    /** The users of the packages of an earlier run are counted while a function with files of its own is deleted. */
+    @Test
+    @Timeout(60)
+    void filesThatAreDeletedMeanwhileDoNotStopTheCount(@TempDir Path baseDir) throws Exception {
+        Path path = new CodeStore(baseDir).getCodePath(ACCOUNT_A, REGION, "fn");
+        deploy(new CodeStore(baseDir), path, "handler");
+        AtomicBoolean counted = new AtomicBoolean();
+        try (ExecutorService deletions = Executors.newSingleThreadExecutor()) {
+            Future<?> deletion = deletions.submit(() -> {
+                Path other = path.resolveSibling("other");
+                while (!counted.get()) {
+                    writeHandler(other, "earlier");
+                    Files.delete(other.resolve("index.js"));
+                    Files.delete(other);
+                }
+                return null;
+            });
+            try {
+                for (int run = 0; run < 2_000; run++) {
+                    new CodeStore(baseDir).hold(path).close();
+                }
+            } finally {
+                counted.set(true);
+            }
+            deletion.get(10, TimeUnit.SECONDS);
+        }
+        assertEquals("handler", Files.readString(path.resolve("index.js")));
+    }
+
     /** A start that reads the path while a deployment replaces the link there. */
     @Test
     void aDeploymentNeverLeavesTheFunctionWithoutCode(@TempDir Path baseDir) throws Exception {
@@ -329,7 +400,10 @@ class CodeStoreTest {
         assertFalse(Files.exists(path));
     }
 
-    /** Deployments, further functions of a package, versions and deletions at once, which each leave the others their code. */
+    /**
+     * Deployments, further functions of a package, versions, starts and deletions at once, which each leave the others
+     * their code.
+     */
     @Test
     @Timeout(60)
     void changesAtOnceLeaveEachFunctionItsPackage(@TempDir Path baseDir) throws Exception {
@@ -343,7 +417,7 @@ class CodeStoreTest {
                 Random random = new Random(number);
                 changes.add(callers.submit(() -> {
                     for (int change = 0; change < 400; change++) {
-                        switch (random.nextInt(4)) {
+                        switch (random.nextInt(5)) {
                             case 0 -> deploy(store, path, UUID.randomUUID().toString());
                             case 1 -> {
                                 Path other = store.packageAt(
@@ -359,6 +433,7 @@ class CodeStoreTest {
                                     assertEquals(36, Files.readString(version.resolve("index.js")).length());
                                 }
                             }
+                            case 3 -> start(store, "fn-" + random.nextInt(functions));
                             default -> store.delete(ACCOUNT_A, REGION, name);
                         }
                         if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
@@ -374,6 +449,23 @@ class CodeStoreTest {
             }
         }
         assertEquals(List.of(), packages(baseDir));
+    }
+
+    /** Reads the code of a function that others deploy and delete meanwhile. */
+    private static void start(CodeStore store, String function) throws IOException {
+        CodeStore.Held held;
+        try {
+            held = store.hold(store.getCodePath(ACCOUNT_A, REGION, function));
+        } catch (NoSuchFileException noFunction) {
+            return;
+        }
+        try (held) {
+            for (int read = 0; read < 5; read++) {
+                assertEquals(36, Files.readString(held.directory().resolve("index.js")).length());
+                // Time for the others, as a copy into a container takes.
+                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(200));
+            }
+        }
     }
 
     /** What {@link CodeStore#deploy} does with a package of one file. */

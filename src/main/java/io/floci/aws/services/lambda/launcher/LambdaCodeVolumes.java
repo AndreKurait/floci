@@ -17,7 +17,6 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,8 +58,6 @@ final class LambdaCodeVolumes {
     private static final String RECORD_DIR = "lambda-codevol-markers";
     private static final String NAMESPACE_LABEL = "floci_namespace";
     private static final Pattern VOLUME_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]*");
-    /** How often one launch starts over when its function's code is replaced while it is being copied. */
-    private static final int MAX_ATTEMPTS = 3;
 
     /** Copies the function's code, whose {@link CodeTree#digest} is {@code tree}, into the empty {@code volume}. */
     @FunctionalInterface
@@ -78,12 +75,6 @@ final class LambdaCodeVolumes {
     }
 
     private record Tree(String identity, String digest) {
-    }
-
-    private static final class CodeChangedException extends RuntimeException {
-        CodeChangedException(LambdaFunction fn, Throwable cause) {
-            super("The code of function '" + fn.getFunctionName() + "' changed while it was copied; try again", cause);
-        }
     }
 
     private final EmulatorConfig config;
@@ -123,27 +114,23 @@ final class LambdaCodeVolumes {
      *
      * <p>Null when the volume's name cannot be used: it is held by a volume this Floci did not create, or by one that
      * holds no whole copy and cannot be removed. The caller then copies the code into its own container.
+     *
+     * @throws CodeChangedException when the function's code is replaced while it is copied
      */
     CodeVolume reserve(LambdaFunction fn, String image) {
-        for (int attempt = 1; ; attempt++) {
-            String tree = treeOf(fn);
-            String volume = name(fn, image, tree);
-            synchronized (lockFor(volume)) {
-                reservations.computeIfAbsent(volume, name -> new AtomicInteger()).incrementAndGet();
-            }
-            boolean reserved = false;
-            try {
-                Optional<String> filling = wholeCopy(volume, fn, image, tree);
-                reserved = filling.isPresent();
-                return filling.map(id -> new CodeVolume(volume, id)).orElse(null);
-            } catch (CodeChangedException e) {
-                if (attempt == MAX_ATTEMPTS) {
-                    throw e;
-                }
-            } finally {
-                if (!reserved) {
-                    release(volume);
-                }
+        String tree = treeOf(fn);
+        String volume = name(fn, image, tree);
+        synchronized (lockFor(volume)) {
+            reservations.computeIfAbsent(volume, name -> new AtomicInteger()).incrementAndGet();
+        }
+        boolean reserved = false;
+        try {
+            Optional<String> filling = wholeCopy(volume, fn, image, tree);
+            reserved = filling.isPresent();
+            return filling.map(id -> new CodeVolume(volume, id)).orElse(null);
+        } finally {
+            if (!reserved) {
+                release(volume);
             }
         }
     }
@@ -388,7 +375,7 @@ final class LambdaCodeVolumes {
     private String treeOf(LambdaFunction fn) {
         try {
             Path code = CodeTree.of(fn);
-            String identity = identity(fn, code);
+            String identity = fn.getCodeSha256() + "/" + CodeTree.identity(code);
             Tree known = trees.get(code);
             if (known != null && known.identity().equals(identity)) {
                 return known.digest();
@@ -420,12 +407,6 @@ final class LambdaCodeVolumes {
         } catch (IOException gone) {
             LOG.debugv("The code of function {0} is gone: {1}", fn.getFunctionName(), gone.getMessage());
         }
-    }
-
-    /** A deployment brings a new directory, so its file key and times change with the package. */
-    private static String identity(LambdaFunction fn, Path code) throws IOException {
-        BasicFileAttributes root = Files.readAttributes(code, BasicFileAttributes.class);
-        return fn.getCodeSha256() + "/" + root.fileKey() + "/" + root.creationTime() + "/" + root.lastModifiedTime();
     }
 
     /** The digest of the code directory as it is now, or null when it cannot be read. */

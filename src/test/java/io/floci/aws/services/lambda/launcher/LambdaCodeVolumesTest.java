@@ -304,6 +304,7 @@ class LambdaCodeVolumesTest {
             }
         };
 
+        assertThrows(CodeChangedException.class, () -> volumes.reserve(fn, IMAGE));
         CodeVolume volume = volumes.reserve(fn, IMAGE);
 
         assertNotEquals(old, volume.name());
@@ -313,7 +314,7 @@ class LambdaCodeVolumesTest {
     }
 
     @Test
-    void codeThatKeepsChangingFailsTheStartAndTheNextOneWorks() throws IOException {
+    void codeChangedInPlaceFailsTheStartAndTheNextOneWorks() throws IOException {
         LambdaFunction fn = function("orders", ACCOUNT, "sha-1", "code");
         filling = (volume, function, image, tree) -> {
             // Changed in place, which the directory itself does not show.
