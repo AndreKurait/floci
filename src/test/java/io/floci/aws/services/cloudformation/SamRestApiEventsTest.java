@@ -177,12 +177,12 @@ class SamRestApiEventsTest {
         String shared = event("/b", "get", ",\"Auth\":{\"ApiKeyRequired\":true,\"ResourcePolicy\":"
                 + "{\"AwsAccountBlacklist\":[\"111122223333\"]}}").replace("\"Api\"}", "\"ServerlessRestApi\"}");
         JsonNode resources = expandImplicit("""
-                "DisableExecuteApiEndpoint":true,"StageName":"other","Auth":{"DefaultAuthorizer":"AWS_IAM",
+                "Name":"shared","Auth":{"DefaultAuthorizer":"AWS_IAM",
                 "InvokeRole":"NONE"}""", "\"A\":" + event("/a", "get", "").replace("\"RestApiId\":{\"Ref\":\"Api\"},", "")
                 + ",\"B\":" + shared);
 
         JsonNode api = resources.at("/ServerlessRestApi/Properties");
-        assertTrue(api.path("DisableExecuteApiEndpoint").asBoolean());
+        assertEquals("shared", api.path("Name").asString());
         JsonNode paths = api.at("/Body/paths");
         assertEquals("[{\"AWS_IAM\":[]}]", paths.at("/~1a/get/security").toString());
         assertFalse(paths.at("/~1a/get").path(INTEGRATION).has("credentials"));

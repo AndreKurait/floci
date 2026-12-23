@@ -220,17 +220,17 @@ class SamRestApiIntegrationTest {
 
     @Test
     void theSharedApiIsAsClosedAsItsTemplateSays() {
-        deploy("CreateStack", sharedApiTemplate("/keyed", "{ApiKeyRequired: true}", false), "CREATE_COMPLETE");
+        deploy("CreateStack", sharedApiTemplate("/keyed", "{ApiKeyRequired: true}", "shared"), "CREATE_COMPLETE");
         String apiId = physicalId("ServerlessRestApi");
         assertMethod(apiId, "/keyed", "NONE", true);
         given().get("/execute-api/" + apiId + "/Prod/keyed").then().statusCode(403);
-        assertFalse(get("/restapis/" + apiId).getBoolean("disableExecuteApiEndpoint"));
+        assertEquals("shared", get("/restapis/" + apiId).getString("name"));
 
-        deploy("UpdateStack", sharedApiTemplate("/signed", "{Authorizer: AWS_IAM}", true), "UPDATE_COMPLETE");
+        deploy("UpdateStack", sharedApiTemplate("/signed", "{Authorizer: AWS_IAM}", "renamed"), "UPDATE_COMPLETE");
         assertEquals(apiId, physicalId("ServerlessRestApi"));
         assertMethod(apiId, "/signed", "AWS_IAM", false);
         assertNull(resourceId(apiId, "/keyed"));
-        assertTrue(get("/restapis/" + apiId).getBoolean("disableExecuteApiEndpoint"));
+        assertEquals("renamed", get("/restapis/" + apiId).getString("name"));
     }
 
     /** A stack deployed when each path and operation of the shared API was a resource of its own. */
@@ -259,18 +259,18 @@ class SamRestApiIntegrationTest {
                 """, "CREATE_COMPLETE");
         String apiId = physicalId("ServerlessRestApi");
 
-        deploy("UpdateStack", sharedApiTemplate("/keyed", "{ApiKeyRequired: true}", false), "UPDATE_COMPLETE");
+        deploy("UpdateStack", sharedApiTemplate("/keyed", "{ApiKeyRequired: true}", "shared"), "UPDATE_COMPLETE");
         assertEquals(apiId, physicalId("ServerlessRestApi"));
         assertMethod(apiId, "/keyed", "NONE", true);
         assertEquals("Prod", get("/restapis/" + apiId + "/stages/Prod").getString("stageName"));
         given().get("/execute-api/" + apiId + "/Prod/keyed").then().statusCode(403);
     }
 
-    private static String sharedApiTemplate(String path, String auth, boolean disabled) {
+    private static String sharedApiTemplate(String path, String auth, String name) {
         return """
                 AWSTemplateFormatVersion: '2010-09-09'
                 Transform: AWS::Serverless-2016-10-31
-                Globals: {Api: {Name: shared, DisableExecuteApiEndpoint: %s}}
+                Globals: {Api: {Name: %s}}
                 Resources:
                   Fn:
                     Type: AWS::Serverless::Function
@@ -280,7 +280,7 @@ class SamRestApiIntegrationTest {
                       InlineCode: 'def handler(e, c): return {}'
                       Events:
                         Get: {Type: Api, Properties: {Path: %s, Method: GET, Auth: %s}}
-                """.formatted(disabled, path, auth);
+                """.formatted(name, path, auth);
     }
 
     @Test

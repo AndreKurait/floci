@@ -125,15 +125,9 @@ class SamTransformProcessor {
         // it from the emitted CloudFormation template up front so it is removed on every return path
         // (including the early return below when Resources is absent or not an object).
         JsonNode globals = expanded.path("Globals");
-        expanded.remove("Globals");
-        // SAM refuses any Globals property it does not list for a section. AutoPublishCodeSha256 and
-        // VersionDescription are two of them: one value there would name, or describe, every
-        // function's version.
-        for (String property : List.of("AutoPublishCodeSha256", "VersionDescription")) {
-            if (globals.path("Function").has(property)) {
-                throw new AwsException("ValidationError", "'Globals' section is invalid. '" + property
-                        + "' is not a supported property of 'Function'.", 400);
-            }
+        if (expanded.has("Globals")) {
+            SamGlobals.check(globals);
+            expanded.remove("Globals");
         }
 
         JsonNode resources = expanded.path("Resources");
