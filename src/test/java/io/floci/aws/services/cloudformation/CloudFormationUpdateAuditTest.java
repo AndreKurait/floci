@@ -328,7 +328,12 @@ class CloudFormationUpdateAuditTest {
             }
             StoredFile file = read(path);
             if (file != null) {
-                file.records().forEach((key, value) -> stored.put(name + " " + key, value));
+                file.records().forEach((key, value) -> {
+                    // A function's first run makes its log group, whenever that run happens to be.
+                    if (!key.contains("/aws/lambda/")) {
+                        stored.put(name + " " + key, value);
+                    }
+                });
             }
         }
         return stored;
