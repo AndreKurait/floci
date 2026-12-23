@@ -11306,6 +11306,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Map.Entry<String, List<String>> filter) {
         List<String> values = filter.getValue();
         String name = filter.getKey();
+        if (values == null || values.isEmpty()) {
+            return false;
+        }
         List<Tag> resourceTags = resourceTags(region, options.getDhcpOptionsId());
         if (name.startsWith("tag:")) {
             return resourceTags.stream().anyMatch(tag -> name.substring(4).equals(tag.getKey())
@@ -14832,6 +14835,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return securityGroupRules.scan(k -> k.startsWith(regionPrefix)).stream()
                 .filter(r -> groupIds.isEmpty() || groupIds.contains(r.getGroupId()))
                 .filter(r -> ruleIds.isEmpty() || ruleIds.contains(r.getSecurityGroupRuleId()))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * The filter names DescribeSecurityGroupRules documents; "tag-key" stands for the documented "tag:&lt;key&gt;"
+     * form as well. A name outside this set is refused, because the matcher would otherwise have answered it for
+     * every rule.
+     */
+    static final Set<String> DESCRIBE_SECURITY_GROUP_RULES_FILTER_NAMES = Set.of(
+            "group-id", "security-group-rule-id", "tag-key");
+
+    /**
+     * The rules the {@code ruleIds} name (all of them when empty) that every filter admits; filters are conjunctive
+     * with each other and with the ids, and a filter without values admits none.
+     */
+    List<SecurityGroupRule> describeSecurityGroupRulesMatching(String region, List<String> ruleIds,
+                                                               List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_SECURITY_GROUP_RULES_FILTER_NAMES);
+        return describeSecurityGroupRules(region, List.of(), ruleIds).stream()
+                .filter(rule -> matchesFilters(rule, filters, region))
                 .collect(Collectors.toList());
     }
 
@@ -24065,11 +24088,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return filters.stream().allMatch(values -> matchesFilterValue(values, value));
     }
 
-    /** Whether every one of {@code filters} names {@code value} exactly. A filter without values admits anything. */
-    static boolean everyFilterContains(List<List<String>> filters, String value) {
-        return filters.stream().allMatch(values -> values.isEmpty() || values.contains(value));
-    }
-
     /**
      * Whether {@code value} matches a value of every one of {@code filters}, wildcards included, as
      * {@link #matchesValue(String, List)} tests one. A filter without values matches nothing.
@@ -24359,6 +24377,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                         filterName.substring(PERMISSION_FILTER_PREFIX.length()), values);
             };
         }
+        if (resource instanceof SecurityGroupRule rule) {
+            return switch (filterName) {
+                case "group-id" -> matchesValue(values, rule.getGroupId());
+                case "security-group-rule-id" -> matchesValue(values, rule.getSecurityGroupRuleId());
+                default -> false;
+            };
+        }
         if (resource instanceof NetworkAcl acl) {
             return switch (filterName) {
                 case "network-acl-id" -> matchesValue(values, acl.getNetworkAclId());
@@ -24446,7 +24471,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(a -> matchesValue(values, a.getVpcId()));
                 case "attachment.state" -> eigw.getAttachments().stream()
                         .anyMatch(a -> matchesValue(values, a.getState()));
-                default -> true;
+                default -> false;
             };
         }
         if (resource instanceof RouteTable rt) {
@@ -24778,6 +24803,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (resource instanceof Vpc vpc) return vpc.getTags();
         if (resource instanceof Subnet subnet) return subnet.getTags();
         if (resource instanceof SecurityGroup sg) return sg.getTags();
+        if (resource instanceof SecurityGroupRule rule) return rule.getTags();
         if (resource instanceof InternetGateway igw) return igw.getTags();
         if (resource instanceof EgressOnlyInternetGateway eigw) return eigw.getTags();
         if (resource instanceof RouteTable rt) return rt.getTags();
@@ -28055,7 +28081,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 // No permission here is granted to a service, so none carries one to match.
                 case "network-interface-permission.aws-service" -> false;
                 case "network-interface-permission.permission" -> matchesValue(values, perm.getPermission());
-                default -> true;
+                default -> false;
             };
             if (!matches) {
                 return false;
