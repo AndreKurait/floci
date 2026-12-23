@@ -391,6 +391,14 @@
     "TableName",
     "ImportSourceSpecification"
   ],
+  "AWS::EC2::CustomerGateway": [
+    "BgpAsn",
+    "BgpAsnExtended",
+    "CertificateArn",
+    "DeviceName",
+    "IpAddress",
+    "Type"
+  ],
   "AWS::EC2::DHCPOptions": [
     "NetbiosNameServers",
     "NetbiosNodeType",
@@ -450,6 +458,12 @@
     "SecurityGroups",
     "SubnetId"
   ],
+  "AWS::EC2::InstanceConnectEndpoint": [
+    "ClientToken",
+    "PreserveClientIp",
+    "SecurityGroupIds",
+    "SubnetId"
+  ],
   "AWS::EC2::InternetGateway": [],
   "AWS::EC2::KeyPair": [
     "KeyName",
@@ -486,6 +500,14 @@
     "DeviceIndex",
     "InstanceId",
     "NetworkInterfaceId"
+  ],
+  "AWS::EC2::PlacementGroup": [
+    "GroupName",
+    "ParentGroupId",
+    "PartitionCount",
+    "SpreadLevel",
+    "Strategy",
+    "Tags"
   ],
   "AWS::EC2::PrefixList": [],
   "AWS::EC2::Route": [

@@ -101,12 +101,14 @@ AWS::Config::ConfigRule	replay
 AWS::DSQL::Cluster	none:the update cannot clear every property
 AWS::DynamoDB::GlobalTable	own
 AWS::DynamoDB::Table	own
+AWS::EC2::CustomerGateway	own
 AWS::EC2::DHCPOptions	own
 AWS::EC2::EIP	own
 AWS::EC2::EIPAssociation	own
 AWS::EC2::EgressOnlyInternetGateway	own
 AWS::EC2::FlowLog	own
 AWS::EC2::Instance	own
+AWS::EC2::InstanceConnectEndpoint	own
 AWS::EC2::InternetGateway	own
 AWS::EC2::KeyPair	own
 AWS::EC2::LaunchTemplate	own
@@ -115,6 +117,7 @@ AWS::EC2::NetworkAcl	own
 AWS::EC2::NetworkAclEntry	replay
 AWS::EC2::NetworkInterface	own
 AWS::EC2::NetworkInterfaceAttachment	own
+AWS::EC2::PlacementGroup	none:no property is updated in place
 AWS::EC2::PrefixList	own
 AWS::EC2::Route	own
 AWS::EC2::RouteTable	own

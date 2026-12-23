@@ -1,0 +1,164 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.InstanceConnectEndpoint;
+import io.floci.aws.services.ec2.model.Tag;
+import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.math.BigInteger;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Provisions the EC2 types of which an update changes nothing but {@code Tags} in place:
+ * {@code AWS::EC2::CustomerGateway} and {@code AWS::EC2::InstanceConnectEndpoint}.
+ */
+@ApplicationScoped
+public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
+
+    private static final String CUSTOMER_GATEWAY = "AWS::EC2::CustomerGateway";
+    private static final String CONNECT_ENDPOINT = "AWS::EC2::InstanceConnectEndpoint";
+    private static final String SNAPSHOT_ATTR = "__FlociEc2TaggedResourceUpdateSnapshot";
+    private static final String TAG_KEYS_ATTR = "__FlociEc2TaggedResourceTagKeys";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    private final Ec2Service ec2;
+    private final Ec2CustomerGatewayService customerGateways;
+
+    public Ec2TaggedResourceCfnProvisioner(Ec2Service ec2, Ec2CustomerGatewayService customerGateways) {
+        this.ec2 = ec2;
+        this.customerGateways = customerGateways;
+    }
+
+    @Override
+    public Set<String> resourceTypes() {
+        return Set.of(CUSTOMER_GATEWAY, CONNECT_ENDPOINT);
+    }
+
+    @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of(CONNECT_ENDPOINT, Set.of("NetworkInterfaceIds"));
+    }
+
+    @Override
+    public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+        boolean update = ctx.isUpdate() && !ctx.changes(r.getResourceType(), props).requiresReplacement()
+                && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        String digest = SettledValues.digest(props, ctx);
+        if (update && SettledValues.unchanged(r, props, digest, ctx)) {
+            return;
+        }
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        if (update) {
+            retag(r, tags, ctx);
+        } else {
+            List<Tag> newTags = Ec2Tags.validatedTags(tags);
+            Ec2Service.validateNewResourceTags(newTags);
+            switch (r.getResourceType()) {
+                case CUSTOMER_GATEWAY -> createCustomerGateway(r, props, ctx, newTags);
+                case CONNECT_ENDPOINT -> createConnectEndpoint(r, props, ctx, newTags);
+                default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
+            }
+            Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+        }
+        SettledValues.record(r, digest);
+    }
+
+    private void createCustomerGateway(StackResource r, JsonNode props, ProvisionContext ctx, List<Tag> tags) {
+        BigInteger extended = ctx.resolveOptionalBigInteger(props, "BgpAsnExtended");
+        String id = customerGateways.create(ctx.region(), new Ec2CustomerGatewayService.CreateRequest(
+                ctx.resolveOptional(props, "Type"), ctx.resolveOptional(props, "IpAddress"),
+                ctx.resolveOptionalInt(props, "BgpAsn"), extended == null ? null : extended.longValueExact(),
+                ctx.resolveOptional(props, "CertificateArn"), ctx.resolveOptional(props, "DeviceName")), tags)
+                .customerGatewayId();
+        r.setPhysicalId(id);
+        r.getAttributes().put("CustomerGatewayId", id);
+    }
+
+    private void createConnectEndpoint(StackResource r, JsonNode props, ProvisionContext ctx, List<Tag> tags) {
+        InstanceConnectEndpoint made = ec2.createInstanceConnectEndpoint(ctx.region(),
+                ctx.resolveOptional(props, "SubnetId"), ctx.resolveStringList(props, "SecurityGroupIds"),
+                ctx.resolveOptionalBoolean(props, "PreserveClientIp"), null, tags,
+                ctx.resolveOptional(props, "ClientToken"));
+        r.setPhysicalId(made.getInstanceConnectEndpointId());
+        r.getAttributes().put("Id", made.getInstanceConnectEndpointId());
+        r.getAttributes().put("InstanceConnectEndpointArn", made.getInstanceConnectEndpointArn());
+        r.getAttributes().put("AvailabilityZone", made.getAvailabilityZone());
+        r.getAttributes().put("AvailabilityZoneId", made.getAvailabilityZoneId());
+        r.getAttributes().put("CreatedAt", made.getCreatedAt().toString());
+        r.getAttributes().put("NetworkInterfaceIds", String.join(",", made.getNetworkInterfaceIds()));
+        r.getAttributes().put("OwnerId", made.getOwnerId());
+        r.getAttributes().put("State", made.getState());
+        r.getAttributes().put("VpcId", made.getVpcId());
+    }
+
+    private void retag(StackResource r, Map<String, String> tags, ProvisionContext ctx) {
+        String region = ctx.region();
+        String id = ctx.priorPhysicalId();
+        Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+        Map<String, String> current = Ec2Tags.current(ec2, region, id);
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("id", id);
+        Ec2Tags.snapshotOwned(snapshot, owned, tags, current, r.getAttributes().get(TAG_KEYS_ATTR));
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
+            Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, current);
+            Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+        });
+    }
+
+    private void undoInPlace(StackResource r) {
+        JsonNode before = CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
+        if (before != null) {
+            Ec2Tags.restoreOwned(ec2, CfnRollback.snapshotText(before, "region"),
+                    CfnRollback.snapshotText(before, "id"), r, TAG_KEYS_ATTR, before);
+            r.getAttributes().remove(SNAPSHOT_ATTR);
+        }
+    }
+
+    @Override
+    public void delete(String resourceType, String physicalId, String region) {
+        if (CUSTOMER_GATEWAY.equals(resourceType)) {
+            CfnDeletes.safeDelete("customer gateway", physicalId, () -> customerGateways.delete(region, physicalId),
+                    "InvalidCustomerGatewayID.NotFound");
+        } else {
+            CfnDeletes.safeDelete("instance connect endpoint", physicalId,
+                    () -> ec2.deleteInstanceConnectEndpoint(region, physicalId),
+                    "InvalidInstanceConnectEndpointId.NotFound");
+        }
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        SettledValues.forget(resource);
+        if (!ReplacementCleanup.rollback(resource, this::delete)) {
+            undoInPlace(resource);
+        }
+        return true;
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
+    }
+}

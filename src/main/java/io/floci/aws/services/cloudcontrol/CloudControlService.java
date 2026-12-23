@@ -629,6 +629,8 @@ public class CloudControlService {
             case "AWS::EC2::InternetGateway" -> "InternetGatewayId";
             case "AWS::EC2::RouteTable" -> "RouteTableId";
             case "AWS::EC2::LaunchTemplate" -> "LaunchTemplateId";
+            case "AWS::EC2::CustomerGateway" -> "CustomerGatewayId";
+            case "AWS::EC2::PlacementGroup" -> "GroupName";
             case "AWS::EC2::TransitGatewayRouteTable" -> "TransitGatewayRouteTableId";
             case "AWS::EC2::Volume" -> "VolumeId";
             case "AWS::EC2::NetworkInterfaceAttachment" -> "AttachmentId";

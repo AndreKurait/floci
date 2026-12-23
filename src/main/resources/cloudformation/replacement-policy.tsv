@@ -101,12 +101,14 @@ AWS::Config::ConfigRule	inline:Provision attempts to delete the previous rule on
 AWS::DSQL::Cluster	unchecked:not read yet
 AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement flag. Both table arms track adoption.
 AWS::DynamoDB::Table	own:The create-only change decides replacement and rollback preserves an adopted table.
+AWS::EC2::CustomerGateway	engine
 AWS::EC2::DHCPOptions	provisioner
 AWS::EC2::EIP	engine
 AWS::EC2::EIPAssociation	engine
 AWS::EC2::EgressOnlyInternetGateway	engine
 AWS::EC2::FlowLog	unchecked:not read yet
 AWS::EC2::Instance	engine
+AWS::EC2::InstanceConnectEndpoint	engine
 AWS::EC2::InternetGateway	engine
 AWS::EC2::KeyPair	engine
 AWS::EC2::LaunchTemplate	inline:Provision attempts to delete the previous template on rename.
@@ -115,6 +117,7 @@ AWS::EC2::NetworkAcl	unchecked:not read yet
 AWS::EC2::NetworkAclEntry	unchecked:not read yet
 AWS::EC2::NetworkInterface	engine
 AWS::EC2::NetworkInterfaceAttachment	engine
+AWS::EC2::PlacementGroup	engine
 AWS::EC2::PrefixList	engine
 AWS::EC2::Route	engine
 AWS::EC2::RouteTable	engine

@@ -84,8 +84,10 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2LaunchTemplateCfnPro
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkAclCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkInterfaceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2PlacementGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupRuleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2TaggedResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2TransitGatewayCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2TransitGatewayRouteCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VolumeCfnProvisioner;
@@ -227,6 +229,8 @@ import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
+import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
+import io.floci.aws.services.ec2.Ec2PlacementGroupService;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
@@ -830,6 +834,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2VpcPeeringConnectionCfnProvisioner(ec2Service, access));
                 discovered.add(new Ec2TransitGatewayCfnProvisioner(ec2Service));
                 discovered.add(new Ec2TransitGatewayRouteCfnProvisioner(ec2Service));
+                discovered.add(new Ec2TaggedResourceCfnProvisioner(ec2Service, mock(Ec2CustomerGatewayService.class)));
+                discovered.add(new Ec2PlacementGroupCfnProvisioner(mock(Ec2PlacementGroupService.class)));
                 discovered.add(new Ec2NetworkAclCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SecurityGroupCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SecurityGroupRuleCfnProvisioner(ec2Service));

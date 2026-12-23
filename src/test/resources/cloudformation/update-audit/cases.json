@@ -291,6 +291,18 @@
     "a": {"Description": "before", "GroupSet": ["@{SgA}"], "SourceDestCheck": false, "Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Description": "after", "GroupSet": ["@{SgB}"], "Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "CustomerGateway": {
+    "type": "AWS::EC2::CustomerGateway",
+    "fixed": {"Type": "ipsec.1", "IpAddress": "198.51.100.7", "DeviceName": "{S}"},
+    "a": {"Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "InstanceConnectEndpoint": {
+    "type": "AWS::EC2::InstanceConnectEndpoint",
+    "fixed": {"SubnetId": "@{SubnetA}"},
+    "a": {"Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "TransitGateway": {
     "type": "AWS::EC2::TransitGateway",
     "fixed": {"AmazonSideAsn": 64700, "DefaultRouteTableAssociation": "disable", "DefaultRouteTablePropagation": "disable"},
