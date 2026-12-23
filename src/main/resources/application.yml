@@ -951,6 +951,7 @@ floci:
       enabled: true
       max-stored-datapoints: 100000
       pack-weighted-values: false
+      # stored-insight-rule-schemas:         # FLOCI_SERVICES_CLOUDWATCHMETRICS_STORED_INSIGHT_RULE_SCHEMAS - schema names other than CloudWatchLogRule that PutInsightRule accepts, stored but never evaluated, comma-separated
     paymentcryptography:
       enabled: true
     secretsmanager:
