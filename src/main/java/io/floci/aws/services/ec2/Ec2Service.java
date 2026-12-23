@@ -637,6 +637,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return containerManager == null ? null : containerManager.flociHostFor(instance);
     }
 
+    /**
+     * The IPv4 address {@code host} has for {@code instance}, for a script of {@link #runInInstanceNetworkNamespace}.
+     * Floci looks a name up itself: the script would do so with the instance's hosts and resolver files, which root in
+     * the instance can write. {@code host} as it is where that method runs nothing.
+     *
+     * @throws IllegalStateException when the name has no address, or the lookup fails
+     */
+    public String addressFor(Instance instance, String host) {
+        return containerManager == null ? host : containerManager.addressFor(instance, host);
+    }
+
     public void addInstanceNetworkListener(Ec2InstanceNetworkListener listener) {
         if (listener != null && !this.instanceNetworkListeners.contains(listener)) {
             this.instanceNetworkListeners.add(listener);

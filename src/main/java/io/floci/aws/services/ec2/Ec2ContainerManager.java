@@ -2152,6 +2152,15 @@ public class Ec2ContainerManager {
         return List.copyOf(addresses);
     }
 
+    /** As {@link Ec2Service#addressFor}. */
+    String addressFor(Instance instance, String host) {
+        if (firewallManager == null || instance.getDockerContainerId() == null) {
+            return host;
+        }
+        return firewallManager.addressesOf(host, namespaceHolder(instance), null).stream().findFirst()
+                .orElseThrow(() -> new IllegalStateException(host + " has no IPv4 address"));
+    }
+
     /** The container that holds {@code instance}'s network namespace: its network helper, or its own without one. */
     private String namespaceHolder(Instance instance) {
         ProtectedNamespace namespace = protectedNamespace(instance);

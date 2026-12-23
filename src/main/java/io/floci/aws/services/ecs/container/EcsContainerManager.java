@@ -1638,8 +1638,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * which only the task's containers know.
      */
     private void routeInstanceCredentials(Instance instance) {
+        String server = ec2Service.addressFor(instance, ec2Service.flociHostFor(instance));
         ContainerExec.Result routed = ec2Service.runInInstanceNetworkNamespace(instance,
-                EcsCredentialsEndpointRouting.serverCommands(ec2Service.flociHostFor(instance),
+                EcsCredentialsEndpointRouting.serverCommands(server,
                         config.services().ecs().taskRoleCredentials().port()), INSTANCE_ROUTE_SECONDS)
                 .orElseThrow(() -> new IllegalStateException("Floci has no network helper"));
         if (routed.exitCode() != 0) {

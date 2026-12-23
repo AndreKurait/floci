@@ -173,7 +173,8 @@ class EcsContainerManagerInstanceHostTest {
     void itsRolesCredentialsAnswerOnTheInstancesNetwork() {
         when(roles.issue(any(), eq("arn:aws:iam::" + ACCOUNT + ":role/app"), eq(ACCOUNT), any()))
                 .thenReturn(Optional.of("/v2/credentials/secret-path"));
-        when(ec2.flociHostFor(instance)).thenReturn("10.0.0.2");
+        when(ec2.flociHostFor(instance)).thenReturn("host.docker.internal");
+        when(ec2.addressFor(instance, "host.docker.internal")).thenReturn("10.0.0.2");
         when(ec2.runInInstanceNetworkNamespace(eq(instance), anyString(), anyInt()))
                 .thenReturn(Optional.of(new ContainerExec.Result(0, "", "", false)));
         TaskDefinition definition = definition(NetworkMode.host);

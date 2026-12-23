@@ -1,8 +1,9 @@
 package io.floci.aws.services.ecs.container;
 
+import io.floci.aws.services.ec2.net.VpcRoutes;
+
 import java.net.Inet4Address;
 import java.net.InetAddress;
-import java.util.regex.Pattern;
 
 /**
  * The commands that, inside a task's own network namespace, send the credentials endpoint
@@ -18,8 +19,6 @@ import java.util.regex.Pattern;
  */
 final class EcsCredentialsEndpointRouting {
     private EcsCredentialsEndpointRouting() {}
-
-    private static final Pattern HOST_NAME = Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?");
 
     /** The in-namespace script for the proxy at {@code proxyAddress}, an IPv4 literal. */
     static String commands(String proxyAddress) {
@@ -37,27 +36,26 @@ final class EcsCredentialsEndpointRouting {
                 || "255.255.255.255".equals(address.getHostAddress())) {
             throw new IllegalArgumentException("The credentials proxy requires a unicast, non-link-local IPv4 address");
         }
-        return script("target='" + address.getHostAddress() + "'", 80);
+        return script(address.getHostAddress(), 80);
     }
 
     /**
-     * The script for a server at {@code host}, an IPv4 address or a name the namespace resolves, on {@code port}.
+     * The script for a server at {@code address}, an IPv4 literal, on {@code port}. Not a name, which the script would
+     * look up with files that root in the instance can write.
      */
-    static String serverCommands(String host, int port) {
-        if (host == null || !HOST_NAME.matcher(host).matches() || port < 1 || port > 65535) {
-            throw new IllegalArgumentException("The credentials server requires an IPv4 address or name, and a port");
+    static String serverCommands(String address, int port) {
+        if (!VpcRoutes.isValidIpv4Address(address) || port < 1 || port > 65535) {
+            throw new IllegalArgumentException("The credentials server requires an IPv4 literal and a port");
         }
-        // A name can be one that only the namespace's hosts file holds, as host.docker.internal.
-        return script(host.matches("[0-9.]+") ? "target='" + host + "'"
-                : "target=$(getent ahostsv4 '" + host + "' | awk 'NR == 1 {print $1; exit}')", port);
+        return script(address, port);
     }
 
-    private static String script(String setTarget, int port) {
+    private static String script(String target, int port) {
         // Linux selects a source before OUTPUT DNAT. The host route pins the source to the task's
         // address on the proxy's network, so the rewritten packet is in-subnet at both ends.
         return """
                 set -eu
-                %1$s
+                target='%1$s'
                 route=$(ip -4 route get "$target")
                 device=; source=
                 set -- $route
@@ -76,6 +74,6 @@ final class EcsCredentialsEndpointRouting {
                 flush chain ip floci_ecs_credentials output
                 add rule ip floci_ecs_credentials output ip daddr 169.254.170.2 tcp dport 80 dnat to $target:%2$d
                 FLOCI_ECS_CREDENTIALS
-                """.formatted(setTarget, port);
+                """.formatted(target, port);
     }
 }

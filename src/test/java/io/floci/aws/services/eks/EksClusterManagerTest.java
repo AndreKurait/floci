@@ -4596,7 +4596,8 @@ class EksClusterManagerTest {
             Ec2Service ec2 = Mockito.mock(Ec2Service.class);
             when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt()))
                     .thenReturn(Optional.of(new ContainerExec.Result(0, "", "", false)));
-            when(ec2.flociHostFor(any())).thenReturn("10.10.0.2");
+            when(ec2.flociHostFor(any())).thenReturn("floci");
+            when(ec2.addressFor(any(), eq("floci"))).thenReturn("10.10.0.2");
             manager.setEc2Service(ec2);
             Instance worker = workerNode("i-vpc", "test-cluster", "000000000000", "eu-central-1");
 
@@ -4614,6 +4615,7 @@ class EksClusterManagerTest {
             runningCluster();
             Ec2Service ec2 = Mockito.mock(Ec2Service.class);
             when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.addressFor(any(), anyString())).thenAnswer(call -> call.getArgument(1));
             when(ec2.flociHostFor(any())).thenThrow(new IllegalStateException("container gone"));
             manager.setEc2Service(ec2);
 
@@ -4667,6 +4669,7 @@ class EksClusterManagerTest {
             Ec2Service ec2 = Mockito.mock(Ec2Service.class);
             when(ec2.effectiveVpcCidr(anyString(), anyString(), eq("vpc-1"))).thenReturn(Optional.of("10.0.0.0/16"));
             when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.addressFor(any(), anyString())).thenAnswer(call -> call.getArgument(1));
             when(ec2.flociHostFor(any())).thenReturn("10.10.0.2");
             manager.setEc2Service(ec2);
             manager.markRunning(cluster);
@@ -4717,6 +4720,7 @@ class EksClusterManagerTest {
             Ec2Service ec2 = Mockito.mock(Ec2Service.class);
             when(ec2.effectiveVpcCidr(anyString(), anyString(), eq("vpc-1"))).thenReturn(Optional.of("10.0.0.0/16"));
             when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.addressFor(any(), anyString())).thenAnswer(call -> call.getArgument(1));
             when(ec2.flociHostFor(any())).thenReturn("10.10.0.2");
             manager.setEc2Service(ec2);
             manager.markRunning(cluster);
@@ -4766,6 +4770,7 @@ class EksClusterManagerTest {
             Cluster cluster = runningCluster();
             Ec2Service ec2 = Mockito.mock(Ec2Service.class);
             when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.addressFor(any(), anyString())).thenAnswer(call -> call.getArgument(1));
             when(ec2.flociHostFor(any())).thenReturn("floci-host");
             manager.setEc2Service(ec2);
             manager.instanceNetworkReady(workerNode("i-w", "test-cluster", "000000000000", "eu-central-1"), "floci-host");
