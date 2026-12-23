@@ -282,7 +282,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         // rejected reimport leave the previous definition intact.
         List<AuthorizerSpec> authorizerSpecs = authorizerSpecs(openAPI);
         collectUnresolvedSecurity(openAPI, authorizerSpecs, warnings);
-        validateScopes(openAPI, authorizerSpecs);
+        validateSecurity(openAPI, authorizerSpecs);
         validateIntegrations(openAPI);
 
         if (failOnWarnings && !warnings.isEmpty()) {
@@ -336,24 +336,47 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     }
 
     /**
-     * Refuses scopes the route would not check, as CreateRoute refuses them, while planning, so that a rejected
-     * reimport leaves the API as it was.
+     * Refuses what an HTTP API route cannot carry while planning, so that a rejected import or reimport leaves the API as
+     * it was: several security requirements on one operation, and several schemes in one requirement. AWS's import page
+     * says that "attempting to model multiple security requirements results in an error". Scopes are refused as
+     * CreateRoute refuses them.
      */
-    private static void validateScopes(OpenAPI openAPI, List<AuthorizerSpec> specs) {
+    private static void validateSecurity(OpenAPI openAPI, List<AuthorizerSpec> specs) {
         Map<String, SchemeBinding> schemes = new LinkedHashMap<>();
         specs.forEach(spec -> schemes.put(spec.schemeName(), new SchemeBinding(spec.authorizationType(), null)));
         forEachImportedOperation(openAPI, (method, path, operation) -> {
-            RouteSecurity security = resolveSecurity(securityOf(operation, openAPI), schemes);
-            if (security == null) {
+            List<SecurityRequirement> security = securityOf(operation, openAPI);
+            if (security == null || security.isEmpty()) {
+                return;
+            }
+            String route = routeKey(method, path);
+            if (security.size() > 1) {
+                throw securityError(route, "HTTP API routes do not support OR security requirements with multiple "
+                        + "alternatives");
+            }
+            SecurityRequirement requirement = security.get(0);
+            if (requirement.size() > 1) {
+                throw securityError(route, "HTTP API routes do not support AND security requirements with multiple "
+                        + "schemes");
+            }
+            if (requirement.isEmpty()) {
+                return;
+            }
+            String scheme = requirement.keySet().iterator().next();
+            SchemeBinding binding = schemes.get(scheme);
+            if (binding == null) {
                 return;
             }
             try {
-                ApiGatewayV2Service.requireScopesAllowed(security.binding().authorizationType(), security.scopes());
+                ApiGatewayV2Service.requireScopesAllowed(binding.authorizationType(), requirement.get(scheme));
             } catch (AwsException e) {
-                throw importError("Unable to create route for resource at path '" + routeKey(method, path) + "': "
-                        + e.getMessage());
+                throw securityError(route, e.getMessage());
             }
         });
+    }
+
+    private static AwsException securityError(String routeKey, String reason) {
+        return importError("Unable to create route for resource at path '" + routeKey + "': " + reason);
     }
 
     private static AwsException importError(String reason) {
@@ -390,23 +413,6 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
                         + " and will accept unauthenticated requests");
                 return;
             }
-            // Several schemes inside one SecurityRequirement is OpenAPI's AND: the caller must
-            // satisfy all of them. A route carries exactly one authorizer, so only the first
-            // resolvable scheme is enforced and the rest are dropped.
-            security.stream()
-                    .filter(requirement -> requirement.keySet().size() > 1)
-                    .findFirst()
-                    .ifPresent(requirement -> {
-                        String enforced = requirement.keySet().stream()
-                                .filter(bindable::containsKey)
-                                .findFirst()
-                                .orElse(null);
-                        reported.add("Security requirement on " + routeKey + " combines ("
-                                + String.join(", ", requirement.keySet())
-                                + "); HTTP API routes carry a single authorizer, so only "
-                                + enforced + " is enforced and the remaining schemes are dropped");
-                    });
-
             // An awsSigv4 scheme used to warn here, because dispatch recorded AWS_IAM without
             // enforcing it. Dispatch now verifies the caller's SigV4 signature before the
             // integration runs, so the document's guarantee holds locally and a

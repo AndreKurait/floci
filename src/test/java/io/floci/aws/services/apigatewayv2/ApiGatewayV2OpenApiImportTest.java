@@ -16,6 +16,7 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -546,9 +547,9 @@ class ApiGatewayV2OpenApiImportTest {
 
     @Test
     @Order(16)
-    void compoundSecurityRequirementIsWarnedAbout() throws Exception {
-        // Two schemes inside one requirement is AND. A route holds one authorizer, so the second
-        // cannot be enforced — that has to be visible rather than silently dropped.
+    void compoundSecurityRequirementIsRefused() throws Exception {
+        // Two schemes inside one requirement is AND. A route holds one authorizer, so the second cannot be enforced:
+        // AWS's import page makes a route with several authorizers an error, so the document is refused.
         String spec = """
                 {
                   "openapi": "3.0.1",
@@ -569,20 +570,13 @@ class ApiGatewayV2OpenApiImportTest {
                 }
                 """;
 
-        String response = given().contentType(ContentType.JSON)
+        String refused = given().contentType(ContentType.JSON)
                 .body(envelope(spec))
                 .when().put("/v2/apis")
-                .then().statusCode(201)
+                .then().statusCode(400)
                 .extract().asString();
-        String apiId = mapper.readTree(response).get("apiId").asString();
-
-        String warnings = get("/v2/apis/" + apiId).get("warnings").toString();
-        assertTrue(warnings.contains("GET /both"), warnings);
-        assertTrue(warnings.contains("ExtraKey"), warnings);
-
-        // The resolvable half is still enforced.
-        JsonNode route = findRoute(get("/v2/apis/" + apiId + "/routes"), "GET /both");
-        assertEquals("CUSTOM", route.get("authorizationType").asString());
+        assertTrue(refused.contains("'GET /both'"), refused);
+        assertTrue(refused.contains("AND security requirements with multiple schemes"), refused);
     }
 
     @Test
@@ -805,5 +799,30 @@ class ApiGatewayV2OpenApiImportTest {
 
         assertEquals("403", get("/v2/apis/" + apiId + "/integrations").get("items").get(0)
                 .path("responseParameters").path("500").path("overwrite:statuscode").asString());
+    }
+
+    @Test
+    @Order(21)
+    void alternativeSecurityRequirementsAreRefusedAndAReimportKeepsTheApi() throws Exception {
+        // AWS's import page: "Attempting to model multiple security requirements results in an error", and an empty
+        // requirement beside another is one of them.
+        String alternatives = SPEC_WITH_AUTHORIZER.replace("\"security\": [{\"LambdaAuth\": []}]",
+                "\"security\": [{\"LambdaAuth\": []}, {}]");
+        assertNotEquals(SPEC_WITH_AUTHORIZER, alternatives, "the fixture names the requirement it is meant to replace");
+
+        String created = given().contentType(ContentType.JSON)
+                .body(envelope(SPEC_WITH_AUTHORIZER))
+                .when().put("/v2/apis")
+                .then().statusCode(201).extract().asString();
+        String apiId = mapper.readTree(created).get("apiId").asString();
+        int routesBefore = get("/v2/apis/" + apiId + "/routes").get("items").size();
+
+        String refused = given().contentType(ContentType.JSON)
+                .body(envelope(alternatives))
+                .when().put("/v2/apis/" + apiId)
+                .then().statusCode(400)
+                .extract().asString();
+        assertTrue(refused.contains("OR security requirements with multiple alternatives"), refused);
+        assertEquals(routesBefore, get("/v2/apis/" + apiId + "/routes").get("items").size());
     }
 }
