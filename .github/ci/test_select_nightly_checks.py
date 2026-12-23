@@ -106,7 +106,8 @@ class SelectNightlyChecksTest(unittest.TestCase):
 
     def test_changingTheSelectorOrItsWorkflowRunsEveryCheck(self):
         for path in ('.github/workflows/nightly-checks.yml', '.github/ci/select-nightly-checks.sh',
-                     '.github/ci/test_select_nightly_checks.py'):
+                     '.github/ci/test_select_nightly_checks.py', '.github/ci/run-nightly-checks.sh',
+                     '.github/ci/test_run_nightly_checks.py'):
             with self.subTest(path=path):
                 self.assertEqual(3, len(self.select({path: '+x'})))
 
@@ -249,6 +250,7 @@ class SelectNightlyChecksTest(unittest.TestCase):
 
 
 WORKFLOWS = PATH.parent.parent / 'workflows'
+RUN_SCRIPT = PATH.parent / 'run-nightly-checks.sh'
 MAVEN_KEY = "maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}"
 
 
@@ -276,17 +278,31 @@ class NightlyWorkflowTest(unittest.TestCase):
         self.assertIn('echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"', steps['Note when the job started'])
         run = steps['Run the nightly checks']
         self.assertIn('JOB_TIMEOUT_MINUTES: ${{ matrix.timeout }}', run)
-        self.assertIn('hang_guard="$(( JOB_TIMEOUT_MINUTES * 60 - ($(date +%s) - JOB_STARTED) - 600 ))"', run)
-        self.assertIn('-Dsurefire.timeout="$hang_guard"', run)
+        self.assertTrue(run.rstrip().endswith('.github/ci/run-nightly-checks.sh'), run)
+        script = RUN_SCRIPT.read_text()
+        self.assertIn('budget=$(( JOB_TIMEOUT_MINUTES * 60 - ($(date +%s) - JOB_STARTED) - reserve ))', script)
+        self.assertIn('reserve="${RESERVE_SECONDS:-600}"', script)
+        self.assertIn('-Dsurefire.timeout="$budget"', script)
         # Only the test run is guarded: a slow Maven download must not end a compile with a thread dump.
-        self.assertEqual(1, sum('surefire.timeout' in text for text in steps.values()))
+        self.assertEqual(0, sum('surefire.timeout' in text for text in steps.values()))
+
+    def test_theWorkflowSetsAClassLimitOnlyForTheDockerE2eGroups(self):
+        run = checks_steps()['Run the nightly checks']
+        self.assertIn("CLASS_TIMEOUT_MINUTES: ${{ startsWith(matrix.group, 'docker-e2e') && '20' || '0' }}", run)
+        self.assertIn('-Dnightly.class.timeout.minutes="${CLASS_TIMEOUT_MINUTES:-0}"', RUN_SCRIPT.read_text())
+
+    def test_aHungGroupStillUploadsWhatTheRunScriptKept(self):
+        upload = checks_steps()["Upload the checks' results"]
+        self.assertIn('if: always()', upload)
+        for path in ('nightly-pass-*.txt', 'nightly-hung.txt', 'target/surefire-reports/'):
+            self.assertIn('            ' + path + '\n', upload + '\n')
 
     def test_theTestRunGoesOfflineOnlyAfterAnExactCacheHit(self):
         steps = checks_steps()
         self.assertIn('id: maven-cache', steps['actions/cache/restore ~/.m2/repository'])
         run = steps['Run the nightly checks']
         self.assertIn("MAVEN_OFFLINE: ${{ steps.maven-cache.outputs.cache-hit == 'true' && '-o' || '' }}", run)
-        self.assertIn('./mvnw surefire:test -B $MAVEN_OFFLINE', run)
+        self.assertIn('"$mvnw" surefire:test -B ${MAVEN_OFFLINE:-}', RUN_SCRIPT.read_text())
         # The steps before it fetch what the cache lacks, retrying on a Maven Central refusal: none is offline.
         for name in ('Compile', 'Build the Floci image'):
             self.assertIn('python3 .github/ci/maven_compile.py', steps[name])

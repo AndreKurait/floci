@@ -10,7 +10,7 @@
 #
 # On a schedule or on demand every check runs, which is also the backstop for anything the pull request rules below
 # miss. On a pull request ($PR set), every check runs when the pull request changes nightly-checks.yml, this script
-# or its test; otherwise these run:
+# or its test, or run-nightly-checks.sh or its test; otherwise these run:
 #   - the nightly checks it adds or changes;
 #   - for each service whose src/main package (services/<svc>/) it changes, the docker-e2e checks under
 #     services/<svc>/ in src/test, the docker-e2e checks that import io.floci.aws.services.<svc>, and the ones
@@ -84,7 +84,7 @@ if [ -n "${PR:-}" ]; then
         | if .patch == null then "unknown"
           else .patch | split("\n") | map(select(test("^[-+]") and (test("^(\\+\\+\\+|---) ") | not)
               and test("image"; "i"))) | .[] end' "$work/files.json")"
-    selection='\.github/(workflows/nightly-checks\.yml|ci/(select-nightly-checks\.sh|test_select_nightly_checks\.py))'
+    selection='\.github/(workflows/nightly-checks\.yml|ci/(run-nightly-checks\.sh|select-nightly-checks\.sh|test_(run|select)_nightly_checks\.py))'
     if grep -qxE "$selection" "$work/changed.txt"; then
         cp "$work/all.txt" "$work/selected.txt"
     else

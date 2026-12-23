@@ -19,7 +19,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/nightly-checks.yml'
+      - '.github/ci/run-nightly-checks.sh'
       - '.github/ci/select-nightly-checks.sh'
+      - '.github/ci/test_run_nightly_checks.py'
       - '.github/ci/test_select_nightly_checks.py'
       - 'src/test/java/**'
       - 'src/test/resources/application.yml'
@@ -55,6 +57,9 @@ jobs:
 
       - name: Test the selection
         run: python3 -m unittest discover -s .github/ci -p test_select_nightly_checks.py
+
+      - name: Test the run script
+        run: python3 -m unittest discover -s .github/ci -p test_run_nightly_checks.py
 
       # Every test is a top-level class in src/test/java, so the file name is the class name, as ci.yml relies on.
       # On a pull request, only the checks its change can reach run, or all of them when it changes this workflow or
@@ -185,11 +190,15 @@ jobs:
       # nightly.txt is never empty here: the select job leaves a group with no checks out of the matrix, and an empty
       # includesFile would make surefire run the whole suite.
       #
-      # -Dsurefire.timeout ends the test JVM, thread dump and reports of the finished classes kept, when a check hangs
-      # past its own bounds (a driver close once held a job for 55 minutes): ten minutes before this job's timeout, so
-      # the job still uploads its results and reports the hang itself. MAVEN_OFFLINE is -o after an exact cache hit.
+      # .github/ci/run-nightly-checks.sh ends a hung check before the job's timeout, ten minutes before it at the
+      # latest, with the thread dump and the reports of the finished classes kept (a driver close once held a job for
+      # 55 minutes; a group once lost every result to a hang that surefire's own timeout did not end). In a
+      # docker-e2e group a class that runs past 20 minutes (the slowest seen took 4) is named, its JVM halted, and the
+      # classes that had not finished run again without it, so one hung class costs its own result and not its group's.
+      # MAVEN_OFFLINE is -o after an exact cache hit.
       - name: Run the nightly checks
         env:
+          CLASS_TIMEOUT_MINUTES: ${{ startsWith(matrix.group, 'docker-e2e') && '20' || '0' }}
           FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT: ${{ steps.dynamodb-local.outputs.endpoint }}
           JOB_TIMEOUT_MINUTES: ${{ matrix.timeout }}
           MAVEN_OFFLINE: ${{ steps.maven-cache.outputs.cache-hit == 'true' && '-o' || '' }}
@@ -198,13 +207,7 @@ jobs:
           port_floor="$(sysctl -n net.ipv4.ip_unprivileged_port_start)";
           trap 'sudo sysctl -w "net.ipv4.ip_unprivileged_port_start=$port_floor" >/dev/null' EXIT;
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53;
-          hang_guard="$(( JOB_TIMEOUT_MINUTES * 60 - ($(date +%s) - JOB_STARTED) - 600 ))";
-          ./mvnw surefire:test -B $MAVEN_OFFLINE
-          -Dsurefire.timeout="$hang_guard"
-          -Dsurefire.includesFile="$GITHUB_WORKSPACE/nightly.txt"
-          -DfailIfNoTests=true
-          -Dnightly.checks.enabled=true
-          -Dnightly.checks.floci-image=floci/floci:nightly-check
+          bash .github/ci/run-nightly-checks.sh
 
       - name: Image prefetch results
         if: always()
@@ -220,6 +223,8 @@ jobs:
           name: nightly-checks-${{ matrix.group }}
           path: |
             nightly.txt
+            nightly-pass-*.txt
+            nightly-hung.txt
             prefetch-images.log
             target/surefire-reports/
           if-no-files-found: warn
