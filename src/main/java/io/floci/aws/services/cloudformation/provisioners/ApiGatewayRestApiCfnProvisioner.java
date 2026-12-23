@@ -504,6 +504,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 && ctx.previouslyDeclared("MinimumCompressionSize");
         String version = ctx.resolveOptional(props, "Version");
         Boolean disableExecuteApiEndpoint = ctx.resolveOptionalBoolean(props, "DisableExecuteApiEndpoint");
+        String securityPolicy = ctx.resolveOptionalWritten(props, "SecurityPolicy");
+        String endpointAccessMode = ctx.resolveOptionalWritten(props, "EndpointAccessMode");
         List<String> binaryMediaTypes = ctx.resolveStringList(props, "BinaryMediaTypes");
         // A literal empty list empties the API's types; a value that resolved to nothing declares none.
         boolean declaresBinaryMediaTypes = !binaryMediaTypes.isEmpty()
@@ -522,6 +524,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
         if (disableExecuteApiEndpoint != null) {
             settings.add(replacePatchOp("/disableExecuteApiEndpoint", disableExecuteApiEndpoint.toString()));
+        }
+        if (securityPolicy != null) {
+            settings.add(replacePatchOp("/securityPolicy", securityPolicy));
+        }
+        if (endpointAccessMode != null) {
+            settings.add(replacePatchOp("/endpointAccessMode", endpointAccessMode));
         }
         // Mode and FailOnWarnings only govern how the Body is imported; overwrite is what a stack has always done.
         String mode = ctx.resolveOptionalWritten(props, "Mode");
@@ -557,6 +565,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             }
             if (disableExecuteApiEndpoint != null) {
                 req.put("disableExecuteApiEndpoint", disableExecuteApiEndpoint);
+            }
+            if (securityPolicy != null) {
+                req.put("securityPolicy", securityPolicy);
+            }
+            if (endpointAccessMode != null) {
+                req.put("endpointAccessMode", endpointAccessMode);
             }
             if (declaresBinaryMediaTypes) {
                 req.put("binaryMediaTypes", binaryMediaTypes);
@@ -686,6 +700,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
         snapshot.put("version", existing.getVersion());
         snapshot.put("disableExecuteApiEndpoint", existing.isDisableExecuteApiEndpoint());
+        snapshot.put("securityPolicy", existing.getSecurityPolicy());
+        snapshot.put("endpointAccessMode", existing.getEndpointAccessMode());
         ArrayNode binaryMediaTypes = snapshot.putArray("binaryMediaTypes");
         existing.getBinaryMediaTypes().forEach(binaryMediaTypes::add);
         ObjectNode tags = snapshot.putObject("tags");
@@ -781,6 +797,19 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         boolean disabled = JsonNodes.asBoolean(snapshot.path("disableExecuteApiEndpoint"), false);
         if (disabled != current.isDisableExecuteApiEndpoint()) {
             operations.add(replacePatchOp("/disableExecuteApiEndpoint", Boolean.toString(disabled)));
+        }
+        // A snapshot an earlier release took has neither; an API that had none gets it cleared again.
+        if (snapshot.has("securityPolicy")) {
+            String securityPolicy = JsonNodes.asText(snapshot.path("securityPolicy"), null);
+            if (!Objects.equals(securityPolicy, current.getSecurityPolicy())) {
+                operations.add(replacePatchOp("/securityPolicy", securityPolicy));
+            }
+        }
+        if (snapshot.has("endpointAccessMode")) {
+            String endpointAccessMode = JsonNodes.asText(snapshot.path("endpointAccessMode"), null);
+            if (!Objects.equals(endpointAccessMode, current.getEndpointAccessMode())) {
+                operations.add(replacePatchOp("/endpointAccessMode", endpointAccessMode));
+            }
         }
         List<String> binaryMediaTypes = new ArrayList<>();
         snapshot.path("binaryMediaTypes").forEach(type -> binaryMediaTypes.add(JsonNodes.asText(type)));

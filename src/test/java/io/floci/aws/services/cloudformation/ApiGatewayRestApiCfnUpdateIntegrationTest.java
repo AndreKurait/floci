@@ -97,10 +97,12 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
     private static final String FIRST_SETTINGS = """
             ,"ApiKeySourceType":"AUTHORIZER", "MinimumCompressionSize":1024, "Version":"2024-01",
              "DisableExecuteApiEndpoint":true, "BinaryMediaTypes":["image/png","application/octet-stream"],
+             "SecurityPolicy":"TLS_1_2", "EndpointAccessMode":"BASIC",
              "Tags":[{"Key":"team","Value":"edge"},{"Key":"stage","Value":"dev"}]""";
     private static final String SECOND_SETTINGS = """
             ,"ApiKeySourceType":"HEADER", "MinimumCompressionSize":2048, "Version":"2024-02",
              "DisableExecuteApiEndpoint":false, "BinaryMediaTypes":["image/jpeg","application/octet-stream"],
+             "SecurityPolicy":"SecurityPolicy_TLS13_1_3_2025_09", "EndpointAccessMode":"STRICT",
              "Tags":[{"Key":"team","Value":"core"}]""";
 
     /** Fails after the API has been patched: its parent does not exist. */
@@ -173,6 +175,8 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
                     .body("version", equalTo("2024-01"))
                     .body("disableExecuteApiEndpoint", equalTo(true))
                     .body("binaryMediaTypes", containsInAnyOrder("image/png", "application/octet-stream"))
+                    .body("securityPolicy", equalTo("TLS_1_2"))
+                    .body("endpointAccessMode", equalTo("BASIC"))
                     .body("tags.team", equalTo("edge"))
                     .body("tags.stage", equalTo("dev"));
 
@@ -184,6 +188,8 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
                     .body("version", equalTo("2024-02"))
                     .body("disableExecuteApiEndpoint", equalTo(false))
                     .body("binaryMediaTypes", containsInAnyOrder("image/jpeg", "application/octet-stream"))
+                    .body("securityPolicy", equalTo("SecurityPolicy_TLS13_1_3_2025_09"))
+                    .body("endpointAccessMode", equalTo("STRICT"))
                     .body("tags.team", equalTo("core"))
                     .body("tags", not(hasKey("stage")));
 
@@ -194,6 +200,8 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
             given().when().get("/restapis/" + apiId).then().statusCode(200)
                     .body("$", not(hasKey("minimumCompressionSize")))
                     .body("version", equalTo("2024-02"))
+                    .body("securityPolicy", equalTo("SecurityPolicy_TLS13_1_3_2025_09"))
+                    .body("endpointAccessMode", equalTo("STRICT"))
                     .body("binaryMediaTypes", containsInAnyOrder("image/jpeg", "application/octet-stream"));
         } finally {
             deleteStack(stack);
@@ -219,6 +227,8 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
                     .body("version", equalTo("2024-01"))
                     .body("disableExecuteApiEndpoint", equalTo(true))
                     .body("binaryMediaTypes", containsInAnyOrder("image/png", "application/octet-stream"))
+                    .body("securityPolicy", equalTo("TLS_1_2"))
+                    .body("endpointAccessMode", equalTo("BASIC"))
                     .body("tags.team", equalTo("edge"))
                     .body("tags.stage", equalTo("dev"));
         } finally {

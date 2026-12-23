@@ -18,9 +18,10 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 
 /**
- * A REST API's {@code version}, {@code disableExecuteApiEndpoint} and {@code binaryMediaTypes}: kept on
- * create, reported by GetRestApi, and changed by UpdateRestApi patches ({@code add} and
- * {@code remove /binaryMediaTypes/<type>} with a slash written as {@code ~1}).
+ * A REST API's {@code version}, {@code disableExecuteApiEndpoint}, {@code binaryMediaTypes},
+ * {@code securityPolicy} and {@code endpointAccessMode}: kept on create, reported by GetRestApi, and
+ * changed by UpdateRestApi patches ({@code add} and {@code remove /binaryMediaTypes/<type>} with a slash
+ * written as {@code ~1}).
  *
  * @see <a href="https://docs.aws.amazon.com/apigateway/latest/api/API_RestApi.html">RestApi</a>
  */
@@ -151,5 +152,89 @@ class ApiGatewayRestApiSettingsIntegrationTest {
         patch(apiId, Map.of("op", "replace", "path", "/description", "value", "changed"))
                 .statusCode(200)
                 .body("binaryMediaTypes", contains("image/png"));
+    }
+
+    @Test
+    void createRestApiKeepsItsSecurityPolicyAndEndpointAccessMode() {
+        String apiId = createApi(Map.of("name", "settings-security",
+                "securityPolicy", "SecurityPolicy_TLS13_1_2_2021_06", "endpointAccessMode", "STRICT"));
+
+        get(apiId)
+                .body("securityPolicy", equalTo("SecurityPolicy_TLS13_1_2_2021_06"))
+                .body("endpointAccessMode", equalTo("STRICT"));
+    }
+
+    @Test
+    void createRestApiWithoutThemReportsNeitherSecurityPolicyNorEndpointAccessMode() {
+        String apiId = createApi(Map.of("name", "settings-security-defaults"));
+
+        get(apiId)
+                .body("$", not(hasKey("securityPolicy")))
+                .body("$", not(hasKey("endpointAccessMode")));
+    }
+
+    @Test
+    void updateRestApiReplacesItsSecurityPolicyAndEndpointAccessModeAndClearsThemWithoutAValue() {
+        String apiId = createApi(Map.of("name", "settings-security-replace",
+                "securityPolicy", "TLS_1_2", "endpointAccessMode", "BASIC"));
+
+        patch(apiId,
+                Map.of("op", "replace", "path", "/securityPolicy", "value", "SecurityPolicy_TLS13_1_3_2025_09"),
+                Map.of("op", "replace", "path", "/endpointAccessMode", "value", "STRICT"))
+                .statusCode(200)
+                .body("securityPolicy", equalTo("SecurityPolicy_TLS13_1_3_2025_09"))
+                .body("endpointAccessMode", equalTo("STRICT"));
+        get(apiId)
+                .body("securityPolicy", equalTo("SecurityPolicy_TLS13_1_3_2025_09"))
+                .body("endpointAccessMode", equalTo("STRICT"));
+
+        patch(apiId,
+                Map.of("op", "replace", "path", "/securityPolicy"),
+                Map.of("op", "replace", "path", "/endpointAccessMode", "value", ""))
+                .statusCode(200)
+                .body("$", not(hasKey("securityPolicy")))
+                .body("$", not(hasKey("endpointAccessMode")));
+    }
+
+    @Test
+    void updateRestApiThatDoesNotTouchTheSecurityPolicyLeavesItAndTheEndpointAccessMode() {
+        String apiId = createApi(Map.of("name", "settings-security-untouched",
+                "securityPolicy", "TLS_1_2", "endpointAccessMode", "BASIC"));
+
+        patch(apiId, Map.of("op", "replace", "path", "/description", "value", "changed"))
+                .statusCode(200)
+                .body("securityPolicy", equalTo("TLS_1_2"))
+                .body("endpointAccessMode", equalTo("BASIC"));
+    }
+
+    @Test
+    void updateRestApiRejectsAnEndpointAccessModeThatIsNeitherBasicNorStrictAndChangesNothing() {
+        String apiId = createApi(Map.of("name", "settings-security-invalid",
+                "securityPolicy", "TLS_1_2", "endpointAccessMode", "BASIC"));
+
+        patch(apiId,
+                Map.of("op", "replace", "path", "/securityPolicy", "value", "SecurityPolicy_TLS13_1_3_2025_09"),
+                Map.of("op", "replace", "path", "/endpointAccessMode", "value", "LAX"))
+                .statusCode(400);
+
+        get(apiId)
+                .body("securityPolicy", equalTo("TLS_1_2"))
+                .body("endpointAccessMode", equalTo("BASIC"));
+    }
+
+    @Test
+    void createRestApiRejectsAnEndpointAccessModeThatIsNeitherBasicNorStrict() {
+        given().contentType(ContentType.JSON)
+                .body(Map.of("name", "settings-security-create-invalid", "endpointAccessMode", "LAX"))
+                .post("/restapis")
+                .then().statusCode(400);
+    }
+
+    @Test
+    void createRestApiRejectsABlankSecurityPolicy() {
+        given().contentType(ContentType.JSON)
+                .body(Map.of("name", "settings-security-create-blank", "securityPolicy", " "))
+                .post("/restapis")
+                .then().statusCode(400);
     }
 }

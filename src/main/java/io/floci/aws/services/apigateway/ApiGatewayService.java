@@ -189,6 +189,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final String EPC_VPC_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
     private static final String MIN_COMPRESSION_PATH = "/minimumCompressionSize";
     private static final String DISABLE_EXECUTE_API_PATH = "/disableExecuteApiEndpoint";
+    private static final String SECURITY_POLICY_PATH = "/securityPolicy";
+    private static final String ENDPOINT_ACCESS_MODE_PATH = "/endpointAccessMode";
     private static final String BINARY_MEDIA_TYPES_PATH = "/binaryMediaTypes/";
     /** The largest {@code minimumCompressionSize} AWS accepts: 10 MiB. */
     private static final int MAX_MINIMUM_COMPRESSION_SIZE = 10_485_760;
@@ -411,6 +413,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             api.setDisableExecuteApiEndpoint(booleanValue("disableExecuteApiEndpoint",
                     String.valueOf(request.get("disableExecuteApiEndpoint"))));
         }
+        if (request.get("securityPolicy") != null) {
+            api.setSecurityPolicy(securityPolicy(request.get("securityPolicy")));
+        }
+        if (request.get("endpointAccessMode") != null) {
+            api.setEndpointAccessMode(requireEndpointAccessMode(String.valueOf(request.get("endpointAccessMode"))));
+        }
 
         EndpointConfiguration endpointConfiguration = new EndpointConfiguration();
         if (request.get(EPC_KEY) instanceof Map<?, ?> epMap) {
@@ -472,6 +480,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             return Boolean.parseBoolean(value);
         }
         throw new AwsException("BadRequestException", "Invalid value for " + member + ": expected true or false.", 400);
+    }
+
+    /** A {@code securityPolicy} naming a policy: a non-blank string, kept as sent. */
+    private static String securityPolicy(Object value) {
+        if (value instanceof String policy && !policy.isBlank()) {
+            return policy;
+        }
+        throw new AwsException("BadRequestException", "Invalid value for security policy: " + value, 400);
     }
 
     /** A valid {@code apiKeySource}: {@code HEADER} or {@code AUTHORIZER}, as AWS spells them. */
@@ -5193,6 +5209,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     minimumCompressionSize(op.get("value"));
                 } else if (DISABLE_EXECUTE_API_PATH.equals(op.get("path"))) {
                     booleanValue("disableExecuteApiEndpoint", op.get("value"));
+                } else if (SECURITY_POLICY_PATH.equals(op.get("path")) && !clearsSetting(op.get("value"))) {
+                    securityPolicy(op.get("value"));
+                } else if (ENDPOINT_ACCESS_MODE_PATH.equals(op.get("path")) && !clearsSetting(op.get("value"))) {
+                    requireEndpointAccessMode(op.get("value"));
                 }
             }
             for (Map<String, String> op : patchOperations) {
@@ -5220,6 +5240,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     api.setVersion(value);
                 } else if (DISABLE_EXECUTE_API_PATH.equals(path)) {
                     api.setDisableExecuteApiEndpoint(booleanValue("disableExecuteApiEndpoint", value));
+                } else if (SECURITY_POLICY_PATH.equals(path)) {
+                    // A patch without a value leaves the API with no policy chosen, which is how a
+                    // stack update puts back an API that had none.
+                    api.setSecurityPolicy(clearsSetting(value) ? null : securityPolicy(value));
+                } else if (ENDPOINT_ACCESS_MODE_PATH.equals(path)) {
+                    api.setEndpointAccessMode(clearsSetting(value) ? null : requireEndpointAccessMode(value));
                 }
             }
             if (binaryMediaTypes != null) {
@@ -5263,6 +5289,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /** True when a {@code /minimumCompressionSize} patch value turns compression off. */
     private static boolean clearsCompression(String value) {
+        return clearsSetting(value);
+    }
+
+    /** True when a patch value is missing or blank, which takes an optional setting back to unset. */
+    private static boolean clearsSetting(String value) {
         return value == null || value.isBlank();
     }
 

@@ -200,7 +200,7 @@
   "RestApi": {
     "type": "AWS::ApiGateway::RestApi",
     "a": {"Name": "one-{S}"},
-    "b": {"Name": "two-{S}", "Description": "changed", "EndpointConfiguration": {"Types": ["REGIONAL"]}, "Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "execute-api:Invoke", "Resource": "*"}]}, "BinaryMediaTypes": ["image/png"], "MinimumCompressionSize": 10, "DisableExecuteApiEndpoint": true, "ApiKeySourceType": "AUTHORIZER", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+    "b": {"Name": "two-{S}", "Description": "changed", "EndpointConfiguration": {"Types": ["REGIONAL"]}, "Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "execute-api:Invoke", "Resource": "*"}]}, "BinaryMediaTypes": ["image/png"], "MinimumCompressionSize": 10, "DisableExecuteApiEndpoint": true, "ApiKeySourceType": "AUTHORIZER", "SecurityPolicy": "SecurityPolicy_TLS13_1_2_2021_06", "EndpointAccessMode": "STRICT", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
   "Eip": {
     "type": "AWS::EC2::EIP",

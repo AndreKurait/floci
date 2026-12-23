@@ -40,7 +40,27 @@ public class RestApi {
     private String version;
     /** Whether clients are barred from the default execute-api endpoint; GetRestApi returns it as sent. */
     private boolean disableExecuteApiEndpoint;
+    /** The TLS security policy the caller chose for the API's endpoint, returned as sent; null when none was set. */
+    private String securityPolicy;
+    /** {@code BASIC} or {@code STRICT}, returned as sent; null when none was set. */
+    private String endpointAccessMode;
     private List<String> warnings = new ArrayList<>();
+
+    public String getSecurityPolicy() {
+        return securityPolicy;
+    }
+
+    public void setSecurityPolicy(String securityPolicy) {
+        this.securityPolicy = securityPolicy;
+    }
+
+    public String getEndpointAccessMode() {
+        return endpointAccessMode;
+    }
+
+    public void setEndpointAccessMode(String endpointAccessMode) {
+        this.endpointAccessMode = endpointAccessMode;
+    }
 
     public String getVersion() {
         return version;

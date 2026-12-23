@@ -683,6 +683,94 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void restApiCreatePassesItsSecurityPolicyAndEndpointAccessMode() throws Exception {
+        // Red before the provisioner read these properties: the API came up with neither.
+        when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
+        when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "SecurityPolicy": "SecurityPolicy_TLS13_1_2_2021_06", "EndpointAccessMode": "STRICT"}
+                """), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createRestApi(eq("us-east-1"), request.capture());
+        assertEquals("SecurityPolicy_TLS13_1_2_2021_06", request.getValue().get("securityPolicy"));
+        assertEquals("STRICT", request.getValue().get("endpointAccessMode"));
+    }
+
+    @Test
+    void restApiUpdatePatchesItsSecurityPolicyAndEndpointAccessMode() throws Exception {
+        existingApi(restApi("api-1", "shop", null, "REGIONAL"));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "SecurityPolicy": "TLS_1_2", "EndpointAccessMode": "BASIC"}
+                """), ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/securityPolicy", "TLS_1_2"), op("replace", "/endpointAccessMode", "BASIC")));
+    }
+
+    @Test
+    void restApiUpdateThatDropsItsSecurityPolicyAndEndpointAccessModeKeepsThem() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setSecurityPolicy("TLS_1_2");
+        existing.setEndpointAccessMode("STRICT");
+        existingApi(existing);
+
+        // No AWS page says what a drop does, so the stored values stay.
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"),
+                ctx("api-1", props("""
+                        {"Name": "shop", "SecurityPolicy": "TLS_1_2", "EndpointAccessMode": "STRICT"}
+                        """)));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null)));
+    }
+
+    @Test
+    void restApiRollbackPutsBackTheSecurityPolicyAndEndpointAccessModeTheUpdateChanged() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setSecurityPolicy("TLS_1_2");
+        existing.setEndpointAccessMode("BASIC");
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+        provisioner.provision(r, props("""
+                {"Name": "shop", "SecurityPolicy": "SecurityPolicy_TLS13_1_3_2025_09", "EndpointAccessMode": "STRICT"}
+                """), ctx("api-1"));
+        RestApi live = restApi("api-1", "shop", null, "REGIONAL");
+        live.setSecurityPolicy("SecurityPolicy_TLS13_1_3_2025_09");
+        live.setEndpointAccessMode("STRICT");
+        when(api.getRestApi("us-east-1", "api-1")).thenReturn(live);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/securityPolicy", "TLS_1_2"), op("replace", "/endpointAccessMode", "BASIC")));
+    }
+
+    @Test
+    void restApiRollbackClearsTheSecurityPolicyAndEndpointAccessModeAnApiHadNone() throws Exception {
+        existingApi(restApi("api-1", "shop", null, "REGIONAL"));
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+        provisioner.provision(r, props("""
+                {"Name": "shop", "SecurityPolicy": "TLS_1_2", "EndpointAccessMode": "BASIC"}
+                """), ctx("api-1"));
+        RestApi live = restApi("api-1", "shop", null, "REGIONAL");
+        live.setSecurityPolicy("TLS_1_2");
+        live.setEndpointAccessMode("BASIC");
+        when(api.getRestApi("us-east-1", "api-1")).thenReturn(live);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/securityPolicy", null), op("replace", "/endpointAccessMode", null)));
+    }
+
+    @Test
     void restApiUpdateOfABodyKeepsItsModeAndFailOnWarningsAndReappliesItsSettingsAfterTheImport() throws Exception {
         RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
         existingApi(existing);

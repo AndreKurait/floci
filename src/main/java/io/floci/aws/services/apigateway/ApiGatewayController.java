@@ -2500,6 +2500,12 @@ public class ApiGatewayController {
         if (api.getVersion() != null) {
             node.put("version", api.getVersion());
         }
+        if (api.getSecurityPolicy() != null) {
+            node.put("securityPolicy", api.getSecurityPolicy());
+        }
+        if (api.getEndpointAccessMode() != null) {
+            node.put("endpointAccessMode", api.getEndpointAccessMode());
+        }
 
         // AWS returns the policy JSON-escaped inside the string ({\"Version\":...}), and the
         // Terraform provider unquotes it on read, so a raw document here would fail to parse.
