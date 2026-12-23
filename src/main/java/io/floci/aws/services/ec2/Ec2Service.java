@@ -17609,6 +17609,68 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return versions;
     }
 
+    /**
+     * The filter names DescribeLaunchTemplateVersions documents. A name outside this set is refused, because a
+     * lookup that names a filter the matcher does not know would otherwise be answered with every version.
+     */
+    static final Set<String> DESCRIBE_LAUNCH_TEMPLATE_VERSIONS_FILTER_NAMES = Set.of(
+            "create-time", "ebs-optimized", "http-endpoint", "http-protocol-ipv4", "host-resource-group-arn",
+            "http-tokens", "iam-instance-profile", "image-id", "instance-type", "is-default-version", "kernel-id",
+            "license-configuration-arn", "network-card-index", "ram-disk-id");
+
+    /**
+     * The versions of {@link #describeLaunchTemplateVersions(String, String, String, List, String, String)} that
+     * pass every filter. A documented name the stored version holds no value for ({@code http-protocol-ipv4},
+     * {@code license-configuration-arn}) and a filter without values match no version.
+     */
+    List<LaunchTemplate> describeLaunchTemplateVersions(String region, String id, String name,
+                                                       List<String> requestedVersions, String minVersion,
+                                                       String maxVersion,
+                                                       List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_LAUNCH_TEMPLATE_VERSIONS_FILTER_NAMES);
+        List<LaunchTemplate> versions = describeLaunchTemplateVersions(
+                region, id, name, requestedVersions, minVersion, maxVersion);
+        if (filters == null || filters.isEmpty()) {
+            return versions;
+        }
+        return versions.stream()
+                .filter(version -> filters.stream().allMatch(
+                        filter -> matchesLaunchTemplateVersionFilter(version, filter.getKey(), filter.getValue())))
+                .toList();
+    }
+
+    private boolean matchesLaunchTemplateVersionFilter(LaunchTemplate version, String filterName,
+                                                       List<String> values) {
+        LaunchTemplateData data = version.getData();
+        LaunchTemplateData.MetadataOptions metadata = data.getMetadataOptions();
+        return switch (filterName) {
+            case "create-time" -> version.getCreateTime() != null
+                    && matchesValue(values, ISO_FMT.format(version.getCreateTime()));
+            case "is-default-version" -> matchesValue(values, String.valueOf(
+                    Objects.equals(version.getDefaultVersionNumber(), version.getLatestVersionNumber())));
+            case "ebs-optimized" -> data.getEbsOptimized() != null
+                    && matchesValue(values, String.valueOf(data.getEbsOptimized()));
+            case "http-endpoint" -> metadata != null && metadata.getHttpEndpoint() != null
+                    && matchesValue(values, metadata.getHttpEndpoint());
+            case "http-tokens" -> metadata != null && metadata.getHttpTokens() != null
+                    && matchesValue(values, metadata.getHttpTokens());
+            case "host-resource-group-arn" -> data.getPlacement() != null
+                    && data.getPlacement().getHostResourceGroupArn() != null
+                    && matchesValue(values, data.getPlacement().getHostResourceGroupArn());
+            case "iam-instance-profile" -> data.getIamInstanceProfile() != null
+                    && data.getIamInstanceProfile().getArn() != null
+                    && matchesValue(values, data.getIamInstanceProfile().getArn());
+            case "image-id" -> data.getImageId() != null && matchesValue(values, data.getImageId());
+            case "instance-type" -> data.getInstanceType() != null && matchesValue(values, data.getInstanceType());
+            case "kernel-id" -> data.getKernelId() != null && matchesValue(values, data.getKernelId());
+            case "ram-disk-id" -> data.getRamDiskId() != null && matchesValue(values, data.getRamDiskId());
+            case "network-card-index" -> data.getNetworkInterfaces().stream()
+                    .anyMatch(networkInterface -> networkInterface.getNetworkCardIndex() != null
+                            && matchesValue(values, String.valueOf(networkInterface.getNetworkCardIndex())));
+            default -> false;
+        };
+    }
+
     public LaunchTemplate modifyLaunchTemplate(String region, String id, String name, String defaultVersion) {
         return modifyLaunchTemplate(region, id, name, defaultVersion, false);
     }

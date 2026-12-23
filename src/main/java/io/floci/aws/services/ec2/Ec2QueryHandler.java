@@ -6493,7 +6493,7 @@ public class Ec2QueryHandler {
                 region,
                 id,
                 name,
-                versions, p.getFirst("MinVersion"), p.getFirst("MaxVersion"));
+                versions, p.getFirst("MinVersion"), p.getFirst("MaxVersion"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeLaunchTemplateVersionsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

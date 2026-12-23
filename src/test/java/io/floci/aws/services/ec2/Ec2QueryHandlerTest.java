@@ -152,7 +152,7 @@ class Ec2QueryHandlerTest {
 
         assertEquals(200, response.getStatus());
         verify(service).describeLaunchTemplateVersions(
-                "eu-west-1", "lt-test", null, List.of("$Default", "1", "$Latest"), null, null);
+                "eu-west-1", "lt-test", null, List.of("$Default", "1", "$Latest"), null, null, List.of());
     }
 
     @ParameterizedTest
