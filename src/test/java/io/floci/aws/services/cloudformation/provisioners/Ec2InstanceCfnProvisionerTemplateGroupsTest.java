@@ -86,7 +86,7 @@ class Ec2InstanceCfnProvisionerTemplateGroupsTest {
                 refused.getMessage());
         verify(ec2, never()).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), anyBoolean(), any());
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
     }
 
     @Test
@@ -117,7 +117,7 @@ class Ec2InstanceCfnProvisionerTemplateGroupsTest {
         reservation.getInstances().add(instance);
         when(ec2.runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), anyBoolean(), any())).thenReturn(reservation);
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any())).thenReturn(reservation);
         StackResource resource = new StackResource();
         resource.setLogicalId("Server");
         resource.setResourceType("AWS::EC2::Instance");
@@ -128,7 +128,7 @@ class Ec2InstanceCfnProvisionerTemplateGroupsTest {
     private void verifyLaunchedIn(List<String> groupIds) {
         verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), eq("t3.micro"), eq(1), eq(1), any(),
                 eq(groupIds), eq("subnet-1"), any(), anyList(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any());
+                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
     }
 
     private static ProvisionContext context() {

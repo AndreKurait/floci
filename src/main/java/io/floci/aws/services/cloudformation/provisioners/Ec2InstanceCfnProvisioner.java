@@ -185,6 +185,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (iamInstanceProfileArn == null) {
             iamInstanceProfileArn = ec2Service.iamInstanceProfileArn(ltData);
         }
+        // Read, and checked, before anything changes: a reused instance gets them with its other
+        // mutable properties, so a bad value found later would leave it half updated.
+        Boolean monitoring = ctx.resolveOptionalBoolean(props, "Monitoring");
+        Boolean sourceDestCheck = ctx.resolveOptionalBoolean(props, "SourceDestCheck");
+        Boolean ebsOptimized = ctx.resolveOptionalBoolean(props, "EbsOptimized");
+        String shutdownBehavior = shutdownBehavior(ctx.resolveOptional(props, "InstanceInitiatedShutdownBehavior"));
+        String tenancy = declaredText(ctx.resolveOptional(props, "Tenancy"));
+        String cpuCredits = cpuCredits(props, engine);
 
         // On update, keep the existing instance unless a createOnly property changed: a changed
         // ImageId, SubnetId or KeyName replaces it (compared against the instance, which carries
@@ -207,8 +215,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
+            Set<String> dropped = ctx.changes(INSTANCE, props).dropped();
             boolean otherChange = reconcileMutableProperties(region, prior, instanceType, securityGroupIds,
-                    userData, ctx.changes(INSTANCE, props).dropped().contains("UserData"));
+                    userData, dropped.contains("UserData"));
+            otherChange |= reconcileInstanceSettings(region, prior, monitoring, sourceDestCheck, ebsOptimized,
+                    shutdownBehavior, dropped);
             boolean tagsChanged = Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(),
                     Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), desiredTags);
             // The profile and the options are the changes a rollback can undo, so they come after
@@ -260,13 +271,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         try (EbsKeyUser.Scope unchecked = EbsKeyUser.unchecked().enter()) {
             reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                     securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
-                    associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null,
-                    blockDeviceMappings(props, engine, ltData), false, privateIpAddress);
+                    associatePublicIp, null, 0, null, metadataOptions, cpuCredits, encodedUserData, false, null, tenancy,
+                    blockDeviceMappings(props, engine, ltData), false, privateIpAddress, null, null,
+                    shutdownBehavior);
         }
         Instance instance = reservation.getInstances().get(0);
         r.setPhysicalId(instance.getInstanceId());
         r.getAttributes().put("InstanceId", instance.getInstanceId());
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        reconcileInstanceSettings(region, instance, monitoring, sourceDestCheck, ebsOptimized, null, Set.of());
         ec2Service.awaitContainerLaunch(instance);
         r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         // Re-read once the launch settles, as CloudFormation's own stabilization does, so the
@@ -458,6 +471,69 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             changed = true;
         }
         return changed;
+    }
+
+    /**
+     * Brings the instance's detailed monitoring, source/destination check, EBS optimization and shutdown
+     * behavior to the declared ones, through the calls MonitorInstances and ModifyInstanceAttribute make.
+     * A property the template does not declare is left alone, except that one the previous template
+     * declared and this one drops goes back to the default EC2 documents for it: monitoring off,
+     * source/destination checking on and shutdown stopping the instance. No page names a default for
+     * EbsOptimized, which depends on the instance type, so a dropped one stays. Returns whether it changed
+     * anything, which a stack rollback has no way to put back here.
+     */
+    private boolean reconcileInstanceSettings(String region, Instance instance, Boolean monitoring,
+                                              Boolean sourceDestCheck, Boolean ebsOptimized,
+                                              String shutdownBehavior, Set<String> dropped) {
+        String instanceId = instance.getInstanceId();
+        boolean changed = false;
+        Boolean wantedMonitoring = monitoring != null ? monitoring : dropped.contains("Monitoring") ? Boolean.FALSE : null;
+        if (wantedMonitoring != null && wantedMonitoring != "enabled".equals(instance.getMonitoring())) {
+            ec2Service.setInstanceMonitoring(region, List.of(instanceId), wantedMonitoring);
+            changed = true;
+        }
+        Boolean wantedCheck = sourceDestCheck != null ? sourceDestCheck
+                : dropped.contains("SourceDestCheck") ? Boolean.TRUE : null;
+        if (wantedCheck != null && wantedCheck != instance.isSourceDestCheck()) {
+            ec2Service.modifyInstanceAttribute(region, instanceId, "sourceDestCheck", wantedCheck.toString());
+            changed = true;
+        }
+        if (ebsOptimized != null && ebsOptimized != instance.isEbsOptimized()) {
+            ec2Service.modifyInstanceAttribute(region, instanceId, "ebsOptimized", ebsOptimized.toString());
+            changed = true;
+        }
+        String wantedBehavior = shutdownBehavior != null ? shutdownBehavior
+                : dropped.contains("InstanceInitiatedShutdownBehavior") ? "stop" : null;
+        if (wantedBehavior != null && !wantedBehavior.equals(
+                Objects.requireNonNullElse(instance.getInstanceInitiatedShutdownBehavior(), "stop"))) {
+            ec2Service.modifyInstanceAttribute(region, instanceId, "instanceInitiatedShutdownBehavior", wantedBehavior);
+            changed = true;
+        }
+        return changed;
+    }
+
+    /** InstanceInitiatedShutdownBehavior is stop or terminate; an absent one is null, which EC2 takes as stop. */
+    private static String shutdownBehavior(String declared) {
+        String behavior = declaredText(declared);
+        if (behavior != null && !"stop".equals(behavior) && !"terminate".equals(behavior)) {
+            throw new AwsException("InvalidParameterValue", "Value (" + behavior
+                    + ") for parameter instanceInitiatedShutdownBehavior is invalid. Valid values are 'stop' and 'terminate'.",
+                    400);
+        }
+        return behavior;
+    }
+
+    private static String declaredText(String declared) {
+        return declared == null || declared.isBlank() ? null : declared;
+    }
+
+    /** CreditSpecification.CPUCredits, which the launch validates, or null when the instance declares none. */
+    private static String cpuCredits(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode credit = props == null ? null : engine.resolveNode(props.get("CreditSpecification"));
+        if (credit == null || !credit.isObject()) {
+            return null;
+        }
+        return declaredText(JsonNodes.asText(credit.path("CPUCredits"), null));
     }
 
     /**
