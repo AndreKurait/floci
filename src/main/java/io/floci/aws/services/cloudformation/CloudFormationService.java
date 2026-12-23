@@ -7918,7 +7918,45 @@ public class CloudFormationService implements ResourceProvider {
             dependencies.put(id, needs);
             earlier.add(id);
         }
+        awaitInternetGateways(resources, dependencies);
         return dependencies;
+    }
+
+    /**
+     * Lets each public NAT gateway wait for the internet gateway of its VPC when the template attaches one and does not
+     * say that the NAT gateway needs it. AWS creates a NAT gateway in the background and looks for the internet gateway
+     * only then, so such a template works there, while Floci refuses a NAT gateway without one at once. An attachment
+     * that itself waits for the NAT gateway stays behind it.
+     */
+    private static void awaitInternetGateways(JsonNode resources, Map<String, Set<String>> dependencies) {
+        List<String> attachments = dependencies.keySet().stream()
+                .filter(id -> isType(resources, id, "AWS::EC2::VPCGatewayAttachment")
+                        && resources.path(id).path("Properties").has("InternetGatewayId"))
+                .toList();
+        if (attachments.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, Set<String>> entry : dependencies.entrySet()) {
+            String natGateway = entry.getKey();
+            if (!isType(resources, natGateway, "AWS::EC2::NatGateway") || "private".equalsIgnoreCase(JsonNodes.asText(
+                    resources.path(natGateway).path("Properties").path("ConnectivityType"), null))) {
+                continue;
+            }
+            Set<String> vpcs = new HashSet<>(entry.getValue());
+            entry.getValue().stream().filter(id -> isType(resources, id, "AWS::EC2::Subnet"))
+                    .forEach(subnet -> vpcs.addAll(dependencies.getOrDefault(subnet, Set.of())));
+            vpcs.removeIf(id -> !isType(resources, id, "AWS::EC2::VPC"));
+            for (String attachment : attachments) {
+                if (!Collections.disjoint(vpcs, dependencies.get(attachment))
+                        && !dependencyClosure(attachment, dependencies, new HashMap<>()).contains(natGateway)) {
+                    entry.getValue().add(attachment);
+                }
+            }
+        }
+    }
+
+    private static boolean isType(JsonNode resources, String logicalId, String type) {
+        return type.equals(JsonNodes.asText(resources.path(logicalId).path("Type"), null));
     }
 
     private int maxConcurrentResources() {
@@ -7969,6 +8007,7 @@ public class CloudFormationService implements ResourceProvider {
             throw unresolvedDependenciesError(unresolved);
         }
         dependencies.keySet().retainAll(activeIds);
+        awaitInternetGateways(resources, dependencies);
 
         Map<String, Integer> inDegree = new HashMap<>();
         for (String id : activeIds) {

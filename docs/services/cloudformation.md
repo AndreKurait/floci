@@ -2029,6 +2029,10 @@ resources Floci may create at once; the default, `1`, creates them one after ano
 resource that waits for a signal, a wait condition or one with a `CreationPolicy`, does
 not count while it waits.
 
+A public `AWS::EC2::NatGateway` also waits for the `AWS::EC2::VPCGatewayAttachment` that gives its
+VPC an internet gateway, when both are in the template. AWS creates a NAT gateway in the background,
+so a template works there without a `DependsOn` between the two.
+
 When a resource fails, no other starts, and those still being created are cancelled:
 each ends `CREATE_FAILED` with `Resource creation cancelled`, and the reason for the
 rollback names them after the one that failed. The rollback deletes them with the rest,
