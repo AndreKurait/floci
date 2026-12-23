@@ -2,6 +2,7 @@ package io.floci.aws.services.aps;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonDocuments;
@@ -63,7 +64,7 @@ import java.util.stream.Collectors;
  * hand-over runs under this service's lock, which is always taken before the Cortex manager's, never after.
  */
 @ApplicationScoped
-public class ApsService implements TagHandler, StoredResourceArns {
+public class ApsService implements TagHandler, StoredResourceArns, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(ApsService.class);
     // AMP's ListWorkspacesRequest declares maxResults with a default of 100 and a maximum of 1000.
@@ -113,9 +114,15 @@ public class ApsService implements TagHandler, StoredResourceArns {
      * The tenants of deleted workspaces a Cortex that keeps what it holds has still to delete, each under its own name:
      * kept from the start of a workspace's delete until Cortex deletes its tenant, so one deleted while no Cortex ran,
      * or that Cortex failed to delete, is deleted by the next Cortex handed everything. Kept as the workspaces are, so
-     * a restart keeps them too.
+     * a restart keeps them too, but for no account, so the purge of one, which deletes what it stored, leaves the
+     * tenants of its workspaces here. Read by value: an earlier version kept each under its account and name.
      */
     private final StorageBackend<String, String> tenantsToDelete;
+    /**
+     * The tenants of the workspaces of closed accounts, whose records outlast {@link #purgeAccount}: Cortex is handed
+     * nothing of them again. Guarded by this service.
+     */
+    private final Set<String> purgedTenants = new HashSet<>();
     private final ApsLoggingStore logging;
     /** The scrapers, which this service tags as it tags the other AMP resources. */
     private final ApsScraperStore scrapers;
@@ -221,7 +228,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 new TypeReference<Map<String, WorkspacePolicy>>() {});
         this.receipts = storageFactory.create("aps", "aps-request-receipts.json",
                 new TypeReference<Map<String, RequestReceipt>>() {});
-        this.tenantsToDelete = storageFactory.create("aps", "aps-cortex-tenants-to-delete.json",
+        this.tenantsToDelete = storageFactory.createGlobal("aps", "aps-cortex-tenants-to-delete.json",
                 new TypeReference<Map<String, String>>() {});
         this.logging = logging;
         this.scrapers = scrapers;
@@ -472,6 +479,51 @@ public class ApsService implements TagHandler, StoredResourceArns {
             unsettle(new TenantNamespace(tenant, name));
         }
         unsettleDefinition(tenant);
+    }
+
+    /**
+     * Has Cortex delete the tenants of the closed account's workspaces, samples included, as {@link #deleteWorkspace}
+     * does one's. A Cortex that keeps what it holds is not started for it: the tenants are kept to delete, and the next
+     * one handed everything deletes them. One that is running deletes them now, and what it fails to delete fails the
+     * purge, which is then tried again.
+     */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        Set<String> tenants = new HashSet<>();
+        for (PrometheusWorkspace workspace : AccountAwareStorageBackend.readAllInAccount(storage, accountId,
+                key -> !key.startsWith(WORKSPACE_REQUEST_PREFIX))) {
+            tenants.add(tenant(accountId, workspace.getWorkspaceId()));
+        }
+        purgedTenants.addAll(tenants);
+        if (cortex.keepsData()) {
+            tenants.forEach(tenant -> tenantsToDelete.put(tenant, tenant));
+            // On disk before the workspaces go: without them nothing else names the samples.
+            tenantsToDelete.checkpoint();
+            String ofAccount = tenant(accountId, "");
+            tenantsToDelete.scan(key -> true).stream().filter(tenant -> tenant.startsWith(ofAccount))
+                    .forEach(tenants::add);
+        }
+        tenants.forEach(publishKeys::release);
+        if (tenants.isEmpty() || !cortex.isStarted()) {
+            return;
+        }
+        String url = connected().orElseThrow(() -> new IllegalStateException(
+                "Cortex is not ready to delete the AMP workspaces of the account"));
+        Set<String> deleted = tenants.stream().filter(tenant -> cortex.deleteTenant(url, tenant))
+                .collect(Collectors.toSet());
+        writeRuntimeConfig();
+        if (cortex.keepsData()) {
+            forgetTenantsToDelete(deleted);
+        }
+        if (deleted.size() < tenants.size()) {
+            throw new IllegalStateException("Cortex did not delete every AMP workspace of the account");
+        }
+    }
+
+    /** After the scrapers' collectors, which write to the workspaces until they are stopped. */
+    @Override
+    public int purgeOrder() {
+        return 1;
     }
 
     public synchronized void updateWorkspaceAlias(String region, String workspaceId, String alias) {
@@ -1091,17 +1143,16 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     /**
-     * Hands Cortex every account's namespaces, alert manager definitions and configurations. A namespace or definition
-     * Cortex refuses, stored while none ran, is marked failed with Cortex's reason and deleted from Cortex, which would
-     * otherwise run what it held before, or part of a namespace; one it takes is active. An unsettled namespace or
-     * definition stored nowhere is deleted from Cortex.
+     * Hands Cortex every account's namespaces, alert manager definitions and configurations, but those of a closed
+     * account being purged. A namespace or definition Cortex refuses, stored while none ran, is marked failed with
+     * Cortex's reason and deleted from Cortex, which would otherwise run what it held before, or part of a namespace;
+     * one it takes is active. An unsettled namespace or definition stored nowhere is deleted from Cortex.
      */
     private void handOver(String url, Set<TenantNamespace> unsettled, Set<String> unsettledTenants) {
         Set<TenantNamespace> stored = new HashSet<>();
         Set<String> storedDefinitions = new HashSet<>();
-        String defaultAccount = regionResolver.getDefaultAccountId();
-        for (AccountEntry<RuleGroupsNamespace> entry : AccountAwareStorageBackend.entriesOnceInEveryAccount(
-                namespaceStorage, defaultAccount, k -> true)) {
+        for (AccountEntry<RuleGroupsNamespace> entry : inEveryWorkspace(namespaceStorage,
+                RuleGroupsNamespace::getWorkspaceId)) {
             RuleGroupsNamespace namespace = entry.value();
             String tenant = tenant(entry.accountId(), namespace.getWorkspaceId());
             stored.add(new TenantNamespace(tenant, namespace.getName()));
@@ -1124,8 +1175,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 AccountAwareStorageBackend.putInAccount(namespaceStorage, entry.accountId(), entry.key(), namespace);
             }
         }
-        for (AccountEntry<AlertManagerDefinition> entry : AccountAwareStorageBackend.entriesOnceInEveryAccount(
-                definitionStorage, defaultAccount, k -> true)) {
+        for (AccountEntry<AlertManagerDefinition> entry : inEveryWorkspace(definitionStorage,
+                AlertManagerDefinition::getWorkspaceId)) {
             AlertManagerDefinition definition = entry.value();
             String tenant = tenant(entry.accountId(), definition.getWorkspaceId());
             storedDefinitions.add(tenant);
@@ -1190,12 +1241,12 @@ public class ApsService implements TagHandler, StoredResourceArns {
      * workspace's are, and deleted one by one. Its samples, which no workspace reaches, hold up nothing.
      */
     private void deleteUnstored(String url, Set<TenantNamespace> stored, Set<String> storedDefinitions) {
-        String defaultAccount = regionResolver.getDefaultAccountId();
         Set<String> workspaces = new HashSet<>();
         for (PrometheusWorkspace workspace : AccountAwareStorageBackend.valuesInEveryAccount(storage,
                 key -> !key.startsWith(WORKSPACE_REQUEST_PREFIX))) {
             workspaces.add(tenant(workspace));
         }
+        workspaces.removeAll(purgedTenants);
         Map<String, Set<String>> namespaces = cortex.ruleNamespaces(url);
         Set<String> definitions = cortex.alertManagerTenants(url);
         Set<String> retired = new HashSet<>();
@@ -1209,16 +1260,9 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 retired.add(tenant);
             }
         }
-        List<AccountEntry<String>> recorded = tenantsToDelete();
-        Set<String> toDelete = new HashSet<>();
-        for (AccountEntry<String> entry : recorded) {
-            if (workspaces.contains(entry.value())) {
-                // A delete Floci stopped in before the workspace went: the workspace is still stored, and kept whole.
-                AccountAwareStorageBackend.deleteInAccount(tenantsToDelete, entry.accountId(), entry.key());
-            } else {
-                toDelete.add(entry.value());
-            }
-        }
+        // A delete Floci stopped in before the workspace went: the workspace is still stored, and kept whole.
+        forgetTenantsToDelete(workspaces);
+        Set<String> toDelete = new HashSet<>(tenantsToDelete.scan(key -> true));
         retired.addAll(toDelete);
         Set<String> deleted = new HashSet<>();
         for (String tenant : retired) {
@@ -1227,7 +1271,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 continue;
             }
             if (!toDelete.contains(tenant)) {
-                AccountAwareStorageBackend.putInAccount(tenantsToDelete, defaultAccount, tenant, tenant);
+                tenantsToDelete.put(tenant, tenant);
             }
             for (String name : namespaces.getOrDefault(tenant, Set.of())) {
                 unsettle(new TenantNamespace(tenant, name));
@@ -1236,11 +1280,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 unsettleDefinition(tenant);
             }
         }
-        for (AccountEntry<String> entry : recorded) {
-            if (deleted.contains(entry.value())) {
-                AccountAwareStorageBackend.deleteInAccount(tenantsToDelete, entry.accountId(), entry.key());
-            }
-        }
+        forgetTenantsToDelete(deleted);
         for (Map.Entry<String, Set<String>> tenant : namespaces.entrySet()) {
             if (workspaces.contains(tenant.getKey())) {
                 for (String name : tenant.getValue()) {
@@ -1257,10 +1297,21 @@ public class ApsService implements TagHandler, StoredResourceArns {
         }
     }
 
-    /** The tenants still to delete, in every account. */
-    private List<AccountEntry<String>> tenantsToDelete() {
-        return AccountAwareStorageBackend.entriesOnceInEveryAccount(tenantsToDelete,
-                regionResolver.getDefaultAccountId(), k -> true);
+    private void forgetTenantsToDelete(Set<String> tenants) {
+        for (String key : Set.copyOf(tenantsToDelete.keys())) {
+            if (tenantsToDelete.get(key).filter(tenants::contains).isPresent()) {
+                tenantsToDelete.delete(key);
+            }
+        }
+    }
+
+    /** What {@code store} holds of the workspaces of every account, but for those of an account being purged. */
+    private <V> List<AccountEntry<V>> inEveryWorkspace(StorageBackend<String, V> store,
+                                                       Function<V, String> workspaceId) {
+        return AccountAwareStorageBackend.entriesOnceInEveryAccount(store, regionResolver.getDefaultAccountId(),
+                key -> true).stream()
+                .filter(entry -> !purgedTenants.contains(tenant(entry.accountId(), workspaceId.apply(entry.value()))))
+                .toList();
     }
 
     /**
@@ -1282,8 +1333,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
     /** Gives the managed Cortex every account's workspace configurations, by tenant. */
     private void writeRuntimeConfig() {
         Map<String, WorkspaceConfiguration> configurations = new LinkedHashMap<>();
-        for (AccountEntry<WorkspaceConfiguration> entry : AccountAwareStorageBackend.entriesOnceInEveryAccount(
-                configurationStorage, regionResolver.getDefaultAccountId(), k -> true)) {
+        for (AccountEntry<WorkspaceConfiguration> entry : inEveryWorkspace(configurationStorage,
+                WorkspaceConfiguration::getWorkspaceId)) {
             configurations.put(tenant(entry.accountId(), entry.value().getWorkspaceId()), entry.value());
         }
         try {

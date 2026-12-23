@@ -260,6 +260,8 @@ class ApsWorkspacePersistenceTest {
             doAnswer(workspaceDelete).when(stopping).delete(anyString());
             return stopping;
         });
+        when(factory.createGlobal(anyString(), anyString(), any())).thenAnswer(call ->
+                backend(path, mode, call.getArgument(1), call.getArgument(2), stores));
         return new ApsService(factory, new RegionResolver(REGION, ACCOUNT), ENDPOINTS, CERTIFICATES, cortex,
                 () -> "http://floci.test:4566");
     }
@@ -274,12 +276,18 @@ class ApsWorkspacePersistenceTest {
 
     private <T> AccountAwareStorageBackend<T> store(Path path, String mode, String name, TypeReference<Map<String, T>> type,
                                                   Map<String, StorageBackend<String, ?>> stores) {
+        return new AccountAwareStorageBackend<>(backend(path, mode, name, type, stores), null, ACCOUNT);
+    }
+
+    private <T> StorageBackend<String, T> backend(Path path, String mode, String name,
+                                                  TypeReference<Map<String, T>> type,
+                                                  Map<String, StorageBackend<String, ?>> stores) {
         StorageBackend<String, T> backend = "hybrid".equals(mode)
                 ? new HybridStorage<>(path.resolve(name), type, 3_600_000)
                 : new PersistentStorage<>(path.resolve(name), type);
         backend.load();
         stores.put(name, backend);
-        return new AccountAwareStorageBackend<>(backend, null, ACCOUNT);
+        return backend;
     }
 
     private void shutdown(Map<String, StorageBackend<String, ?>> stores) {
