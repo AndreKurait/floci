@@ -235,6 +235,40 @@ class Ec2ContainerManagerTest {
         assertThrows(IllegalStateException.class, () -> manager.updateIpv6Addresses("eni-updated", List.of()));
     }
 
+    /** Root in the instance can write what its namespace would answer, so the names are looked up for its container. */
+    @Test
+    void theAddressesAnInstanceReachesFlociAtAreLookedUpForItsContainerAndANameWithoutOneIsLeftBlank() {
+        SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolve()).thenReturn("host.docker.internal");
+        ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
+        when(endpoint.baseUrl()).thenReturn("http://localhost.floci.io:4566");
+        DockerClient docker = mock(DockerClient.class);
+        InspectContainerResponse inspected = inspectResponse("172.17.0.7");
+        inspects(docker, TEST_CONTAINER_ID, inspected);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.port()).thenReturn(4566);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        TestTime time = TestTime.create();
+        Ec2ContainerManager manager = new Ec2ContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class),
+                hostResolver, docker, mock(PortAllocator.class), config,
+                mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
+                mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
+                endpoint, firewall, new Ec2InstanceTypeCatalog(),
+                timelinePause(time), time.newScheduler(), time::nanoTime, time.clock());
+        Instance instance = instance("i-reaches-floci");
+        when(firewall.addressesOf("host.docker.internal", TEST_CONTAINER_ID, null)).thenReturn(List.of("172.17.0.1"));
+        when(firewall.addressesOf("localhost.floci.io", TEST_CONTAINER_ID, null)).thenReturn(List.of("172.18.0.2"));
+
+        assertEquals(List.of(""), manager.flociAddresses(instance), "an instance without a container");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        assertEquals(Set.of("172.17.0.1", "172.18.0.2"), Set.copyOf(manager.flociAddresses(instance)));
+        when(firewall.addressesOf("localhost.floci.io", TEST_CONTAINER_ID, null)).thenReturn(List.of());
+        assertEquals(Set.of("172.17.0.1", ""), Set.copyOf(manager.flociAddresses(instance)));
+    }
+
     @Test
     void shutdownWaitsForInterruptedLaunchCleanupBeforeReturning() throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();

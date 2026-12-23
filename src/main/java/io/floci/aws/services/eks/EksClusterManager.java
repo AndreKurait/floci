@@ -6016,7 +6016,7 @@ public class EksClusterManager
                 // Until it has run, the namespace may hold routes, and a legacy record is read again next time.
                 routedClusters.remove(clusterKey);
                 ContainerExec.Result result = firewall.runInNamespace(containerId,
-                        vpcRouteScript(entries, legacyRoutes, containerId,
+                        vpcRouteScript(firewall, entries, legacyRoutes, containerId,
                                 attachedAddressOn(ec2.vpcNetworkName(accountId, region, vpcId).orElse(null))
                                         .stream().toList()), 30);
                 if (result.exitCode() != 0 || result.timedOut()) {
@@ -6084,16 +6084,18 @@ public class EksClusterManager
     }
 
     /**
-     * The names and addresses the server container reaches Floci at, {@link VpcRoutes#script}'s guard: the Docker
-     * host, the service endpoint's host as the container resolves it, and Floci's embedded DNS server when the
-     * container resolves through it. When that can't be told, both endpoint hosts and the DNS server are guarded, so
-     * the guard fails closed rather than open. {@code host.docker.internal} is guarded when the container resolves
-     * it (Docker Desktop, or the hosts file entry Floci adds on Linux for the features that use it).
+     * The script that brings the server container to {@code entries}. {@link VpcRoutes#script}'s guard is the addresses
+     * the container reaches Floci at, as Docker gave it their names ({@link SecurityGroupFirewallManager#addressesOf}):
+     * the Docker host, the service endpoint's host, and Floci's embedded DNS server when the container resolves through
+     * it. When that can't be told, both endpoint hosts and the DNS server are guarded, so the guard fails closed rather
+     * than open, as it does for a name without an address. {@code host.docker.internal} is guarded only where the
+     * container has it (Docker Desktop, or the hosts file entry Floci adds on Linux for the features that use it).
      *
      * @param flociInVpc Floci's own address on the VPC's network, if it has one, which no blackhole may hold
      */
-    private String vpcRouteScript(List<EksVpcRouteProgramming.VpcRouteEntry> entries, Set<String> legacyRoutes,
-            String containerId, List<String> flociInVpc) {
+    private String vpcRouteScript(SecurityGroupFirewallManager firewall,
+            List<EksVpcRouteProgramming.VpcRouteEntry> entries, Set<String> legacyRoutes, String containerId,
+            List<String> flociInVpc) {
         Optional<Boolean> resolvesThroughFloci = nodeResolvesThroughFloci(containerId);
         Set<String> hosts = new LinkedHashSet<>();
         hosts.add(dockerHostResolver.resolve());
@@ -6104,10 +6106,17 @@ public class EksClusterManager
             hosts.add(endpointHost(true));
             nodeDnsServerIp().ifPresent(hosts::add);
         }
-        List<String> required = hosts.stream().map(host -> host == null ? "" : host)
-                .filter(host -> !DOCKER_HOST_NAME.equalsIgnoreCase(host)).distinct().toList();
-        List<String> ifResolvable = hosts.stream().filter(DOCKER_HOST_NAME::equalsIgnoreCase).toList();
-        return EksVpcRouteProgramming.script(entries, legacyRoutes, required, ifResolvable, flociInVpc);
+        String network = config.services().eks().dockerNetwork().orElse(null);
+        Set<String> addresses = new LinkedHashSet<>();
+        for (String host : hosts) {
+            List<String> found = firewall.addressesOf(host, containerId, network);
+            if (found.isEmpty() && !DOCKER_HOST_NAME.equalsIgnoreCase(host)) {
+                LOG.warnv("K3s container {0} reaches Floci at {1}, which has no IPv4 address", containerId, host);
+                addresses.add("");
+            }
+            addresses.addAll(found);
+        }
+        return EksVpcRouteProgramming.script(entries, legacyRoutes, addresses, flociInVpc);
     }
 
     private String endpointHost(boolean useEmbeddedDns) {

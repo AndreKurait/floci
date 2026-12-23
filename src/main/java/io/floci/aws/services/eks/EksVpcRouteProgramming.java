@@ -42,30 +42,24 @@ public final class EksVpcRouteProgramming {
 
     /**
      * The {@code sh} script that brings the server container's namespace to {@code routes}: {@link VpcRoutes#script},
-     * which leaves out a route covering an address in {@code flociHosts} or the default gateway, after deleting
+     * which leaves out a route covering one of {@code flociAddresses} or the default gateway, after deleting
      * {@code legacyRoutes}, the destinations an earlier Floci listed in {@link #LEGACY_ROUTES_FILE}.
      */
     public static String script(List<VpcRouteEntry> routes, Collection<String> legacyRoutes,
-            Collection<String> flociHosts) {
-        return script(routes, legacyRoutes, flociHosts, List.of());
-    }
-
-    /** As above; a name of {@code flociHostsIfResolvable} is guarded only when it resolves in the namespace. */
-    public static String script(List<VpcRouteEntry> routes, Collection<String> legacyRoutes,
-            Collection<String> flociHosts, Collection<String> flociHostsIfResolvable) {
-        return script(routes, legacyRoutes, flociHosts, flociHostsIfResolvable, List.of());
+            Collection<String> flociAddresses) {
+        return script(routes, legacyRoutes, flociAddresses, List.of());
     }
 
     /** As above; the addresses {@code spared} are left out of blackholes only, as {@link VpcRoutes#script} does. */
     public static String script(List<VpcRouteEntry> routes, Collection<String> legacyRoutes,
-            Collection<String> flociHosts, Collection<String> flociHostsIfResolvable, Collection<String> spared) {
+            Collection<String> flociAddresses, Collection<String> spared) {
         StringBuilder script = new StringBuilder();
         for (String destination : legacyRoutes) {
             Cidr4.parse(destination.trim()).ifPresent(cidr -> script.append("ip route del ").append(cidr)
                     .append(" proto boot 2>/dev/null || true\n"));
         }
-        return script.append(VpcRoutes.script(scriptEntries(routes), flociHosts, flociHostsIfResolvable,
-                spared)).toString();
+        return script.append(VpcRoutes.script(scriptEntries(routes), flociAddresses, List.of(), spared))
+                .toString();
     }
 
     /** {@code routes} as {@link VpcRoutes#script} takes them. */

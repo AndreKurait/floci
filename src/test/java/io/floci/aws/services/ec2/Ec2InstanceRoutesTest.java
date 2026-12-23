@@ -50,7 +50,7 @@ class Ec2InstanceRoutesTest {
     /** The subnet's own table; a subnet without one would take {@link #main}. */
     private final RouteTable subnetTable = table("rtb-a", false, "subnet-a");
     private final RouteTable main = table("rtb-main", true, null);
-    private static final List<String> FLOCI_HOSTS = List.of("floci.test", "10.0.9.9");
+    private static final List<String> FLOCI_ADDRESSES = List.of("192.0.2.200", "10.0.9.9");
     private final List<VpcRoutes.Entry> throughRouter = List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5",
             "i-router"));
 
@@ -66,7 +66,7 @@ class Ec2InstanceRoutesTest {
         when(ec2.runningInstancesInVpc(ACCOUNT, REGION, VPC)).thenReturn(List.of(app));
         when(containers.runInNetworkNamespace(any(), anyString(), anyInt()))
                 .thenReturn(Optional.of(new ContainerExec.Result(0, "", "", false)));
-        when(containers.flociHosts(any())).thenReturn(FLOCI_HOSTS);
+        when(containers.flociAddresses(any())).thenReturn(FLOCI_ADDRESSES);
     }
 
     @Test
@@ -194,7 +194,7 @@ class Ec2InstanceRoutesTest {
         assertEquals(blackhole, routes.routesOf(app));
         routes.namespaceReady(app, false);
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(blackhole, FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(blackhole, FLOCI_ADDRESSES)), anyInt());
     }
 
     @Test
@@ -261,7 +261,7 @@ class Ec2InstanceRoutesTest {
         routes.namespaceReady(app, false);
         routes.namespaceReady(app, false);
 
-        verify(containers, times(2)).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_HOSTS)),
+        verify(containers, times(2)).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_ADDRESSES)),
                 anyInt());
     }
 
@@ -284,7 +284,7 @@ class Ec2InstanceRoutesTest {
         routes.onRouteTableUpdated(REGION, subnetTable);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_ADDRESSES)), anyInt());
     }
 
     /** Stored stopped or terminated before the instances of its VPC hear of it. */
@@ -298,7 +298,7 @@ class Ec2InstanceRoutesTest {
         routes.awaitUpdates();
 
         verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(
-                List.of(new VpcRoutes.Entry("10.99.0.0/16", null, "i-router")), FLOCI_HOSTS)), anyInt());
+                List.of(new VpcRoutes.Entry("10.99.0.0/16", null, "i-router")), FLOCI_ADDRESSES)), anyInt());
     }
 
     @Test
@@ -311,7 +311,7 @@ class Ec2InstanceRoutesTest {
         routes.awaitUpdates();
 
         verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(
-                List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.77", "i-router")), FLOCI_HOSTS)), anyInt());
+                List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.77", "i-router")), FLOCI_ADDRESSES)), anyInt());
     }
 
     @Test
@@ -333,7 +333,8 @@ class Ec2InstanceRoutesTest {
         routes.restored(app);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_ADDRESSES)),
+                anyInt());
     }
 
     /** Its namespace may hold Floci's routes from before Floci restarted, even with none due now. */
@@ -342,7 +343,7 @@ class Ec2InstanceRoutesTest {
         routes.restored(app);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_ADDRESSES)), anyInt());
     }
 
     /** A restore reconciles the instance once; its VPC, without routes, still runs nothing for later events. */
@@ -365,7 +366,8 @@ class Ec2InstanceRoutesTest {
         routes.vpcChanged(ACCOUNT, REGION, VPC);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_ADDRESSES)),
+                anyInt());
     }
 
     /** Where the instance reaches its metadata; routes covering Floci's own addresses are left out by the script. */
@@ -409,7 +411,7 @@ class Ec2InstanceRoutesTest {
     void aNamespaceThatMayHoldRoutesIsReconciledEvenWithNoneDue() {
         routes.namespaceReady(app, true);
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_ADDRESSES)), anyInt());
     }
 
     /** Only the primary interface's address is assigned in Docker. */
@@ -451,14 +453,14 @@ class Ec2InstanceRoutesTest {
     void theScriptDeletesFlocisOtherRoutesAndSetsEachOfItsOwn() {
         String script = VpcRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
                 new VpcRoutes.Entry("192.0.2.7/32", null, "i-other"),
-                new VpcRoutes.Entry("10.98.0.0/16", "10.0.0.3", null, true)), FLOCI_HOSTS);
+                new VpcRoutes.Entry("10.98.0.0/16", "10.0.0.3", null, true)), FLOCI_ADDRESSES);
 
         assertEquals("""
                 status=0
                 floci=''
-                addresses=$(getent ahostsv4 'floci.test' | awk '{print $1}' | sort -u)
+                addresses=$(getent ahostsv4 '192.0.2.200' | awk '{print $1}' | sort -u)
                 if [ -z "$addresses" ]; then
-                  echo 'could not resolve floci.test, where the namespace reaches Floci: none programmed, blackholes kept' \
+                  echo 'could not resolve 192.0.2.200, where the namespace reaches Floci: none programmed, blackholes kept' \
                 >&2
                   ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
                 ip route del "$type" proto 252; done
