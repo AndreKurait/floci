@@ -132,6 +132,7 @@ AWS::EKS::AccessEntry	EksAccessEntryCfnProvisioner
 AWS::EKS::Addon	EksAddonCfnProvisioner
 AWS::EKS::Cluster	EksCfnProvisioner
 AWS::EKS::Nodegroup	EksCfnProvisioner
+AWS::EKS::PodIdentityAssociation	EksPodIdentityAssociationCfnProvisioner
 AWS::EMR::Cluster	EmrCfnProvisioner
 AWS::EMR::InstanceFleetConfig	EmrCfnProvisioner
 AWS::EMR::InstanceGroupConfig	EmrCfnProvisioner

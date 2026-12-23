@@ -89,6 +89,7 @@ import io.floci.aws.services.cloudformation.provisioners.EfsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EksAccessEntryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EksAddonCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EksCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EksPodIdentityAssociationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheServerlessCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElbClassicCfnProvisioner;
@@ -203,6 +204,7 @@ import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.eks.EksAddonInstaller;
 import io.floci.aws.services.eks.EksAddonService;
+import io.floci.aws.services.eks.EksPodIdentityAssociationService;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
@@ -599,6 +601,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new EksAccessEntryCfnProvisioner(eksService, mock(CfnEksAccessEntries.class)));
                 discovered.add(new EksAddonCfnProvisioner(eksService, mock(EksAddonService.class),
                         mock(EksAddonInstaller.class)));
+                discovered.add(new EksPodIdentityAssociationCfnProvisioner(eksService,
+                        mock(EksPodIdentityAssociationService.class)));
             }
             if (elbV2Service != null) {
                 discovered.add(new ElbV2CfnProvisioner(elbV2Service));

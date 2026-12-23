@@ -68,6 +68,7 @@ RESOURCE_TYPES = [
     'AWS::EKS::Addon',
     'AWS::EKS::Cluster',
     'AWS::EKS::Nodegroup',
+    'AWS::EKS::PodIdentityAssociation',
     'AWS::EMR::Cluster',
     'AWS::EMR::InstanceFleetConfig',
     'AWS::EMR::InstanceGroupConfig',

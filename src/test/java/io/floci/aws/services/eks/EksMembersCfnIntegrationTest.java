@@ -15,6 +15,8 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eks.model.Addon;
+import software.amazon.awssdk.services.eks.model.PodIdentityAssociation;
+import software.amazon.awssdk.services.eks.model.PodIdentityAssociationSummary;
 
 import java.util.List;
 import java.util.Map;
@@ -24,6 +26,8 @@ import static io.floci.aws.testing.CfnStackWaits.output;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The members of a cluster a stack makes: each is created, changed, restored by a rollback, replaced and deleted as
@@ -93,6 +97,33 @@ class EksMembersCfnIntegrationTest {
         assertEquals(List.of("tools/two"), associations());
     }
 
+    @Test
+    void aPodIdentityAssociation() {
+        // Catches: pods of a stack's workload without the role its template gives them.
+        Stack created = create(association("web", "", "v1", ""), "AssociationArn");
+        PodIdentityAssociation first = association();
+        assertEquals(first.associationId(), output(created, "Ref"));
+        assertEquals(first.associationArn(), output(created, "Arn"));
+        assertEquals(role, first.roleArn());
+        assertTrue(first.disableSessionTags());
+
+        String second = EnforcementFixtures.createLambdaRole(cleanup, RestAssured.port, ACCOUNT);
+        String target = "\"TargetRoleArn\": \"" + second + "\", ";
+        update(association("web", target, "v2", failingResourceAfter("Member")), "UPDATE_ROLLBACK_COMPLETE");
+        assertNull(association().targetRoleArn());
+        assertEquals(Map.of("stage", "v1"), association().tags());
+
+        update(association("web", target, "v2", ""), "UPDATE_COMPLETE");
+        assertEquals(first.associationId(), association().associationId());
+        assertEquals(second, association().targetRoleArn());
+        assertEquals(Map.of("stage", "v2"), association().tags());
+
+        update(association("api", target, "v2", ""), "UPDATE_COMPLETE");
+        assertEquals(List.of("apps/api"), associations());
+        deleteStack();
+        assertEquals(List.of(), associations());
+    }
+
     private Stack create(String member, String arnAttribute) {
         String outputs = """
                 "Outputs": {"Ref": {"Value": {"Ref": "Member"}},
@@ -127,6 +158,12 @@ class EksMembersCfnIntegrationTest {
                 """.formatted(addonName, role, settings, settings, role), stage, later);
     }
 
+    private String association(String serviceAccount, String target, String stage, String later) {
+        return member("PodIdentityAssociation", target + """
+                "Namespace": "apps", "ServiceAccount": "%s", "RoleArn": "%s", "DisableSessionTags": true
+                """.formatted(serviceAccount, role), stage, later);
+    }
+
     private Addon addon(String addonName) {
         return eks.describeAddon(request -> request.clusterName(name).addonName(addonName)).addon();
     }
@@ -139,5 +176,12 @@ class EksMembersCfnIntegrationTest {
     private List<String> associations() {
         return eks.listPodIdentityAssociations(request -> request.clusterName(name)).associations().stream()
                 .map(held -> held.namespace() + "/" + held.serviceAccount()).toList();
+    }
+
+    private PodIdentityAssociation association() {
+        PodIdentityAssociationSummary only = eks.listPodIdentityAssociations(request -> request.clusterName(name))
+                .associations().getFirst();
+        return eks.describePodIdentityAssociation(request -> request.clusterName(name)
+                .associationId(only.associationId())).association();
     }
 }

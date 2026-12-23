@@ -94,6 +94,7 @@ final class CfnRoleRequests {
                     lower("eks:CreateAddon", "ServiceAccountRoleArn", "PodIdentityAssociations")),
             entry("AWS::EKS::Cluster", lower("eks:CreateCluster", "RoleArn", "ComputeConfig")),
             entry("AWS::EKS::Nodegroup", lower("eks:CreateNodegroup", "NodeRole")),
+            entry("AWS::EKS::PodIdentityAssociation", lower("eks:CreatePodIdentityAssociation", "RoleArn")),
             entry("AWS::EMR::Cluster",
                     same("elasticmapreduce:RunJobFlow", "ServiceRole", "JobFlowRole", "AutoScalingRole")),
             entry("AWS::EMR::Studio", same("elasticmapreduce:CreateStudio", "ServiceRole", "UserRole")),

@@ -182,6 +182,7 @@ Floci supports the EKS Pod Identity association management plane. You can map a 
 - **Listing**: `ListPodIdentityAssociations` returns summaries of associations for a cluster, with optional filtering by `namespace` and `serviceAccount`, plus pagination using `maxResults` (1-100) and cluster-bound `nextToken`.
 - **Updating**: `UpdatePodIdentityAssociation` modifies the associated `roleArn`, `targetRoleArn`, `disableSessionTags`, or `policy`.
 - **Deletion**: `DeletePodIdentityAssociation` removes an association and returns its final metadata. Deleting an EKS cluster automatically purges all of its pod identity associations.
+- **CloudFormation**: `AWS::EKS::PodIdentityAssociation` creates, updates and deletes an association as these operations do. Whoever runs the stack needs `iam:PassRole` on its `RoleArn`, as for the operations.
 
 ### Credential injection at admission
 

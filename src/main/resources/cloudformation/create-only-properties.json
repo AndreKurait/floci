@@ -644,6 +644,11 @@
     "AmiType",
     "Subnets"
   ],
+  "AWS::EKS::PodIdentityAssociation": [
+    "ClusterName",
+    "Namespace",
+    "ServiceAccount"
+  ],
   "AWS::EMR::Cluster": [
     "Steps",
     "EbsRootVolumeSize",

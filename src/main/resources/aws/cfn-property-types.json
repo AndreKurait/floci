@@ -19,6 +19,7 @@
     "AWS::EKS::Addon": "AWS::EKS::Addon",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
     "AWS::EKS::Nodegroup": "AWS::EKS::Nodegroup",
+    "AWS::EKS::PodIdentityAssociation": "AWS::EKS::PodIdentityAssociation",
     "AWS::EMR::Cluster": "AWS::EMR::Cluster",
     "AWS::EMR::InstanceFleetConfig": "AWS::EMR::InstanceFleetConfig",
     "AWS::EMR::InstanceGroupConfig": "AWS::EMR::InstanceGroupConfig",
@@ -2921,6 +2922,96 @@
         "PoolState": "String",
         "ReuseOnScaleIn": "Boolean"
       }
+    },
+    "AWS::EKS::PodIdentityAssociation": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "AWS::EKS::PodIdentityAssociation.ClusterName",
+        "RoleArn": "String",
+        "Namespace": "String",
+        "ServiceAccount": "String",
+        "AssociationArn": "String",
+        "AssociationId": "AWS::EKS::PodIdentityAssociation.AssociationId",
+        "TargetRoleArn": "AWS::EKS::PodIdentityAssociation.TargetRoleArn",
+        "Policy": "AWS::EKS::PodIdentityAssociation.Policy",
+        "ExternalId": "AWS::EKS::PodIdentityAssociation.ExternalId",
+        "DisableSessionTags": "Boolean",
+        "WorkloadIdentityConfig": "AWS::EKS::PodIdentityAssociation/WorkloadIdentityConfig",
+        "Tags": "AWS::EKS::PodIdentityAssociation.Tags"
+      },
+      "required": [
+        "ClusterName",
+        "RoleArn",
+        "Namespace",
+        "ServiceAccount"
+      ]
+    },
+    "AWS::EKS::PodIdentityAssociation.AssociationId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::PodIdentityAssociation.ClusterName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::PodIdentityAssociation.ExternalId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::PodIdentityAssociation.Policy": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::PodIdentityAssociation.Tags": {
+      "type": "list",
+      "member": "AWS::EKS::PodIdentityAssociation/Tag",
+      "uniqueItems": true
+    },
+    "AWS::EKS::PodIdentityAssociation.TargetRoleArn": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::PodIdentityAssociation/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EKS::PodIdentityAssociation/Tag.Key",
+        "Value": "AWS::EKS::PodIdentityAssociation/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EKS::PodIdentityAssociation/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::EKS::PodIdentityAssociation/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::EKS::PodIdentityAssociation/WorkloadIdentityConfig": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "TemplateArn": "AWS::EKS::PodIdentityAssociation/WorkloadIdentityConfig.TemplateArn",
+        "ProviderArn": "AWS::EKS::PodIdentityAssociation/WorkloadIdentityConfig.ProviderArn"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::EKS::PodIdentityAssociation/WorkloadIdentityConfig.ProviderArn": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^arn:aws[a-zA-Z-]*:iam::([0-9]{12}|o-[a-z0-9]{10,32}):workload-identity-provider/[^/]+$"
+    },
+    "AWS::EKS::PodIdentityAssociation/WorkloadIdentityConfig.TemplateArn": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^arn:aws[a-zA-Z-]*:iam::[0-9]{12}:workload-identity-template/[^/]+$"
     },
     "AWS::EMR::Cluster": {
       "type": "structure",

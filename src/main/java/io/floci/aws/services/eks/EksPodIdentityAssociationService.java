@@ -179,6 +179,21 @@ public class EksPodIdentityAssociationService {
         return associations.get(prefix(cluster) + associationId).map(StoredAssociation::association);
     }
 
+    /**
+     * Gives an association the roles, session tag setting and policy of {@code prior} again, the ones it did not have
+     * among them, which UpdatePodIdentityAssociation leaves alone: what undoes a stack's update of it.
+     */
+    public synchronized void restore(Cluster cluster, PodIdentityAssociation prior) {
+        PodIdentityAssociation current = describe(cluster, prior.associationId());
+        String key = prefix(cluster) + current.associationId();
+        String token = associations.get(key).map(StoredAssociation::clientRequestToken).orElse(null);
+        associations.put(key, new StoredAssociation(new PodIdentityAssociation(current.clusterName(),
+                current.namespace(), current.serviceAccount(), prior.roleArn(), current.associationArn(),
+                current.associationId(), current.tags(), current.createdAt(),
+                EpochSeconds.fromInstant(Instant.now()), current.ownerArn(), prior.targetRoleArn(),
+                prior.disableSessionTags(), current.externalId(), prior.policy()), token));
+    }
+
     public synchronized PodIdentityAssociation update(Cluster cluster, String associationId,
                                                       UpdatePodIdentityAssociationRequest request) {
         requireActiveCluster(cluster);

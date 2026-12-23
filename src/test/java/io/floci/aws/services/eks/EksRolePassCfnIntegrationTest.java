@@ -116,6 +116,20 @@ class EksRolePassCfnIntegrationTest {
         assertTrue(eks.listAddons(request -> request.clusterName(name)).addons().contains("coredns"));
     }
 
+    @Test
+    void aPodIdentityAssociationNeedsItsRole() {
+        // Catches: pods given a role by a stack whose caller may not pass it.
+        String role = memberRole();
+        String association = resource("AWS::EKS::PodIdentityAssociation", "\"ClusterName\": \"" + name + "\","
+                + " \"Namespace\": \"apps\", \"ServiceAccount\": \"web\", \"RoleArn\": \"" + role + "\"");
+        assertRefused(association, role, pass(role, "eks"));
+        assertTrue(eks.listPodIdentityAssociations(request -> request.clusterName(name)).associations().isEmpty());
+
+        allow(pass(role, "pods.eks"));
+        CfnStackWaits.createStack(caller, name, association, "CREATE_COMPLETE");
+        assertFalse(eks.listPodIdentityAssociations(request -> request.clusterName(name)).associations().isEmpty());
+    }
+
     /** A role that exists, as EKS looks up the ones of its members, and the cluster of the member. */
     private String memberRole() {
         String role = EnforcementFixtures.createLambdaRole(cleanup, RestAssured.port, ACCOUNT);
