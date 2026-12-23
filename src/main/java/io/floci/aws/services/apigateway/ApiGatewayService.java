@@ -93,6 +93,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -6882,8 +6883,28 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                             + ": expected an Operation object",
                     400);
         }
+        convertBodyParameter(operationNode);
         return new OpenAPIDeserializer().getOperation(operationNode,
                 "paths.'" + path + "'.x-amazon-apigateway-any-method", result);
+    }
+
+    /** Turns the body parameter of a Swagger 2.0 operation into a request body, as the parser does for real verbs. */
+    private static void convertBodyParameter(com.fasterxml.jackson.databind.node.ObjectNode operation) {
+        Iterator<com.fasterxml.jackson.databind.JsonNode> parameters = operation.path("parameters").elements();
+        while (parameters.hasNext()) {
+            com.fasterxml.jackson.databind.JsonNode parameter = parameters.next();
+            if ("body".equals(parameter.path("in").asText()) && !operation.has("requestBody")) {
+                parameters.remove();
+                com.fasterxml.jackson.databind.node.ObjectNode content =
+                        operation.putObject("requestBody").putObject("content");
+                List<String> mediaTypes = new ArrayList<>();
+                operation.path("consumes").forEach(mediaType -> mediaTypes.add(mediaType.asText()));
+                for (String mediaType : mediaTypes.isEmpty() ? List.of("application/json") : mediaTypes) {
+                    content.putObject(mediaType).set("schema", parameter.path("schema"));
+                }
+                return;
+            }
+        }
     }
 
     private void applyOperation(String region, String apiId, String resourceId, String path, String httpMethod,
@@ -6943,7 +6964,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     String ref = mediaType.getSchema().get$ref();
                     // Extract model name from #/components/schemas/ModelName
                     String modelName = ref.substring(ref.lastIndexOf('/') + 1);
-                    requestModels.put(contentType, modelName);
+                    // What the parser makes of a Swagger body without "consumes", which is a JSON body.
+                    requestModels.put("*/*".equals(contentType) ? "application/json" : contentType, modelName);
                 }
             }
             if (!requestModels.isEmpty()) {
