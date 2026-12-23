@@ -37,6 +37,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -133,7 +134,8 @@ class SsmCfnProvisionerTest {
 
         provisioner.provision(r, props("team", "a", "env", "dev"), ctx());
 
-        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of("team", "a", "env", "dev"), REGION);
+        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of("team", "a", "env", "dev"),
+                null, null, null, null, null, null, REGION);
         verify(ssm, never()).addTagsToResource(anyString(), anyMap(), anyString());
         verify(ssm, never()).removeTagsFromResource(anyString(), any(), anyString());
         verify(ssm, never()).getParameter(anyString(), anyString());
@@ -145,8 +147,53 @@ class SsmCfnProvisionerTest {
         provisioner.provision(parameter(null, null), props().put("Description", "first"), ctx());
         provisioner.provision(parameter(NAME, null), props().put("Description", "second"), updateCtx());
 
-        verify(ssm).putParameter(NAME, "v", "String", "first", false, Map.of(), REGION);
-        verify(ssm).putParameter(NAME, "v", "String", "second", true, REGION);
+        verify(ssm).putParameter(NAME, "v", "String", "first", false, Map.of(),
+                null, null, null, null, null, null, REGION);
+        verify(ssm).putParameter(NAME, "v", "String", "second", true, null,
+                null, null, null, null, null, null, REGION);
+    }
+
+    @Test
+    void theAllowedPatternTierPoliciesAndDataTypeAreSentOnACreateAndOnAnUpdate() {
+        ObjectNode props = props()
+                .put("AllowedPattern", "^v$")
+                .put("Tier", "Advanced")
+                .put("DataType", "json")
+                .put("Policies", "[{\"Type\":\"NoChangeNotification\"}]");
+        List<JsonNode> policies = List.of(mapper.createObjectNode().put("Type", "NoChangeNotification"));
+
+        provisioner.provision(parameter(null, null), props, ctx());
+        provisioner.provision(parameter(NAME, null), props, updateCtx());
+
+        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of(),
+                null, "^v$", "Advanced", policies, "json", null, REGION);
+        verify(ssm).putParameter(NAME, "v", "String", null, true, null,
+                null, "^v$", "Advanced", policies, "json", null, REGION);
+    }
+
+    @Test
+    void policiesThatAreNotAnArrayFailTheResourceBeforeAnythingIsWritten() {
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(parameter(null, null), props().put("Policies", "{}"), ctx()));
+
+        assertEquals("ValidationException", failure.getErrorCode());
+        verifyNoInteractions(ssm);
+    }
+
+    /** An overwrite without policies keeps the stored ones, so the restore has to clear what the update added. */
+    @Test
+    void rollingBackAnUpdateThatAddedPoliciesAndADataTypeClearsThem() {
+        StackResource r = parameter(NAME, null);
+        provisioner.provision(r, props().put("DataType", "json").put("Policies", "[{\"Type\":\"Expiration\"}]"),
+                updateCtx());
+        Parameter updated = stored("v", Map.of());
+        updated.setDataType("json");
+        updated.setPolicies(List.of(mapper.createObjectNode().put("Type", "Expiration")));
+        when(ssm.getParameter(NAME, REGION)).thenReturn(updated);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ssm).restoreParameter(NAME, "old", "String", null, null, null, null, List.of(), "text", REGION);
     }
 
     @Test
@@ -155,7 +202,8 @@ class SsmCfnProvisionerTest {
 
         provisioner.provision(r, props().put("Name", " " + NAME + " "), ctx());
 
-        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of(), REGION);
+        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of(),
+                null, null, null, null, null, null, REGION);
         assertEquals(NAME, r.getPhysicalId());
         assertEquals(NAME, r.getAttributes().get("Name"));
         assertEquals(ARN, r.getAttributes().get("Arn"));
@@ -172,8 +220,10 @@ class SsmCfnProvisionerTest {
         provisioner.provision(r, props().put("Name", spaced), update);
 
         verify(ssm, never()).getParameter(anyString(), anyString());
-        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of(), REGION);
-        verify(ssm, never()).putParameter(anyString(), anyString(), anyString(), any(), eq(true), anyString());
+        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of(),
+                null, null, null, null, null, null, REGION);
+        verify(ssm, never()).putParameter(anyString(), anyString(), anyString(), any(), eq(true), any(), any(),
+                any(), any(), any(), any(), any(), anyString());
         assertEquals(NAME, r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals(spaced, provisioner.updateCleanupPhysicalId(r));
@@ -193,7 +243,8 @@ class SsmCfnProvisionerTest {
 
         provisioner.provision(r, props(), ctx());
 
-        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of(), REGION);
+        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of(),
+                null, null, null, null, null, null, REGION);
         verify(ssm, never()).addTagsToResource(anyString(), anyMap(), anyString());
         verify(ssm, never()).removeTagsFromResource(anyString(), any(), anyString());
         assertFalse(r.getAttributes().containsKey(TEMPLATE_TAG_KEYS_ATTR));
@@ -205,7 +256,8 @@ class SsmCfnProvisionerTest {
 
         provisioner.provision(r, props("team", "b"), updateCtx());
 
-        verify(ssm).putParameter(NAME, "v", "String", null, true, REGION);
+        verify(ssm).putParameter(NAME, "v", "String", null, true, null,
+                null, null, null, null, null, null, REGION);
         verify(ssm).removeTagsFromResource(NAME, List.of("env"), REGION);
         verify(ssm).addTagsToResource(NAME, Map.of("team", "b"), REGION);
         assertEquals("team", r.getAttributes().get(TEMPLATE_TAG_KEYS_ATTR));
@@ -240,7 +292,8 @@ class SsmCfnProvisionerTest {
 
         InOrder order = inOrder(ssm);
         order.verify(ssm).getParameter(NAME, REGION);
-        order.verify(ssm).putParameter(NAME, "v", "String", null, true, REGION);
+        order.verify(ssm).putParameter(NAME, "v", "String", null, true, null,
+                null, null, null, null, null, null, REGION);
         assertTrue(provisioner.retainsFailedUpdateState(r));
         assertFalse(provisioner.hasReplacementUpdate(r));
         assertEquals(NAME, r.getPhysicalId());
@@ -262,7 +315,7 @@ class SsmCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         verify(ssm).restoreParameter(NAME, "old", "String", "described outside the stack", null, "^[a-z]+$",
-                "Advanced", policies, REGION);
+                "Advanced", policies, "text", REGION);
         verify(ssm).removeTagsFromResource(NAME, List.of("added"), REGION);
         verify(ssm).addTagsToResource(NAME, Map.of("env", "dev", "team", "a"), REGION);
         verify(ssm, never()).addTagsToResource(eq(NAME), argThat(tags -> tags.containsKey("external")), eq(REGION));
@@ -277,7 +330,7 @@ class SsmCfnProvisionerTest {
         StackResource r = parameter(NAME, null);
         provisioner.provision(r, props(), updateCtx());
         afterTheUpdate(Map.of());
-        when(ssm.restoreParameter(eq(NAME), eq("old"), eq("String"), any(), any(), any(), any(), any(),
+        when(ssm.restoreParameter(eq(NAME), eq("old"), eq("String"), any(), any(), any(), any(), any(), any(),
                 eq(REGION)))
                 .thenThrow(new AwsException("InternalServerError", "simulated", 500))
                 .thenReturn(3L);
@@ -312,10 +365,10 @@ class SsmCfnProvisionerTest {
         provisioner.provision(skipped, props(), updateCtx(stored("current", Map.of())));
         afterTheUpdate(Map.of());
         assertTrue(provisioner.rollbackUpdate(skipped));
-        verify(ssm).restoreParameter(eq(NAME), eq("current"), eq("String"), any(), any(), any(), any(), any(),
+        verify(ssm).restoreParameter(eq(NAME), eq("current"), eq("String"), any(), any(), any(), any(), any(), any(),
                 eq(REGION));
         verify(ssm, never()).restoreParameter(eq(NAME), eq("stale"), anyString(), any(), any(), any(), any(),
-                any(), anyString());
+                any(), any(), anyString());
     }
 
     /** AWS's handler checks the parameter exists before an update in place writes it. */
@@ -330,7 +383,8 @@ class SsmCfnProvisionerTest {
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props(), update));
 
         assertEquals("ParameterNotFound", failure.getErrorCode());
-        verify(ssm, never()).putParameter(anyString(), anyString(), anyString(), any(), anyBoolean(), anyString());
+        verify(ssm, never()).putParameter(anyString(), anyString(), anyString(), any(), anyBoolean(), any(), any(),
+                any(), any(), any(), any(), any(), anyString());
         assertFalse(provisioner.retainsFailedUpdateState(r));
     }
 
@@ -345,7 +399,7 @@ class SsmCfnProvisionerTest {
                 assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r)).getErrorCode());
 
         verify(ssm, never()).restoreParameter(anyString(), anyString(), anyString(), any(), any(), any(), any(),
-                any(), anyString());
+                any(), any(), anyString());
         assertTrue(provisioner.retainsFailedUpdateState(r));
     }
 
@@ -358,7 +412,7 @@ class SsmCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         verify(ssm, never()).restoreParameter(anyString(), anyString(), anyString(), any(), any(), any(), any(),
-                any(), anyString());
+                any(), any(), anyString());
         verify(ssm).addTagsToResource(NAME, Map.of("team", "a"), REGION);
     }
 
@@ -378,7 +432,8 @@ class SsmCfnProvisionerTest {
         provisioner.provision(r, unnamed, update);
 
         verify(ssm, never()).getParameter(anyString(), anyString());
-        verify(ssm).putParameter(stubId, "v", "String", null, false, Map.of("team", "a"), REGION);
+        verify(ssm).putParameter(stubId, "v", "String", null, false, Map.of("team", "a"),
+                null, null, null, null, null, null, REGION);
         assertFalse(provisioner.retainsFailedUpdateState(r));
         assertTrue(provisioner.rollbackUpdate(r));
         verify(ssm).deleteParameter(stubId, REGION);
@@ -404,7 +459,8 @@ class SsmCfnProvisionerTest {
         provisioner.provision(r, props("team", "b").put("Name", RENAMED), updateCtx());
 
         verify(ssm, never()).getParameter(anyString(), anyString());
-        verify(ssm).putParameter(RENAMED, "v", "String", null, false, Map.of("team", "b"), REGION);
+        verify(ssm).putParameter(RENAMED, "v", "String", null, false, Map.of("team", "b"),
+                null, null, null, null, null, null, REGION);
         verify(ssm, never()).removeTagsFromResource(anyString(), any(), anyString());
         assertEquals(RENAMED, r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -454,9 +510,8 @@ class SsmCfnProvisionerTest {
         assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing. "
                 + "Rename " + NAME + " and update the stack again.", error.getMessage());
         assertEquals(NAME, r.getPhysicalId());
-        verify(ssm, never()).putParameter(anyString(), anyString(), anyString(), any(), anyBoolean(), anyString());
-        verify(ssm, never()).putParameter(anyString(), anyString(), anyString(), any(), anyBoolean(), anyMap(),
-                anyString());
+        verify(ssm, never()).putParameter(anyString(), anyString(), anyString(), any(), anyBoolean(), any(), any(),
+                any(), any(), any(), any(), any(), anyString());
         verify(ssm, never()).deleteParameter(anyString(), anyString());
     }
 
@@ -492,7 +547,7 @@ class SsmCfnProvisionerTest {
         assertTrue(provisioner.retainsFailedUpdateState(r));
         afterTheUpdate(Map.of("team", "a"));
         assertTrue(provisioner.rollbackUpdate(r));
-        verify(ssm).restoreParameter(eq(NAME), eq("old"), eq("String"), any(), any(), any(), any(), any(),
+        verify(ssm).restoreParameter(eq(NAME), eq("old"), eq("String"), any(), any(), any(), any(), any(), any(),
                 eq(REGION));
         assertEquals("old", r.getAttributes().get("Value"));
         assertFalse(provisioner.retainsFailedUpdateState(r));

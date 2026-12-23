@@ -404,7 +404,8 @@ establish State Manager inventory collection.
 Like AWS's resource handler, `AWS::SSM::Parameter` is created with one `PutParameter` that carries
 the template's tags and does not overwrite. A name that already exists outside the stack fails the
 resource with `ParameterAlreadyExists`; the stack never overwrites, adopts or deletes that
-parameter. Floci applies the `Name`, `Type`, `Value`, `Description` and `Tags` properties.
+parameter. An update sends what the template has, so a dropped `AllowedPattern` goes, while dropped
+`Policies`, `Tier` and `DataType` stay as they are, as with an overwriting `PutParameter`.
 
 An update that keeps `Name` overwrites the parameter. When a later resource fails the update, the
 rollback writes the prior value and settings back, as a new SSM version when they changed (the

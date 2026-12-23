@@ -353,9 +353,29 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      * Returns the new version.
      */
     public long restoreParameter(String name, String value, String type, String description, String keyId,
-                                 String allowedPattern, String tier, List<JsonNode> policies, String region) {
+                                 String allowedPattern, String tier, List<JsonNode> policies, String dataType,
+                                 String region) {
         return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, tier, policies,
-                null, null, region);
+                dataType, null, region);
+    }
+
+    /** The policies in {@code PutParameter}'s {@code Policies} text, or null when the request has none. */
+    public static List<JsonNode> parsePolicies(String policiesText) {
+        if (policiesText == null || policiesText.isEmpty()) {
+            return null;
+        }
+        JsonNode parsed;
+        try {
+            parsed = JacksonConfig.jsonMapper().readTree(policiesText);
+        } catch (JacksonException e) {
+            throw new AwsException("ValidationException", "Invalid policies input: " + e.getOriginalMessage(), 400);
+        }
+        if (!parsed.isArray()) {
+            throw new AwsException("ValidationException", "Invalid policies input: expected a JSON array.", 400);
+        }
+        List<JsonNode> policies = new ArrayList<>();
+        parsed.forEach(policies::add);
+        return policies;
     }
 
     private long writeParameter(String name, String value, String type, String description,
