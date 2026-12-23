@@ -36,6 +36,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -370,6 +371,20 @@ class CfnResourceDispatcherTest {
 
         verify(owner).delete(resource, "us-east-1");
         verify(owner, never()).delete(anyString(), anyString(), anyString());
+    }
+
+    /** A stack made while its type was a stub has nothing in the service, which could refuse the stub's id. */
+    @Test
+    void deletingAStubAsksNoProvisioner() {
+        CfnResourceProvisioner owner = mock(CfnResourceProvisioner.class);
+        when(registry.forType(TYPE)).thenReturn(Optional.of(owner));
+        StackResource resource = ProvisionContexts.resource(TYPE, "Dash");
+        resource.setPhysicalId("Dash-1a2b3c4d");
+        resource.getAttributes().put("Arn", "arn:aws:stub:::Dash");
+
+        dispatcher.delete(resource, "us-east-1");
+
+        verifyNoInteractions(owner);
     }
 
     @Test
