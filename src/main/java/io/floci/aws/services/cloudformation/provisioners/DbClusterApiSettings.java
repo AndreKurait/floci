@@ -15,22 +15,25 @@ import java.util.List;
  * The DB cluster settings a template sets that {@link RdsService} stores through a setter of its own,
  * once the cluster exists: the backup retention period, copying tags to snapshots, the log types
  * exported to CloudWatch Logs, the Performance Insights and Database Insights members, and the
- * storage, network, lifecycle and backtrack members of {@link DbClusterEngineSettings}. A null
- * member is one the template does not declare, which is left as it is; a log type list is the whole
- * set wanted, so an empty one clears it. The Enhanced Monitoring pair is not here: it names a role,
- * which this does not check the stack's caller may pass.
+ * storage, network, lifecycle and backtrack members of {@link DbClusterEngineSettings}, and the
+ * Enhanced Monitoring pair. A null member is one the template does not declare, which is left as it
+ * is; a log type list is the whole set wanted, so an empty one clears it. The monitoring role is
+ * stored here without a check of who may pass it: the provisioner makes that check before it
+ * sends the role, and does not make it for a role a rollback puts back.
  */
 record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSnapshot, List<String> logExports,
                             Boolean performanceInsightsEnabled, Integer performanceInsightsRetentionPeriod,
-                            String databaseInsightsMode, DbClusterEngineSettings engineSettings) {
+                            String databaseInsightsMode, DbClusterEngineSettings engineSettings,
+                            Integer monitoringInterval, String monitoringRoleArn) {
 
     static final DbClusterApiSettings NONE =
-            new DbClusterApiSettings(null, null, null, null, null, null, DbClusterEngineSettings.NONE);
+            new DbClusterApiSettings(null, null, null, null, null, null, DbClusterEngineSettings.NONE, null, null);
 
-    private static final String KEY = "settings";
+    /** Not {@code settings}: an instance's rollback record keeps its stored settings under that name. */
+    private static final String KEY = "clusterSettings";
 
     DbClusterMonitoringSettings monitoring() {
-        return new DbClusterMonitoringSettings(null, null, performanceInsightsEnabled,
+        return new DbClusterMonitoringSettings(monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
                 performanceInsightsRetentionPeriod, databaseInsightsMode);
     }
 
@@ -111,6 +114,10 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
             node.put("iops", engineSettings.iops());
         }
         putText(node, "dbClusterInstanceClass", engineSettings.dbClusterInstanceClass());
+        if (monitoringInterval != null) {
+            node.put("monitoringInterval", monitoringInterval);
+        }
+        putText(node, "monitoringRoleArn", monitoringRoleArn);
     }
 
     private static void putText(ObjectNode node, String name, String value) {
@@ -151,6 +158,8 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                         node.has("backtrackWindow") ? JsonNodes.longValue(node.get("backtrackWindow")) : null,
                         node.has("allocatedStorage") ? JsonNodes.intValue(node.get("allocatedStorage")) : null,
                         node.has("iops") ? JsonNodes.intValue(node.get("iops")) : null,
-                        text(node, "dbClusterInstanceClass")));
+                        text(node, "dbClusterInstanceClass")),
+                node.has("monitoringInterval") ? JsonNodes.intValue(node.get("monitoringInterval")) : null,
+                text(node, "monitoringRoleArn"));
     }
 }

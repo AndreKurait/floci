@@ -62,6 +62,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -86,6 +87,7 @@ class RdsCfnProvisionerTest {
     private RdsService rdsService;
     private SecretsManagerService secretsManagerService;
     private SsmService ssmService;
+    private CfnOperationCaller operationCaller;
     private CfnResourceDispatcher provisioner;
     private Function<String, String> importResolver;
     private Map<String, Boolean> conditions;
@@ -98,6 +100,7 @@ class RdsCfnProvisionerTest {
                 new RdsService.InstanceCertificate("rds-ca-rsa2048-g1", Instant.parse("2061-05-25T23:34:57Z")));
         secretsManagerService = mock(SecretsManagerService.class);
         ssmService = mock(SsmService.class);
+        operationCaller = mock(CfnOperationCaller.class);
         importResolver = name -> null;
         conditions = Map.of();
         parameters = Map.of();
@@ -105,7 +108,7 @@ class RdsCfnProvisionerTest {
                 .ssm(ssmService)
                 .secretsManager(secretsManagerService)
                 .objectMapper(mapper)
-                .rds(rdsService)
+                .rds(rdsService, operationCaller)
                 .build();
     }
 
@@ -3094,6 +3097,187 @@ class RdsCfnProvisionerTest {
         assertFalse(provisioner.rollbackUpdate(r));
 
         assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retried rollback tries again");
+    }
+
+    private static final String MONITORING_ROLE = "arn:aws:iam::000000000000:role/rds-monitoring";
+
+    private static final String OTHER_MONITORING_ROLE = "arn:aws:iam::000000000000:role/rds-monitoring-two";
+
+    private static final String MONITORING = "\"MonitoringInterval\":60,\"MonitoringRoleArn\":\"" + MONITORING_ROLE + "\"";
+
+    private static final String OTHER_MONITORING = "\"MonitoringInterval\":30,\"MonitoringRoleArn\":\""
+            + OTHER_MONITORING_ROLE + "\"";
+
+    private static final DbClusterMonitoringSettings DECLARED_MONITORING =
+            new DbClusterMonitoringSettings(60, MONITORING_ROLE, null, null, null);
+
+    private static final DbClusterMonitoringSettings OTHER_MONITORING_SETTINGS =
+            new DbClusterMonitoringSettings(30, OTHER_MONITORING_ROLE, null, null, null);
+
+    private void verifyNoClusterCreated() {
+        verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(),
+                any(), any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                anyBoolean(), any(), anyBoolean(), any(), any());
+    }
+
+    @Test
+    void dbClusterAppliesTheMonitoringIntervalAndRoleAtCreateOnceTheStackMayPassTheRole() {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + "," + MONITORING + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        InOrder order = inOrder(operationCaller, rdsService);
+        order.verify(operationCaller).requireMayPassRoles("rds:CreateDBCluster",
+                Map.of("MonitoringRoleArn", MONITORING_ROLE), "us-east-1");
+        order.verify(rdsService).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(),
+                any(), any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                anyBoolean(), any(), anyBoolean(), any(), any());
+        order.verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster", DECLARED_MONITORING, true);
+    }
+
+    @Test
+    void dbClusterThatTurnsMonitoringOffNamesNoRoleAndAsksNoOneToPassOne() {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + ",\"MonitoringInterval\":0}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster",
+                new DbClusterMonitoringSettings(0, null, null, null, null), true);
+        verify(operationCaller, never()).requireMayPassRoles(anyString(), anyMap(), anyString());
+    }
+
+    @Test
+    void dbClusterThatDeclaresNoMonitoringSettingAsksNoOneToPassARole() {
+        createDbClusterEchoesRequestedId();
+
+        provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + ",\"PerformanceInsightsEnabled\":true}");
+
+        verify(operationCaller, never()).requireMayPassRoles(anyString(), anyMap(), anyString());
+    }
+
+    @Test
+    void dbClusterWhoseMonitoringRoleTheStackMayNotPassFailsBeforeItIsCreated() {
+        createDbClusterEchoesRequestedId();
+        doThrow(new AwsException("AccessDenied", "may not pass the role", 403)).when(operationCaller)
+                .requireMayPassRoles(anyString(), anyMap(), anyString());
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + "," + MONITORING + "}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertTrue(r.getStatusReason().contains("may not pass the role"), r.getStatusReason());
+        verifyNoClusterCreated();
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"MonitoringInterval\":60",
+            "\"MonitoringInterval\":0,\"MonitoringRoleArn\":\"" + MONITORING_ROLE + "\"",
+            "\"MonitoringRoleArn\":\"" + MONITORING_ROLE + "\"",
+    })
+    void dbClusterWithAMonitoringIntervalAndRoleThatDoNotGoTogetherIsRefusedBeforeItIsCreated(String setting) {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + "," + setting + "}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verifyNoClusterCreated();
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void anUpdateAppliesTheMonitoringSettingsTheNewTemplateDeclaresOnceTheStackMayPassTheRole() {
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "}", "{" + CLUSTER_BASE + "," + MONITORING + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        InOrder order = inOrder(operationCaller, rdsService);
+        order.verify(operationCaller).requireMayPassRoles("rds:ModifyDBCluster",
+                Map.of("MonitoringRoleArn", MONITORING_ROLE), "us-east-1");
+        order.verify(rdsService).validateClusterMonitoringSettings("us-east-1", "mycluster", DECLARED_MONITORING);
+        order.verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster", DECLARED_MONITORING, false);
+    }
+
+    @Test
+    void anUpdateThatKeepsTheMonitoringRoleTheClusterAlreadyHasAsksNoOneToPassItAgain() {
+        DbCluster onFile = mock(DbCluster.class);
+        when(onFile.getMonitoringRoleArn()).thenReturn(MONITORING_ROLE);
+
+        StackResource r = updateClusterInPlace(onFile,
+                "{" + CLUSTER_BASE + ",\"MonitoringInterval\":30,\"MonitoringRoleArn\":\"" + MONITORING_ROLE + "\"}",
+                "{" + CLUSTER_BASE + "," + MONITORING + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(operationCaller, never()).requireMayPassRoles(anyString(), anyMap(), anyString());
+        verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster", DECLARED_MONITORING, false);
+    }
+
+    @Test
+    void anUpdateThatLeavesOutTheDeclaredMonitoringSettingsLeavesThemAsTheyAre() {
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "," + MONITORING + "}", "{" + CLUSTER_BASE + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+        verify(operationCaller, never()).requireMayPassRoles(anyString(), anyMap(), anyString());
+    }
+
+    @Test
+    void anUpdateWhoseMonitoringRoleTheStackMayNotPassChangesNothing() {
+        doThrow(new AwsException("AccessDenied", "may not pass the role", 403)).when(operationCaller)
+                .requireMayPassRoles(anyString(), anyMap(), anyString());
+
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\"," + MONITORING + "}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertTrue(r.getStatusReason().contains("may not pass the role"), r.getStatusReason());
+        verify(rdsService, never()).modifyDbCluster(any(), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void anUpdateThatFailsAfterTheMonitoringSettingsPutsTheOnesThePreviousTemplateDeclaredBackAtOnce() {
+        doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400))
+                .when(rdsService).setClusterEngineSettings(any(), any(), any());
+
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "," + MONITORING + "}",
+                "{" + CLUSTER_BASE + "," + OTHER_MONITORING + ",\"StorageType\":\"aurora\"}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster", OTHER_MONITORING_SETTINGS, false);
+        verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster", DECLARED_MONITORING, false);
+        verify(operationCaller).requireMayPassRoles("rds:ModifyDBCluster",
+                Map.of("MonitoringRoleArn", OTHER_MONITORING_ROLE), "us-east-1");
+        verify(operationCaller, never()).requireMayPassRoles("rds:ModifyDBCluster",
+                Map.of("MonitoringRoleArn", MONITORING_ROLE), "us-east-1");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void aRollbackPutsBackTheMonitoringSettingsThePreviousTemplateDeclaredWithoutAskingAgainWhoMayPassTheRole() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class),
+                "{" + CLUSTER_BASE + "," + MONITORING + "}", "{" + CLUSTER_BASE + "," + OTHER_MONITORING + "}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        Mockito.clearInvocations(operationCaller);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster", DECLARED_MONITORING, false);
+        verify(operationCaller, never()).requireMayPassRoles(anyString(), anyMap(), anyString());
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+    }
+
+    @Test
+    void aRollbackPutsBackNoMonitoringSettingThePreviousTemplateLeftOut() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class), "{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + "," + MONITORING + "}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        Mockito.clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
     }
 
     @Test

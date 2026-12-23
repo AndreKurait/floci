@@ -1544,6 +1544,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         List<String> securityGroupIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
         // refused before a cluster is created or modified, as the API refuses a request it cannot take
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
+        requireMayPassClusterMonitoringRole(apiSettings, cluster, region);
         apiSettings.validate(rdsService, region, id, created,
                 created ? resolveOptional(props, "Engine", engine) : cluster.getEngineIdentifier());
         // the port and the global cluster are set when the cluster is created; ModifyDBCluster has neither
@@ -1731,7 +1732,23 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         toLong(parseOptionalIntProp(props, "BacktrackWindow", engine)),
                         parseOptionalIntProp(props, "AllocatedStorage", engine),
                         parseOptionalIntProp(props, "Iops", engine),
-                        resolveOptional(props, "DBClusterInstanceClass", engine)));
+                        resolveOptional(props, "DBClusterInstanceClass", engine)),
+                parseOptionalIntProp(props, "MonitoringInterval", engine),
+                blankToNull(resolveOptional(props, "MonitoringRoleArn", engine)));
+    }
+
+    /**
+     * RDS sends metrics as the monitoring role, so a stack that names one it does not already have on
+     * the cluster ({@code cluster} null for a create) has to be allowed to pass it, as the same
+     * CreateDBCluster or ModifyDBCluster request is.
+     */
+    private void requireMayPassClusterMonitoringRole(DbClusterApiSettings settings, DbCluster cluster,
+                                                     String region) {
+        String role = settings.monitoringRoleArn();
+        if (role != null && (cluster == null || !role.equals(cluster.getMonitoringRoleArn()))) {
+            operationCaller.requireMayPassRoles(cluster == null ? "rds:CreateDBCluster" : "rds:ModifyDBCluster",
+                    Map.of("MonitoringRoleArn", role), region);
+        }
     }
 
     private static Long toLong(Integer value) {
