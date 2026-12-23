@@ -5,6 +5,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestConditionSpelling;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StsResourceType;
@@ -112,6 +113,71 @@ public class RoleResourceAccessAuthorizer {
         return checksRefusal(operation, request, region, accountId,
                 resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling,
                         passedRoles), decision);
+    }
+
+    /**
+     * Returns why {@code action}, which a request of {@code operation} needs, is refused whatever the part of the
+     * request is that {@code request} leaves out, or nothing when some such request could be allowed. It is for what a
+     * service does with a request of its own that Floci knows in part: each check of the action the request gives is
+     * decided by {@code decision} on the resource it names, one of {@code held} where that is the only one the rest of
+     * the ARN can be, and otherwise with the rest open ({@link IamPolicyEvaluator#OPEN_RESOURCE}). A condition key of
+     * the request, or of a resource nothing holds, is open unless it is known ({@link IamPolicyEvaluator#OPEN_KEYS}).
+     * An operation AWS gives no resource type is checked on {@code *}, as the request made directly is.
+     *
+     * @param operation the operation, or null when the tables read none for the action, which leaves it all open
+     * @param held      the ARNs known of the resource the request is for
+     * @param known     the condition keys known of the request beside those of {@code request}
+     */
+    public Optional<String> neededRefusal(String action, String operation, SentRequest request, List<String> held,
+                                          Map<String, List<String>> known, String partition, String region,
+                                          String accountId, CheckDecision decision) {
+        boolean anyResource = operation != null && RequestResources.takesNoResource(operation);
+        for (RequestChecks.Check check : neededChecks(action, operation, request, partition, region, accountId)) {
+            String resource = anyResource ? check.resource() : settled(operation, check.resource(), held);
+            List<Map<String, List<String>>> carried = operation == null ? List.of(Map.of())
+                    : checkContexts(operation, request, region, accountId, check);
+            for (Map<String, List<String>> keys : carried) {
+                Map<String, List<String>> context = new LinkedHashMap<>(
+                        conditionContext.withResourceContext(keys, action, resource));
+                known.forEach(context::putIfAbsent);
+                List<String> open = new ArrayList<>(List.of(action.substring(0, action.indexOf(':') + 1) + "*",
+                        "aws:RequestTag/*", "aws:TagKeys"));
+                if (!anyResource && resource.contains(ANY_RESOURCE)) {
+                    context.put(IamPolicyEvaluator.OPEN_RESOURCE, List.of());
+                    open.add("aws:Resource*");
+                } else if (!anyResource && !conditionContext.holds(resource)) {
+                    open.add("aws:ResourceTag/*");
+                }
+                context.put(IamPolicyEvaluator.OPEN_KEYS, open);
+                Optional<String> refused = decision.refusal(new RequestChecks.Check(action, resource,
+                        check.context(), check.part()), context);
+                if (refused.isPresent()) {
+                    return refused;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** The checks of {@code action} the request gives, or one on {@code *} when the tables read none. */
+    private List<RequestChecks.Check> neededChecks(String action, String operation, SentRequest request,
+                                                   String partition, String region, String accountId) {
+        List<RequestChecks.Check> checks = operation == null || !RequestResources.reads(operation) ? List.of()
+                : resourceArns.requestChecks(operation, request, partition, region, accountId, null,
+                        requestConditionSpellingFor(operation), passedRoles).stream()
+                .filter(check -> action.equalsIgnoreCase(check.action()) && check.unresolved() == null).toList();
+        return checks.isEmpty() ? List.of(new RequestChecks.Check(action, ANY_RESOURCE, Map.of())) : checks;
+    }
+
+    /** {@code resource}, or the one of {@code held} it is, where a part of it is open and only one can be meant. */
+    private static String settled(String operation, String resource, List<String> held) {
+        if (operation == null || !resource.contains(ANY_RESOURCE)) {
+            return resource;
+        }
+        List<String> formats = RequestResources.arnFormatsOf(operation);
+        List<String> meant = held.stream().filter(arn -> IamPolicyEvaluator.matchesOpen(arn, resource, false, false)
+                && formats.stream().anyMatch(format -> RequestResources.describes(format, arn))).toList();
+        return meant.size() == 1 ? meant.getFirst() : resource;
     }
 
     /**

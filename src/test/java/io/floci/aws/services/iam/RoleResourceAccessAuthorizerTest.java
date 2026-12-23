@@ -104,6 +104,42 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
     }
 
+    /** Of a request known in part, only what is known can refuse it, and one ARN it can mean is the one it means. */
+    @Test
+    void aNeededActionIsRefusedOnlyByWhatIsKnownOfTheResource() {
+        String keys = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:ScheduleKeyDeletion","Resource":"%sone"}]}""".formatted(keys);
+
+        assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of()), equalTo(Optional.empty()));
+        assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of(keys + "one")), equalTo(Optional.empty()));
+        assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of(keys + "one", keys + "two")),
+                equalTo(Optional.empty()));
+        assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of(keys + "two")).orElse(""),
+                containsString("on resource: " + keys + "two"));
+        assertThat(needed(policy, "kms:DisableKey", List.of()).isPresent(), equalTo(true));
+    }
+
+    @Test
+    void aNeededActionNoTableReadsIsOpenAndOneWithoutAResourceTypeIsNot() {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["nosuch:Make","sqs:ListQueues"],"Resource":"arn:aws:x:::one"}]}""";
+
+        assertThat(needed(policy, "nosuch:Make", List.of()), equalTo(Optional.empty()));
+        assertThat(needed(policy, "sqs:ListQueues", List.of()).isPresent(), equalTo(true));
+    }
+
+    private Optional<String> needed(String policy, String action, List<String> held) {
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        return authorizer.neededRefusal(action, action.startsWith("nosuch") ? null : action,
+                SentRequest.json(JacksonConfig.jsonMapper().createObjectNode()), held, Map.of(), "aws", "us-east-1",
+                ACCOUNT, (check, keys) -> evaluator.evaluate(CallerContext.of(List.of(policy)), null, check.action(),
+                        check.resource(), keys) == IamPolicyEvaluator.Decision.ALLOW ? Optional.empty()
+                        : Optional.of("not authorized on resource: " + check.resource()));
+    }
+
     @Test
     void aGrantOnSecureTransportAdmitsAServicesCallAsTheRole() {
         when(iamService.resolvePrincipalContext(ROLE))

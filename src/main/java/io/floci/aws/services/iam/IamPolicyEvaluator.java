@@ -254,6 +254,21 @@ public class IamPolicyEvaluator {
      * does. This is no condition key of AWS's.
      */
     public static final String UNKNOWN_KEYS = "floci:UnknownKeys";
+    /**
+     * The entry of a request context that lists its open condition keys, named as {@link #UNKNOWN_KEYS} names its own:
+     * those the request may carry with a value the asker does not know, where the question is only whether such a
+     * request could be allowed. A condition on one the context gives no value for, or a policy variable naming one, is
+     * taken to hold for an Allow and not for a Deny, so an open key alone never refuses. It is for a check beside the
+     * one that serves a request, never in its place. It is no condition key: it has no colon, so that no key a request
+     * carries, an identity provider's claim for one, can be it.
+     */
+    public static final String OPEN_KEYS = "floci-open-keys";
+    /**
+     * Present in a request context whose resource is open where its ARN has a {@code *}, for the same question as
+     * {@link #OPEN_KEYS}: an Allow applies where its pattern matches some resource the ARN may stand for, a Deny only
+     * where it matches every one. {@code aws:ResourceArn} has no value then.
+     */
+    public static final String OPEN_RESOURCE = "floci-open-resource";
 
     // Parsing is a pure function of the document text, so entries never go stale. The bound
     // only guards against growth from many distinct session policies.
@@ -1512,7 +1527,8 @@ public class IamPolicyEvaluator {
      */
     private Map<String, List<String>> resourceContext(Map<String, List<String>> conditionCtx, String resource) {
         Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
-        if (!AwsArnUtils.isArn(resource) || ctx.containsKey(RESOURCE_ARN)) {
+        if (!AwsArnUtils.isArn(resource) || ctx.containsKey(RESOURCE_ARN)
+                || ctx.containsKey(OPEN_RESOURCE) && resource.indexOf('*') >= 0) {
             return ctx;
         }
         Map<String, List<String>> withResource = new LinkedHashMap<>(ctx);
@@ -2053,14 +2069,27 @@ public class IamPolicyEvaluator {
         if (patterns == null) {
             return false;
         }
-        List<String> unknown = policyVariables(stmt) ? unknownKeys(ctx) : List.of();
+        ListedKeys unknown = policyVariables(stmt) ? ListedKeys.unknown(ctx) : ListedKeys.NONE;
         if (!unknown.isEmpty()) {
-            List<String> known = patterns.stream().filter(pattern -> !namesUnknownKey(List.of(pattern), unknown))
+            List<String> known = patterns.stream().filter(pattern -> !namesListedKey(List.of(pattern), unknown))
                     .toList();
             if (known.size() < patterns.size() && stmt.isDeny() == (stmt.getResources() != null)) {
                 return stmt.isDeny();
             }
             patterns = known;
+        }
+        ListedKeys open = policyVariables(stmt) ? ListedKeys.open(ctx) : ListedKeys.NONE;
+        if (!open.isEmpty()) {
+            List<String> known = patterns.stream().filter(pattern -> !namesListedKey(List.of(pattern), open)).toList();
+            if (known.size() < patterns.size() && stmt.isDeny() != (stmt.getResources() != null)) {
+                return !stmt.isDeny();
+            }
+            patterns = known;
+        }
+        if (ctx.containsKey(OPEN_RESOURCE) && resource.indexOf('*') >= 0) {
+            boolean every = stmt.isDeny() == (stmt.getResources() != null);
+            return matchesOpenResource(patterns, resource, ctx, policyVariables(stmt), every)
+                    == (stmt.getResources() != null);
         }
         String alias = logGroupResourceAlias(action, resource);
         boolean matched = matchesAnyResource(patterns, resource, ctx, policyVariables(stmt))
@@ -2121,6 +2150,71 @@ public class IamPolicyEvaluator {
     }
 
     /**
+     * Whether one of the Resource or NotResource patterns matches a resource {@code open} may stand for, each
+     * {@code *} in it being any text, or with {@code every} all of them ({@link #OPEN_RESOURCE}).
+     */
+    private static boolean matchesOpenResource(List<String> patterns, String open, Map<String, List<String>> ctx,
+                                               boolean policyVariables, boolean every) {
+        for (String pattern : patterns) {
+            String resolved = policyVariables
+                    ? PolicyVariableResolver.resolveResourcePattern(pattern, ctx).orElse(null) : pattern;
+            if (resolved != null && matchesOpen(resolved, open, policyVariables, every)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether {@code pattern} matches some text that {@code open} stands for, or with {@code every} all of it. Only a
+     * {@code *} of the pattern matches all that an open part may be. {@code escapes} is as for
+     * {@link #globMatchesHelper(String, String, boolean)}.
+     */
+    static boolean matchesOpen(String pattern, String open, boolean escapes, boolean every) {
+        int length = open.length();
+        // reached[i]: the pattern read so far matches the first i characters of open.
+        boolean[] reached = new boolean[length + 1];
+        reached[0] = true;
+        skipOpen(reached, open, every);
+        for (int at = 0; at < pattern.length(); at++) {
+            char next = pattern.charAt(at);
+            boolean literal = escapes && next == PolicyVariableResolver.ESCAPE && at + 1 < pattern.length();
+            if (literal) {
+                next = pattern.charAt(++at);
+            }
+            boolean[] after = new boolean[length + 1];
+            if (next == '*' && !literal) {
+                boolean any = false;
+                for (int i = 0; i <= length; i++) {
+                    any |= reached[i];
+                    after[i] = any;
+                }
+            } else {
+                for (int i = 0; i < length; i++) {
+                    boolean openPart = open.charAt(i) == '*';
+                    if (reached[i] && !openPart && (next == '?' && !literal || next == open.charAt(i))) {
+                        after[i + 1] = true;
+                    } else if (reached[i] && openPart && !every) {
+                        after[i] = true;
+                    }
+                }
+                skipOpen(after, open, every);
+            }
+            reached = after;
+        }
+        return reached[length];
+    }
+
+    /** An open part may be empty, so some text of it is matched without it; not all of it is. */
+    private static void skipOpen(boolean[] reached, String open, boolean every) {
+        for (int i = 0; !every && i < open.length(); i++) {
+            if (reached[i] && open.charAt(i) == '*') {
+                reached[i + 1] = true;
+            }
+        }
+    }
+
+    /**
      * Case-sensitive glob over the given patterns. Action names are case-insensitive on AWS, so
      * both sides arrive lowercased: the patterns at parse time and the request action once per
      * evaluation. Resource ARNs are case-sensitive on AWS and are compared as written.
@@ -2166,7 +2260,7 @@ public class IamPolicyEvaluator {
      * never passes. {@code deny} says the statement is a Deny, which decides how a key the request spells more than
      * one way is read ({@link Spellings}): every comparison of a key, across all its blocks, reads the same spelling,
      * an Allow's holding for every spelling and a Deny's for at least one. It decides a comparison of an unknown key
-     * too ({@link #UNKNOWN_KEYS}).
+     * ({@link #UNKNOWN_KEYS}) and of an open one ({@link #OPEN_KEYS}) too.
      */
     private boolean matchesConditions(Map<String, Map<String, List<String>>> conditions,
                                        Map<String, List<String>> ctx, boolean policyVariables, boolean deny) {
@@ -2184,11 +2278,12 @@ public class IamPolicyEvaluator {
                     .computeIfAbsent(key.toLowerCase(Locale.ROOT), lowered -> new ArrayList<>())
                     .add(new KeyComparison(parsed, condValues, substitute)));
         }
-        List<String> unknown = unknownKeys(ctx);
+        ListedKeys unknown = ListedKeys.unknown(ctx);
+        ListedKeys open = ListedKeys.open(ctx);
         for (Map.Entry<String, List<KeyComparison>> key : comparisonsByKey.entrySet()) {
             Predicate<List<String>> holds = ctxValues -> key.getValue().stream().allMatch(comparison ->
-                    isUnknown(key.getKey(), unknown)
-                            || comparison.substitute() && namesUnknownKey(comparison.condValues(), unknown) ? deny
+                    reads(comparison, key.getKey(), unknown) ? deny
+                            : reads(comparison, key.getKey(), open) ? !deny
                             : keyHolds(comparison.parsed(), comparison.condValues(), ctxValues, ctx,
                                     comparison.substitute()));
             List<List<String>> spellings = Spellings.of(ctx.get(key.getKey()));
@@ -2199,26 +2294,54 @@ public class IamPolicyEvaluator {
         return true;
     }
 
-    /** The unknown keys {@code ctx}, a normalized context, lists ({@link #UNKNOWN_KEYS}), in lowercase. */
-    private static List<String> unknownKeys(Map<String, List<String>> ctx) {
-        return ctx.getOrDefault(UNKNOWN_KEYS.toLowerCase(Locale.ROOT), List.of()).stream()
-                .map(key -> key.toLowerCase(Locale.ROOT)).toList();
+    /**
+     * The condition keys a normalized context lists in one of its entries, each by its name or by a prefix ending in
+     * {@code *}, in lowercase, without those in {@code given}.
+     */
+    private record ListedKeys(List<String> names, Set<String> given) {
+
+        static final ListedKeys NONE = new ListedKeys(List.of(), Set.of());
+
+        /** The {@link #UNKNOWN_KEYS} of {@code ctx}. */
+        static ListedKeys unknown(Map<String, List<String>> ctx) {
+            return new ListedKeys(names(ctx, UNKNOWN_KEYS), Set.of());
+        }
+
+        /** The {@link #OPEN_KEYS} of {@code ctx}: a key it gives a value for is not open. */
+        static ListedKeys open(Map<String, List<String>> ctx) {
+            return new ListedKeys(names(ctx, OPEN_KEYS), ctx.keySet());
+        }
+
+        private static List<String> names(Map<String, List<String>> ctx, String entry) {
+            return ctx.getOrDefault(entry.toLowerCase(Locale.ROOT), List.of()).stream()
+                    .map(key -> key.toLowerCase(Locale.ROOT)).toList();
+        }
+
+        boolean isEmpty() {
+            return names.isEmpty();
+        }
+
+        boolean has(String key) {
+            String lowered = key.toLowerCase(Locale.ROOT);
+            return names.stream().anyMatch(name -> name.endsWith("*")
+                    ? lowered.startsWith(name.substring(0, name.length() - 1)) : lowered.equals(name))
+                    && !given.contains(lowered);
+        }
     }
 
-    private static boolean isUnknown(String key, List<String> unknown) {
-        String lowered = key.toLowerCase(Locale.ROOT);
-        return unknown.stream().anyMatch(name -> name.endsWith("*")
-                ? lowered.startsWith(name.substring(0, name.length() - 1)) : lowered.equals(name));
+    /** Whether {@code comparison}, of {@code key}, reads one of {@code listed}, as its key or in a policy variable. */
+    private boolean reads(KeyComparison comparison, String key, ListedKeys listed) {
+        return listed.has(key) || comparison.substitute() && namesListedKey(comparison.condValues(), listed);
     }
 
-    /** Whether a policy variable in one of {@code values} names one of the {@code unknown} keys. */
-    private boolean namesUnknownKey(List<String> values, List<String> unknown) {
-        if (unknown.isEmpty()) {
+    /** Whether a policy variable in one of {@code values} names one of the {@code listed} keys. */
+    private boolean namesListedKey(List<String> values, ListedKeys listed) {
+        if (listed.isEmpty()) {
             return false;
         }
         List<String> named = new ArrayList<>();
         collectPolicyVariableKeys(values, named);
-        return named.stream().anyMatch(key -> isUnknown(key, unknown));
+        return named.stream().anyMatch(listed::has);
     }
 
     /** One operator's comparison of one condition key, {@code substitute} saying its values take policy variables. */

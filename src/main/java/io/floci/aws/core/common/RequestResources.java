@@ -1216,6 +1216,12 @@ public final class RequestResources {
                 && RequestResourceMembers.table().operations().get(operation).isEmpty();
     }
 
+    /** Whether AWS publishes no resource type for an operation the table reads: a policy names it by {@code *} only. */
+    public static boolean takesNoResource(String operation) {
+        return reads(operation)
+                && RequestResourceMembers.table().types().getOrDefault(operation, List.of()).isEmpty();
+    }
+
     /** Whether the generated operation names targets in request order, one context per target. */
     public static boolean hasIndividualTargets(String operation) {
         return operation != null && RequestResourceMembers.table().targets().containsKey(operation);

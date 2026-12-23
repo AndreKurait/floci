@@ -924,6 +924,12 @@ public class IamConditionContextResolver {
         return List.copyOf(contexts);
     }
 
+    /** Whether the service {@code resource} names is known to hold it, so that a tag it does not have is absent. */
+    public boolean holds(String resource) {
+        return AwsArnUtils.isArn(resource)
+                && held(resource, storedResourceArns(AwsArnUtils.parse(resource).service())).orElse(false);
+    }
+
     /**
      * Whether the service {@code readers} are of holds {@code resource}: it does where one of them says so, does not
      * where every one says so, and is unknown otherwise, for a service without a reader too.

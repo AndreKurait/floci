@@ -1830,6 +1830,105 @@ class IamPolicyEvaluatorTest {
                         IamPolicyEvaluator.UNKNOWN_KEYS, List.of("kms:GranteePrincipal", "kms:EncryptionContext:*")));
     }
 
+    /** An open key never refuses: an Allow's condition on it holds and a Deny's does not, whatever the operator. */
+    @Test
+    void anOpenKeyHoldsForAnAllowAndNotForADeny() {
+        for (String condition : List.of("\"StringEquals\":{\"wafv2:LogScope\":\"a\"}",
+                "\"StringNotEquals\":{\"wafv2:LogScope\":\"a\"}", "\"Null\":{\"wafv2:LogScope\":\"true\"}",
+                "\"Null\":{\"wafv2:LogScope\":\"false\"}",
+                "\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"a\"]}",
+                "\"StringEquals\":{\"aws:RequestTag/team\":\"${aws:username}\"}",
+                "\"StringEquals\":{\"aws:username\":\"${aws:RequestTag/team}\"}")) {
+            String rest = "\"Resource\":\"*\",\"Condition\":{" + condition + "}";
+            assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, wafStatement("Allow", rest)), condition);
+            assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", rest)), condition);
+        }
+    }
+
+    /** A key the context gives a value for is decided, though the open ones list it, and so is every other key. */
+    @Test
+    void aKeyWithAValueIsNotOpen() {
+        for (String condition : List.of("\"StringEquals\":{\"aws:username\":\"%s\"}",
+                "\"StringEquals\":{\"wafv2:Known\":\"%s\"}",
+                "\"StringEquals\":{\"wafv2:Known\":\"%s\",\"wafv2:LogScope\":\"a\"}")) {
+            String rest = "\"Resource\":\"*\",\"Condition\":{" + condition + "}";
+            assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, wafStatement("Allow", rest.formatted("alice"))),
+                    condition);
+            assertEquals(Decision.DENY, decideOpen(WEB_ACL, wafStatement("Allow", rest.formatted("bob"))), condition);
+        }
+        String deny = "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"wafv2:Known\":\"alice\"}}";
+        assertEquals(Decision.DENY, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", deny)));
+    }
+
+    /** A resource open where its ARN has a wildcard is refused only by a statement that settles every such resource. */
+    @Test
+    void anOpenResourceIsRefusedOnlyWhereEveryOneIs() {
+        for (String overlapping : List.of(WEB_ACL_PREFIX + "shop/*", WEB_ACL_PREFIX + "shop/1234", WEB_ACL,
+                WEB_ACL_PREFIX + "*", "arn:aws:wafv2:*:*:*/webacl/s?op-*/*", WEB_ACL_PREFIX + "${aws:username}/*",
+                WEB_ACL_PREFIX + "${aws:RequestTag/team}/*", "*")) {
+            assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, wafStatement("Allow", resource(overlapping))),
+                    overlapping);
+        }
+        for (String other : List.of("arn:aws:wafv2:eu-west-1:000000000000:regional/webacl/*",
+                "arn:aws:wafv2:us-east-1:000000000000:regional/ipset/*", WEB_ACL_PREFIX + "shop",
+                "arn:aws:wafv2:us-east-1:111111111111:*")) {
+            assertEquals(Decision.DENY, decideOpen(WEB_ACL, wafStatement("Allow", resource(other))), other);
+        }
+        for (String some : List.of(WEB_ACL_PREFIX + "prod-*", WEB_ACL_PREFIX + "?*/?*", WEB_ACL_PREFIX + "*/1234",
+                WEB_ACL_PREFIX + "${aws:RequestTag/team}*")) {
+            assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", resource(some))), some);
+        }
+        for (String every : List.of("*", WEB_ACL_PREFIX + "*", WEB_ACL, "arn:aws:wafv2:us-east-?:*")) {
+            assertEquals(Decision.DENY, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", resource(every))), every);
+        }
+    }
+
+    /** NotResource is the other way round: an Allow applies unless it names every one, a Deny if it names none. */
+    @Test
+    void anOpenResourceIsReadTheOtherWayRoundForNotResource() {
+        String some = "\"NotResource\":\"" + WEB_ACL_PREFIX + "prod-*\"";
+        String every = "\"NotResource\":\"" + WEB_ACL_PREFIX + "*\"";
+        String none = "\"NotResource\":\"arn:aws:wafv2:us-east-1:000000000000:regional/ipset/*\"";
+        assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, wafStatement("Allow", some)));
+        assertEquals(Decision.DENY, decideOpen(WEB_ACL, wafStatement("Allow", every)));
+        assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", some)));
+        assertEquals(Decision.DENY, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", none)));
+    }
+
+    /** An open resource has no aws:ResourceArn, and one that is known is decided as any other. */
+    @Test
+    void anOpenResourceWithoutAWildcardIsDecidedAsItIs() {
+        String condition = "\"Resource\":\"*\",\"Condition\":{\"ArnLike\":{\"aws:ResourceArn\":\"" + WEB_ACL_PREFIX
+                + "prod/*\"}}";
+        assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, wafStatement("Allow", condition)));
+        assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", condition)));
+        String known = WEB_ACL_PREFIX + "shop/1234";
+        assertEquals(Decision.DENY, decideOpen(known, wafStatement("Allow", condition)));
+        assertEquals(Decision.DENY, decideOpen(known, wafStatement("Allow", resource(WEB_ACL_PREFIX + "prod/*"))));
+        assertEquals(Decision.DENY, decideOpen(known, ALLOW_ALL, wafStatement("Deny",
+                resource(WEB_ACL_PREFIX + "shop/*"))));
+    }
+
+    private static final String WEB_ACL_PREFIX = "arn:aws:wafv2:us-east-1:000000000000:regional/webacl/";
+    private static final String WEB_ACL = WEB_ACL_PREFIX + "*/*";
+
+    private static String resource(String pattern) {
+        return "\"Resource\":\"" + pattern + "\"";
+    }
+
+    private static String wafStatement(String effect, String rest) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect
+                + "\",\"Action\":\"wafv2:DeleteWebACL\"," + rest + "}]}";
+    }
+
+    private Decision decideOpen(String resource, String... policies) {
+        return evaluator.evaluate(CallerContext.of(List.of(policies)), List.of(), "wafv2:DeleteWebACL", resource,
+                Map.of("aws:username", List.of("alice"), "wafv2:Known", List.of("alice"),
+                        IamPolicyEvaluator.OPEN_KEYS, List.of("wafv2:*", "aws:RequestTag/*", "aws:TagKeys",
+                                "aws:ResourceArn"),
+                        IamPolicyEvaluator.OPEN_RESOURCE, List.of()));
+    }
+
     private static String allowOnlyAction(String action) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                 + "\"Action\":\"" + action + "\",\"Resource\":\"*\"}]}";
