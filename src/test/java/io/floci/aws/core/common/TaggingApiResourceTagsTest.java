@@ -57,15 +57,15 @@ class TaggingApiResourceTagsTest {
     void aResourceItsServiceDoesNotHoldHasTheTagsOfTheStore() {
         save(ACCOUNT, REGION, CLUSTER, Map.of("env", "prod"));
 
-        assertDenied(CLUSTER, "env", "prod", ecs(Optional.of(false), Map.of()));
-        assertTrue(grantOn(CLUSTER, "env", "prod", ecs(Optional.of(false), Map.of())));
-        assertEquals(1, contexts(CLUSTER, ecs(Optional.of(false), Map.of())).size());
+        assertDenied(CLUSTER, "env", "prod", ecs(Held.NO, Map.of()));
+        assertTrue(grantOn(CLUSTER, "env", "prod", ecs(Held.NO, Map.of())));
+        assertEquals(1, contexts(CLUSTER, ecs(Held.NO, Map.of())).size());
     }
 
     @Test
     void aResourceItsServiceHoldsIsRefusedByADenyOnATagOfEitherStore() {
         save(ACCOUNT, REGION, CLUSTER, Map.of("env", "prod"));
-        StoredResourceArns held = ecs(Optional.of(true), Map.of("team", "red"));
+        StoredResourceArns held = ecs(Held.YES, Map.of("team", "red"));
 
         assertDenied(CLUSTER, "env", "prod", held);
         assertDenied(CLUSTER, "team", "red", held);
@@ -77,7 +77,7 @@ class TaggingApiResourceTagsTest {
     @Test
     void theValueOfTheServiceThatHoldsTheResourceIsTheTags() {
         save(ACCOUNT, REGION, CLUSTER, Map.of("team", "stale"));
-        StoredResourceArns held = ecs(Optional.of(true), Map.of("team", "red"));
+        StoredResourceArns held = ecs(Held.YES, Map.of("team", "red"));
 
         assertDenied(CLUSTER, "team", "red", held);
         assertTrue(grantOn(CLUSTER, "team", "red", held));
@@ -86,7 +86,7 @@ class TaggingApiResourceTagsTest {
 
     static List<List<StoredResourceArns>> readersThatCannotTell() {
         StoredResourceArns untagged = StoredResourceKeys.tagged("ecs", "arn:aws:ecs:::none", Map.of());
-        return List.of(List.of(untagged), List.of(), List.of(ecs(Optional.of(false), Map.of()), untagged));
+        return List.of(List.of(untagged), List.of(), List.of(ecs(Held.NO, Map.of()), untagged));
     }
 
     /** A reader that finds nothing cannot tell by default, nor can a service without one or with one such among others. */
@@ -108,7 +108,7 @@ class TaggingApiResourceTagsTest {
         AwsArnUtils.Arn named = AwsArnUtils.parse(arn);
         save(ACCOUNT, REGION, arn, Map.of("saved", "here"));
         save(named.accountId(), named.region(), arn, Map.of("saved", "there"));
-        StoredResourceArns ecs = ecs(Optional.of(false), Map.of("team", "red"));
+        StoredResourceArns ecs = ecs(Held.NO, Map.of("team", "red"));
 
         assertDenied(arn, "saved", "here", ecs);
         assertDenied(arn, "saved", "there", ecs);
@@ -124,7 +124,7 @@ class TaggingApiResourceTagsTest {
     @ValueSource(strings = {OTHER_ACCOUNTS, OTHER_REGIONS})
     void aTagOfTheStoreGrantsNothingOnAnArnOfAnotherAccountOrRegion(String arn) {
         save(ACCOUNT, REGION, arn, Map.of("env", "prod"));
-        StoredResourceArns ecs = ecs(Optional.of(false), Map.of());
+        StoredResourceArns ecs = ecs(Held.NO, Map.of());
 
         assertDenied(arn, "env", "prod", ecs);
         assertFalse(grantOn(arn, "env", "prod", ecs));
@@ -134,7 +134,7 @@ class TaggingApiResourceTagsTest {
     @Test
     void bothValuesOfATagRefuseOnAnArnOfAnotherAccount() {
         save(ACCOUNT, REGION, OTHER_ACCOUNTS, Map.of("team", "blue"));
-        StoredResourceArns ecs = ecs(Optional.of(true), Map.of("team", "red"));
+        StoredResourceArns ecs = ecs(Held.YES, Map.of("team", "red"));
 
         assertDenied(OTHER_ACCOUNTS, "team", "blue", ecs);
         assertDenied(OTHER_ACCOUNTS, "team", "red", ecs);
@@ -154,7 +154,7 @@ class TaggingApiResourceTagsTest {
 
     @Test
     void withoutACopyInTheStoreTheServicesTagsAloneAreChecked() {
-        StoredResourceArns held = ecs(Optional.of(true), Map.of("team", "red"));
+        StoredResourceArns held = ecs(Held.YES, Map.of("team", "red"));
 
         assertDenied(CLUSTER, "team", "red", held);
         assertTrue(grantOn(CLUSTER, "team", "red", held));
@@ -166,15 +166,18 @@ class TaggingApiResourceTagsTest {
     void aServiceKeepingItsTagsInTheStoreIsCheckedOnce() {
         save(ACCOUNT, REGION, CLUSTER, Map.of("team", "red"));
 
-        assertEquals(1, contexts(CLUSTER, ecs(Optional.of(true), Map.of("team", "red"))).size());
+        assertEquals(1, contexts(CLUSTER, ecs(Held.YES, Map.of("team", "red"))).size());
     }
 
     private void save(String account, String region, String arn, Map<String, String> tags) {
         store.put(account + "/" + region + "/" + arn, tags);
     }
 
-    /** ECS's finder, which says {@code holds} of every ARN and finds {@code tags} on each. */
-    private static StoredResourceArns ecs(Optional<Boolean> holds, Map<String, String> tags) {
+    /** What a service answers about whether it holds a resource. */
+    private enum Held { YES, NO, UNKNOWN }
+
+    /** ECS's finder, which answers {@code held} for every ARN and finds {@code tags} on each. */
+    private static StoredResourceArns ecs(Held held, Map<String, String> tags) {
         return new StoredResourceArns() {
             @Override
             public String namespace() {
@@ -193,7 +196,11 @@ class TaggingApiResourceTagsTest {
 
             @Override
             public Optional<Boolean> holds(String arn) {
-                return holds;
+                return switch (held) {
+                    case YES -> Optional.of(true);
+                    case NO -> Optional.of(false);
+                    case UNKNOWN -> Optional.empty();
+                };
             }
         };
     }
