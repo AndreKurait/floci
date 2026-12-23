@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
+import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -43,6 +44,11 @@ class LogsCfnProvisionerTest {
     private static final String ACCOUNT_ID = "000000000000";
     private static final String STACK = "my-stack";
     private static final String GROUP_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:g";
+    private static final String POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":{\"Service\":\"delivery.logs.amazonaws.com\"},"
+            + "\"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\"],\"Resource\":\"*\"}]}";
+    private static final String WITH_POLICY = "{\"LogGroupName\": \"g\", \"ResourcePolicyDocument\": " + POLICY + "}";
+    private static final String WITHOUT_POLICY = "{\"LogGroupName\": \"g\"}";
 
     private CloudWatchLogsService logs;
     private LogGroupKeyAuthorizer keys;
@@ -60,6 +66,10 @@ class LogsCfnProvisionerTest {
             return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
+        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(i -> {
+            JsonNode node = i.getArgument(0);
+            return node.isString() ? node.asText() : node.toString();
+        });
         when(logs.listTagsLogGroup(anyString(), anyString())).thenReturn(Map.of());
         when(logs.buildArn("g", REGION)).thenReturn(GROUP_ARN);
     }
@@ -313,6 +323,106 @@ class LogsCfnProvisionerTest {
         verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
         verify(logs, never()).associateKmsKey(anyString(), any(), anyString());
         verify(logs, never()).putRetentionPolicy(anyString(), anyInt(), anyString());
+    }
+
+    private ResourcePolicy held(String document, String revisionId) {
+        ResourcePolicy policy = new ResourcePolicy();
+        policy.setPolicyName("ResourcePolicy-1");
+        policy.setPolicyDocument(document);
+        policy.setResourceArn(GROUP_ARN);
+        policy.setRevisionId(revisionId);
+        return policy;
+    }
+
+    @Test
+    void createPutsTheDeclaredResourcePolicyOnTheNewGroup() {
+        provision(WITH_POLICY, null, Map.of());
+
+        verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(false), isNull(), isNull(), eq(REGION));
+        verify(logs).putResourcePolicy(isNull(), eq(POLICY), eq(GROUP_ARN), isNull(), eq(REGION));
+    }
+
+    @Test
+    void aGroupWithoutAResourcePolicyTouchesNone() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision(WITHOUT_POLICY, null, Map.of());
+        provision(WITHOUT_POLICY, "g", Map.of(), WITHOUT_POLICY);
+
+        verify(logs, never()).describeResourcePolicies(anyBoolean(), any(), anyString());
+        verify(logs, never()).putResourcePolicy(any(), any(), any(), any(), anyString());
+        verify(logs, never()).deleteResourcePolicyByArn(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aMalformedResourcePolicyIsRefusedBeforeAnythingIsCreated() {
+        AwsException e = assertThrows(AwsException.class, () -> provision(
+                "{\"LogGroupName\": \"g\", \"ResourcePolicyDocument\": \"not an object\"}", null, Map.of()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertTrue(e.getMessage().contains("ResourcePolicyDocument"), e.getMessage());
+        verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
+    }
+
+    @Test
+    void aRefusedResourcePolicyRemovesTheGroupJustCreated() {
+        when(logs.putResourcePolicy(isNull(), anyString(), eq(GROUP_ARN), isNull(), eq(REGION)))
+                .thenThrow(new AwsException("InvalidParameterException", "bad policy", 400));
+
+        AwsException e = assertThrows(AwsException.class, () -> provision(WITH_POLICY, null, Map.of()));
+
+        assertEquals("bad policy", e.getMessage());
+        verify(logs).deleteLogGroup("g", REGION);
+    }
+
+    @Test
+    void anUpdateReplacesAChangedPolicyUnderTheRevisionTheGroupHolds() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        when(logs.describeResourcePolicies(true, GROUP_ARN, REGION))
+                .thenReturn(List.of(held("{\"Version\":\"2012-10-17\",\"Statement\":[]}", "rev-1")));
+
+        provision(WITH_POLICY, "g", Map.of(), WITHOUT_POLICY);
+
+        verify(logs).putResourcePolicy(isNull(), eq(POLICY), eq(GROUP_ARN), eq("rev-1"), eq(REGION));
+    }
+
+    @Test
+    void anUpdateLeavesAPolicyTheGroupAlreadyHolds() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        when(logs.describeResourcePolicies(true, GROUP_ARN, REGION)).thenReturn(List.of(held(POLICY, "rev-1")));
+
+        provision(WITH_POLICY, "g", Map.of(), WITH_POLICY);
+
+        verify(logs, never()).putResourcePolicy(any(), any(), any(), any(), anyString());
+    }
+
+    @Test
+    void anUpdateAddsAPolicyToAGroupThatHasNone() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision(WITH_POLICY, "g", Map.of(), WITHOUT_POLICY);
+
+        verify(logs).putResourcePolicy(isNull(), eq(POLICY), eq(GROUP_ARN), isNull(), eq(REGION));
+    }
+
+    @Test
+    void anUpdateRemovesThePolicyTheTemplateDropped() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        when(logs.describeResourcePolicies(true, GROUP_ARN, REGION)).thenReturn(List.of(held(POLICY, "rev-1")));
+
+        provision(WITHOUT_POLICY, "g", Map.of(), WITH_POLICY);
+
+        verify(logs).deleteResourcePolicyByArn(GROUP_ARN, "rev-1", REGION);
+    }
+
+    @Test
+    void anUpdateKeepsAPolicyPutOutsideTheStackWhenTheTemplateNeverDeclaredOne() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        when(logs.describeResourcePolicies(true, GROUP_ARN, REGION)).thenReturn(List.of(held(POLICY, "rev-1")));
+
+        provision(WITHOUT_POLICY, "g", Map.of(), WITHOUT_POLICY);
+
+        verify(logs, never()).deleteResourcePolicyByArn(anyString(), anyString(), anyString());
     }
 
     @Test

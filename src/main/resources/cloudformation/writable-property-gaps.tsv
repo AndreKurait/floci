@@ -243,7 +243,6 @@ AWS::Lambda::Version	RuntimePolicy	accepted and ignored
 AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored
 AWS::Logs::LogGroup	FieldIndexPolicies	accepted and ignored
-AWS::Logs::LogGroup	ResourcePolicyDocument	accepted and ignored
 AWS::Logs::SubscriptionFilter	ApplyOnTransformedLogs	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	EmitSystemFields	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	FieldSelectionCriteria	explicitly rejected; native subscription filters do not support this property

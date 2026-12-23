@@ -291,6 +291,7 @@ AWS::Logs::LogGroup	DeletionProtectionEnabled	default:false	a removed property i
 AWS::Logs::LogGroup	KmsKeyId	clear	the field reads back absent; what was stored under the key stays encrypted with it
 AWS::Logs::LogGroup	LogGroupClass	keep:a drop names the create default, so a log group of another class fails the update, as a change does
 AWS::Logs::LogGroup	LogGroupName	create-only
+AWS::Logs::LogGroup	ResourcePolicyDocument	clear	the schema lists DeleteResourcePolicy among the update permissions
 AWS::Logs::LogGroup	RetentionInDays	clear	the field reads back absent, also when the template never declared it
 AWS::Logs::LogGroup	Tags	clear	every update drives the log group's tags to the template, those added outside the stack included
 AWS::SES::ConfigurationSet	ArchivingOptions	clear	GetConfigurationSet reads back no ArchivingOptions

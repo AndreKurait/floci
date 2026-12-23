@@ -18,6 +18,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * End-to-end check that CloudFormation provisions an AWS::Logs::LogGroup for real (into
@@ -596,6 +597,69 @@ class CloudFormationLogsIntegrationTest {
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
         assertEquals("INFREQUENT_ACCESS", logGroup(newName).get("logGroupClass"));
         assertEquals(List.of(), logGroups(oldName));
+    }
+
+    @Test
+    void aLogGroupsResourcePolicyIsAppliedChangedAndRemovedWithTheTemplate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/policy-" + suffix;
+        String stackName = "cfn-logs-policy-" + suffix;
+        stackAction("CreateStack", stackName, policyTemplate(logGroupName, "logs:PutLogEvents"));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+        List<Map<String, Object>> created = resourcePolicies(logGroupName);
+        assertEquals(1, created.size());
+        assertTrue(((String) created.get(0).get("policyDocument")).contains("logs:PutLogEvents"));
+
+        stackAction("UpdateStack", stackName, policyTemplate(logGroupName, "logs:CreateLogStream"));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        List<Map<String, Object>> changed = resourcePolicies(logGroupName);
+        assertEquals(1, changed.size());
+        assertTrue(((String) changed.get(0).get("policyDocument")).contains("logs:CreateLogStream"));
+
+        stackAction("UpdateStack", stackName, logGroupTemplate(logGroupName, 7));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertEquals(List.of(), resourcePolicies(logGroupName));
+    }
+
+    private static List<Map<String, Object>> resourcePolicies(String logGroupName) {
+        return given()
+            .config(RestAssured.config().encoderConfig(EncoderConfig.encoderConfig()
+                    .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.TEXT)))
+            .header("Authorization", LOGS_AUTH)
+            .header("X-Amz-Target", "Logs_20140328.DescribeResourcePolicies")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"policyScope\":\"RESOURCE\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().jsonPath()
+            .getList("resourcePolicies.findAll { it.resourceArn.endsWith(':log-group:" + logGroupName + "') }");
+    }
+
+    private static String policyTemplate(String logGroupName, String action) {
+        return """
+                {
+                  "Resources": {
+                    "LogGroup": {
+                      "Type": "AWS::Logs::LogGroup",
+                      "Properties": {
+                        "LogGroupName": "%s",
+                        "ResourcePolicyDocument": {
+                          "Version": "2012-10-17",
+                          "Statement": [{
+                            "Effect": "Allow",
+                            "Principal": {"Service": "delivery.logs.amazonaws.com"},
+                            "Action": ["%s"],
+                            "Resource": "*"
+                          }]
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(logGroupName, action);
     }
 
     private static void stackAction(String action, String stackName, String template) {
