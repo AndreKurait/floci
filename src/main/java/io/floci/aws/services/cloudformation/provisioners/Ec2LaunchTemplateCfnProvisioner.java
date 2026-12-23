@@ -279,6 +279,12 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return new LaunchTemplateData();
         }
+        // The class reads a version saved by an earlier release under these two names; AWS has no such property.
+        for (String name : node.propertyNames()) {
+            if (name.equalsIgnoreCase("IamInstanceProfileArn") || name.equalsIgnoreCase("InstanceTags")) {
+                throw new AwsException("ValidationError", "LaunchTemplateData has no property " + name, 400);
+            }
+        }
         try {
             JsonNode written = ctx.engine().omitNoValue(props.get("LaunchTemplateData"));
             JsonNode metadataOptions = written != null && written.isObject()

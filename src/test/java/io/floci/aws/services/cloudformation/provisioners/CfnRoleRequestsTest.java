@@ -227,7 +227,15 @@ class CfnRoleRequestsTest {
             "AWS::ECS::TaskDefinition | {\"taskRoleArn\":\"@a\"}",
             "AWS::StepFunctions::StateMachine | {\"RoleArn\":{\"Fn::Split\":[\"|\",\"@a\"]}}",
             "AWS::StepFunctions::StateMachine | {\"RoleArn\":[\"@a\"]}",
-            "AWS::Scheduler::Schedule | {\"Target\":{\"RoleArn\":{\"Fn::Split\":[\"|\",\"@a\"]}}}"})
+            "AWS::Scheduler::Schedule | {\"Target\":{\"RoleArn\":{\"Fn::Split\":[\"|\",\"@a\"]}}}",
+            "AWS::Scheduler::Schedule | {\"Target\":{\"roleArn\":\"@a\"}}",
+            "AWS::Scheduler::Schedule | {\"Target\":{\"RoleARN\":\"@a\"}}",
+            "AWS::EC2::LaunchTemplate | {\"LaunchTemplateData\":{\"iamInstanceProfile\":{\"Arn\":\"@a\"}}}",
+            "AWS::EC2::LaunchTemplate | {\"LaunchTemplateData\":{\"IamInstanceProfile\":{\"arn\":\"@a\"}}}",
+            "AWS::AutoScaling::AutoScalingGroup | {\"LaunchTemplate\":{\"LaunchTemplateId\":[\"lt-1\"],\"Version\":\"1\"}}",
+            "AWS::AutoScaling::AutoScalingGroup | {\"LaunchTemplate\":{\"LaunchTemplateName\":[\"lt\"],\"Version\":\"1\"}}",
+            "AWS::AutoScaling::AutoScalingGroup | {\"LaunchTemplate\":{\"LaunchTemplateId\":\"lt-1\",\"Version\":[1]}}",
+            "AWS::AutoScaling::AutoScalingGroup | {\"MixedInstancesPolicy\":{\"LaunchTemplate\":{\"LaunchTemplateSpecification\":{\"LaunchTemplateId\":[\"lt-1\"]}}}}"})
     void aRoleGivenInAnotherSpellingOrAsAListIsRefused(String resource) {
         String[] row = resource.split(" \\| ");
 

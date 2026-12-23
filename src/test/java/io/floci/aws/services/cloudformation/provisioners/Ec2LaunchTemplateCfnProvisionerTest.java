@@ -116,6 +116,20 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any(), any());
     }
 
+    /** Read under this name, the profile would be one no permission was asked for. */
+    @ParameterizedTest
+    @ValueSource(strings = {"IamInstanceProfileArn", "iamInstanceProfileArn"})
+    void refusesTheNameAnEarlierReleaseSavedTheProfileUnder(String name) {
+        ObjectNode props = mapper.createObjectNode().put("LaunchTemplateName", "my-lt");
+        props.putObject("LaunchTemplateData").put(name, "arn:aws:iam::000000000000:instance-profile/web");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("Template"), props, ctx()));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any(), any());
+    }
+
     @Test
     void setsPhysicalIdAndGetAttAttributes() {
         when(ec2.createLaunchTemplate(eq("us-east-1"), eq("my-lt"), any(), any(), any()))

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PassedRoleNames;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -35,9 +36,9 @@ final class CfnRoleRequests {
     /** Properties holding a list of role ARNs, which a list function or a comma-joined value can give as well. */
     private static final Set<String> ROLE_LISTS = Set.of("IamRoles");
 
-    /** The members of a structure that name a role, or the instance profile that holds one. */
-    private static final Pattern ROLE_MEMBER =
-            Pattern.compile("role|credentials|instanceprofile", Pattern.CASE_INSENSITIVE);
+    /** The members of a structure that name a role, or the instance profile or launch template that holds one. */
+    private static final Pattern ROLE_MEMBER = Pattern.compile(
+            "role|credentials|instanceprofile|^launchtemplate(id|name)$|^version$", Pattern.CASE_INSENSITIVE);
 
     /**
      * How a type's roles are read: the only properties that are resolved for it, since resolving one can be a request
@@ -150,8 +151,9 @@ final class CfnRoleRequests {
      *
      * @throws AwsException {@code AccessDenied} when a resolved value still holds a dynamic reference. CloudFormation
      *         resolves none a value brings with it, but a provisioner that resolves a member of its own again would, to
-     *         a role nothing here has seen. Also when a property is spelled in another case, or one role is given as a
-     *         list: some provisioners read either, and the role they get would not be the one asked for.
+     *         a role nothing here has seen. Also when a property, or a member on the way to a role, is spelled in
+     *         another case, or one role is given as a list: some provisioners read either, and the role they get would
+     *         not be the one asked for.
      */
     static List<RoleRequest> of(String resourceType, JsonNode props, CloudFormationTemplateEngine engine) {
         Roles roles = BY_TYPE.get(resourceType);
@@ -170,7 +172,9 @@ final class CfnRoleRequests {
                 }
             }
         }
-        return roles.requests().apply(resolved);
+        List<RoleRequest> requests = roles.requests().apply(resolved);
+        requests.forEach(request -> refuseOtherSpellings(PassedRoleNames.of(request.operation()), request.body()));
+        return requests;
     }
 
     private static JsonNode value(String property, JsonNode declared, CloudFormationTemplateEngine engine) {
@@ -180,6 +184,16 @@ final class CfnRoleRequests {
         ArrayNode roles = JsonNodeFactory.instance.arrayNode();
         engine.resolveStringList(engine.omitNoValue(declared)).forEach(roles::add);
         return roles;
+    }
+
+    /** Refuses a member at any depth whose name differs in case alone from one the roles are read by. */
+    private static void refuseOtherSpellings(Set<String> names, JsonNode value) {
+        for (String name : value.propertyNames()) {
+            if (!names.contains(name) && names.stream().anyMatch(name::equalsIgnoreCase)) {
+                throw unclear("The type has no property " + name);
+            }
+        }
+        value.forEach(member -> refuseOtherSpellings(names, member));
     }
 
     private static void refuseOtherSpellings(List<String> properties, JsonNode props) {
@@ -194,7 +208,7 @@ final class CfnRoleRequests {
     private static void refuseUnclearRoles(String name, JsonNode value, boolean oneText) {
         if (value.isArray()) {
             for (JsonNode element : value) {
-                if (element.isString() && oneText && !ROLE_LISTS.contains(name)) {
+                if (element.isValueNode() && !element.isNull() && oneText && !ROLE_LISTS.contains(name)) {
                     throw unclear("The value of " + name + " is a list");
                 }
                 refuseUnclearRoles(name, element, oneText);
