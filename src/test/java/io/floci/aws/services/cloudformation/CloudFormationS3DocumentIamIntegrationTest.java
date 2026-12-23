@@ -10,19 +10,25 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.appsync.AppSyncClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.ChangeSetType;
+import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
+import software.amazon.awssdk.services.cloudformation.model.DescribeChangeSetResponse;
 import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.s3.S3Client;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -33,8 +39,10 @@ import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/** With IAM enforcement on, a stack takes a resource's document from S3 only for a caller who may read the object. */
+/** With IAM enforcement on, a stack takes a template or document from S3 only for a caller who may read the object. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class CloudFormationS3DocumentIamIntegrationTest {
@@ -43,6 +51,9 @@ class CloudFormationS3DocumentIamIntegrationTest {
     private static final Region REGION = Region.US_EAST_1;
     private static final String STACKS = statement("Allow", "cloudformation:*", "*") + ","
             + statement("Allow", "iam:PassRole", "*");
+    private static final String READ = statement("Allow", "s3:GetObject", "arn:aws:s3:::%s/document");
+    private static final String TEMPLATE = """
+            {"Resources": {"Topic": {"Type": "AWS::SNS::Topic"}}}""";
     private static final String API = """
             {"openapi": "3.0.1", "info": {"title": "api", "version": "1"}, "paths": {}}""";
     private static final String STATES = """
@@ -113,6 +124,85 @@ class CloudFormationS3DocumentIamIntegrationTest {
             assertThat(appSync.getFunction(request -> request.apiId(outputs.get("Api"))
                     .functionId(outputs.get("Function"))).functionConfiguration().code(), equalTo("the code"));
         }
+    }
+
+    @Test
+    void aTemplateIsReadForTheCallerOfTheRequest() {
+        s3.putObject(request -> request.bucket(name).key("document"), RequestBody.fromString(TEMPLATE));
+        List<Executable> requests = List.of(
+                () -> caller.validateTemplate(request -> request.templateURL(url())),
+                () -> caller.getTemplateSummary(request -> request.templateURL(url())),
+                () -> caller.createStack(request -> request.stackName(name).templateURL(url())));
+
+        allow(STACKS);
+        requests.forEach(this::assertDenied);
+
+        allow(STACKS + "," + READ.formatted(name));
+        requests.forEach(Assertions::assertDoesNotThrow);
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+
+        s3.putObject(request -> request.bucket(name).key("document"), RequestBody.fromString("""
+                {"Statement": [{"Effect": "Allow", "Action": "Update:*", "Principal": "*", "Resource": "*"}]}"""));
+        Executable policy = () -> caller.setStackPolicy(request -> request.stackName(name).stackPolicyURL(url()));
+        assertDoesNotThrow(policy);
+        allow(STACKS);
+        assertDenied(policy);
+    }
+
+    @Test
+    void aNestedTemplateIsReadForTheRoleOfTheStackOperation() {
+        s3.putObject(request -> request.bucket(name).key("document"), RequestBody.fromString(TEMPLATE));
+        String parent = """
+                {"Resources": {"R": {"Type": "AWS::CloudFormation::Stack", "Properties": {"TemplateURL": "%s"}}}}
+                """.formatted(url());
+        String role = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", name + "-stack", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                  "Principal":{"Service":"cloudformation.amazonaws.com"}}]}""",
+                policyOf(statement("Allow", "sns:*", "*")));
+
+        allow(STACKS + "," + READ.formatted(name));
+        caller.createStack(request -> request.stackName(name).templateBody(parent).roleARN(role));
+        CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(name, auth(ACCOUNT, REGION.id(), "cloudformation")),
+                containsString("Access Denied"));
+        CfnStackWaits.deleteStack(root, name);
+
+        create(parent, "CREATE_COMPLETE");
+    }
+
+    @Test
+    void anIncludedSnippetIsReadForTheCallerOfTheRequest() {
+        s3.putObject(request -> request.bucket(name).key("document"), RequestBody.fromString("""
+                {"Topic": {"Type": "AWS::SNS::Topic"}}"""));
+
+        allow(STACKS);
+        DescribeChangeSetResponse refused = changeSet("refused");
+        assertThat(refused.statusAsString(), equalTo("FAILED"));
+        assertThat(refused.statusReason(),
+                containsString("s3:GetObject on resource: arn:aws:s3:::" + name + "/document"));
+
+        allow(STACKS + "," + READ.formatted(name));
+        DescribeChangeSetResponse allowed = changeSet("allowed");
+        assertThat(allowed.statusAsString(), equalTo("CREATE_COMPLETE"));
+        caller.executeChangeSet(request -> request.changeSetName(allowed.changeSetId()));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+    }
+
+    private DescribeChangeSetResponse changeSet(String changeSetName) {
+        String id = caller.createChangeSet(request -> request.stackName(name).changeSetName(changeSetName)
+                .changeSetType(ChangeSetType.CREATE).templateBody("""
+                        {"Resources": {"Fn::Transform": {"Name": "AWS::Include",
+                          "Parameters": {"Location": "s3://%s/document"}}}}""".formatted(name))).id();
+        return root.describeChangeSet(request -> request.changeSetName(id));
+    }
+
+    private String url() {
+        return endpoint.resolve("/" + name + "/document").toString();
+    }
+
+    private void assertDenied(Executable request) {
+        assertThat(assertThrows(CloudFormationException.class, request).awsErrorDetails().errorMessage(),
+                containsString("S3 error: Access Denied"));
     }
 
     @ParameterizedTest

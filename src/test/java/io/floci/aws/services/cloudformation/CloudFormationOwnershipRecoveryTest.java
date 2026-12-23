@@ -207,8 +207,8 @@ class CloudFormationOwnershipRecoveryTest {
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(
                 List.of(new ApiGatewayV2CfnProvisioner(api, CfnResourceAccesses.uncheckedDocuments(s3), mapper))),
                 mock(CfnDynamicReferences.class), config, CfnResourceAccesses.unchecked());
-        return new CloudFormationService(dispatcher, s3, mock(CfnReadAccess.class),
-                mock(GetStackOutputRoleAuthorizer.class), mock(CfnDynamicReferences.class), mapper,
+        return new CloudFormationService(dispatcher, CfnResourceAccesses.uncheckedDocuments(s3),
+                mock(CfnReadAccess.class), mock(GetStackOutputRoleAuthorizer.class), mock(CfnDynamicReferences.class), mapper,
                 config, mock(RegionResolver.class), Clock.systemUTC(), factory);
     }
 

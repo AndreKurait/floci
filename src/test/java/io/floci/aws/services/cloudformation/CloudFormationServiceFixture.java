@@ -68,7 +68,8 @@ public final class CloudFormationServiceFixture {
         when(config.services().cloudformation().maxConcurrentResources()).thenReturn(maxConcurrentResources);
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
-        return new CloudFormationService(dispatcher, s3Service, mock(CfnReadAccess.class),
+        return new CloudFormationService(dispatcher, CfnResourceAccesses.uncheckedDocuments(s3Service),
+                mock(CfnReadAccess.class),
                 stackOutputRoles, new CfnDynamicReferences(null, objectMapper),
                 objectMapper, config, regionResolver, clock, storageFactory, eventPublisher,
                 waitConditionSignals);

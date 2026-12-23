@@ -72,7 +72,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         }
         StackSetService stackSets = stackSetService.get();
         String templateBody = cfnService.get().resolveTemplateBody(
-                ctx.resolveOptional(props, "TemplateBody"), ctx.resolveOptional(props, "TemplateURL"));
+                ctx.resolveOptional(props, "TemplateBody"), ctx.resolveOptional(props, "TemplateURL"),
+                ctx.region());
         Map<String, String> parameters = resolveParameters(props, ctx);
         List<String> capabilities = ctx.resolveStringList(props, "Capabilities");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");

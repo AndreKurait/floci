@@ -9,7 +9,6 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.SsmDocumentCfnProvisioner;
-import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.AfterEach;
@@ -58,7 +57,7 @@ class CloudFormationReplacementPreviewTest {
         when(dispatcher.referenceValue(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(1));
         when(dynamic.resolveDynamicReferences(anyString(), anyString(), anyBoolean()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
-        service = new CloudFormationService(dispatcher, mock(S3Service.class), mock(CfnReadAccess.class),
+        service = new CloudFormationService(dispatcher, mock(CfnS3Documents.class), mock(CfnReadAccess.class),
                 mock(GetStackOutputRoleAuthorizer.class), dynamic, mapper, config, resolver, Clock.systemUTC(),
                 new InMemoryStorageFactory(ACCOUNT));
     }
