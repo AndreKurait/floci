@@ -421,7 +421,6 @@ AWS::RDS::DBCluster	StorageType	accepted and ignored
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
 AWS::RDS::DBClusterParameterGroup	Parameters	accepted and ignored
 AWS::RDS::DBInstance	AdditionalStorageVolumes	accepted and ignored
-AWS::RDS::DBInstance	AllowMajorVersionUpgrade	accepted and ignored
 AWS::RDS::DBInstance	ApplyImmediately	accepted and ignored
 AWS::RDS::DBInstance	AutoMinorVersionUpgrade	accepted and ignored
 AWS::RDS::DBInstance	AutomaticBackupReplicationKmsKeyId	accepted and ignored
