@@ -94,7 +94,31 @@ class LogsOtlpSecretAuthorizationIntegrationTest {
                 key);
     }
 
-    /** A secret under the AWS managed key records no key, and a filter naming no secret needs neither action. */
+    /** The context names the version of the value too, which a policy may limit the key's use to. */
+    @Test
+    void theKeysDecryptNamesTheVersionOfTheValue() {
+        String group = group();
+        String version = secrets("GetSecretValue", Map.of("SecretId", secret)).statusCode(200).extract()
+                .path("VersionId");
+        String reading = LOGS + "," + read(secret) + ",";
+
+        putFilter(user(reading + statement("kms:Decrypt", key, versionCondition(version))), group, "apiKey", secret)
+                .statusCode(200);
+        refused(putFilter(user(reading + statement("kms:Decrypt", key, versionCondition("another"))), group, "apiKey",
+                secret), "kms:Decrypt", key);
+    }
+
+    /** The AWS managed key's own policy lets its account use it, but a Deny in the caller's still counts. */
+    @Test
+    void aDenyOnDecryptingRefusesASecretUnderTheAwsManagedKey() {
+        String managed = secret(Map.of());
+
+        refused(putFilter(user(LOGS + "," + read(managed) + ","
+                + statement("kms:Decrypt", "*", "").replace("Allow", "Deny")), group(), "apiKey", managed),
+                "kms:Decrypt", "");
+    }
+
+    /** A secret under the AWS managed key needs no permission on it, and a filter naming no secret neither action. */
     @Test
     void onlyASecretUnderAKeyOfTheAccountNeedsDecryptingWithIt() {
         String group = group();
@@ -102,7 +126,7 @@ class LogsOtlpSecretAuthorizationIntegrationTest {
 
         putFilter(user(LOGS + "," + read(managed)), group, "apiKey", managed).statusCode(200);
         call(user(LOGS), "PutSubscriptionFilter", Map.of("logGroupName", group, "filterName", "plain",
-                "filterPattern", "", "destinationArn", "arn:aws:lambda:" + REGION + ":" + ACCOUNT + ":function:none"))
+                "filterPattern", "", "otlpDestination", Map.of("endpoint", "https://otlp.example.com")))
                 .statusCode(200);
     }
 
@@ -236,6 +260,10 @@ class LogsOtlpSecretAuthorizationIntegrationTest {
     private static String condition(String service, String secretArn) {
         return ",\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\"" + service + ".amazonaws.com\","
                 + "\"kms:EncryptionContext:SecretARN\":\"" + secretArn + "\"}}";
+    }
+
+    private static String versionCondition(String version) {
+        return ",\"Condition\":{\"StringEquals\":{\"kms:EncryptionContext:SecretVersionId\":\"" + version + "\"}}";
     }
 
     private static String statement(String action, String resource, String condition) {

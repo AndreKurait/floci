@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
@@ -28,6 +29,9 @@ import io.floci.aws.services.mwaa.proxy.MwaaWebProxy;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.NamedVpcs;
+import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,6 +56,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -62,7 +67,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
+import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -89,6 +96,7 @@ class MwaaServiceTest {
     private final List<EnvironmentStatus> sentStatuses = new CopyOnWriteArrayList<>();
     private MutableClock clock;
     private AccountAwareStorageBackend<Environment> environmentStorage;
+    private ParkingStore<Environment> parkingEnvironments;
     private String currentAccount;
     private String currentRegion;
 
@@ -101,7 +109,9 @@ class MwaaServiceTest {
                 if (!"mwaa-environments.json".equals(fileName)) {
                     return AccountAwareStorageBackend.inMemory("000000000000");
                 }
-                environmentStorage = AccountAwareStorageBackend.<Environment>inMemory("000000000000");
+                parkingEnvironments = new ParkingStore<>();
+                environmentStorage = Mockito.spy(new AccountAwareStorageBackend<>(parkingEnvironments, null,
+                        "000000000000"));
                 return (AccountAwareStorageBackend<V>) (AccountAwareStorageBackend<?>) environmentStorage;
             }
         };
@@ -1028,6 +1038,7 @@ class MwaaServiceTest {
         private String storageMode = "memory";
         private AccountAwareStorageBackend<Environment> environmentStore;
         private AccountAwareStorageBackend<EnvironmentRuntime> runtimeStore;
+        private ParkingStore<Environment> parkingRealEnvironments;
 
         @BeforeEach
         @SuppressWarnings("unchecked")
@@ -1038,9 +1049,13 @@ class MwaaServiceTest {
                         TypeReference<Map<String, V>> typeReference) {
                     AccountAwareStorageBackend<V> store = AccountAwareStorageBackend.inMemory("000000000000");
                     if ("mwaa-environments.json".equals(fileName)) {
-                        // A spy, so a test can tell a write to storage from a change to the instance it holds.
-                        store = Mockito.spy(store);
-                        environmentStore = (AccountAwareStorageBackend<Environment>) store;
+                        // A spy, so a test can tell a write to storage from a change to the instance it holds,
+                        // over a store a test can park a read or a write of.
+                        parkingRealEnvironments = new ParkingStore<>();
+                        AccountAwareStorageBackend<Environment> parked = Mockito.spy(
+                                new AccountAwareStorageBackend<>(parkingRealEnvironments, null, "000000000000"));
+                        environmentStore = parked;
+                        store = (AccountAwareStorageBackend<V>) (AccountAwareStorageBackend<?>) parked;
                     } else {
                         runtimeStore = (AccountAwareStorageBackend<EnvironmentRuntime>) store;
                     }
@@ -1092,6 +1107,64 @@ class MwaaServiceTest {
             realModeService = new MwaaService(storageFactory, config, regionResolver,
                     environmentManager, proxyManager, portAllocator, s3Service, Mockito.mock(MwaaLogShipper.class),
                     events, kmsKeys, vpcEndpoints, identityCenter, queuedInstalls::add, clock);
+        }
+
+        private Environment environmentWithTags(String name) {
+            CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+            request.setTags(new LinkedHashMap<>(Map.of("owner", "platform", "env", "prod")));
+            return realModeService.createEnvironment(name, request);
+        }
+
+        /** UpdateEnvironment stores the environment, so it takes the stored lock a tag write in flight holds. */
+        @Test
+        void anUpdateWaitsForATagWriteInFlight() throws Exception {
+            String arn = environmentWithTags("update-race-env").getArn();
+            parkingRealEnvironments.parkNextWrite();
+            UpdateEnvironmentRequest update = new UpdateEnvironmentRequest();
+            update.setMaxWorkers(7);
+
+            assertOperationWaitsForParkedStore(parkingRealEnvironments,
+                    () -> realModeService.tagResource("us-east-1", arn, Map.of("env", "dev")),
+                    () -> realModeService.updateEnvironment("update-race-env", update));
+
+            assertEquals(Map.of("owner", "platform", "env", "dev"), realModeService.listTags("us-east-1", arn));
+            assertEquals(7, realModeService.getEnvironment("update-race-env").getMaxWorkers());
+        }
+
+        /** The readiness check stores the result of its probes, under the stored lock, after the probes. */
+        @Test
+        void aReadinessResultWaitsForATagWriteInFlight() throws Exception {
+            Environment environment = environmentWithTags("ready-race-env");
+            String arn = environment.getArn();
+            when(environmentManager.isReady(environment)).thenReturn(true);
+            parkingRealEnvironments.parkNextWrite();
+
+            assertOperationWaitsForParkedStore(parkingRealEnvironments,
+                    () -> realModeService.tagResource("us-east-1", arn, Map.of("env", "dev")),
+                    () -> realModeService.checkReadiness(environment));
+
+            assertEquals(EnvironmentStatus.AVAILABLE, environment.getStatus());
+            assertEquals(Map.of("owner", "platform", "env", "dev"), realModeService.listTags("us-east-1", arn));
+        }
+
+        /**
+         * An update reads the environment and stores it under the stored lock the delete takes to mark the environment
+         * DELETING, so a delete cannot finish between the read and the store and have the environment put back.
+         */
+        @Test
+        void aDeleteWaitsForAnUpdateInFlightSoTheUpdateCannotPutTheEnvironmentBack() throws Exception {
+            environmentWithTags("resurrect-env");
+            // The update's first read is before it takes the lock, so what is held is its write.
+            parkingRealEnvironments.parkNextWrite();
+            UpdateEnvironmentRequest update = new UpdateEnvironmentRequest();
+            update.setMaxWorkers(7);
+
+            assertOperationWaitsForParkedStore(parkingRealEnvironments,
+                    () -> realModeService.updateEnvironment("resurrect-env", update),
+                    () -> realModeService.deleteEnvironment("resurrect-env"));
+
+            AwsException gone = assertThrows(AwsException.class, () -> realModeService.getEnvironment("resurrect-env"));
+            assertEquals("ResourceNotFoundException", gone.getErrorCode());
         }
 
         private Environment availableEnvironment(String name) {
@@ -1156,6 +1229,27 @@ class MwaaServiceTest {
             verify(proxyManager, Mockito.never()).callRestApi(any(), any());
         }
 
+        // Catches: a private environment's web server any VPC reaches.
+        @Test
+        @SuppressWarnings("unchecked")
+        void aPrivateWebServerIsReachedInItsSubnetsVpcAndAPublicOneInAny() {
+            realModeService.vpcResources = new NamedVpcs();
+            Environment environment = realModeService.createEnvironment("placed-env",
+                    createRequest("arn:aws:s3:::my-bucket", "dags"));
+            ArgumentCaptor<Supplier<VpcResource>> vpc = ArgumentCaptor.forClass(Supplier.class);
+            verify(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(),
+                    any(), vpc.capture());
+
+            environment.setWebserverAccessMode("PRIVATE_ONLY");
+            assertEquals(NamedVpcs.named("000000000000", "us-east-1", NamedVpcs.OF_ITS_SUBNETS, "subnet-1",
+                    "subnet-2"), vpc.getValue().get());
+            environment.setWebserverAccessMode("PUBLIC_ONLY");
+            assertNull(vpc.getValue().get());
+            environment.setWebserverAccessMode("PRIVATE_ONLY");
+            environment.setNetworkConfiguration(null);
+            assertEquals(VpcResource.UNKNOWN, vpc.getValue().get());
+        }
+
         @Test
         void identityCenterUsersSignInThroughTheProxyAndInvokeRestApiIsRefused() throws Exception {
             IdentityCenterSignIn signIn = Mockito.mock(IdentityCenterSignIn.class);
@@ -1170,7 +1264,8 @@ class MwaaServiceTest {
 
             assertEquals("ValidationException", error.getErrorCode());
             verify(proxyManager, Mockito.never()).callRestApi(any(), any());
-            verify(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(), eq(signIn));
+            verify(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(), eq(signIn),
+                    any());
         }
 
         @Test
@@ -1220,7 +1315,7 @@ class MwaaServiceTest {
                     ArgumentCaptor.forClass(MwaaWebProxy.TokenValidator.class);
             ArgumentCaptor<MwaaWebProxy.AirflowAccount> account = ArgumentCaptor.forClass(MwaaWebProxy.AirflowAccount.class);
             verify(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), webTokenValidator.capture(),
-                    account.capture(), any());
+                    account.capture(), any(), any());
             assertEquals(new MwaaWebProxy.AirflowAccount("admin", "generated-pw", "2.10.5"), account.getValue());
             String identity = realModeService.environmentIdentity(environment);
             assertTrue(webTokenValidator.getValue().isValid(identity, token));
@@ -1240,7 +1335,7 @@ class MwaaServiceTest {
             String secondToken = (String) realModeService.createWebLoginToken("reused-env", "root").get("WebToken");
 
             verify(proxyManager, Mockito.times(2)).startProxy(any(), anyInt(), any(), anyInt(), any(), any(),
-                    validators.capture(), any(), any());
+                    validators.capture(), any(), any(), any());
             MwaaWebProxy.TokenValidator firstProxy = validators.getAllValues().get(0);
             MwaaWebProxy.TokenValidator secondProxy = validators.getAllValues().get(1);
             assertTrue(secondProxy.isValid(identity, secondToken));
@@ -1275,7 +1370,8 @@ class MwaaServiceTest {
             // under us between allocate() and bind()). The port must not leak, and whatever
             // startEnvironment() already started must get torn down, not orphaned.
             Mockito.doThrow(new RuntimeException("bind failed"))
-                    .when(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(), any());
+                    .when(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(), any(),
+                            any());
 
             Environment environment = realModeService.createEnvironment("failed-proxy-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
@@ -1345,7 +1441,7 @@ class MwaaServiceTest {
 
             assertEquals(EnvironmentStatus.CREATING, stored("endpoints-env").getStatus());
             verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), eq(8701), any(), anyInt(), any(), any(),
-                    any(), any(), any());
+                    any(), any(), any(), any());
             verify(environmentManager).restartEnvironment(eq(environment), eq("2.10.5"), any(), any(), any());
             verify(environmentManager, Mockito.never()).startEnvironment(any(), any(), any(), any(), any());
             assertEquals(url, environment.getWebserverUrl());
@@ -1499,7 +1595,13 @@ class MwaaServiceTest {
 
             UpdateEnvironmentRequest newPath = new UpdateEnvironmentRequest();
             newPath.setPluginsS3Path("plugins-2.zip");
-            assertNull(realModeService.updateEnvironment("moved-plugins-env", newPath).getPluginsS3ObjectVersion());
+            CountDownLatch release = blockUpdateBeforeItStarts();
+            try {
+                assertNull(realModeService.updateEnvironment("moved-plugins-env", newPath)
+                        .getPluginsS3ObjectVersion());
+            } finally {
+                release.countDown();
+            }
         }
 
         @Test
@@ -1516,11 +1618,16 @@ class MwaaServiceTest {
             UpdateEnvironmentRequest newBucket = new UpdateEnvironmentRequest();
             newBucket.setSourceBucketArn("arn:aws:s3:::my-other-bucket");
             newBucket.setRequirementsS3ObjectVersion("v4");
-            Environment updated = realModeService.updateEnvironment("moved-bucket-env", newBucket);
+            CountDownLatch release = blockUpdateBeforeItStarts();
+            try {
+                Environment updated = realModeService.updateEnvironment("moved-bucket-env", newBucket);
 
-            assertNull(updated.getPluginsS3ObjectVersion());
-            assertEquals("v4", updated.getRequirementsS3ObjectVersion());
-            assertNull(updated.getStartupScriptS3ObjectVersion());
+                assertNull(updated.getPluginsS3ObjectVersion());
+                assertEquals("v4", updated.getRequirementsS3ObjectVersion());
+                assertNull(updated.getStartupScriptS3ObjectVersion());
+            } finally {
+                release.countDown();
+            }
         }
 
         @Test
@@ -1698,7 +1805,7 @@ class MwaaServiceTest {
             ArgumentCaptor<MwaaWebProxy.TokenValidator> webTokens =
                     ArgumentCaptor.forClass(MwaaWebProxy.TokenValidator.class);
             verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), eq(8705), any(), anyInt(), any(), any(),
-                    webTokens.capture(), any(), any());
+                    webTokens.capture(), any(), any(), any());
             assertTrue(webTokens.getValue().isValid(realModeService.environmentIdentity(stored), token));
         }
 
@@ -1719,7 +1826,7 @@ class MwaaServiceTest {
                     createRequest("arn:aws:s3:::my-bucket", "dags")));
             downloaded.countDown();
             verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), anyInt(), any(), anyInt(), any(), any(),
-                    any(), any(), any());
+                    any(), any(), any(), any());
             verify(environmentManager).prepareNewEnvironment(any());
         }
 
@@ -1803,7 +1910,7 @@ class MwaaServiceTest {
             verify(environmentManager, Mockito.never()).copyDagFile(any(), any(), any());
             release.countDown();
             verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), anyInt(), any(), anyInt(), any(), any(),
-                    any(), any(), any());
+                    any(), any(), any(), any());
             await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
                 realModeService.syncDags(stored);
                 verify(environmentManager).copyDagFile(stored, new DagFile(null, "dag.py"), content);
@@ -1901,9 +2008,13 @@ class MwaaServiceTest {
         void shutdownRemovesTheVolumesOfEnvironmentsKeptInMemoryOnly() {
             Environment environment = realModeService.createEnvironment("memory-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
+            realModeService.createEnvironment("other-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+            SideBySideStops stops = new SideBySideStops(2);
+            Mockito.doAnswer(stops).when(environmentManager).stopEnvironment(any());
 
             realModeService.shutdown();
 
+            stops.assertBegunTogether();
             verify(environmentManager).stopEnvironment(environment);
             verify(environmentManager, Mockito.never()).stopContainers(any());
         }
@@ -1940,7 +2051,7 @@ class MwaaServiceTest {
             verify(portAllocator).markReserved(8705);
             ArgumentCaptor<MwaaWebProxy.AirflowAccount> account = ArgumentCaptor.forClass(MwaaWebProxy.AirflowAccount.class);
             verify(proxyManager).startProxy(eq("000000000000/us-east-1/kept-env"), eq(8705), any(), anyInt(), any(),
-                    any(), any(), account.capture(), any());
+                    any(), any(), account.capture(), any(), any());
             assertEquals(new MwaaWebProxy.AirflowAccount("admin", "saved-admin-pw", "2.10.5"), account.getValue());
             Environment restored = stored("kept-env");
             assertEquals(EnvironmentStatus.MAINTENANCE, restored.getStatus());
@@ -2062,7 +2173,7 @@ class MwaaServiceTest {
 
             realModeService.checkReadiness(stored);
             verify(proxyManager, Mockito.timeout(10_000).times(2)).startProxy(any(), anyInt(), any(), anyInt(), any(),
-                    any(), any(), any(), any());
+                    any(), any(), any(), any(), any());
             Mockito.doReturn(requirements).when(s3Service).getObject("my-bucket", "requirements.txt");
 
             await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
@@ -2214,7 +2325,7 @@ class MwaaServiceTest {
             Mockito.verifyNoInteractions(s3Service);
             verify(proxyManager).startProxy(eq("000000000000/us-east-1/survivor-env"), eq(8705), any(), anyInt(),
                     any(), any(), any(), eq(new MwaaWebProxy.AirflowAccount("admin", "running-admin-pw", "2.10.5")),
-                    any());
+                    any(), any());
             assertEquals(EnvironmentStatus.MAINTENANCE, stored.getStatus());
         }
 
@@ -2319,7 +2430,8 @@ class MwaaServiceTest {
                 return true;
             });
             Mockito.doThrow(new RuntimeException("Address already in use"))
-                    .when(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(), any());
+                    .when(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(), any(),
+                            any());
 
             assertThrows(CompletionException.class, () -> realModeService.restorePersistedRuntime().join());
 
@@ -2418,7 +2530,7 @@ class MwaaServiceTest {
             verify(environmentManager).stopOwnContainers(stored);
             verify(environmentManager, Mockito.never()).stopEnvironment(any());
             verify(proxyManager, Mockito.never()).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(),
-                    any(), any());
+                    any(), any(), any());
         }
 
         @Test
@@ -2512,7 +2624,7 @@ class MwaaServiceTest {
 
             verify(environmentManager).stopEnvironment(stored);
             verify(proxyManager, Mockito.never()).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(),
-                    any(), any());
+                    any(), any(), any());
             assertTrue(environmentStore.getForAccount("000000000000", "us-east-1/deleted-mid-restore-env").isEmpty());
             assertTrue(runtimeStore.getForAccount("000000000000", "us-east-1/deleted-mid-restore-env").isEmpty());
         }
@@ -2571,7 +2683,7 @@ class MwaaServiceTest {
             verify(environmentManager, Mockito.never()).stopEnvironment(any());
             verify(portAllocator).release(8705);
             verify(proxyManager, Mockito.never()).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(),
-                    any(), any());
+                    any(), any(), any());
         }
 
         @Test
@@ -2614,12 +2726,13 @@ class MwaaServiceTest {
         void aRestoredEnvironmentWhosePortIsTakenGetsANewWebserverUrl() {
             storedSecrets(storedEnvironment("moved-env", EnvironmentStatus.AVAILABLE));
             Mockito.doThrow(new RuntimeException("Address already in use"))
-                    .when(proxyManager).startProxy(any(), eq(8705), any(), anyInt(), any(), any(), any(), any(), any());
+                    .when(proxyManager).startProxy(any(), eq(8705), any(), anyInt(), any(), any(), any(), any(), any(),
+                            any());
 
             realModeService.restorePersistedRuntime().join();
 
             verify(portAllocator).release(8705);
-            verify(proxyManager).startProxy(any(), eq(8701), any(), anyInt(), any(), any(), any(), any(), any());
+            verify(proxyManager).startProxy(any(), eq(8701), any(), anyInt(), any(), any(), any(), any(), any(), any());
             assertEquals("http://floci.test:8701", stored("moved-env").getWebserverUrl());
         }
 
@@ -2628,7 +2741,8 @@ class MwaaServiceTest {
             Environment stored = storedEnvironment("no-proxy-env", EnvironmentStatus.AVAILABLE);
             storedSecrets(stored);
             Mockito.doThrow(new RuntimeException("Address already in use"))
-                    .when(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(), any());
+                    .when(proxyManager).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(), any(),
+                            any());
 
             assertThrows(CompletionException.class, () -> realModeService.restorePersistedRuntime().join());
 
@@ -2669,7 +2783,7 @@ class MwaaServiceTest {
         /** Waits for the update's containers to have been started {@code times} times, and its proxy with them. */
         private void awaitStarts(int times) {
             verify(proxyManager, Mockito.timeout(10_000).times(times)).startProxy(any(), eq(8705), any(), anyInt(),
-                    any(), any(), any(), any(), any());
+                    any(), any(), any(), any(), any(), any());
         }
 
         private EnvironmentStatus polled(Environment environment) {
@@ -3120,6 +3234,19 @@ class MwaaServiceTest {
             verify(environmentManager).stopEnvironment(any());
         }
 
+        /**
+         * Holds an update's background part at its first step until the returned latch is released. With these mocks
+         * it then fails and puts the old settings back into the environment the update returned.
+         */
+        private CountDownLatch blockUpdateBeforeItStarts() {
+            CountDownLatch release = new CountDownLatch(1);
+            Mockito.doAnswer(invocation -> {
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+                return null;
+            }).when(proxyManager).stopProxy(any());
+            return release;
+        }
+
         /** Holds the restore's restart, once it has begun, until the returned latch is released. */
         private CountDownLatch blockRestart(CountDownLatch started) {
             CountDownLatch release = new CountDownLatch(1);
@@ -3189,5 +3316,45 @@ class MwaaServiceTest {
         assertFalse(json.contains("db-secret"), json);
         assertFalse(json.contains("fernet-secret"), json);
         assertFalse(json.contains("admin-secret"), json);
+    }
+
+    /** Tags are an authorization input: a store that refuses a tag or untag write must leave readers the stored tags. */
+    @Test
+    void aRefusedTagOrUntagWriteLeavesTheStoredTags() {
+        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+        request.setTags(new LinkedHashMap<>(Map.of("owner", "platform", "env", "prod")));
+        String arn = mwaaService.createEnvironment("tagged-env", request).getArn();
+        Mockito.doThrow(new IllegalStateException("the environment store refused the write"))
+                .when(environmentStorage).putForAccount(any(), any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> mwaaService.tagResource("us-east-1", arn, Map.of("env", "dev", "extra", "x")));
+        assertEquals(Map.of("owner", "platform", "env", "prod"), mwaaService.listTags("us-east-1", arn));
+        assertThrows(IllegalStateException.class,
+                () -> mwaaService.untagResource("us-east-1", arn, List.of("owner", "env")));
+        assertEquals(Map.of("owner", "platform", "env", "prod"), mwaaService.listTags("us-east-1", arn));
+
+        Mockito.doCallRealMethod().when(environmentStorage).putForAccount(any(), any(), any());
+        mwaaService.untagResource("us-east-1", arn, List.of("owner"));
+        assertEquals(Map.of("env", "prod"), mwaaService.listTags("us-east-1", arn));
+    }
+
+    /**
+     * A tag write reads the stored environment, changes its tags and stores it, and a failed store gives it its old
+     * tags back: it takes the environment's stored lock, as the environment's other writes do, so two tag writes never
+     * interleave and a delete cannot be undone by a tag write that read the environment before it.
+     */
+    @Test
+    void aTagWriteInFlightHoldsTheEnvironmentsStoredLock() throws Exception {
+        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+        request.setTags(new LinkedHashMap<>(Map.of("owner", "platform", "env", "prod")));
+        String arn = mwaaService.createEnvironment("locked-env", request).getArn();
+        parkingEnvironments.parkNextWrite();
+
+        assertOperationWaitsForParkedStore(parkingEnvironments,
+                () -> mwaaService.tagResource("us-east-1", arn, Map.of("env", "dev")),
+                () -> mwaaService.untagResource("us-east-1", arn, List.of("owner")));
+
+        assertEquals(Map.of("env", "dev"), mwaaService.listTags("us-east-1", arn));
     }
 }

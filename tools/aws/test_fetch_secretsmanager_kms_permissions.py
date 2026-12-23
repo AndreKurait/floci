@@ -1,82 +1,93 @@
-"""Tests for fetch_secretsmanager_kms_permissions.py."""
-import json
-
+"""Tests for fetch_secretsmanager_kms_permissions.py: what AWS's Secrets Manager pages say a caller needs of AWS KMS."""
 import pytest
 
 import fetch_secretsmanager_kms_permissions as f
 
-CALLER = ("When Secrets Manager uses a KMS key in cryptographic operations, it acts on behalf of the user who is "
-          "accessing or updating the secret value.")
-VIA = ("To allow the KMS key to be used only for requests that originate in Secrets Manager, in the permissions "
-       "policy, you can use the [kms:ViaService condition key](https://docs.aws.amazon.com/kms#via) with the "
-       "`secretsmanager.{{<Region>}}.amazonaws.com` value.")
-CALLS = ("Secrets Manager calls the [Decrypt](https://docs.aws.amazon.com/kms/API_Decrypt.html) operation in response "
-         "to the following Secrets Manager operations.")
-READS = ("+ [GetSecretValue](https://docs.aws.amazon.com/a.html) and [BatchGetSecretValue]"
-         "(https://docs.aws.amazon.com/b.html) – Secrets Manager decrypts the secret value before returning it to the "
-         "caller.")
-CONTEXT = ("In its [GenerateDataKey](https://docs.aws.amazon.com/g.html) and [Decrypt](https://docs.aws.amazon.com/"
-           "d.html) requests to AWS KMS, Secrets Manager uses an encryption context with two name–value pairs that "
-           "identify the secret and its version")
-ARN = "The key is `SecretARN`. The value is the Amazon Resource Name (ARN) of the secret."
-VERSION = "The key is `SecretVersionId`. The value is the version ID."
-PAGE = f"""## Permissions for the KMS key
-{CALLER} You can grant permissions in an IAM policy or a key policy.
 
-{VIA}
-
-**Decrypt**
-{CALLS}
-{READS} For batch commands, Secrets Manager can reuse the decrypted key.
-+ PutSecretValue – Secrets Manager decrypts the existing secret value.
-
-## Secrets Manager encryption context
-{CONTEXT}, as shown in the following example.
-+ **SecretARN** – The first name–value pair identifies the secret. {ARN}
-+ **SecretVersionId** – The second name–value pair identifies the version of the secret. {VERSION}
-"""
+def api_page(paragraph: str) -> str:
+    return f'<div id="main-col-body"><p>{paragraph}</p></div>'
 
 
-def test_the_request_a_read_makes_is_copied_with_what_each_sentence_names():
-    built = f.build({f.PAGE: PAGE}.__getitem__)
-    assert built["caller"] == {"sentence": CALLER}
-    assert (built["viaService"]["key"], built["viaService"]["endpoint"]) == ("kms:ViaService", "secretsmanager")
-    assert built["decrypt"]["kmsOperation"] == "Decrypt"
-    assert built["decrypt"]["operations"] == ["GetSecretValue", "BatchGetSecretValue"]
-    context = {key: value for key, value in built["context"].items() if key != "sentences"}
-    assert context == {"named": "encryption context", "kmsOperations": ["GenerateDataKey", "Decrypt"],
-                       "key": "SecretARN", "arn": "secret", "versionKey": "SecretVersionId"}
-    assert built["context"]["sentences"][1:] == [ARN, VERSION]
+GET = api_page("Required permissions: <code>secretsmanager:GetSecretValue</code>. If the secret is encrypted using a "
+               "customer-managed key instead of the AWS managed key <code>aws/secretsmanager</code>, then you also "
+               "need <code>kms:Decrypt</code> permissions for that key. For more information, see IAM policy actions.")
+UPDATE = api_page("Required permissions: <code>secretsmanager:UpdateSecret</code>. If you use a customer managed key, "
+                  "you must also have <code>kms:GenerateDataKey</code>, <code>kms:Encrypt</code>, and "
+                  "<code>kms:Decrypt</code> permissions on the key. If you change the KMS key and you don't have "
+                  "<code>kms:Encrypt</code> permission to the new key, Secrets Manager does not re-encrypt existing "
+                  "secret versions with the new key.")
+ENCRYPTION = """<div id="main-col-body">
+<p>To allow the KMS key to be used only for requests that originate in Secrets Manager, in the permissions policy, you
+can use the <code>kms:ViaService</code> condition key with the <code>secretsmanager.<i>&lt;Region&gt;</i>.amazonaws.com</code>
+value.</p>
+<dl>
+<dt><b><span class="term">GenerateDataKey</span></b></dt>
+<dd><p>Secrets Manager calls the AWS KMS <a href="x">GenerateDataKey</a> operation in response to the following Secrets
+Manager operations.</p>
+<ul class="itemizedlist"><li class="listitem"><p><a href="y">CreateSecret</a> – If the new secret includes a secret
+value, Secrets Manager requests a new data key to encrypt it. </p></li><li class="listitem"><p><a href="z">UpdateSecret</a>
+– If you change the secret value or the KMS key, Secrets Manager requests a new data key.</p></li></ul></dd>
+<dt><b><span class="term">Decrypt</span></b></dt>
+<dd><p>Secrets Manager calls the Decrypt operation in response to the following Secrets Manager operations.</p>
+<ul class="itemizedlist"><li class="listitem"><p><a href="a">GetSecretValue</a> and <a href="b">BatchGetSecretValue</a>
+– Secrets Manager decrypts the secret value before returning it to the caller.</p></li></ul></dd>
+</dl>
+<p>In its GenerateDataKey and Decrypt requests to AWS KMS, Secrets Manager uses an encryption context with two
+name–value pairs that identify the secret and its version.</p>
+<p><code>SecretARN</code> – The first name–value pair identifies the secret. The key is <code>SecretARN</code>.</p>
+<p><code>SecretVersionId</code> – The second name–value pair identifies the version of the secret. The key is
+<code>SecretVersionId</code>.</p>
+</div>"""
 
 
-@pytest.mark.parametrize("said, changed", [
-    (CALLER, CALLER.replace("on behalf of the user", "for the service")),
-    (VIA, VIA.replace("only for requests that originate in", "by")),
-    (CALLS, CALLS.replace("in response to", "for")),
-    (READS, READS.replace("before returning it to the caller", "")),
-    (CONTEXT, CONTEXT.replace("two name", "three name")),
-    (ARN, ARN.replace("Amazon Resource Name (ARN)", "name")),
-    (VERSION, ""),
-    # Said twice, or the reads listed elsewhere than under the operation they call.
-    (ARN, ARN + " " + ARN),
-    (CALLS, CALLS + "\n+ Other.\n\nAnother paragraph.\n"),
-])
-def test_a_page_in_another_form_fails_rather_than_dropping_a_check(said, changed):
-    assert said in PAGE
-    with pytest.raises(ValueError):
-        f.build({f.PAGE: PAGE.replace(said, changed)}.__getitem__)
+def test_the_required_permissions_sentences_naming_a_kms_action_are_read() -> None:
+    assert f.required("GetSecretValue", GET)["needed"] == [{
+        "sentence": "If the secret is encrypted using a customer-managed key instead of the AWS managed key "
+                    "aws/secretsmanager, then you also need kms:Decrypt permissions for that key.",
+        "actions": ["kms:Decrypt"]}]
+    update = f.required("UpdateSecret", UPDATE)
+    assert update["needed"][0]["actions"] == ["kms:GenerateDataKey", "kms:Encrypt", "kms:Decrypt"]
+    assert update["notNeeded"][0]["actions"] == ["kms:Encrypt"]
 
 
-def test_the_file_is_stale_when_the_page_says_something_else_its_date_aside():
-    vendored = json.loads(json.dumps(f.build({f.PAGE: PAGE}.__getitem__)))
-    vendored["_source"]["retrieved"] = "2000-01-01"
-    assert not f.stale(vendored, {f.PAGE: PAGE})
-    assert f.stale(vendored, {f.PAGE: PAGE.replace("`SecretARN`", "`SecretArn`")})
+def test_a_kms_key_other_than_the_aws_managed_one_is_read_from_the_paragraph_after() -> None:
+    create = ('<div id="main-col-body"><p>Required permissions: <code>secretsmanager:CreateSecret</code>.</p>'
+              "<p>To encrypt the secret with a KMS key other than <code>aws/secretsmanager</code>, you need "
+              "<code>kms:GenerateDataKey</code> and <code>kms:Decrypt</code> permission to the key.</p></div>")
+    assert f.required("CreateSecret", create)["needed"] == [{
+        "sentence": "To encrypt the secret with a KMS key other than aws/secretsmanager, you need "
+                    "kms:GenerateDataKey and kms:Decrypt permission to the key.",
+        "actions": ["kms:GenerateDataKey", "kms:Decrypt"]}]
 
 
-def test_a_page_that_cannot_be_read_is_not_the_files_fault(capsys):
-    def unreachable(url):
-        raise OSError("timed out")
+def test_a_kms_sentence_in_another_wording_or_none_is_refused() -> None:
+    with pytest.raises(ValueError, match="no wording it used"):
+        f.required("GetSecretValue", api_page("Required permissions: secretsmanager:GetSecretValue. You also need "
+                                              "kms:Decrypt."))
+    with pytest.raises(ValueError, match="no longer names"):
+        f.required("GetSecretValue", api_page("Required permissions: secretsmanager:GetSecretValue."))
 
-    assert f.main(["--verify"], fetch=unreachable) == 2
-    assert "could not read" in capsys.readouterr().err
+
+def test_the_operations_each_kms_operation_is_called_for_are_read() -> None:
+    calls = f.calls(ENCRYPTION)
+    assert sorted(calls["GenerateDataKey"]["operations"]) == ["CreateSecret", "UpdateSecret"]
+    assert sorted(calls["Decrypt"]["operations"]) == ["BatchGetSecretValue", "GetSecretValue"]
+    assert calls["GenerateDataKey"]["operations"]["CreateSecret"].startswith(
+        "If the new secret includes a secret value")
+
+
+def test_the_via_service_value_and_the_encryption_context_are_read() -> None:
+    assert f.via_service(ENCRYPTION)["value"] == "secretsmanager.<Region>.amazonaws.com"
+    context = f.context(ENCRYPTION)
+    assert context["operations"] == ["GenerateDataKey", "Decrypt"]
+    assert context["pairs"] == {"SecretARN": "secret", "SecretVersionId": "version of the secret"}
+
+
+def test_a_page_that_no_longer_lists_an_operation_is_stale() -> None:
+    pages = {f.API_PAGE.format(operation=operation): (UPDATE if operation == "UpdateSecret" else GET)
+             for operation in f.REQUIRED}
+    pages[f.ENCRYPTION] = ENCRYPTION
+    built = f.build(pages)
+    assert f.stale(built, pages) is False
+    pages[f.ENCRYPTION] = ENCRYPTION.replace("<a href=\"b\">BatchGetSecretValue</a>", "<a href=\"b\">ListSecrets</a>")
+    assert f.stale(built, pages) is True

@@ -17,12 +17,8 @@ public class SecretVersion {
     private List<String> versionStages;
     private Instant createdDate;
     private Instant lastAccessedDate;
-    /**
-     * The ARN of the key of the account that encrypts this version; null under the AWS managed key, and then left out
-     * of what is stored, which stays as it was before versions recorded it.
-     */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private String encryptionKeyArn;
+    private String kmsKey;
+    private String previousKmsKey;
 
     public SecretVersion() {
     }
@@ -75,11 +71,30 @@ public class SecretVersion {
         this.lastAccessedDate = lastAccessedDate;
     }
 
-    public String getEncryptionKeyArn() {
-        return encryptionKeyArn;
+    /**
+     * The key the value was encrypted with as it was stored, by its ARN, or {@code alias/aws/secretsmanager} for the
+     * AWS managed key; null for a version with no value, or one stored before its key was recorded.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getKmsKey() {
+        return kmsKey;
     }
 
-    public void setEncryptionKeyArn(String encryptionKeyArn) {
-        this.encryptionKeyArn = encryptionKeyArn;
+    public void setKmsKey(String kmsKey) {
+        this.kmsKey = kmsKey;
+    }
+
+    /**
+     * The key the value was encrypted with before the secret's key changed and it was encrypted again with
+     * {@link #getKmsKey}, which decrypts it still: "To avoid locking you out of the secret, Secrets Manager keeps all
+     * existing versions encrypted with the previous key". Null for a value encrypted once.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getPreviousKmsKey() {
+        return previousKmsKey;
+    }
+
+    public void setPreviousKmsKey(String previousKmsKey) {
+        this.previousKmsKey = previousKmsKey;
     }
 }
