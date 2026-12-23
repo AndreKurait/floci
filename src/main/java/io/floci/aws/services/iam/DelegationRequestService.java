@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -64,7 +65,8 @@ import java.util.regex.Pattern;
  * announces the expiry, which is why they are published in a finally rather than on the way out.
  */
 @ApplicationScoped
-public class DelegationRequestService implements DelegationRequestOwnership, Resettable {
+public class DelegationRequestService
+        implements DelegationRequestOwnership, Resettable, AccountPurgeable {
 
     /** {@code delegationRequestIdType}, and the "dr-" prefix the reference's own examples carry. */
     private static final String ID_PREFIX = "dr-";
@@ -820,6 +822,57 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
     public void clear() {
         ownershipVersion.incrementAndGet();
         ownedRequests.set(null);
+    }
+
+    /**
+     * Drops every delegation request a closed account takes part in, and the view of who owns what
+     * that was built from them.
+     *
+     * <p>This deletes stored records, which the purge contract otherwise leaves to the storage
+     * purge that follows, for two reasons. The view of who owns what is read straight from the
+     * store and only a write bumps its version, so the storage purge deleting rows behind it would
+     * leave the view naming requests that no longer exist; and a request another account filed
+     * against the closed one is stored under that other account, where the storage purge never
+     * looks.
+     *
+     * <p>The requests the closed account filed are deleted, which also ends any exchange token the
+     * closed account was holding for redemption. A request another account filed that names the
+     * closed account as its owner account is the closed account's inbox: it is deleted too, and
+     * its exchange token goes with it, so an account opened later under the same id owns none of
+     * it, is not granted what the owner's policies grant on it and cannot read it. The partner who
+     * filed it is told it expired, the way a lapsed window is announced, because the request will
+     * not be there to read for itself: {@code GetDelegationRequest} hides a request aimed at an
+     * account from every other.
+     *
+     * <p>A purge that is run again finds nothing more to drop.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        Instant now = clock.instant();
+        List<DelegationNotifier.Notice> notices = new ArrayList<>();
+        try {
+            synchronized (requestLock) {
+                for (DelegationRequest request : requests.scanAllAccounts()) {
+                    if (accountId.equals(request.getRequestorId())) {
+                        requests.deleteForAccount(accountId, request.getDelegationRequestId());
+                    } else if (accountId.equals(request.getOwnerAccountId())) {
+                        if (request.getState() != DelegationRequestState.EXPIRED) {
+                            request.setState(DelegationRequestState.EXPIRED);
+                            request.setUpdatedTime(now);
+                            request.setExpirationTime(null);
+                            request.setExchangeToken(null);
+                            notices.add(DelegationNotifier.Notice.stateChange(request));
+                        }
+                        requests.deleteForAccount(request.getRequestorId(),
+                                request.getDelegationRequestId());
+                    }
+                }
+                ownershipVersion.incrementAndGet();
+                ownedRequests.set(null);
+            }
+        } finally {
+            notifier.publish(notices);
+        }
     }
 
     private void put(DelegationRequest request) {
