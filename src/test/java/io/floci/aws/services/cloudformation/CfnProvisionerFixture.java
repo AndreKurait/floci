@@ -113,6 +113,7 @@ import io.floci.aws.services.cloudformation.provisioners.IamGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamInlinePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamInstanceProfileCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamManagedPolicyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IamOidcProviderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamRoleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamServiceLinkedRoleCfnProvisioner;
@@ -614,6 +615,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new IamGroupCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamUserToGroupAdditionCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamInlinePolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamOidcProviderCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService),
+                        ssoAdminService == null ? mock(SsoAdminService.class) : ssoAdminService));
                 discovered.add(new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
             }
             if (eksService != null) {

@@ -62,6 +62,12 @@
     "a": {"Path": "/old/", "ManagedPolicyArns": ["arn:aws:iam::aws:policy/ReadOnlyAccess", "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"], "Policies": [{"PolicyName": "changed", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}, {"PolicyName": "dropped", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}]},
     "b": {"ManagedPolicyArns": ["arn:aws:iam::aws:policy/ReadOnlyAccess", "arn:aws:iam::aws:policy/SecurityAudit"], "Policies": [{"PolicyName": "changed", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}, {"PolicyName": "added", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}]}
   },
+  "IamOidcProvider": {
+    "type": "AWS::IAM::OIDCProvider",
+    "fixed": {"Url": "https://{S}.example.com/issuer"},
+    "a": {"ClientIdList": ["kept", "dropped"], "ThumbprintList": ["1111111111111111111111111111111111111111"], "ContextProvider": {"SubjectSourceKey": "sub", "SubjectTypeValue": "user", "KeyDefinitionList": [{"SourceKey": "department", "TargetKey": "team"}]}, "Tags": [{"Key": "stage", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ClientIdList": ["kept", "added"], "ThumbprintList": ["2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333"], "ContextProvider": {"SubjectSourceKey": "email", "SubjectTypeSourceKey": "kind"}, "Tags": [{"Key": "stage", "Value": "new"}]}
+  },
   "IamUserToGroupAddition": {
     "type": "AWS::IAM::UserToGroupAddition",
     "extra": {"One": {"Type": "AWS::IAM::Group"}, "Two": {"Type": "AWS::IAM::Group"}},

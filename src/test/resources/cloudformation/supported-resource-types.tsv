@@ -173,6 +173,7 @@ AWS::IAM::Group	IamGroupCfnProvisioner
 AWS::IAM::GroupPolicy	IamInlinePolicyCfnProvisioner
 AWS::IAM::InstanceProfile	IamInstanceProfileCfnProvisioner
 AWS::IAM::ManagedPolicy	IamManagedPolicyCfnProvisioner
+AWS::IAM::OIDCProvider	IamOidcProviderCfnProvisioner
 AWS::IAM::Policy	IamPolicyCfnProvisioner
 AWS::IAM::Role	IamRoleCfnProvisioner
 AWS::IAM::RolePolicy	IamInlinePolicyCfnProvisioner

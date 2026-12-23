@@ -173,6 +173,7 @@ AWS::IAM::Group	engine
 AWS::IAM::GroupPolicy	engine
 AWS::IAM::InstanceProfile	provisioner
 AWS::IAM::ManagedPolicy	engine
+AWS::IAM::OIDCProvider	engine
 AWS::IAM::Policy	unchecked:not read yet
 AWS::IAM::Role	unchecked:not read yet
 AWS::IAM::RolePolicy	engine
