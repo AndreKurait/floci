@@ -132,6 +132,25 @@ class AccountAwareLegacyOwnerTest {
     }
 
     @Test
+    void aStoreWhoseOwnerNeedsTheKeyAndTheValueTogetherIsGivenBothAndNoOtherAccountGetsAnEntry() {
+        Item matching = new Item(OWNER, "first");
+        Item mismatched = new Item(OTHER, "second");
+        raw.put("here/first", matching);
+        raw.put("there/second", mismatched);
+
+        AccountAwareStorageBackend.registerLegacyOwnerByEntry(storage,
+                (key, item) -> key.equals("here/" + item.marker()) ? item.account() : null);
+
+        assertEquals(Set.of(OWNER + "/here/first", DEFAULT_ACCOUNT + "/there/second"), raw.keys());
+        raw.clear();
+        raw.put("here/first", matching);
+        assertAll(
+                () -> assertTrue(readAs(OTHER, "here/first").isEmpty()),
+                () -> assertTrue(readAs(DEFAULT_ACCOUNT, "here/first").isEmpty()),
+                () -> assertSame(matching, readAs(OWNER, "here/first").orElseThrow()));
+    }
+
+    @Test
     void loadingEntriesFromBeforeAccountsMovesThemToTheirOwners() {
         storage.registerLegacyOwner(Item::account);
         Item owned = new Item(OWNER, "owned");

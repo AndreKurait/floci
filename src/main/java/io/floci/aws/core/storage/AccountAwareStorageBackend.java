@@ -419,6 +419,18 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
     }
 
     /**
+     * {@link #registerLegacyOwner(StorageBackend, Function)} for a store whose owner takes the key and the value
+     * together, as a shadow kept under {@code <region>:<thing>:<name>} whose value names its thing: the key tells the
+     * Region, the value the name, and the thing's own entry the account.
+     */
+    public static <V> void registerLegacyOwnerByEntry(StorageBackend<String, V> store,
+                                                      BiFunction<String, V, String> owner) {
+        if (store instanceof AccountAwareStorageBackend<V> aware) {
+            aware.registerOwner(Objects.requireNonNull(owner, "owner"));
+        }
+    }
+
+    /**
      * Gives entries of {@code followers} saved before accounts, whose values name no owner, to the account owning the
      * entry of {@code leaders} they belong to, as a parameter's history belongs to its parameter: for each leader still
      * under a key with no account prefix, the follower under the key {@code followerKey} makes of that key and leader.
