@@ -21,6 +21,11 @@ import software.amazon.awssdk.services.lambda.model.Runtime;
 import software.amazon.awssdk.services.lambda.model.UpdateFunctionCodeResponse;
 import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
@@ -116,6 +121,38 @@ class LambdaFunctionS3ReadIamIntegrationTest extends LambdaS3ReadIamTestSupport 
         assertUpdateRefused(deployer, OTHER_ACCOUNT, function, ownersBucket, OUTSIDE_REFUSAL);
         assertUpdated(reader, function, ownersBucket);
         assertUpdated(reader, function, callersBucket);
+    }
+
+    /** The caller has a function with the package, from which the updated one can take it. */
+    @Test
+    void anotherAccountsFunctionOffersItsOwnerTheZipItsCallerGaveIt() throws Exception {
+        String function = inlineFunction(OTHER_ACCOUNT);
+        try (LambdaClient owner = lambda(AwsBasicCredentials.create(OTHER_ACCOUNT, "test"))) {
+            owner.addPermission(r -> r.functionName(function).statementId("deployers")
+                    .action("lambda:UpdateFunctionCode").principal(ACCOUNT));
+        }
+        String bucket = bucketWithPackage(ACCOUNT);
+        AwsCredentials reader = user(policy(ALLOW_PUBLISH, ALLOW_READ));
+        assertCreated(reader, bucket, null, PACKAGE);
+
+        assertUpdated(reader, function, bucket);
+
+        assertCode(OTHER_ACCOUNT, function, PACKAGE);
+        assertEquals(sha256(PACKAGE), sha256(offeredCode(OTHER_ACCOUNT, function)));
+    }
+
+    /** What GetFunction offers for download. */
+    private byte[] offeredCode(String account, String function) throws IOException, InterruptedException {
+        String location;
+        try (LambdaClient root = lambda(AwsBasicCredentials.create(account, "test"))) {
+            location = root.getFunction(r -> r.functionName(function)).code().location();
+        }
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpResponse<byte[]> answer = client.send(HttpRequest.newBuilder(URI.create(location)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, answer.statusCode(), location);
+            return answer.body();
+        }
     }
 
     @Test

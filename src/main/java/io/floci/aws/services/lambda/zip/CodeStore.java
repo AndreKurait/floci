@@ -7,12 +7,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.stream.Stream;
 
 /**
@@ -106,25 +102,7 @@ public class CodeStore {
         Path target = getVersionCodePath(accountId, region, functionName, version);
         deleteDirectory(target, functionName);
         try {
-            Files.walkFileTree(source, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes)
-                        throws IOException {
-                    Files.createDirectories(target.resolve(source.relativize(directory).toString()));
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                    Path destination = target.resolve(source.relativize(file).toString());
-                    if (attributes.isSymbolicLink() && Files.isDirectory(file)) {
-                        Files.createDirectory(destination);
-                    } else {
-                        Files.copy(file, destination, StandardCopyOption.REPLACE_EXISTING);
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
+            FileTrees.copy(source, target);
         } catch (IOException e) {
             deleteDirectory(target, functionName);
             throw e;
