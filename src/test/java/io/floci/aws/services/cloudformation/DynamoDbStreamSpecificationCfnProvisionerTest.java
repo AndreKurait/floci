@@ -84,6 +84,7 @@ class DynamoDbStreamSpecificationCfnProvisionerTest {
         TableDefinition table = new TableDefinition();
         table.setTableName(TABLE);
         table.setTableArn(TABLE_ARN);
+        table.setBillingMode("PAY_PER_REQUEST");
         table.setStreamEnabled(true);
         table.setStreamArn(STREAM_ARN);
         table.setStreamViewType(viewType);

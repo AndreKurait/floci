@@ -105,6 +105,7 @@ class DynamoDbCfnProvisionerTest {
         table.setTableName(TABLE_NAME);
         table.setTableArn(TABLE_ARN);
         table.setTableId(TABLE_ID);
+        table.setBillingMode("PAY_PER_REQUEST");
         if (streamed) {
             table.setStreamEnabled(true);
             table.setStreamArn(STREAM_ARN);

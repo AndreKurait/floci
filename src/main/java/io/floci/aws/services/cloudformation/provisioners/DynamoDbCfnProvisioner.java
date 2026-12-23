@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
@@ -103,11 +104,14 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     private final DynamoDbFacade dynamoDb;
     private final DynamoDbOperations operations;
+    private final DynamoDbCfnTableShape tableShape;
 
     @Inject
     public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, DynamoDbOperations operations) {
         this.dynamoDb = dynamoDb;
         this.operations = operations;
+        this.tableShape = new DynamoDbCfnTableShape(dynamoDb,
+                (scope, request) -> callDynamoDb(scope, "UpdateTable", request));
     }
 
     @Override
@@ -175,10 +179,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 && (protection != null || ctx.previouslyDeclared("DeletionProtectionEnabled"));
         boolean desiredProtection = protection != null && protection.booleanValue();
         // The engine's change decides whether the update replaces the table: TableName and
-        // ImportSourceSpecification are create-only in the registry. A named table cannot be
-        // replaced under the same name.
+        // ImportSourceSpecification are create-only in the registry. So does a change of the keys, the local
+        // secondary indexes or an attribute's type, which DynamoDB cannot make to a table. A named table
+        // cannot be replaced under the same name.
+        boolean changesKeys = ctx.isUpdate() && ctx.priorPhysicalId() != null && changesKeys(props, ctx);
+        if (changesKeys && GLOBAL_TABLE.equals(r.getResourceType())) {
+            throw new AwsException("ValidationError", "Changing the keys, the local secondary indexes or the type of an "
+                    + "attribute requires resource replacement, which is not supported for " + GLOBAL_TABLE + ".", 400);
+        }
         boolean replaces = TABLE.equals(r.getResourceType()) && ctx.isUpdate() && ctx.priorPhysicalId() != null
-                && ctx.changes(TABLE, props).requiresReplacement();
+                && (changesKeys || ctx.changes(TABLE, props).requiresReplacement());
         String explicitName = ctx.resolveOptional(props, "TableName");
         // Without a replacement, an update without a TableName keeps the name generated on create
         // rather than minting another: a fresh name here created a second table on every
@@ -383,6 +393,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     && (created || !ctx.isUpdate() || policyEdited(ctx.changes(TABLE, props))
                     || !Objects.equals(desiredPolicy, r.getAttributes().get(APPLIED_POLICY_ATTR))
                     && (desiredPolicy != null || globalTable));
+            if (inPlaceUpdate) {
+                DynamoDbCfnTableShape.requireIndexChangeAllowed(table, gsis, previousIndexes(ctx));
+            }
             if (inPlaceUpdate && TABLE.equals(r.getResourceType())) {
                 String priorPolicy = policyApplies
                         ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null)
@@ -401,6 +414,21 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 recordAppliedPolicy(r, desiredPolicy);
             }
 
+            if (inPlaceUpdate) {
+                Set<String> previousIndexes = previousIndexes(ctx);
+                Kind billingMode = ctx.changes(TABLE, props).kindOf("BillingMode");
+                table = tableShape.moveTo(scope, tableName, table, new DynamoDbCfnTableShape.Shape(
+                        billingMode == null || billingMode == Kind.UNCHANGED ? null : onDemand,
+                        tableThroughput.capacity(), attrDefs, gsis), previousIndexes::contains);
+                Kind encryption = ctx.changes(TABLE, props).kindOf("SSESpecification");
+                if (encryption != null && encryption != Kind.UNCHANGED) {
+                    boolean enabled = sseSpec != null
+                            && "true".equalsIgnoreCase(ctx.resolveOptional(sseSpec, "SSEEnabled"));
+                    table = setEncryption(scope, tableName, table, enabled,
+                            enabled ? ctx.resolveOptional(sseSpec, "SSEType") : null,
+                            enabled ? ctx.resolveOptional(sseSpec, "KMSMasterKeyId") : null);
+                }
+            }
             if (inPlaceUpdate && plainTable) {
                 JsonNode priorProperties = ctx.isUpdate() ? ctx.priorProperties() : null;
                 Map<String, ThroughputSpec> changedIndexes = new LinkedHashMap<>();
@@ -477,6 +505,52 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
             throw failure;
         }
+    }
+
+    /** The global secondary indexes the previous template declared; an index made outside the stack stays. */
+    private static Set<String> previousIndexes(ProvisionContext ctx) {
+        return members(ctx.priorProperties(), "GlobalSecondaryIndexes", "IndexName", ctx.priorEngine()).keySet();
+    }
+
+    private static boolean changesKeys(JsonNode props, ProvisionContext ctx) {
+        JsonNode prior = ctx.priorProperties();
+        if (prior == null) {
+            return false;
+        }
+        Map<String, JsonNode> typesBefore = members(prior, "AttributeDefinitions", "AttributeName", ctx.priorEngine());
+        Map<String, JsonNode> types = members(props, "AttributeDefinitions", "AttributeName", ctx.engine());
+        return !members(prior, "KeySchema", "AttributeName", ctx.priorEngine())
+                        .equals(members(props, "KeySchema", "AttributeName", ctx.engine()))
+                || !members(prior, "LocalSecondaryIndexes", "IndexName", ctx.priorEngine())
+                        .equals(members(props, "LocalSecondaryIndexes", "IndexName", ctx.engine()))
+                || types.entrySet().stream().anyMatch(type -> typesBefore.containsKey(type.getKey())
+                        && !typesBefore.get(type.getKey()).equals(type.getValue()));
+    }
+
+    /** The resolved members of a list property by their name. */
+    private static Map<String, JsonNode> members(JsonNode props, String property, String name,
+                                                 CloudFormationTemplateEngine engine) {
+        Map<String, JsonNode> members = new LinkedHashMap<>();
+        JsonNode list = props == null ? null : engine.resolveNode(props.get(property));
+        if (list != null && list.isArray()) {
+            list.forEach(member -> members.put(engine.resolve(member.get(name)), member));
+        }
+        return members;
+    }
+
+    /** CreateTable's encryption settings as an update gives them. A table that is not encrypted by them is left alone. */
+    private TableDefinition setEncryption(Scope scope, String tableName, TableDefinition table, boolean enabled,
+                                          String type, String key) {
+        if (enabled) {
+            return dynamoDb.tables().enableServerSideEncryption(scope, tableName, type, key);
+        }
+        if (!table.isSseEnabled()) {
+            return table;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("TableName", tableName);
+        request.putObject("SSESpecification").put("Enabled", false);
+        callDynamoDb(scope, "UpdateTable", request);
+        return dynamoDb.tables().describeTable(scope, tableName);
     }
 
     /**
@@ -1113,6 +1187,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         snapshot.put("deletionProtectionEnabled", table.isDeletionProtectionEnabled());
+        snapshot.set("shape", DynamoDbCfnTableShape.snapshot(table));
+        snapshot.putObject("encryption").put("enabled", table.isSseEnabled()).put("type", table.getSseType())
+                .put("key", table.getKmsMasterKeyArn());
         if (kinesisManaged) {
             ArrayNode destinations = snapshot.putArray("kinesisDestinations");
             for (KinesisDestinationSpec destination : activeKinesisDestinations(table)) {
@@ -1171,8 +1248,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back the tags, capacity, stream setting, TTL setting, resource policy, stream policy and Kinesis streaming
-     * destinations an in-place table update changed. All of them go back or none is claimed: restoring one alone would
+     * Puts back the tags, indexes, billing mode, encryption, capacity, stream setting, TTL setting, resource policy,
+     * stream policy and Kinesis streaming destinations an in-place table update changed. All of them go back or none is
+     * claimed: restoring one alone would
      * report a rollback while the others stayed changed. A snapshot without destinations leaves them as they
      * are. Only an in-place {@code AWS::DynamoDB::Table} update takes the snapshot; a replacing update is
      * undone by its recorded replacement and a global table reports that rollback is not implemented. The
@@ -1201,6 +1279,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         reconcileTags(scope, table.getTableArn(),
                 dynamoDb.tables().listTagsOfResource(scope, table.getTableArn()), tags);
 
+        if (snapshot.has("shape")) {
+            table = tableShape.moveTo(scope, tableName, table, DynamoDbCfnTableShape.fromSnapshot(snapshot.get("shape")),
+                    index -> true);
+            JsonNode encryption = snapshot.path("encryption");
+            boolean enabled = encryption.path("enabled").asBoolean(false);
+            String key = CfnRollback.snapshotText(encryption, "key");
+            if (enabled != table.isSseEnabled() || enabled && !Objects.equals(key, table.getKmsMasterKeyArn())) {
+                table = setEncryption(scope, tableName, table, enabled, CfnRollback.snapshotText(encryption, "type"), key);
+            }
+        }
         if (snapshot.has("tableCapacity")) {
             Map<String, ThroughputSpec> priorIndexes = new LinkedHashMap<>();
             snapshot.path("indexCapacities").properties().forEach(index -> priorIndexes.put(index.getKey(),
