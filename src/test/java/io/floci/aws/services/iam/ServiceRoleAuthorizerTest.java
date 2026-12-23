@@ -73,6 +73,24 @@ class ServiceRoleAuthorizerTest {
     }
 
     @Test
+    void aGrantOnSecureTransportAdmitsAServicesCallAsTheRole() {
+        role(TRUST, "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"true\"}}}}");
+
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isEmpty());
+    }
+
+    @Test
+    void aDenyOfRequestsNotSentOverTlsDoesNotRefuseAServicesCallAsTheRole() {
+        role(TRUST, ALLOW, "{\"Statement\":{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\","
+                + "\"Resource\":\"*\",\"Condition\":{\"BoolIfExists\":{\"aws:SecureTransport\":\"false\"}}}}");
+
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isEmpty());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void aDenyInTheTargetsOwnPolicyRefusesTheCall() {
         role(TRUST, ALLOW);

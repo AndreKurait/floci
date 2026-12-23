@@ -73,6 +73,7 @@ public class CloudWatchLogsQueryLogDestinations implements Route53QueryLogDestin
         String zoneArn = regionResolver.buildGlobalArn("route53", "", Route53ResourceType.HOSTED_ZONE.resource(hostedZoneId));
         Map<String, List<String>> context = IamConditionContextResolver.serviceCallContext(principal, streamArn,
                 accountId, zoneArn, accountId, WRITE_ACTION);
+        IamConditionContextResolver.putServiceCallTransport(context);
         if (evaluator.evaluateServicePrincipal(policyDocuments(groupArn, arn.region()), principal, WRITE_ACTION, streamArn,
                 context) != Decision.ALLOW) {
             throw new AwsException("InsufficientCloudWatchLogsResourcePolicy",

@@ -77,6 +77,7 @@ public class ServiceCallAuthorizer {
         TargetPolicies target = targetPolicies(resourceArn);
         Map<String, List<String>> context = IamConditionContextResolver.serviceCallContext(
                 servicePrincipal, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
+        IamConditionContextResolver.putServiceCallTransport(context);
         context.putAll(requestKeys);
         Decision decision = evaluator.evaluateServicePrincipal(
                 target.documents(), servicePrincipal, action, resourceArn, context);
@@ -102,6 +103,7 @@ public class ServiceCallAuthorizer {
         TargetPolicies target = targetPolicies(resourceArn);
         Map<String, List<String>> context = IamConditionContextResolver.accountCallContext(
                 principalArn, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
+        IamConditionContextResolver.putServiceCallTransport(context);
         Decision decision = switch (evaluator.evaluateResourcePolicy(
                 target.documents(), principalArn, action, resourceArn, context)) {
             case ALLOW, ALLOW_ACCOUNT, ALLOW_DIRECT, GRANT -> Decision.ALLOW;

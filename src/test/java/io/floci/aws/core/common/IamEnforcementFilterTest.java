@@ -27,6 +27,7 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.ServiceCallKey;
+import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.lambda.LambdaController;
@@ -4349,6 +4350,11 @@ class IamEnforcementFilterTest {
     }
 
     private IamEnforcementFilter filterWithResourcePolicy(String document, String ownerAccountId, boolean grantRequired) {
+        return filterWithResourcePolicy(document, ownerAccountId, grantRequired, mock(CurrentVertxRequest.class));
+    }
+
+    private IamEnforcementFilter filterWithResourcePolicy(String document, String ownerAccountId, boolean grantRequired,
+                                                          CurrentVertxRequest currentVertxRequest) {
         ResourcePolicyProvider provider = (scope, arn) ->
                 List.of(new ResourcePolicyProvider.ResourcePolicy(document, ownerAccountId, grantRequired));
         @SuppressWarnings("unchecked")
@@ -4361,7 +4367,7 @@ class IamEnforcementFilterTest {
                 config, accountResolver, iamService, evaluator, actionRegistry, arnBuilder,
                 requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
-                mock(CurrentVertxRequest.class),
+                currentVertxRequest,
                 catalog, sessionAccountLookup, providers);
     }
 
@@ -4842,6 +4848,91 @@ class IamEnforcementFilterTest {
         verify(request, never()).abortWith(any());
         verify(iamService, never()).resolveCallerContext(anyString(), any());
         verify(iamService, never()).resolveCallerContext(anyString());
+    }
+
+    /** The current request, which arrived over TLS or over plain HTTP, as a request's own transport is read from. */
+    private static CurrentVertxRequest currentRequest(boolean overTls) {
+        HttpServerRequest http = mock(HttpServerRequest.class);
+        when(http.isSSL()).thenReturn(overTls);
+        RoutingContext routing = mock(RoutingContext.class);
+        when(routing.request()).thenReturn(http);
+        CurrentVertxRequest current = mock(CurrentVertxRequest.class);
+        when(current.getCurrent()).thenReturn(routing);
+        return current;
+    }
+
+    private static String grantsWorkspaceAOnlyOverTls() {
+        return GRANTS_WORKSPACE_A.replace("\"ArnEquals\"", "\"Bool\":{\"aws:SecureTransport\":\"true\"},\"ArnEquals\"");
+    }
+
+    private static String grantsWorkspaceADenyingPlainTransport() {
+        return GRANTS_WORKSPACE_A.replace("\"Statement\":[", "\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                + "\"Action\":\"sns:Publish\",\"Resource\":\"" + TOPIC + "\","
+                + "\"Condition\":{\"BoolIfExists\":{\"aws:SecureTransport\":\"false\"}}},");
+    }
+
+    /**
+     * The request a service-call key signs is the caller's own, so a topic policy that reads how it was sent reads the
+     * transport it arrived over: allowed over TLS where the policy asks for TLS, refused over plain HTTP.
+     */
+    @Test
+    void aServiceCallKeyRequestHasTheTransportItArrivedOver() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        ContainerRequestContext overTls = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+        ContainerRequestContext plain = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+
+        filterWithResourcePolicy(grantsWorkspaceAOnlyOverTls(), "000000000000", false, currentRequest(true))
+                .filter(overTls);
+        filterWithResourcePolicy(grantsWorkspaceAOnlyOverTls(), "000000000000", false, currentRequest(false))
+                .filter(plain);
+
+        verify(overTls, never()).abortWith(any());
+        verify(plain).abortWith(any());
+    }
+
+    @Test
+    void aDenyOfRequestsNotSentOverTlsRefusesAServiceCallKeyRequestSentOverPlainHttp() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        ContainerRequestContext overTls = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+        ContainerRequestContext plain = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+
+        filterWithResourcePolicy(grantsWorkspaceADenyingPlainTransport(), "000000000000", false, currentRequest(true))
+                .filter(overTls);
+        filterWithResourcePolicy(grantsWorkspaceADenyingPlainTransport(), "000000000000", false, currentRequest(false))
+                .filter(plain);
+
+        verify(overTls, never()).abortWith(any());
+        verify(plain).abortWith(any());
+    }
+
+    /** A service's own key, as a service the guides give actions on the topic's namespace signs with. */
+    @Test
+    void aServicePrincipalKeyRequestHasTheTransportItArrivedOver() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        ContainerRequestContext overTls = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+        ContainerRequestContext plain = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+        when(iamService.serviceCallKey(KEY_A.accessKeyId())).thenReturn(Optional.empty());
+        when(iamService.servicePrincipalKey(KEY_A.accessKeyId())).thenReturn(Optional.of(
+                new ServicePrincipalKeys.Key(KEY_A.accessKeyId(), "secret-a", "aps", WORKSPACE_A, "000000000000")));
+
+        filterWithResourcePolicy(grantsWorkspaceAOnlyOverTls(), "000000000000", false, currentRequest(true))
+                .filter(overTls);
+        filterWithResourcePolicy(grantsWorkspaceAOnlyOverTls(), "000000000000", false, currentRequest(false))
+                .filter(plain);
+
+        verify(overTls, never()).abortWith(any());
+        verify(plain).abortWith(any());
+    }
+
+    /** A request the filter has no connection for is not claimed to be sent over TLS. */
+    @Test
+    void aServiceCallKeyRequestWithoutAConnectionIsNotClaimedToBeSentOverTls() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        ContainerRequestContext request = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+
+        filterWithResourcePolicy(grantsWorkspaceAOnlyOverTls(), "000000000000", false).filter(request);
+
+        verify(request).abortWith(any());
     }
 
     /** Another workspace's key is refused under that grant: each key stands for its own source alone. */

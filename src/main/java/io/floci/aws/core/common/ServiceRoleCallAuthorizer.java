@@ -443,7 +443,7 @@ public class ServiceRoleCallAuthorizer {
         IamRole role = findRole(roleArn, roleId);
         Instant now = clock.instant();
         Map<String, List<String>> trustKeys = new HashMap<>(source.trustKeys());
-        putSentOverTls(trustKeys);
+        IamConditionContextResolver.putServiceCallTransport(trustKeys);
         if (role == null || (service != null && !trust.allowsService(role.getAssumeRolePolicyDocument(),
                 ServicePrincipals.of(service), source.sourceArn(), source.sourceAccount(), trustKeys, now))) {
             return refused;
@@ -493,7 +493,7 @@ public class ServiceRoleCallAuthorizer {
         principal.putPrincipalKeys(principalContext);
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
                 principalContext, resourceArn, region, roleId.accountId(), owner, action);
-        putSentOverTls(context);
+        IamConditionContextResolver.putServiceCallTransport(context);
         context.put("aws:CurrentTime", List.of(now.toString()));
         context.put("aws:EpochTime", List.of(Long.toString(now.getEpochSecond())));
         ResourcePolicyDecision grant = evaluator.evaluateResourcePolicyFor(documents.isEmpty() ? null : documents,
@@ -502,19 +502,6 @@ public class ServiceRoleCallAuthorizer {
                 ? ResourceAccountRelationship.SAME_ACCOUNT : ResourceAccountRelationship.CROSS_ACCOUNT;
         return evaluator.evaluateResolvedResourcePolicy(caller.withScpLevels(scps), grant, relationship,
                 action, resourceArn, context);
-    }
-
-    /**
-     * Adds {@code aws:SecureTransport} as {@code true} to a request the service makes itself, of STS for the role or as
-     * the role, unless the context already says how the request was sent. The key "is always included in the request
-     * context", with no exception for a service's requests, and services call each other over TLS:
-     * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html
-     * https://docs.aws.amazon.com/step-functions/latest/dg/encryption-in-transit.html
-     * https://docs.aws.amazon.com/firehose/latest/dev/encryption.html
-     * https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/sec_protect_data_transit_encrypt.html
-     */
-    private static void putSentOverTls(Map<String, List<String>> context) {
-        IamGlobalConditionKeys.sentOverTlsKeys().forEach(key -> context.putIfAbsent(key, List.of("true")));
     }
 
     private String randomHex() {

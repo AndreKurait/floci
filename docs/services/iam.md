@@ -5730,6 +5730,12 @@ floci populates:
   over TLS, as CDK's `enforceSSL`
   writes one for a bucket, a queue or a topic, refuses every plain HTTP request while enforcement is
   on, as AWS refuses it; call Floci over HTTPS ([TLS](../configuration/tls.md)) to keep such a policy.
+  A call a service makes itself, such as a Step Functions task using its execution role, Route 53 writing
+  query logs, or a service assuming a role, is decided as sent over TLS, since "All data that passes
+  between Step Functions and integrated services is encrypted using Transport Layer Security (TLS)": a
+  grant on `Bool` `aws:SecureTransport` `true` admits it and a denial of requests not sent over TLS does
+  not refuse it. A request a caller sends keeps the transport it arrived over, and one whose transport is
+  unknown counts as not sent over TLS.
 - `aws:referer`: the `Referer` header the client sent, when it sent one. The guide says "The aws:referer
   request context value is provided by the caller in an HTTP header" and "The Referer header is
   included in a web browser request when you select a link on a web page". A key whose entry names its

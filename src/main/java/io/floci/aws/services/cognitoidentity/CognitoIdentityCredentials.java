@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
-import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StsResourceType;
@@ -224,7 +223,7 @@ public class CognitoIdentityCredentials {
     private static Map<String, List<String>> ownRequestKeys(IamRole role, String region) {
         Map<String, List<String>> keys = IamConditionContextResolver.federatedRequestContext(role.getArn(), region,
                 AwsArnUtils.parse(role.getArn()).accountId(), "sts:AssumeRoleWithWebIdentity");
-        IamGlobalConditionKeys.sentOverTlsKeys().forEach(key -> keys.put(key, List.of("true")));
+        IamConditionContextResolver.putServiceCallTransport(keys);
         return keys;
     }
 

@@ -435,6 +435,7 @@ public class RoleResourceAccessAuthorizer {
         serviceContext.keySet().removeIf(key ->
                 key.regionMatches(true, 0, principalTagPrefix, 0, principalTagPrefix.length()));
         serviceSession(invokingRole.get()).putPrincipalKeys(serviceContext);
+        IamConditionContextResolver.putServiceCallTransport(serviceContext);
         return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn,
                 RequestPrincipal.roleSession(sessionArn, invokingRoleArn), sessionArn, action, resourceArn,
                 requestedRegion, serviceContext, request);
@@ -453,6 +454,7 @@ public class RoleResourceAccessAuthorizer {
         serviceContext.keySet().removeIf(key ->
                 key.regionMatches(true, 0, principalTagPrefix, 0, principalTagPrefix.length()));
         session.putPrincipalKeys(serviceContext);
+        IamConditionContextResolver.putServiceCallTransport(serviceContext);
         return principalRefusal(caller, session.principalArn(), RequestPrincipal.caller(session), session.callerArn(),
                 action, resourceArn, requestedRegion, serviceContext, request);
     }
@@ -485,7 +487,8 @@ public class RoleResourceAccessAuthorizer {
      * IAM holds it now ({@link IamService#tokenCreatorNow}), its policies, principal keys and its account's service
      * control policies, beside the resource's own policy. A caller IAM no longer holds is refused before any policy is
      * read, as the CodeArtifact user guide revokes a token: "modify the user's policy to deny access, or delete the IAM
-     * user". A caller enforcement lets act unchecked is not decided.
+     * user". A caller enforcement lets act unchecked is not decided. The use is the caller's own request, so
+     * {@code conditionKeys} keep the transport that request arrived over and none is added as for a service's call.
      */
     public Optional<String> creatorRefusal(TokenCreator creator, String action, String resourceArn,
                                            String requestedRegion, Map<String, List<String>> conditionKeys) {

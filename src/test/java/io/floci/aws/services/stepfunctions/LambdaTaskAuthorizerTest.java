@@ -319,6 +319,39 @@ class LambdaTaskAuthorizerTest {
     }
 
     @Test
+    void aGrantOnSecureTransportLetsTheExecutionRoleAssumeATaskRole() {
+        roleWithPolicies("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"sts:AssumeRole","Resource":"*",
+                   "Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}""");
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+
+        assertEquals(Optional.empty(), authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
+    }
+
+    @Test
+    void aDenyOfRequestsNotSentOverTlsDoesNotRefuseTheExecutionRoleAssumingATaskRole() {
+        roleWithPolicies(ASSUME_ANY_ROLE, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Action":"sts:AssumeRole","Resource":"*",
+                   "Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}]}""");
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+
+        assertEquals(Optional.empty(), authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
+    }
+
+    @Test
+    void aGrantOnSecureTransportLetsTheExecutionRoleInvokeAFunction() {
+        roleWithPolicies("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}""");
+        functionPolicy(FUNCTION, FUNCTION_ACCOUNT, grant("{\"AWS\":\"" + ROLE + "\"}", FUNCTION));
+
+        assertEquals(Optional.empty(), authorizer.refusal(ROLE, FUNCTION));
+    }
+
+    @Test
     void aRoleInAnotherAccountNeedsTheExecutionRolesOwnPermissionToo() {
         roleWithPolicies(READ_OBJECTS);
         taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));

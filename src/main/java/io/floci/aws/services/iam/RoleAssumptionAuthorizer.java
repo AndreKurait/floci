@@ -78,6 +78,7 @@ public class RoleAssumptionAuthorizer {
                 IamConditionContextResolver.withGlobalContext(new LinkedHashMap<>(requestKeys),
                         targetRoleArn, region, callerId.accountId(), roleAccount),
                 IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.get().getTags())));
+        IamConditionContextResolver.putServiceCallTransport(context);
 
         // The service assumes the caller role on its resource's behalf, so the caller is the session of
         // it every service's call as a role is checked as. Its keys are in the one request context,

@@ -142,6 +142,42 @@ class ServiceCallAuthorizerTest {
         assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER));
     }
 
+    private static final String ALLOW_ONLY_OVER_TLS = """
+            {"Version":"2012-10-17","Statement":[{
+              "Effect":"Allow","Principal":{"Service":"ses.amazonaws.com"},"Action":"sns:Publish",
+              "Resource":"%s","Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}""".formatted(TOPIC);
+
+    private static final String DENY_PLAIN_TRANSPORT = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Principal":{"Service":"ses.amazonaws.com"},"Action":"sns:Publish","Resource":"%s"},
+              {"Effect":"Deny","Principal":"*","Action":"sns:Publish","Resource":"%s",
+               "Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}]}""".formatted(TOPIC, TOPIC);
+
+    @Test
+    void anAllowOnSecureTransportAdmitsAServicesOwnCall() {
+        topicPolicy(ALLOW_ONLY_OVER_TLS);
+
+        assertEquals(Decision.ALLOW, sesPublish(CONFIG_SET, OWNER));
+    }
+
+    @Test
+    void aDenyOfRequestsNotSentOverTlsDoesNotRefuseAServicesOwnCall() {
+        topicPolicy(DENY_PLAIN_TRANSPORT);
+
+        assertEquals(Decision.ALLOW, sesPublish(CONFIG_SET, OWNER));
+    }
+
+    @Test
+    void aRequestSentWithoutTlsIsRefusedWhateverTheServiceDefaultsTo() {
+        Map<String, List<String>> plain = Map.of("aws:SecureTransport", List.of("false"));
+
+        topicPolicy(ALLOW_ONLY_OVER_TLS);
+        assertEquals(Decision.DENY, authorizer.authorize("ses", "sns:Publish", TOPIC, CONFIG_SET, OWNER, plain));
+        providers.clear();
+        topicPolicy(DENY_PLAIN_TRANSPORT);
+        assertEquals(Decision.DENY, authorizer.authorize("ses", "sns:Publish", TOPIC, CONFIG_SET, OWNER, plain));
+    }
+
     @Test
     void aServiceCallOmitsResourceAccountWhenItsActionDoesNotListTheKey() {
         String resource = "arn:aws:s3:us-east-1:" + OWNER + ":accesspoint/reports";
@@ -221,6 +257,22 @@ class ServiceCallAuthorizerTest {
                 authorizer.authorize("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY, LOAD_BALANCER,
                         OWNER));
         assertEquals(Decision.DENY,
+                authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
+    }
+
+    @Test
+    void anAccountCallIsSentOverTls() {
+        String allowedOverTls = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"s3:PutObject",
+                   "Resource":"arn:aws:s3:::logs/AWSLogs/%s/*","Condition":{"Bool":{"aws:SecureTransport":"true"}}},
+                  {"Effect":"Deny","Principal":"*","Action":"s3:PutObject","Resource":"arn:aws:s3:::logs/AWSLogs/%s/*",
+                   "Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}]}"""
+                .formatted(ELB_ACCOUNT, OWNER, OWNER);
+        providers.add((scope, arn) -> arn.startsWith("arn:aws:s3:::logs/")
+                ? List.of(new ResourcePolicyProvider.ResourcePolicy(allowedOverTls, OWNER)) : List.of());
+
+        assertEquals(Decision.ALLOW,
                 authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
     }
 
