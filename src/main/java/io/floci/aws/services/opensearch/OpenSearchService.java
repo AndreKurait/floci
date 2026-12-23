@@ -107,6 +107,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
 
     @PostConstruct
     public void init() {
+        // A domain saved before stores kept accounts apart goes to the account its ARN names.
+        domainStore.registerLegacyOwner(domain -> AwsArnUtils.accountOrDefault(domain.getArn(), domain.getAccountId()));
         migrateLegacyDomainKeys();
         if (!config.services().opensearch().mock()) {
             startReadinessPoller();

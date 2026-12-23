@@ -70,6 +70,12 @@ public abstract class LegacyOwnerContract {
                     reference -> key, value);
         }
 
+        /** A store whose values keep the ID of their owner's account. */
+        public static Saved byAccountId(String file, String key, Function<String, Object> value) {
+            return new Saved(file, account -> account, Stream.of(null, "", "12345", "abcdefghijkl").toList(),
+                    reference -> key, value);
+        }
+
         /**
          * A store whose keys are an ARN of {@code service}, the owner's, followed by {@code suffix}, and whose values
          * tell no owner.

@@ -67,6 +67,7 @@ public class OpenSearchVpcEndpointService {
     OpenSearchVpcEndpointService(AccountAwareStorageBackend<OpenSearchVpcEndpoint> endpoints,
                                  OpenSearchService domains, RegionResolver regionResolver, Ec2Service ec2Service) {
         this.endpoints = endpoints;
+        endpoints.registerLegacyOwner(OpenSearchVpcEndpoint::getVpcEndpointOwner);
         this.domains = domains;
         this.regionResolver = regionResolver;
         this.ec2Service = ec2Service;
