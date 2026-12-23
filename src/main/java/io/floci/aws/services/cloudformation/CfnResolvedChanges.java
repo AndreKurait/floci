@@ -1,12 +1,17 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.Digests;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.PropertyChange;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 
 /**
  * Tells a property that reads UNCHANGED in the template, but whose value comes from somewhere the
@@ -17,12 +22,20 @@ import java.util.Objects;
  * would leave the old value in the service.
  *
  * <p>The answer is made once, where the engine states the change, so no provisioner has to ask it
- * again. A value that cannot be told apart from the old one by what is stored (an export or a stack
- * output is read now, on both sides; a dynamic reference resolves to its current value on both) reads
- * as changed: the write is idempotent, and skipping it is the unsafe direction. A value that cannot be
- * resolved, or a previous deployment that is not known, is no evidence of a change.
+ * again. A {@code Ref} or {@code Fn::GetAtt} is resolved over the state the update started from and
+ * over the state as the update has changed it, and a difference reads as changed. An export, a stack
+ * output and a dynamic reference are read now on both sides, so the earlier value is the one stored: a
+ * resource keeps a digest of what each such property resolved to when it was last given its values
+ * ({@link #lookupValues}), and the property reads as changed when the digest of what it resolves to now
+ * differs. A resource that has no digest yet (it was last written by a build that kept none) reads as it
+ * did: unchanged, since reading it as changed would act on every update of it, as a rotation does.
+ * A value that cannot be resolved now is left to the provisioner, which fails on it; one that only the
+ * previous deployment cannot resolve reads as changed, since skipping is the unsafe direction.
  */
 final class CfnResolvedChanges {
+
+    /** What the lookups of a resource resolved to when it was last given its values; see {@link #lookupValues}. */
+    static final String LOOKUP_VALUES_ATTR = "__FlociLookupValues";
 
     private static final Logger LOG = Logger.getLogger(CfnResolvedChanges.class);
 
@@ -30,39 +43,130 @@ final class CfnResolvedChanges {
     }
 
     /**
-     * {@code changes} with every UNCHANGED property read as CHANGED when the value it resolves to may
-     * differ: {@code previous} resolves the previous properties over the state the update started
-     * from, {@code current} the current ones over the state as this update has changed it.
+     * {@code changes} with every UNCHANGED property read as CHANGED when the value it resolves to differs:
+     * {@code previous} resolves the previous properties over the state the update started from,
+     * {@code current} the current ones over the state as this update has changed it, and {@code resource}
+     * holds the digest of what its lookups resolved to when it was last written (null for none).
      */
     static PropertyChanges withResolvedMoves(PropertyChanges changes, String logicalId, String resourceType,
                                              CloudFormationTemplateEngine previous,
-                                             CloudFormationTemplateEngine current) {
+                                             CloudFormationTemplateEngine current, StackResource resource) {
         if (changes.unchanged().isEmpty()) {
             return changes;
         }
-        return changes.withMoved(change -> moved(change, logicalId, resourceType, previous, current));
+        Map<String, String> recorded = recorded(resource);
+        return changes.withMoved(change -> moved(change, logicalId, resourceType, previous, current, recorded));
     }
 
     private static boolean moved(PropertyChange change, String logicalId, String resourceType,
-                                 CloudFormationTemplateEngine previous, CloudFormationTemplateEngine current) {
+                                 CloudFormationTemplateEngine previous, CloudFormationTemplateEngine current,
+                                 Map<String, String> recorded) {
         JsonNode written = change.current();
         if (written == null || current == null || !readsElsewhere(written)) {
             return false;
         }
+        boolean lookup;
+        JsonNode now;
         try {
-            if (containsExternalLookup(written)
-                    || CfnDynamicReferences.holdsDynamicReference(
-                            current.resolveNodeWithoutDynamicReferences(written).toString())) {
-                return true;
-            }
-            return previous != null && change.prior() != null
-                    && !Objects.equals(previous.resolveNodeOmittingNoValue(change.prior()),
-                            current.resolveNodeOmittingNoValue(written));
+            lookup = readsLookup(written, current);
+            now = current.resolveNodeOmittingNoValue(written);
         } catch (RuntimeException e) {
-            LOG.warnv("The resolved value of property {0} of {1} ({2}) could not be compared with the previous "
-                    + "one; it stays unchanged: {3}", change.name(), logicalId, resourceType, e.getMessage());
+            LOG.warnv("The value of property {0} of {1} ({2}) cannot be resolved, the provisioner reports it: {3}",
+                    change.name(), logicalId, resourceType, e.getMessage());
             return false;
         }
+        if (lookup) {
+            String before = recorded.get(change.name());
+            return before != null && !before.equals(digest(now));
+        }
+        if (previous == null || change.prior() == null) {
+            return false;
+        }
+        try {
+            return !Objects.equals(previous.resolveNodeOmittingNoValue(change.prior()), now);
+        } catch (RuntimeException e) {
+            LOG.warnv("The previous value of property {0} of {1} ({2}) cannot be resolved; it reads as changed: {3}",
+                    change.name(), logicalId, resourceType, e.getMessage());
+            return true;
+        }
+    }
+
+    /**
+     * What each property of the resource that reads an export, a stack output or a dynamic reference
+     * resolves to now, as one digest each; null when there is none. Taken before the resource is written
+     * and kept with {@link #remember} once it is.
+     */
+    static String lookupValues(JsonNode properties, CloudFormationTemplateEngine engine) {
+        if (properties == null || engine == null || !properties.isObject()) {
+            return null;
+        }
+        Map<String, String> digests = new TreeMap<>();
+        for (Map.Entry<String, JsonNode> property : properties.properties()) {
+            if (!readsElsewhere(property.getValue())) {
+                continue;
+            }
+            try {
+                if (readsLookup(property.getValue(), engine)) {
+                    digests.put(property.getKey(), digest(engine.resolveNodeOmittingNoValue(property.getValue())));
+                }
+            } catch (RuntimeException e) {
+                LOG.debugv("The value of property {0} cannot be resolved, so none is kept for it: {1}",
+                        property.getKey(), e.getMessage());
+            }
+        }
+        if (digests.isEmpty()) {
+            return null;
+        }
+        StringBuilder text = new StringBuilder();
+        digests.forEach((name, digest) -> text.append(name).append('=').append(digest).append('\n'));
+        return text.toString();
+    }
+
+    /** Keeps what {@link #lookupValues} found with the resource that was written with it. */
+    static void remember(StackResource resource, String lookupValues) {
+        set(resource, lookupValues);
+    }
+
+    /** A resource rolled back holds the values it held before the update, so it takes the digest it had then. */
+    static void restore(StackResource resource, StackResource previous) {
+        set(resource, previous.getAttributes().get(LOOKUP_VALUES_ATTR));
+    }
+
+    private static void set(StackResource resource, String lookupValues) {
+        if (lookupValues == null && !resource.getAttributes().containsKey(LOOKUP_VALUES_ATTR)) {
+            return;
+        }
+        Map<String, String> attributes = new HashMap<>(resource.getAttributes());
+        if (lookupValues == null) {
+            attributes.remove(LOOKUP_VALUES_ATTR);
+        } else {
+            attributes.put(LOOKUP_VALUES_ATTR, lookupValues);
+        }
+        resource.setAttributes(attributes);
+    }
+
+    private static Map<String, String> recorded(StackResource resource) {
+        String text = resource == null ? null : resource.getAttributes().get(LOOKUP_VALUES_ATTR);
+        Map<String, String> recorded = new HashMap<>();
+        if (text != null) {
+            for (String line : text.split("\n")) {
+                int separator = line.indexOf('=');
+                if (separator > 0) {
+                    recorded.put(line.substring(0, separator), line.substring(separator + 1));
+                }
+            }
+        }
+        return recorded;
+    }
+
+    private static String digest(JsonNode resolved) {
+        return Digests.sha256Hex(resolved.toString());
+    }
+
+    /** Whether the node reads an export, a stack output or a dynamic reference, which are read now and never stored. */
+    private static boolean readsLookup(JsonNode node, CloudFormationTemplateEngine engine) {
+        return containsExternalLookup(node)
+                || CfnDynamicReferences.holdsDynamicReference(engine.resolveNodeWithoutDynamicReferences(node).toString());
     }
 
     /** Whether the node holds an intrinsic call or a dynamic reference, so its value is not what is written. */

@@ -142,43 +142,65 @@ class CloudFormationMovedValueIntegrationTest {
         assertEquals(Kind.UNCHANGED, main.kindOf("QueueName"));
     }
 
+    private static final String EXPORTER_TEMPLATE = """
+            {
+              "Resources": {"Dlq": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "exp-%s"}}},
+              "Outputs": {"DlqArn": {"Value": {"Fn::GetAtt": ["Dlq", "Arn"]}, "Export": {"Name": "%s"}}}
+            }
+            """;
+
+    private static final String IMPORTER_TEMPLATE = """
+            {
+              "Resources": {
+                "Main": {
+                  "Type": "AWS::SQS::Queue",
+                  "Properties": {
+                    "QueueName": "imp-%s",
+                    "DelaySeconds": "%s",
+                    "RedrivePolicy": {
+                      "deadLetterTargetArn": {"Fn::ImportValue": "%s"},
+                      "maxReceiveCount": 3
+                    }
+                  }
+                }
+              }
+            }
+            """;
+
     @Test
-    void anImportedValueReadsAsChangedWhenTheResourceIsUpdatedForAnotherReason() {
+    void anImportedValueThatStayedReadsAsUnchangedWhenTheResourceIsUpdatedForAnotherReason() {
+        record();
+        String exporter = stack("stayed-export");
+        String importer = stack("stayed-import");
+        String export = "dlq-arn-" + suffix;
+        CfnStackWaits.createStack(cfn, exporter, EXPORTER_TEMPLATE.formatted(suffix, export), "CREATE_COMPLETE");
+        CfnStackWaits.createStack(cfn, importer, IMPORTER_TEMPLATE.formatted(suffix, "0", export), "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(cfn, importer, IMPORTER_TEMPLATE.formatted(suffix, "5", export), "UPDATE_COMPLETE");
+
+        PropertyChanges main = lastUpdate("Main", importer);
+        assertEquals(Kind.CHANGED, main.kindOf("DelaySeconds"));
+        assertEquals(Kind.UNCHANGED, main.kindOf("RedrivePolicy"),
+                "the export is the one the resource was last given, so nothing is asked of the service again");
+        assertEquals(Kind.UNCHANGED, main.kindOf("QueueName"));
+    }
+
+    @Test
+    void anImportedValueThatMovedReadsAsChangedWhenTheResourceIsUpdatedForAnotherReason() {
         record();
         String exporter = stack("moved-export");
         String importer = stack("moved-import");
         String export = "dlq-arn-" + suffix;
-        CfnStackWaits.createStack(cfn, exporter, """
-                {
-                  "Resources": {"Dlq": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "exp-%s"}}},
-                  "Outputs": {"DlqArn": {"Value": {"Fn::GetAtt": ["Dlq", "Arn"]}, "Export": {"Name": "%s"}}}
-                }
-                """.formatted(suffix, export), "CREATE_COMPLETE");
-        String template = """
-                {
-                  "Resources": {
-                    "Main": {
-                      "Type": "AWS::SQS::Queue",
-                      "Properties": {
-                        "QueueName": "imp-%s",
-                        "DelaySeconds": "%s",
-                        "RedrivePolicy": {
-                          "deadLetterTargetArn": {"Fn::ImportValue": "%s"},
-                          "maxReceiveCount": 3
-                        }
-                      }
-                    }
-                  }
-                }
-                """;
-        CfnStackWaits.createStack(cfn, importer, template.formatted(suffix, "0", export), "CREATE_COMPLETE");
+        CfnStackWaits.createStack(cfn, exporter, EXPORTER_TEMPLATE.formatted(suffix, export), "CREATE_COMPLETE");
+        CfnStackWaits.createStack(cfn, importer, IMPORTER_TEMPLATE.formatted(suffix, "0", export), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(cfn, exporter, EXPORTER_TEMPLATE.formatted(suffix + "-v2", export), "UPDATE_COMPLETE");
 
-        CfnStackWaits.updateStack(cfn, importer, template.formatted(suffix, "5", export), "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(cfn, importer, IMPORTER_TEMPLATE.formatted(suffix, "5", export), "UPDATE_COMPLETE");
 
         PropertyChanges main = lastUpdate("Main", importer);
         assertEquals(Kind.CHANGED, main.kindOf("DelaySeconds"));
         assertEquals(Kind.CHANGED, main.kindOf("RedrivePolicy"),
-                "an export is read now, so nothing stored says it is the one the resource already has");
+                "the export now names another queue than the one the resource was last given");
         assertEquals(Kind.UNCHANGED, main.kindOf("QueueName"));
     }
 

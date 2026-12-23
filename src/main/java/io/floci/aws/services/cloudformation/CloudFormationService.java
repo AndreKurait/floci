@@ -4661,8 +4661,9 @@ public class CloudFormationService implements ResourceProvider {
                                 updating ? replaces : null);
                         if (updating) {
                             changes = CfnResolvedChanges.withResolvedMoves(changes, logicalId, type,
-                                    previousEngine, engine);
+                                    previousEngine, engine, resource);
                         }
+                        String lookupValues = CfnResolvedChanges.lookupValues(provisionProps, engine);
                         resource = dispatcher.provision(logicalId, type, provisionProps,
                                 engine, region, accountId, stack.getStackName(),
                                 resource.getPhysicalId(), resource.getAttributes(),
@@ -4675,6 +4676,9 @@ public class CloudFormationService implements ResourceProvider {
                                 },
                                 priorProps, changes, stack.getDelegatedRoleBoundaryArn(), previousEngine,
                                 resDef.get("UpdatePolicy"), previousDefinition.get("UpdatePolicy"));
+                        if (resource.getStatus() != null && resource.getStatus().endsWith("_COMPLETE")) {
+                            CfnResolvedChanges.remember(resource, lookupValues);
+                        }
                     }
                     resource.setUpdateReplacePolicy(
                             JsonNodes.asText(resDef.path("UpdateReplacePolicy"), null));
@@ -5773,7 +5777,7 @@ public class CloudFormationService implements ResourceProvider {
         PropertyChanges changes = CfnResolvedChanges.withResolvedMoves(
                 PropertyChanges.between(type, true, attempted, props,
                         compared == null ? null : compared[1], compared == null ? null : compared[0], false),
-                id, type, deployment.attemptedEngine(), prior.engine());
+                id, type, deployment.attemptedEngine(), prior.engine(), resource);
         StackResource result = dispatcher.provisionPreviousProperties(previous, props.isMissingNode() ? null : props,
                 prior.engine(), region, ownerAccount(stack), stack.getStackName(),
                 event -> addEvent(stack, id, event.getPhysicalResourceId(), type,
@@ -5860,6 +5864,7 @@ public class CloudFormationService implements ResourceProvider {
                     resource.setDeletionPolicy(previous.getDeletionPolicy());
                     resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
                     restoreTemplateUses(resource, previous);
+                    CfnResolvedChanges.restore(resource, previous);
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), "UPDATE_COMPLETE",
                             "Resource update rolled back");

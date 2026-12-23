@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
 import org.junit.jupiter.api.Test;
@@ -9,8 +10,12 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -18,12 +23,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * A property whose template text is the same on both sides still moved when the value it names
  * moved: a role, policy or key that arrives through a {@code Ref} or {@code Fn::GetAtt} of a
  * resource the update changed, an export, another stack's output or a dynamic reference. The engine
- * states it once, so a provisioner that skips a write on UNCHANGED never skips one that is owed.
+ * states it once, so a provisioner that skips a write on UNCHANGED never skips one that is owed, and
+ * one that does more than write (a rotation, a refusal) is not asked again for a value that stayed.
  */
 class CfnResolvedChangesTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String TYPE = "AWS::IAM::Policy";
+    private static final String IMPORTED = "{\"Fn::ImportValue\": \"shared-role\"}";
+    private static final String OUTPUT = "{\"Fn::GetStackOutput\": {\"StackName\": \"other\", \"OutputName\": \"Arn\"}}";
+    private static final String DYNAMIC = "\"{{resolve:ssm:/a/b}}\"";
 
     private static JsonNode json(String json) {
         try {
@@ -33,29 +42,52 @@ class CfnResolvedChangesTest {
         }
     }
 
+    /** An engine whose export, other stack's output and dynamic reference all read {@code lookedUp}. */
     private static CloudFormationTemplateEngine engine(Map<String, String> parameters, Map<String, String> physicalIds,
-                                                       Map<String, Map<String, String>> attributes) {
+                                                       Map<String, Map<String, String>> attributes, String lookedUp) {
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "stack", "stack-id", parameters,
-                physicalIds, attributes, Map.of(), Map.of(), MAPPER, (Function<String, String>) name -> "export-value");
+                physicalIds, attributes, Map.of(), Map.of(), MAPPER, (Function<String, String>) name -> lookedUp,
+                (UnaryOperator<String>) value -> value.replace("{{resolve:ssm:/a/b}}", lookedUp),
+                (stackName, outputName, region, roleArn) -> lookedUp);
     }
 
     private static CloudFormationTemplateEngine engine(Map<String, String> physicalIds,
                                                        Map<String, Map<String, String>> attributes) {
-        return engine(Map.of(), physicalIds, attributes);
+        return engine(Map.of(), physicalIds, attributes, "export-value");
+    }
+
+    private static CloudFormationTemplateEngine reading(String lookedUp) {
+        return engine(Map.of(), Map.of(), Map.of(), lookedUp);
+    }
+
+    private static JsonNode properties(String property) {
+        return json("{\"Name\": \"literal\", \"Value\": " + property + "}");
     }
 
     /** A property written the same on both sides of the update, and a literal beside it. */
     private static PropertyChanges unchanged(String property) {
-        JsonNode props = json("{\"Name\": \"literal\", \"Value\": " + property + "}");
+        JsonNode props = properties(property);
         return PropertyChanges.between(TYPE, true, props, props);
+    }
+
+    /** A resource that was last given its values while {@code engine} resolved the lookups of {@code property}. */
+    private static StackResource writtenWith(String property, CloudFormationTemplateEngine engine) {
+        StackResource resource = new StackResource();
+        CfnResolvedChanges.remember(resource, CfnResolvedChanges.lookupValues(properties(property), engine));
+        return resource;
+    }
+
+    private static Kind moved(String property, CloudFormationTemplateEngine previous,
+                              CloudFormationTemplateEngine current, StackResource resource) {
+        PropertyChanges answered = CfnResolvedChanges.withResolvedMoves(unchanged(property), "Policy", TYPE,
+                previous, current, resource);
+        assertEquals(Kind.UNCHANGED, answered.kindOf("Name"), "a literal never moves");
+        return answered.kindOf("Value");
     }
 
     private static Kind moved(String property, CloudFormationTemplateEngine previous,
                               CloudFormationTemplateEngine current) {
-        PropertyChanges answered = CfnResolvedChanges.withResolvedMoves(unchanged(property), "Policy", TYPE,
-                previous, current);
-        assertEquals(Kind.UNCHANGED, answered.kindOf("Name"), "a literal never moves");
-        return answered.kindOf("Value");
+        return moved(property, previous, current, new StackResource());
     }
 
     @Test
@@ -103,8 +135,8 @@ class CfnResolvedChangesTest {
 
     @Test
     void aParameterReadsUnchangedWhenBothSidesResolveItAlike() {
-        CloudFormationTemplateEngine previous = engine(Map.of("Key", "alias/a"), Map.of(), Map.of());
-        CloudFormationTemplateEngine current = engine(Map.of("Key", "alias/a"), Map.of(), Map.of());
+        CloudFormationTemplateEngine previous = engine(Map.of("Key", "alias/a"), Map.of(), Map.of(), "x");
+        CloudFormationTemplateEngine current = engine(Map.of("Key", "alias/a"), Map.of(), Map.of(), "x");
 
         assertEquals(Kind.UNCHANGED, moved("{\"Ref\": \"Key\"}", previous, current));
     }
@@ -119,47 +151,94 @@ class CfnResolvedChangesTest {
     }
 
     @Test
-    void anImportedValueReadsChangedWhateverBothSidesResolveTo() {
-        CloudFormationTemplateEngine previous = engine(Map.of(), Map.of());
-        CloudFormationTemplateEngine current = engine(Map.of(), Map.of());
+    void anImportedValueReadsUnchangedWhenItResolvesToWhatItDidWhenTheResourceWasWritten() {
+        CloudFormationTemplateEngine written = reading("arn:role");
+        StackResource resource = writtenWith(IMPORTED, written);
+        String wrapped = "{\"Fn::Sub\": [\"${Arn}/*\", {\"Arn\": " + IMPORTED + "}]}";
 
-        assertEquals(Kind.CHANGED, moved("{\"Fn::ImportValue\": \"shared-role\"}", previous, current));
-        assertEquals(Kind.CHANGED, moved("{\"Fn::Sub\": [\"${Arn}/*\", {\"Arn\": {\"Fn::ImportValue\": \"x\"}}]}",
-                previous, current));
+        assertEquals(Kind.UNCHANGED, moved(IMPORTED, reading("arn:role"), reading("arn:role"), resource));
+        assertEquals(Kind.UNCHANGED, moved(wrapped, reading("arn:role"), reading("arn:role"),
+                writtenWith(wrapped, written)));
     }
 
     @Test
-    void anotherStacksOutputReadsChanged() {
-        CloudFormationTemplateEngine previous = engine(Map.of(), Map.of());
-        CloudFormationTemplateEngine current = engine(Map.of(), Map.of());
+    void anImportedValueReadsChangedWhenItResolvesElsewhereThanWhenTheResourceWasWritten() {
+        StackResource resource = writtenWith(IMPORTED, reading("arn:old-role"));
+        String wrapped = "{\"Fn::Sub\": [\"${Arn}/*\", {\"Arn\": " + IMPORTED + "}]}";
 
-        assertEquals(Kind.CHANGED, moved(
-                "{\"Fn::GetStackOutput\": {\"StackName\": \"other\", \"OutputName\": \"Arn\"}}", previous, current));
+        assertEquals(Kind.CHANGED, moved(IMPORTED, reading("arn:new-role"), reading("arn:new-role"), resource));
+        assertEquals(Kind.CHANGED, moved(wrapped, reading("arn:new-role"), reading("arn:new-role"),
+                writtenWith(wrapped, reading("arn:old-role"))));
     }
 
     @Test
-    void aDynamicReferenceReadsChangedWhetherWrittenOrCarriedByAParameter() {
-        CloudFormationTemplateEngine previous = engine(Map.of("Secret", "{{resolve:ssm:/a/b}}"), Map.of(), Map.of());
-        CloudFormationTemplateEngine current = engine(Map.of("Secret", "{{resolve:ssm:/a/b}}"), Map.of(), Map.of());
+    void anotherStacksOutputIsReadAgainstWhatItWasWhenTheResourceWasWritten() {
+        StackResource resource = writtenWith(OUTPUT, reading("arn:old"));
 
-        assertEquals(Kind.CHANGED, moved("\"{{resolve:ssm:/a/b}}\"", previous, current));
-        assertEquals(Kind.CHANGED, moved("{\"Ref\": \"Secret\"}", previous, current));
+        assertEquals(Kind.UNCHANGED, moved(OUTPUT, reading("arn:old"), reading("arn:old"), resource));
+        assertEquals(Kind.CHANGED, moved(OUTPUT, reading("arn:new"), reading("arn:new"), resource));
     }
 
     @Test
-    void withoutAKnownPreviousDeploymentOnlyTheValuesNoStoreCanTellApartAreChanged() {
+    void aDynamicReferenceIsReadAgainstWhatItWasWhenTheResourceWasWrittenWhetherWrittenOrCarriedByAParameter() {
+        String carried = "{\"Ref\": \"Secret\"}";
+        CloudFormationTemplateEngine first = engine(Map.of("Secret", "{{resolve:ssm:/a/b}}"), Map.of(), Map.of(), "v1");
+        CloudFormationTemplateEngine same = engine(Map.of("Secret", "{{resolve:ssm:/a/b}}"), Map.of(), Map.of(), "v1");
+        CloudFormationTemplateEngine next = engine(Map.of("Secret", "{{resolve:ssm:/a/b}}"), Map.of(), Map.of(), "v2");
+
+        assertEquals(Kind.UNCHANGED, moved(DYNAMIC, same, same, writtenWith(DYNAMIC, first)));
+        assertEquals(Kind.CHANGED, moved(DYNAMIC, next, next, writtenWith(DYNAMIC, first)));
+        assertEquals(Kind.UNCHANGED, moved(carried, same, same, writtenWith(carried, first)));
+        assertEquals(Kind.CHANGED, moved(carried, next, next, writtenWith(carried, first)));
+    }
+
+    @Test
+    void aResourceThatKeptNoLookupValuesReadsAnImportAsUnchanged() {
+        assertEquals(Kind.UNCHANGED, moved(IMPORTED, reading("arn:new"), reading("arn:new")));
+        assertEquals(Kind.UNCHANGED, moved(OUTPUT, reading("arn:new"), reading("arn:new")));
+        assertEquals(Kind.UNCHANGED, moved(DYNAMIC, reading("v2"), reading("v2")));
+    }
+
+    @Test
+    void anImportedPropertyReadsUnchangedWhenItStayedAndChangedWhenItMoved() {
+        JsonNode props = json("{\"RoleName\": " + IMPORTED + "}");
+        PropertyChanges changes = PropertyChanges.between(TYPE, true, props, props);
+        StackResource resource = new StackResource();
+        CfnResolvedChanges.remember(resource, CfnResolvedChanges.lookupValues(props, reading("arn:role")));
+
+        PropertyChanges stayed = CfnResolvedChanges.withResolvedMoves(changes, "Role", TYPE,
+                reading("arn:role"), reading("arn:role"), resource);
+        PropertyChanges changed = CfnResolvedChanges.withResolvedMoves(changes, "Role", TYPE,
+                reading("arn:other"), reading("arn:other"), resource);
+
+        assertEquals(Kind.UNCHANGED, stayed.kindOf("RoleName"));
+        assertEquals(Kind.CHANGED, changed.kindOf("RoleName"));
+    }
+
+    @Test
+    void withoutAKnownPreviousDeploymentARefIsNotAskedButAnImportIsStillCompared() {
         CloudFormationTemplateEngine current = engine(Map.of("Role", "new-role"), Map.of());
+        StackResource resource = writtenWith(IMPORTED, reading("arn:old"));
 
         assertEquals(Kind.UNCHANGED, moved("{\"Ref\": \"Role\"}", null, current));
-        assertEquals(Kind.CHANGED, moved("{\"Fn::ImportValue\": \"shared-role\"}", null, current));
+        assertEquals(Kind.CHANGED, moved(IMPORTED, null, reading("arn:new"), resource));
     }
 
     @Test
-    void aValueThatCannotBeResolvedIsNoEvidenceOfAChange() {
+    void aValueThatCannotBeResolvedNowIsLeftToTheProvisioner() {
         CloudFormationTemplateEngine previous = engine(Map.of(), Map.of());
         CloudFormationTemplateEngine current = engine(Map.of(), Map.of());
 
         assertEquals(Kind.UNCHANGED, moved("{\"Fn::GetAtt\": [\"OnlyTheResource\"]}", previous, current));
+    }
+
+    @Test
+    void aValueOnlyThePreviousSideCannotResolveReadsChanged() {
+        CloudFormationTemplateEngine previous = engine(Map.of("Role", "r"),
+                Map.of("Role", Map.of(CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR, "true")));
+        CloudFormationTemplateEngine current = engine(Map.of("Role", "r"), Map.of("Role", Map.of("Arn", "arn:new")));
+
+        assertEquals(Kind.CHANGED, moved("{\"Fn::GetAtt\": [\"Role\", \"Arn\"]}", previous, current));
     }
 
     @Test
@@ -170,7 +249,8 @@ class CfnResolvedChangesTest {
         CloudFormationTemplateEngine previous = engine(Map.of("Role", "old-role"), Map.of());
         CloudFormationTemplateEngine current = engine(Map.of("Role", "new-role"), Map.of());
 
-        PropertyChanges answered = CfnResolvedChanges.withResolvedMoves(changes, "Policy", TYPE, previous, current);
+        PropertyChanges answered = CfnResolvedChanges.withResolvedMoves(changes, "Policy", TYPE, previous, current,
+                new StackResource());
 
         assertEquals(Kind.CHANGED, answered.kindOf("Name"));
         assertEquals(Kind.CHANGED, answered.kindOf("Value"));
@@ -184,6 +264,49 @@ class CfnResolvedChangesTest {
         PropertyChanges changes = PropertyChanges.between(TYPE, true, json("{\"A\": 1}"), json("{\"A\": 2}"));
 
         assertSame(changes, CfnResolvedChanges.withResolvedMoves(changes, "Policy", TYPE,
-                engine(Map.of(), Map.of()), engine(Map.of(), Map.of())));
+                engine(Map.of(), Map.of()), engine(Map.of(), Map.of()), null));
+    }
+
+    @Test
+    void theLookupValuesAreKeptPerPropertyAndLeaveOutWhatNoLookupReads() {
+        JsonNode props = json("{\"A\": " + IMPORTED + ", \"B\": {\"Ref\": \"Role\"}, \"C\": 1, \"D\": " + OUTPUT + "}");
+
+        String values = CfnResolvedChanges.lookupValues(props, reading("arn:role"));
+
+        assertNotNull(values);
+        assertTrue(values.contains("A="));
+        assertTrue(values.contains("D="));
+        assertFalse(values.contains("B="));
+        assertFalse(values.contains("C="));
+        assertNull(CfnResolvedChanges.lookupValues(json("{\"B\": {\"Ref\": \"Role\"}, \"C\": 1}"), reading("x")));
+    }
+
+    @Test
+    void theLookupValuesFollowTheResourceThroughAWriteAndARollback() {
+        StackResource before = new StackResource();
+        CfnResolvedChanges.remember(before, CfnResolvedChanges.lookupValues(properties(IMPORTED), reading("arn:old")));
+        String kept = before.getAttributes().get(CfnResolvedChanges.LOOKUP_VALUES_ATTR);
+        StackResource after = new StackResource();
+        after.getAttributes().put("Arn", "arn:resource");
+
+        CfnResolvedChanges.remember(after, CfnResolvedChanges.lookupValues(properties(IMPORTED), reading("arn:new")));
+        assertNotNull(after.getAttributes().get(CfnResolvedChanges.LOOKUP_VALUES_ATTR));
+        assertEquals("arn:resource", after.getAttributes().get("Arn"));
+
+        CfnResolvedChanges.restore(after, before);
+        assertEquals(kept, after.getAttributes().get(CfnResolvedChanges.LOOKUP_VALUES_ATTR));
+
+        CfnResolvedChanges.restore(after, new StackResource());
+        assertFalse(after.getAttributes().containsKey(CfnResolvedChanges.LOOKUP_VALUES_ATTR));
+        assertEquals("arn:resource", after.getAttributes().get("Arn"));
+    }
+
+    @Test
+    void aResourceWrittenWithoutLookupsDropsTheValuesItKept() {
+        StackResource resource = writtenWith(IMPORTED, reading("arn:old"));
+
+        CfnResolvedChanges.remember(resource, CfnResolvedChanges.lookupValues(json("{\"A\": 1}"), reading("x")));
+
+        assertFalse(resource.getAttributes().containsKey(CfnResolvedChanges.LOOKUP_VALUES_ATTR));
     }
 }
