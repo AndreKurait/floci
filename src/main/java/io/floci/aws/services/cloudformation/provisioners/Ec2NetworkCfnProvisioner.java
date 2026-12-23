@@ -583,10 +583,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         Boolean enableDns64 = ctx.resolveOptionalBoolean(props, "EnableDns64");
         JsonNode dnsNames = props != null && props.hasNonNull("PrivateDnsNameOptionsOnLaunch")
                 ? ctx.engine().resolveNode(props.get("PrivateDnsNameOptionsOnLaunch")) : null;
-        // Read before the subnet is created, so that a value that is no boolean leaves none behind.
-        Boolean aRecord = dnsNames == null ? null : ctx.resolveOptionalBoolean(dnsNames, "EnableResourceNameDnsARecord");
-        Boolean aaaaRecord = dnsNames == null ? null
-                : ctx.resolveOptionalBoolean(dnsNames, "EnableResourceNameDnsAAAARecord");
+        // Read before the subnet is created, so a value that is not a boolean is refused with nothing created.
+        boolean dnsOptions = dnsNames != null && dnsNames.isObject();
+        String hostnameType = dnsOptions ? ctx.resolveOptionalWritten(dnsNames, "HostnameType") : null;
+        Boolean aRecord = dnsOptions ? ctx.resolveOptionalBoolean(dnsNames, "EnableResourceNameDnsARecord") : null;
+        Boolean aaaaRecord = dnsOptions ? ctx.resolveOptionalBoolean(dnsNames, "EnableResourceNameDnsAAAARecord") : null;
         Integer lniIndex = ctx.resolveOptionalInt(props, "EnableLniAtDeviceIndex");
         boolean ipv6Native = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "Ipv6Native"));
         String outpostArn = nonBlank(ctx.resolveOptionalWritten(props, "OutpostArn"));
@@ -648,16 +649,14 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     String.valueOf(subnet.isEnableDns64()));
             setSubnetAttribute(r, subnet, reuse, ctx, "enableLniAtDeviceIndex",
                     lniIndex == null ? null : lniIndex.toString(), Objects.toString(subnet.getEnableLniAtDeviceIndex(), ""));
-            if (dnsNames != null && dnsNames.isObject()) {
-                setSubnetAttribute(r, subnet, reuse, ctx, "privateDnsHostnameTypeOnLaunch",
-                        ctx.resolveOptionalWritten(dnsNames, "HostnameType"), subnet.getPrivateDnsHostnameTypeOnLaunch());
-                setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsARecordOnLaunch",
-                        aRecord == null ? null : aRecord.toString(),
-                        String.valueOf(subnet.isEnableResourceNameDnsARecordOnLaunch()));
-                setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsAAAARecordOnLaunch",
-                        aaaaRecord == null ? null : aaaaRecord.toString(),
-                        String.valueOf(subnet.isEnableResourceNameDnsAAAARecordOnLaunch()));
-            }
+            setSubnetAttribute(r, subnet, reuse, ctx, "privateDnsHostnameTypeOnLaunch", hostnameType,
+                    subnet.getPrivateDnsHostnameTypeOnLaunch());
+            setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsARecordOnLaunch",
+                    aRecord == null ? null : aRecord.toString(),
+                    String.valueOf(subnet.isEnableResourceNameDnsARecordOnLaunch()));
+            setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsAAAARecordOnLaunch",
+                    aaaaRecord == null ? null : aaaaRecord.toString(),
+                    String.valueOf(subnet.isEnableResourceNameDnsAAAARecordOnLaunch()));
         });
     }
 
