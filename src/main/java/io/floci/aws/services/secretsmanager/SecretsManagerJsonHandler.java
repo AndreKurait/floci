@@ -276,12 +276,13 @@ public class SecretsManagerJsonHandler {
         String secretBinary = request.has("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
         String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
         String kmsKeyId = request.has("KmsKeyId") ? JsonNodes.asText(request.path("KmsKeyId")) : null;
+        String type = request.hasNonNull("Type") ? JsonNodes.asText(request.path("Type")) : null;
         String clientRequestToken = request.hasNonNull("ClientRequestToken")
                 ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
         List<Secret.Tag> tags = parseTags(request);
 
         Secret secret = service.createSecret(name, secretString, secretBinary, description, kmsKeyId,
-                tags, null, clientRequestToken, region, keys.access(caller, "CreateSecret"));
+                type, tags, null, clientRequestToken, region, keys.access(caller, "CreateSecret"));
 
         // AddReplicaRegions is the same work ReplicateSecretToRegions does, so the secret is
         // created first and then replicated, exactly as AWS documents the combined call.
@@ -364,6 +365,7 @@ public class SecretsManagerJsonHandler {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
         String kmsKeyId = request.has("KmsKeyId") ? JsonNodes.asText(request.path("KmsKeyId")) : null;
+        String type = request.hasNonNull("Type") ? JsonNodes.asText(request.path("Type")) : null;
         String secretString = request.has("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
         String secretBinary = request.has("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
         if (secretString != null && secretBinary != null) {
@@ -375,7 +377,7 @@ public class SecretsManagerJsonHandler {
         String clientRequestToken = request.hasNonNull("ClientRequestToken")
                 ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
         SecretsManagerService.UpdatedSecret updated = service.updateSecret(secretId, description, kmsKeyId,
-                secretString, secretBinary, clientRequestToken, region, keys.access(caller, "UpdateSecret"));
+                type, secretString, secretBinary, clientRequestToken, region, keys.access(caller, "UpdateSecret"));
         Secret secret = updated.secret();
         String versionId = updated.version() == null ? null : updated.version().getVersionId();
 
@@ -432,6 +434,9 @@ public class SecretsManagerJsonHandler {
         }
         if (secret.getOwningService() != null) {
             response.put("OwningService", secret.getOwningService());
+        }
+        if (secret.getType() != null) {
+            response.put("Type", secret.getType());
         }
 
         // PrimaryRegion is a multi-region-only field: AWS returns only fields "that have a
@@ -656,6 +661,9 @@ public class SecretsManagerJsonHandler {
             }
             if (secret.getOwningService() != null) {
                 node.put("OwningService", secret.getOwningService());
+            }
+            if (secret.getType() != null) {
+                node.put("Type", secret.getType());
             }
             if (secret.isReplica()) {
                 node.put("PrimaryRegion", secret.getPrimaryRegion());

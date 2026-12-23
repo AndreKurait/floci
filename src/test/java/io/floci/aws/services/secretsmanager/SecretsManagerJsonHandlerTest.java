@@ -280,6 +280,32 @@ class SecretsManagerJsonHandlerTest {
         assertThat(listed.get("OwningService").asString(), is("rds"));
     }
 
+    // Catches: a Type that CreateSecret or UpdateSecret takes and the answers leave out, and one longer than AWS takes.
+    @Test
+    void typeIsReportedByDescribeAndListAndChangedByUpdate() {
+        ObjectNode create = MAPPER.createObjectNode().put("Name", "partner").put("SecretString", "s");
+        handler.handle("CreateSecret", create.put("Type", "SnowflakePat"), REGION);
+        ObjectNode named = MAPPER.createObjectNode().put("SecretId", "partner");
+        assertThat(type(handler.handle("DescribeSecret", named, REGION)), is("SnowflakePat"));
+
+        handler.handle("UpdateSecret", named.deepCopy().put("Description", "d"), REGION);
+        assertThat(type(handler.handle("DescribeSecret", named, REGION)), is("SnowflakePat"));
+        handler.handle("UpdateSecret", named.deepCopy().put("Type", "DatadogApiKey"), REGION);
+        assertThat(type(handler.handle("DescribeSecret", named, REGION)), is("DatadogApiKey"));
+        JsonNode list = (JsonNode) handler.handle("ListSecrets", MAPPER.createObjectNode(), REGION).getEntity();
+        assertThat(list.path("SecretList").path(0).path("Type").asString(), is("DatadogApiKey"));
+
+        createSecret("plain");
+        ObjectNode plain = MAPPER.createObjectNode().put("SecretId", "plain");
+        assertThat(((JsonNode) handler.handle("DescribeSecret", plain, REGION).getEntity()).has("Type"), is(false));
+        assertThrows(AwsException.class,
+                () -> handler.handle("UpdateSecret", plain.deepCopy().put("Type", "x".repeat(257)), REGION));
+    }
+
+    private static String type(Response described) {
+        return ((JsonNode) described.getEntity()).path("Type").asString();
+    }
+
     @Test
     void listSecretsFiltersByOwningService() {
         service.createSecret("rds!db-1234", "value", null, null, null, null, "rds", REGION);

@@ -73,6 +73,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private static final String ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     /** The random characters Secrets Manager adds after a hyphen at the end of a secret's ARN. */
     private static final int RANDOM_SUFFIX_LENGTH = 6;
+    /** The most characters the {@code Type} of CreateSecret and UpdateSecret takes. */
+    private static final int MAX_TYPE_LENGTH = 256;
     /** The labels whose versions a change of the secret's key encrypts again ({@link #changeKey}). */
     private static final Set<String> REENCRYPTED_STAGES = Set.of(AWSCURRENT, "AWSPENDING", AWSPREVIOUS);
     private static final String AWS_MANAGED_KEY = "aws/secretsmanager";
@@ -246,28 +248,43 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 clientRequestToken, region, SecretKeyAccess.UNCHECKED);
     }
 
+    /** Creates a secret of {@code type}, the partner that holds a managed external secret, or null for none. */
+    public Secret createSecretOfType(String name, String secretString, String secretBinary, String description,
+                                     String kmsKeyId, String type, List<Secret.Tag> tags, String region) {
+        return createSecret(name, secretString, secretBinary, description, kmsKeyId, type, tags, null, null, region,
+                SecretKeyAccess.UNCHECKED);
+    }
+
+    Secret createSecret(String name, String secretString, String secretBinary, String description, String kmsKeyId,
+                        List<Secret.Tag> tags, String owningService, String clientRequestToken, String region,
+                        SecretKeyAccess access) {
+        return createSecret(name, secretString, secretBinary, description, kmsKeyId, null, tags, owningService,
+                clientRequestToken, region, access);
+    }
+
     /**
      * As {@link #createSecret(String, String, String, String, String, List, String, String, String)}, {@code access}
      * asked first for the key the request names, the one its value is stored under, and the value a repeated request's
      * is compared with.
      */
     Secret createSecret(String name, String secretString, String secretBinary, String description, String kmsKeyId,
-                        List<Secret.Tag> tags, String owningService, String clientRequestToken, String region,
-                        SecretKeyAccess access) {
+                        String type, List<Secret.Tag> tags, String owningService, String clientRequestToken,
+                        String region, SecretKeyAccess access) {
         requireTokenLength(clientRequestToken);
+        requireTypeLength(type);
         throwIfBothSecretValues(secretString, secretBinary);
         validateKmsKey(kmsKeyId, null, region);
 
         String accountId = store instanceof AccountAwareStorageBackend<Secret> aware
                 ? aware.accountId() : regionResolver.getAccountId();
         synchronized (nameLockFor(accountId, region, name)) {
-            return createSecretLocked(name, secretString, secretBinary, description, kmsKeyId, tags,
+            return createSecretLocked(name, secretString, secretBinary, description, kmsKeyId, type, tags,
                     owningService, clientRequestToken, region, access);
         }
     }
 
     private Secret createSecretLocked(String name, String secretString, String secretBinary,
-                                      String description, String kmsKeyId, List<Secret.Tag> tags,
+                                      String description, String kmsKeyId, String type, List<Secret.Tag> tags,
                                       String owningService, String clientRequestToken, String region,
                                       SecretKeyAccess access) {
         String storageKey = regionKey(region, name);
@@ -335,6 +352,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         secret.setVersions(versions);
         secret.setCurrentVersionId(versionId);
         secret.setOwningService(owningService);
+        secret.setType(type);
 
         store.put(storageKey, secret);
         LOG.infov("Created secret: {0} in region {1}", name, region);
@@ -546,9 +564,21 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
+    private static void requireTypeLength(String type) {
+        if (type != null && type.length() > MAX_TYPE_LENGTH) {
+            throw new AwsException("InvalidParameterException",
+                    "Type must be at most " + MAX_TYPE_LENGTH + " characters long.", 400);
+        }
+    }
+
     public Secret updateSecret(String secretId, String description, String kmsKeyId, String region) {
-        return updateSecret(secretId, description, kmsKeyId, null, null, null, region, SecretKeyAccess.UNCHECKED)
-                .secret();
+        return updateSecret(secretId, description, kmsKeyId, null, region);
+    }
+
+    /** Changes what is given of a secret's description, key and type; null keeps each. */
+    public Secret updateSecret(String secretId, String description, String kmsKeyId, String type, String region) {
+        return updateSecret(secretId, description, kmsKeyId, type, null, null, null, region,
+                SecretKeyAccess.UNCHECKED).secret();
     }
 
     /** What an UpdateSecret request changed: the secret, and the version holding the value it carried, or null. */
@@ -560,8 +590,9 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * the request names and the one its value is stored under, which is then the key used, whatever an alias names by
      * then; the existing versions it does not permit to be encrypted again are left on their keys ({@link #changeKey}).
      */
-    UpdatedSecret updateSecret(String secretId, String description, String kmsKeyId, String secretString,
-                               String secretBinary, String clientRequestToken, String region, SecretKeyAccess access) {
+    UpdatedSecret updateSecret(String secretId, String description, String kmsKeyId, String type,
+                               String secretString, String secretBinary, String clientRequestToken, String region,
+                               SecretKeyAccess access) {
         String arn = resolveSecret(secretId, region).getArn();
         synchronized (lockFor(arn)) {
             String versionId = clientRequestToken != null ? clientRequestToken : UUID.randomUUID().toString();
@@ -569,6 +600,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             AtomicReference<String> key = new AtomicReference<>();
             Secret secret = rewriteSecret(arn, kmsKeyId, region, stored -> {
                 requireTokenLength(clientRequestToken);
+                requireTypeLength(type);
                 key.set(kmsKeyId == null ? encryptionKey(stored) : encryptionKey(kmsKeyId, arn));
                 if (kmsKeyId != null) {
                     access.establish(key.get(), arn);
@@ -587,6 +619,9 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 }
                 if (description != null) {
                     stored.setDescription(description);
+                }
+                if (type != null) {
+                    stored.setType(type);
                 }
                 if (kmsKeyId != null) {
                     // AWS: "If you set this to an empty string, Secrets Manager uses the AWS managed key
@@ -652,7 +687,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
             Secret snapshot = objectMapper.rebuild().findAndAddModules().build().convertValue(current, Secret.class);
             try {
-                updateSecret(secretId, null, kmsKeyId, null, null, null, region, access);
+                updateSecret(secretId, null, kmsKeyId, null, null, null, null, region, access);
                 storeOwner.run();
             } catch (RuntimeException failure) {
                 try {
@@ -1542,6 +1577,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         replica.setRotationRules(primary.getRotationRules());
         replica.setNextRotationDate(primary.getNextRotationDate());
         replica.setOwningService(primary.getOwningService());
+        replica.setType(primary.getType());
         replica.setTags(primary.getTags() != null ? new ArrayList<>(primary.getTags()) : null);
         replica.setCurrentVersionId(primary.getCurrentVersionId());
         replica.setPrimaryRegion(primaryRegionName);

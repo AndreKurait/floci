@@ -350,6 +350,10 @@ aws secretsmanager validate-resource-policy \
   and a disabled or pending-deletion key raises `EncryptionFailure` — but values are not actually
   encrypted, since encrypting with the emulator's own KMS would protect nothing. Reading a value stored under a key
   since disabled, scheduled for deletion or deleted raises `DecryptionFailure`.
+- **A secret's `Type` is kept, not acted on.** `CreateSecret`, `UpdateSecret` and `AWS::SecretsManager::Secret` take
+  the partner that holds a managed external secret, and `DescribeSecret` and `ListSecrets` return it, for a replica
+  too. Floci neither checks that it is one of AWS's partners nor asks a partner for a new secret, so such a secret has
+  no managed rotation.
 - **`ValidateResourcePolicy` and `BlockPublicPolicy` check for wildcard principals only.** AWS runs
   the policy through Zelkova; a pass here is weaker than a pass on AWS. `PutResourcePolicy` with
   `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and — as on AWS —

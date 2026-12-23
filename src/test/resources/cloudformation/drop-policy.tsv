@@ -340,3 +340,4 @@ AWS::SecretsManager::Secret	Name	create-only	a drop of an explicit name replaces
 AWS::SecretsManager::Secret	ReplicaRegions	clear	an update removes the replicas the previous template declared; a replica made outside the stack stays
 AWS::SecretsManager::Secret	SecretString	keep:a dropped value adds no version, so the stored value stays, unless the template now generates one
 AWS::SecretsManager::Secret	Tags	clear	every update drives the tags to the template, also when the template never declared them
+AWS::SecretsManager::Secret	Type	keep:no AWS page says what dropping it does

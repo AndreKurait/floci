@@ -212,5 +212,4 @@ AWS::S3::Bucket	MetadataTableConfiguration	accepted and ignored
 AWS::SNS::Subscription	ReplayPolicy	accepted and ignored
 AWS::SNS::Topic	ArchivePolicy	accepted and ignored
 AWS::SNS::Topic	DataProtectionPolicy	accepted and ignored
-AWS::SecretsManager::Secret	Type	accepted and ignored
 AWS::Transfer::Server	CreateWithHostKey	rejected with a ValidationError: it is the private host key, which Floci does not keep, and the fingerprint it reports is not derived from a key

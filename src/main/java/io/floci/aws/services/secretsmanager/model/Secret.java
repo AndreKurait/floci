@@ -34,6 +34,8 @@ public class Secret {
     private String targetAttachmentOwner;
     /** The AWS service that owns this secret and rotates it itself, such as {@code rds}. */
     private String owningService;
+    /** The {@code Type} of a managed external secret, which names the partner that holds it; null for any other. */
+    private String type;
     /** Resource-based policy JSON attached via PutResourcePolicy, or null when none is attached. */
     private volatile String resourcePolicy;
     /** Replicas of this secret in other regions. Only a primary carries these. */
@@ -234,6 +236,14 @@ public class Secret {
 
     public void setOwningService(String owningService) {
         this.owningService = owningService;
+    }
+
+    public String getType() {
+        return type;
+    }
+
+    public void setType(String type) {
+        this.type = type;
     }
 
     public String getResourcePolicy() {

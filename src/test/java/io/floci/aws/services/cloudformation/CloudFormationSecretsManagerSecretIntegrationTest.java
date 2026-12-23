@@ -78,6 +78,28 @@ class CloudFormationSecretsManagerSecretIntegrationTest {
         CfnStackWaits.deleteStack(stackName, CFN_AUTH);
     }
 
+    // Catches: a secret whose Type is dropped on the way, and a replica that does not say which partner holds it.
+    @Test
+    void typeIsStoredChangedInPlaceAndKeptWhenDropped() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-secret-type-" + suffix;
+        String name = "cfn-secret-type/" + suffix;
+        deploy("CreateStack", stackName, secretTemplate(name, "v1",
+                ", \"Type\": \"SnowflakePat\", \"ReplicaRegions\": [{\"Region\": \"us-west-2\"}]"), "CREATE_COMPLETE");
+        Secret created = secrets.describeSecret(name, REGION);
+        assertEquals("SnowflakePat", created.getType());
+        assertEquals("SnowflakePat", secrets.describeSecret(name, "us-west-2").getType());
+
+        deploy("UpdateStack", stackName, secretTemplate(name, "v1", ", \"Type\": \"DatadogApiKey\""),
+                "UPDATE_COMPLETE");
+        assertEquals("DatadogApiKey", secrets.describeSecret(name, REGION).getType());
+        assertEquals(created.getArn(), secrets.describeSecret(name, REGION).getArn());
+
+        deploy("UpdateStack", stackName, secretTemplate(name, "v2", ""), "UPDATE_COMPLETE");
+        assertEquals("DatadogApiKey", secrets.describeSecret(name, REGION).getType());
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+    }
+
     @Test
     void secretDescriptionSetOutsideTheStackSurvivesAnUpdateThatNeverDeclaredIt() {
         String suffix = Long.toString(System.nanoTime(), 36);

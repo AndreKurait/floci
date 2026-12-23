@@ -93,7 +93,7 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Create, or on {@code UpdateStack} reconcile in place. {@code Name} is the only create-only
      * property in the registry schema, so a secret whose name is unchanged (or was generated and
-     * is therefore kept stable) is updated where it stands: description, KMS key and tags are
+     * is therefore kept stable) is updated where it stands: description, KMS key, type and tags are
      * driven to the template, an explicit {@code SecretString} that differs from the current
      * value becomes a new version, and a changed {@code GenerateSecretString} configuration
      * generates a new one (the registry's update handler holds {@code GetRandomPassword} for
@@ -138,8 +138,8 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
             reconcileReplicas(secret, replicas, ctx);
         } else {
             String value = resolveSecretValue(props, ctx);
-            secret = secretsManagerService.createSecret(name, value, null, description, kmsKeyId,
-                    tagList(tags), region);
+            secret = secretsManagerService.createSecretOfType(name, value, null, description, kmsKeyId,
+                    ctx.resolveOptional(props, "Type"), tagList(tags), region);
             r.setPhysicalId(secret.getArn());
             if (!replicas.isEmpty()) {
                 String arn = secret.getArn();
@@ -244,7 +244,8 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         // A KmsKeyId the previous template declared and this one drops goes back to the AWS managed key, which
         // UpdateSecret names with an empty string; one nobody declared, set outside the stack, stays.
         String kmsKey = kmsKeyId == null && ctx.previouslyDeclared("KmsKeyId") ? "" : kmsKeyId;
-        Secret secret = secretsManagerService.updateSecret(arn, description, kmsKey, region);
+        Secret secret = secretsManagerService.updateSecret(arn, description, kmsKey,
+                ctx.resolveOptional(props, "Type"), region);
         if (description == null && ctx.changes(TYPE, props).dropped().contains("Description")) {
             secret = secretsManagerService.replaceSecretDescription(arn, null, region);
         }

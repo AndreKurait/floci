@@ -94,7 +94,7 @@ class SecretsManagerCfnProvisionerTest {
 
     @Test
     void createPassesNameValueKmsKeyAndTags() {
-        when(secrets.createSecret(eq("app/db"), eq("s3cret"), isNull(), eq("db creds"), eq("alias/app"),
+        when(secrets.createSecretOfType(eq("app/db"), eq("s3cret"), isNull(), eq("db creds"), eq("alias/app"), isNull(),
                 anyList(), eq(REGION))).thenReturn(secret("app/db", "db creds", Map.of()));
         ObjectNode props = props("app/db", "s3cret", Map.of("team", "a")).put("Description", "db creds")
                 .put("KmsKeyId", "alias/app");
@@ -102,18 +102,36 @@ class SecretsManagerCfnProvisionerTest {
         StackResource r = resource();
         provisioner.provision(r, props, ctx(null));
 
-        verify(secrets).createSecret(eq("app/db"), eq("s3cret"), isNull(), eq("db creds"), eq("alias/app"),
-                eq(List.of(new Secret.Tag("team", "a"))), eq(REGION));
+        verify(secrets).createSecretOfType(eq("app/db"), eq("s3cret"), isNull(), eq("db creds"), eq("alias/app"),
+                isNull(), eq(List.of(new Secret.Tag("team", "a"))), eq(REGION));
         assertEquals(ARN, r.getPhysicalId());
         assertEquals(ARN, r.getAttributes().get("Arn"));
         assertEquals("app/db", r.getAttributes().get("Name"));
+    }
+
+    // Catches: a Type the stack accepts and never hands to Secrets Manager, on the create or on an update.
+    @Test
+    void createAndUpdatePassTheType() {
+        Secret existing = secret("app/db", null, Map.of());
+        when(secrets.createSecretOfType(eq("app/db"), eq("s3cret"), isNull(), isNull(), isNull(), eq("SnowflakePat"),
+                anyList(), eq(REGION))).thenReturn(existing);
+        StackResource r = resource();
+        provisioner.provision(r, props("app/db", "s3cret", Map.of()).put("Type", "SnowflakePat"), ctx(null));
+        assertEquals(ARN, r.getPhysicalId());
+
+        when(secrets.describeSecret(ARN, REGION)).thenReturn(existing);
+        when(secrets.updateSecret(ARN, null, null, "DatadogApiKey", REGION)).thenReturn(existing);
+        when(secrets.getSecretValue(ARN, null, null, REGION)).thenReturn(version("s3cret"));
+        provisioner.provision(r, props("app/db", "s3cret", Map.of()).put("Type", "DatadogApiKey"), ctx(ARN));
+
+        verify(secrets).updateSecret(ARN, null, null, "DatadogApiKey", REGION);
     }
 
     @Test
     void identicalUpdateReconcilesInPlaceAndCreatesNothing() {
         Secret existing = secret("app/db", "db creds", Map.of("team", "a"));
         when(secrets.describeSecret(ARN, REGION)).thenReturn(existing);
-        when(secrets.updateSecret(eq(ARN), any(), any(), eq(REGION))).thenReturn(existing);
+        when(secrets.updateSecret(eq(ARN), any(), any(), any(), eq(REGION))).thenReturn(existing);
         when(secrets.getSecretValue(ARN, null, null, REGION)).thenReturn(version("s3cret"));
         ObjectNode props = props("app/db", "s3cret", Map.of("team", "a")).put("Description", "db creds");
 
@@ -121,11 +139,12 @@ class SecretsManagerCfnProvisionerTest {
         r.setPhysicalId(ARN);
         provisioner.provision(r, props, ctx(ARN));
 
-        verify(secrets, never()).createSecret(anyString(), any(), any(), any(), any(), anyList(), anyString());
+        verify(secrets, never()).createSecretOfType(anyString(), any(), any(), any(), any(), any(),
+                anyList(), anyString());
         verify(secrets, never()).putSecretValue(anyString(), any(), any(), any(), anyString(), any());
         verify(secrets, never()).tagResource(anyString(), anyList(), anyString());
         verify(secrets, never()).untagResource(anyString(), anyList(), anyString());
-        verify(secrets).updateSecret(ARN, "db creds", null, REGION);
+        verify(secrets).updateSecret(ARN, "db creds", null, null, REGION);
         assertEquals(ARN, r.getPhysicalId());
     }
 
@@ -133,7 +152,7 @@ class SecretsManagerCfnProvisionerTest {
     void updateDrivesValueAndTagsToTheTemplate() {
         Secret existing = secret("app/db", "old", Map.of("team", "a", "stale", "x"));
         when(secrets.describeSecret(ARN, REGION)).thenReturn(existing);
-        when(secrets.updateSecret(eq(ARN), any(), any(), eq(REGION))).thenReturn(existing);
+        when(secrets.updateSecret(eq(ARN), any(), any(), any(), eq(REGION))).thenReturn(existing);
         when(secrets.getSecretValue(ARN, null, null, REGION)).thenReturn(version("old-value"));
         ObjectNode props = props("app/db", "new-value", Map.of("team", "b")).put("Description", "new");
 
@@ -144,14 +163,15 @@ class SecretsManagerCfnProvisionerTest {
         verify(secrets).putSecretValue(ARN, "new-value", null, null, REGION, null);
         verify(secrets).untagResource(ARN, List.of("stale"), REGION);
         verify(secrets).tagResource(ARN, List.of(new Secret.Tag("team", "b")), REGION);
-        verify(secrets, never()).createSecret(anyString(), any(), any(), any(), any(), anyList(), anyString());
+        verify(secrets, never()).createSecretOfType(anyString(), any(), any(), any(), any(), any(),
+                anyList(), anyString());
     }
 
     @Test
     void generatedNameIsKeptAcrossUpdatesAndAnUnchangedGenerateConfigDoesNotRotate() {
         Secret existing = secret("my-stack-DbSecret-a1b2c3d4e5f6", null, Map.of());
         when(secrets.describeSecret(ARN, REGION)).thenReturn(existing);
-        when(secrets.updateSecret(eq(ARN), any(), any(), eq(REGION))).thenReturn(existing);
+        when(secrets.updateSecret(eq(ARN), any(), any(), any(), eq(REGION))).thenReturn(existing);
         ObjectNode props = mapper.createObjectNode();
         props.putObject("GenerateSecretString").put("PasswordLength", 16);
 
@@ -161,7 +181,8 @@ class SecretsManagerCfnProvisionerTest {
         r.getAttributes().put("FlociSecretGenerateIdentity", props.get("GenerateSecretString").toString());
         provisioner.provision(r, props, ctx(ARN));
 
-        verify(secrets, never()).createSecret(anyString(), any(), any(), any(), any(), anyList(), anyString());
+        verify(secrets, never()).createSecretOfType(anyString(), any(), any(), any(), any(), any(),
+                anyList(), anyString());
         verify(secrets, never()).putSecretValue(anyString(), any(), any(), any(), anyString(), any());
         assertEquals("my-stack-DbSecret-a1b2c3d4e5f6", r.getAttributes().get("Name"));
         assertEquals("generated", r.getAttributes().get("FlociSecretNameMode"));
@@ -172,7 +193,7 @@ class SecretsManagerCfnProvisionerTest {
     void aChangedGenerateConfigGeneratesANewVersion() {
         Secret existing = secret("app/db", null, Map.of());
         when(secrets.describeSecret(ARN, REGION)).thenReturn(existing);
-        when(secrets.updateSecret(eq(ARN), any(), any(), eq(REGION))).thenReturn(existing);
+        when(secrets.updateSecret(eq(ARN), any(), any(), any(), eq(REGION))).thenReturn(existing);
         ObjectNode props = mapper.createObjectNode().put("Name", "app/db");
         props.putObject("GenerateSecretString").put("PasswordLength", 32).put("ExcludePunctuation", true);
 
@@ -191,7 +212,7 @@ class SecretsManagerCfnProvisionerTest {
     void switchingFromSecretStringToGenerateGeneratesANewVersion() {
         Secret existing = secret("app/db", null, Map.of());
         when(secrets.describeSecret(ARN, REGION)).thenReturn(existing);
-        when(secrets.updateSecret(eq(ARN), any(), any(), eq(REGION))).thenReturn(existing);
+        when(secrets.updateSecret(eq(ARN), any(), any(), any(), eq(REGION))).thenReturn(existing);
         when(secrets.getSecretValue(ARN, null, null, REGION)).thenReturn(version("s3cret"));
 
         StackResource r = resource();
@@ -218,7 +239,7 @@ class SecretsManagerCfnProvisionerTest {
     void aLegacyRecordWithAGenerateConfigGenerates() {
         Secret existing = secret("app/db", null, Map.of());
         when(secrets.describeSecret(ARN, REGION)).thenReturn(existing);
-        when(secrets.updateSecret(eq(ARN), any(), any(), eq(REGION))).thenReturn(existing);
+        when(secrets.updateSecret(eq(ARN), any(), any(), any(), eq(REGION))).thenReturn(existing);
         when(secrets.getSecretValue(ARN, null, null, REGION)).thenReturn(version("x".repeat(32)));
         ObjectNode props = mapper.createObjectNode().put("Name", "app/db");
         props.putObject("GenerateSecretString").put("PasswordLength", 32).put("ExcludePunctuation", true);
@@ -239,7 +260,8 @@ class SecretsManagerCfnProvisionerTest {
         Secret replacement = new Secret();
         replacement.setName("my-stack-DbSecret-0123456789ab");
         replacement.setArn(ARN.replace("app/db", "my-stack-DbSecret-0123456789ab"));
-        when(secrets.createSecret(anyString(), eq("s3cret"), isNull(), isNull(), isNull(), anyList(), eq(REGION)))
+        when(secrets.createSecretOfType(anyString(), eq("s3cret"), isNull(), isNull(), isNull(), isNull(), anyList(),
+                eq(REGION)))
                 .thenReturn(replacement);
         ObjectNode props = mapper.createObjectNode().put("SecretString", "s3cret");
 
@@ -248,9 +270,9 @@ class SecretsManagerCfnProvisionerTest {
         r.getAttributes().put("FlociSecretNameMode", "explicit");
         provisioner.provision(r, props, ctx(ARN));
 
-        verify(secrets, never()).updateSecret(anyString(), any(), any(), anyString());
-        verify(secrets).createSecret(argThat((String name) -> name.startsWith("my-stack-DbSecret-")), eq("s3cret"),
-                isNull(), isNull(), isNull(), anyList(), eq(REGION));
+        verify(secrets, never()).updateSecret(anyString(), any(), any(), any(), anyString());
+        verify(secrets).createSecretOfType(argThat((String name) -> name.startsWith("my-stack-DbSecret-")),
+                eq("s3cret"), isNull(), isNull(), isNull(), isNull(), anyList(), eq(REGION));
         assertEquals(replacement.getArn(), r.getPhysicalId());
         assertEquals("generated", r.getAttributes().get("FlociSecretNameMode"));
     }
@@ -262,14 +284,15 @@ class SecretsManagerCfnProvisionerTest {
         Secret replacement = new Secret();
         replacement.setName("my-stack-DbSecret-0123456789ab");
         replacement.setArn(ARN.replace("app/db", "my-stack-DbSecret-0123456789ab"));
-        when(secrets.createSecret(anyString(), eq("s3cret"), isNull(), isNull(), isNull(), anyList(), eq(REGION)))
+        when(secrets.createSecretOfType(anyString(), eq("s3cret"), isNull(), isNull(), isNull(), isNull(), anyList(),
+                eq(REGION)))
                 .thenReturn(replacement);
 
         StackResource r = resource();
         r.setPhysicalId(ARN);
         provisioner.provision(r, mapper.createObjectNode().put("SecretString", "s3cret"), ctx(ARN));
 
-        verify(secrets, never()).updateSecret(anyString(), any(), any(), anyString());
+        verify(secrets, never()).updateSecret(anyString(), any(), any(), any(), anyString());
         assertEquals(replacement.getArn(), r.getPhysicalId());
     }
 
@@ -279,14 +302,14 @@ class SecretsManagerCfnProvisionerTest {
         Secret replacement = new Secret();
         replacement.setName("app/db-v2");
         replacement.setArn(ARN.replace("app/db", "app/db-v2"));
-        when(secrets.createSecret(eq("app/db-v2"), eq("s3cret"), isNull(), isNull(), isNull(), anyList(),
-                eq(REGION))).thenReturn(replacement);
+        when(secrets.createSecretOfType(eq("app/db-v2"), eq("s3cret"), isNull(), isNull(), isNull(), isNull(),
+                anyList(), eq(REGION))).thenReturn(replacement);
 
         StackResource r = resource();
         r.setPhysicalId(ARN);
         provisioner.provision(r, props("app/db-v2", "s3cret", Map.of()), ctx(ARN));
 
-        verify(secrets, never()).updateSecret(anyString(), any(), any(), anyString());
+        verify(secrets, never()).updateSecret(anyString(), any(), any(), any(), anyString());
         assertEquals(replacement.getArn(), r.getPhysicalId());
         assertEquals("app/db-v2", r.getAttributes().get("Name"));
     }
@@ -295,15 +318,15 @@ class SecretsManagerCfnProvisionerTest {
     void aPriorSecretDeletedOutOfBandIsCreatedAfresh() {
         when(secrets.describeSecret(ARN, REGION))
                 .thenThrow(new AwsException("ResourceNotFoundException", "gone", 400));
-        when(secrets.createSecret(eq("app/db"), eq("s3cret"), isNull(), isNull(), isNull(), anyList(),
+        when(secrets.createSecretOfType(eq("app/db"), eq("s3cret"), isNull(), isNull(), isNull(), isNull(), anyList(),
                 eq(REGION))).thenReturn(secret("app/db", null, Map.of()));
 
         StackResource r = resource();
         r.setPhysicalId(ARN);
         provisioner.provision(r, props("app/db", "s3cret", Map.of()), ctx(ARN));
 
-        verify(secrets).createSecret(eq("app/db"), eq("s3cret"), isNull(), isNull(), isNull(), anyList(),
-                eq(REGION));
+        verify(secrets).createSecretOfType(eq("app/db"), eq("s3cret"), isNull(), isNull(), isNull(), isNull(),
+                anyList(), eq(REGION));
         assertEquals(ARN, r.getPhysicalId());
     }
 
@@ -329,7 +352,7 @@ class SecretsManagerCfnProvisionerTest {
         Caller caller = Caller.role("arn:aws:iam::000000000000:role/deployer");
         List<ReplicaRegion> replicas = List.of(new ReplicaRegion("us-west-2", "alias/replica"));
         when(operationCaller.caller(REGION)).thenReturn(caller);
-        when(secrets.createSecret(any(), any(), any(), any(), any(), any(), any()))
+        when(secrets.createSecretOfType(any(), any(), any(), any(), any(), any(), anyList(), any()))
                 .thenReturn(secret("app/db", null, Map.of()));
         ObjectNode props = props("app/db", "v1", Map.of());
         props.putArray("ReplicaRegions").addObject().put("Region", "us-west-2").put("KmsKeyId", "alias/replica");
