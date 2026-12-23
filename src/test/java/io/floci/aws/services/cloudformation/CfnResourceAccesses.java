@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.provisioners.CfnIam;
+import io.floci.aws.services.cloudformation.provisioners.CfnLambdaFunctions;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -15,6 +16,7 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.inject.Instance;
 
@@ -74,6 +76,11 @@ public final class CfnResourceAccesses {
     /** What {@code s3} holds as the provisioners read it, with nothing checked. */
     public static CfnS3Documents uncheckedDocuments(S3Service s3) {
         return new CfnS3Documents(unchecked(), mock(IamConditionContextResolver.class), s3);
+    }
+
+    /** {@code lambda}'s functions as the provisioners of {@link #ACCOUNT} call them, with nothing checked. */
+    public static CfnLambdaFunctions uncheckedFunctions(LambdaService lambda) {
+        return new CfnLambdaFunctions(lambda, unchecked(), new RegionResolver("us-east-1", ACCOUNT));
     }
 
     /** {@code iam} as the provisioners use it, with nothing checked. */

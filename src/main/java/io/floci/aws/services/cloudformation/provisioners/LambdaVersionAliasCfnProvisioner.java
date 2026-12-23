@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -21,6 +22,7 @@ import java.time.Duration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -50,6 +52,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     private static final Duration PROVISIONED_RETIREMENT_WAIT = Duration.ofSeconds(30);
 
     private final LambdaService lambdaService;
+    private final CfnLambdaFunctions functions;
     private final ProvisionedConcurrencyPool provisionedConcurrency;
     private final LambdaAliasDeployment deployments;
     private final LongSupplier nanoTime;
@@ -58,33 +61,36 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     private final Duration poll;
 
     @Inject
-    public LambdaVersionAliasCfnProvisioner(LambdaService lambdaService,
+    public LambdaVersionAliasCfnProvisioner(LambdaService lambdaService, CfnLambdaFunctions functions,
                                            ProvisionedConcurrencyPool provisionedConcurrency,
                                            LambdaAliasDeployment deployments) {
-        this(lambdaService, provisionedConcurrency, deployments, System::nanoTime, Thread::sleep);
+        this(lambdaService, functions, provisionedConcurrency, deployments, System::nanoTime, Thread::sleep);
     }
 
     /** For tests that put the wait for provisioned concurrency on a timeline they control. */
-    LambdaVersionAliasCfnProvisioner(LambdaService lambdaService,
+    LambdaVersionAliasCfnProvisioner(LambdaService lambdaService, CfnLambdaFunctions functions,
                                      ProvisionedConcurrencyPool provisionedConcurrency,
                                      LambdaAliasDeployment deployments,
                                      LongSupplier nanoTime, Sleeper sleeper) {
-        this(lambdaService, provisionedConcurrency, deployments, nanoTime, sleeper, READINESS_TIMEOUT, READINESS_POLL);
+        this(lambdaService, functions, provisionedConcurrency, deployments, nanoTime, sleeper, READINESS_TIMEOUT,
+                READINESS_POLL);
     }
 
-    LambdaVersionAliasCfnProvisioner(LambdaService lambdaService,
+    LambdaVersionAliasCfnProvisioner(LambdaService lambdaService, CfnLambdaFunctions functions,
                                      ProvisionedConcurrencyPool provisionedConcurrency,
                                      LambdaAliasDeployment deployments, Duration readyWait, Duration poll) {
-        this(lambdaService, provisionedConcurrency, deployments, System::nanoTime, Thread::sleep, readyWait, poll);
+        this(lambdaService, functions, provisionedConcurrency, deployments, System::nanoTime, Thread::sleep, readyWait,
+                poll);
     }
 
-    private LambdaVersionAliasCfnProvisioner(LambdaService lambdaService,
+    private LambdaVersionAliasCfnProvisioner(LambdaService lambdaService, CfnLambdaFunctions functions,
                                             ProvisionedConcurrencyPool provisionedConcurrency,
                                             LambdaAliasDeployment deployments, LongSupplier nanoTime,
                                             Sleeper sleeper, Duration readyWait, Duration poll) {
         this.readyWait = readyWait;
         this.poll = poll;
         this.lambdaService = lambdaService;
+        this.functions = functions;
         this.provisionedConcurrency = provisionedConcurrency;
         this.deployments = deployments;
         this.nanoTime = nanoTime;
@@ -151,7 +157,8 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             return;
         }
         try {
-            lambdaService.deleteAlias(region, ref.name(), ref.qualifier());
+            deleteAlias(region, AwsArnUtils.isArn(physicalId) ? functions.functionOf(physicalId) : ref.name(),
+                    ref.qualifier());
         } catch (AwsException e) {
             if (e.getHttpStatus() != 404 || !"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
@@ -316,17 +323,22 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         Map<String, Double> routingConfig = parseRoutingConfig(props, ctx);
         Integer provisionedCount = provisionedCount(props, ctx);
         JsonNode policy = LambdaAliasDeployment.policy(ctx);
+        if (policy != null && functions.isAnotherAccounts(functionName)) {
+            // CodeDeploy would shift the alias of that name on this account's function.
+            throw new AwsException("ValidationError",
+                    "CodeDeployLambdaAliasUpdate cannot shift an alias of another account's function.", 400);
+        }
         LambdaAlias current = currentAlias(ctx, functionName, aliasName);
         if (current != null) {
             snapshotAlias(r, current, ctx);
             CfnRollback.guarded(r, ctx, false, () -> {}, () -> restoreAlias(r, ctx.progress()), () -> {
                 dropProvisionedBeforeMove(functionName, aliasName, provisionedCount, ctx);
                 deployments.shift(r, ctx.region(), current, functionVersion, policy, ctx.progress());
-                LambdaAlias updated = lambdaService.updateAlias(ctx.region(), functionName, aliasName,
+                LambdaAlias updated = updateAlias(ctx.region(), functionName, aliasName,
                         functionVersion, description,
                         routingConfig != null ? routingConfig : Map.of());
                 if (description == null && ctx.droppedProperties(props).contains("Description")) {
-                    updated = lambdaService.replaceAliasDescription(ctx.region(), functionName, aliasName, null);
+                    updated = clearDescription(ctx.region(), functionName, aliasName);
                 }
                 r.setPhysicalId(updated.getAliasArn());
                 r.getAttributes().put("AliasArn", updated.getAliasArn());
@@ -341,8 +353,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         LambdaAlias alias;
         boolean created = false;
         try {
-            alias = lambdaService.createAlias(ctx.region(), functionName, aliasName,
-                    functionVersion, description, routingConfig);
+            alias = functions.call("CreateAlias", ctx.region(), functionName, Map.of("Name", aliasName),
+                    () -> lambdaService.createAlias(ctx.region(), functionName, aliasName,
+                            functionVersion, description, routingConfig));
             created = true;
             r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         } catch (AwsException e) {
@@ -354,10 +367,10 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             LOG.debugv("Alias {0} exists on {1}, updating instead", aliasName, functionName);
             // An absent RoutingConfig clears any previous weights, since an empty map clears in
             // LambdaService#updateAlias while null keeps what is there.
-            alias = lambdaService.updateAlias(ctx.region(), functionName, aliasName,
+            alias = updateAlias(ctx.region(), functionName, aliasName,
                     functionVersion, description, routingConfig != null ? routingConfig : Map.of());
             if (description == null && ctx.changes(r.getResourceType(), props).dropped().contains("Description")) {
-                alias = lambdaService.replaceAliasDescription(ctx.region(), functionName, aliasName, null);
+                alias = clearDescription(ctx.region(), functionName, aliasName);
             }
         }
 
@@ -392,7 +405,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             return null;
         }
         try {
-            LambdaAlias alias = lambdaService.getAlias(ctx.region(), functionName, aliasName);
+            LambdaAlias alias = getAlias(ctx.region(), functionName, aliasName);
             return ctx.priorPhysicalId().equals(alias.getAliasArn()) ? alias : null;
         } catch (AwsException failure) {
             if (!"ResourceNotFoundException".equals(failure.getErrorCode())) {
@@ -407,7 +420,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
                                             ProvisionContext ctx) {
         if (count == null && ctx.previouslyDeclared("ProvisionedConcurrencyConfig")) {
             CfnDeletes.safeDelete("Lambda alias provisioned concurrency", aliasName,
-                    () -> provisionedConcurrency.delete(ctx.region(), functionName, aliasName, ctx.accountId()),
+                    () -> deleteProvisionedConcurrency(ctx.region(), functionName, aliasName, ctx.accountId()),
                     "ResourceNotFoundException");
         }
     }
@@ -423,7 +436,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
                         != PropertyChanges.Kind.UNCHANGED) {
             status = putProvisionedConcurrency(ctx.region(), functionName, aliasName, count, ctx.accountId());
         } else {
-            status = provisionedConcurrency.get(ctx.region(), functionName, aliasName, ctx.accountId());
+            status = getProvisionedConcurrency(ctx.region(), functionName, aliasName, ctx.accountId());
         }
         awaitProvisionedConcurrency("alias", functionName, aliasName, count, status, ctx.region(), ctx.accountId());
     }
@@ -433,16 +446,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         snapshot.put("region", ctx.region()).put("account", ctx.accountId());
         snapshot.set("alias", MAPPER.valueToTree(alias));
         snapshot.set("policy", LambdaAliasDeployment.resolvedPolicy(ctx.priorUpdatePolicy()));
-        try {
-            ProvisionedConcurrencyPool.Status prior = provisionedConcurrency.get(
-                    ctx.region(), alias.getFunctionName(), alias.getName(), ctx.accountId());
-            snapshot.put("provisionedCount", prior.requested());
-        } catch (AwsException failure) {
-            if (!"ProvisionedConcurrencyConfigNotFoundException".equals(failure.getErrorCode())) {
-                throw failure;
-            }
-            LOG.debugv("Alias {0} has no prior provisioned concurrency", alias.getAliasArn());
-        }
+        requestedConcurrency(ctx.region(), functions.functionOf(alias.getAliasArn()), alias.getName(), ctx.accountId())
+                .ifPresentOrElse(count -> snapshot.put("provisionedCount", count),
+                        () -> LOG.debugv("Alias {0} has no prior provisioned concurrency", alias.getAliasArn()));
         resource.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         resource.getAttributes().remove(LambdaAliasDeployment.DEPLOYMENT_ATTR);
     }
@@ -490,28 +496,30 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         String region = JsonNodes.asText(snapshot.path("region"));
         String account = JsonNodes.asText(snapshot.path("account"));
         LambdaAlias prior = MAPPER.convertValue(snapshot.get("alias"), LambdaAlias.class);
+        String functionName = functions.functionOf(prior.getAliasArn());
         Consumer<StackEvent> rollbackProgress = event -> {
             event.setResourceStatus("UPDATE_ROLLBACK_IN_PROGRESS");
             progress.accept(event);
         };
         deployments.stopBeforeRestore(resource, region, rollbackProgress);
-        LambdaAlias current = lambdaService.getAlias(region, prior.getFunctionName(), prior.getName());
+        LambdaAlias current = getAlias(region, functionName, prior.getName());
         JsonNode policy = snapshot.get("policy");
         if (policy != null && policy.isNull()) {
             policy = null;
         }
         deployments.shift(resource, region, current, prior.getFunctionVersion(), policy, rollbackProgress);
-        lambdaService.updateAlias(region, prior.getFunctionName(), prior.getName(), prior.getFunctionVersion(),
+        updateAlias(region, functionName, prior.getName(), prior.getFunctionVersion(),
                 prior.getDescription() != null ? prior.getDescription() : "",
                 prior.getRoutingConfig() != null ? prior.getRoutingConfig() : Map.of());
         if (snapshot.has("provisionedCount")) {
             int count = snapshot.path("provisionedCount").asInt();
             ProvisionedConcurrencyPool.Status status = putProvisionedConcurrency(
-                    region, prior.getFunctionName(), prior.getName(), count, account);
-            awaitProvisionedConcurrency("alias", prior.getFunctionName(), prior.getName(), count, status,
-                    region, account);
-        } else {
-            provisionedConcurrency.delete(region, prior.getFunctionName(), prior.getName(), account);
+                    region, functionName, prior.getName(), count, account);
+            awaitProvisionedConcurrency("alias", functionName, prior.getName(), count, status, region, account);
+        } else if (!functions.isAnotherAccounts(functionName)
+                || requestedConcurrency(region, functionName, prior.getName(), account).isPresent()) {
+            // Another account's function need not grant the drop of capacity the alias does not have.
+            deleteProvisionedConcurrency(region, functionName, prior.getName(), account);
         }
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         resource.getAttributes().remove(LambdaAliasDeployment.DEPLOYMENT_ATTR);
@@ -558,7 +566,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
                 throw new AwsException("InternalFailure",
                         "Interrupted while initializing provisioned concurrency for " + kind + " " + qualifier, 500);
             }
-            status = provisionedConcurrency.get(region, functionName, qualifier, account);
+            status = getProvisionedConcurrency(region, functionName, qualifier, account);
         }
     }
 
@@ -571,7 +579,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         long deadline = nanoTime.getAsLong() + PROVISIONED_RETIREMENT_WAIT.toNanos();
         while (true) {
             try {
-                return provisionedConcurrency.put(region, functionName, aliasName, count, account);
+                return functions.call("PutProvisionedConcurrencyConfig", region, functionName,
+                        Map.of("Qualifier", aliasName, "ProvisionedConcurrentExecutions", count),
+                        () -> provisionedConcurrency.put(region, functionName, aliasName, count, account));
             } catch (ProvisionedAllocationRetiringException retiring) {
                 if (nanoTime.getAsLong() >= deadline) {
                     throw retiring;
@@ -588,9 +598,55 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         }
     }
 
+    private ProvisionedConcurrencyPool.Status getProvisionedConcurrency(String region, String functionName,
+                                                                         String qualifier, String account) {
+        return functions.call("GetProvisionedConcurrencyConfig", region, functionName, Map.of("Qualifier", qualifier),
+                () -> provisionedConcurrency.get(region, functionName, qualifier, account));
+    }
+
+    /** The provisioned concurrency that was asked for on {@code qualifier}, when it has any. */
+    private Optional<Integer> requestedConcurrency(String region, String functionName, String qualifier,
+                                                   String account) {
+        try {
+            return Optional.of(getProvisionedConcurrency(region, functionName, qualifier, account).requested());
+        } catch (AwsException failure) {
+            if (!"ProvisionedConcurrencyConfigNotFoundException".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            return Optional.empty();
+        }
+    }
+
+    private void deleteProvisionedConcurrency(String region, String functionName, String aliasName, String account) {
+        functions.run("DeleteProvisionedConcurrencyConfig", region, functionName, Map.of("Qualifier", aliasName),
+                () -> provisionedConcurrency.delete(region, functionName, aliasName, account));
+    }
+
+    private LambdaAlias getAlias(String region, String functionName, String aliasName) {
+        return functions.call("GetAlias", region, functionName, Map.of("Name", aliasName),
+                () -> lambdaService.getAlias(region, functionName, aliasName));
+    }
+
+    private LambdaAlias updateAlias(String region, String functionName, String aliasName, String functionVersion,
+                                    String description, Map<String, Double> routingConfig) {
+        return functions.call("UpdateAlias", region, functionName, Map.of("Name", aliasName),
+                () -> lambdaService.updateAlias(region, functionName, aliasName, functionVersion, description,
+                        routingConfig));
+    }
+
+    private LambdaAlias clearDescription(String region, String functionName, String aliasName) {
+        return functions.call("UpdateAlias", region, functionName, Map.of("Name", aliasName),
+                () -> lambdaService.replaceAliasDescription(region, functionName, aliasName, null));
+    }
+
+    private void deleteAlias(String region, String functionName, String aliasName) {
+        functions.run("DeleteAlias", region, functionName, Map.of("Name", aliasName),
+                () -> lambdaService.deleteAlias(region, functionName, aliasName));
+    }
+
     private void deleteCreatedAlias(String region, String functionName, String aliasName, RuntimeException cause) {
         try {
-            lambdaService.deleteAlias(region, functionName, aliasName);
+            deleteAlias(region, functionName, aliasName);
         } catch (RuntimeException cleanup) {
             LOG.warnv(cleanup, "Could not delete alias {0} of {1} after its provisioned concurrency failed",
                     aliasName, functionName);

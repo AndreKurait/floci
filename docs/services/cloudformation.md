@@ -1552,6 +1552,20 @@ remains retryable through `ContinueUpdateRollback`. Deployment stabilization has
 24-hour emulator limit; configured traffic intervals are not shortened.
 CodeDeploy's automatic Lambda alarm/rollback policies remain a separate gap.
 
+`FunctionName` of an `AWS::Lambda::Alias` can be the full or partial ARN of another account's function, whose policy
+can grant the [operations on aliases and provisioned
+concurrency](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html). The stack then acts on
+that function's alias, never on that of the function of its name in the stack's account. With
+[IAM enforcement](iam.md) on, that function's policy has to allow each request beside the permissions of the stack's
+role, or of the caller of the operation: `lambda:CreateAlias` for a create; `lambda:GetAlias`, `lambda:UpdateAlias` and
+`lambda:GetProvisionedConcurrencyConfig` for an update and its rollback; `lambda:DeleteAlias` for a delete; and, for a
+`ProvisionedConcurrencyConfig` the template sets, changes or no longer has,
+`lambda:PutProvisionedConcurrencyConfig`, `lambda:GetProvisionedConcurrencyConfig` and
+`lambda:DeleteProvisionedConcurrencyConfig`. Lambda checks those three on the alias, so the function's owner adds their
+grants with the alias as `Qualifier`, once it exists. A refusal fails the resource with `AccessDenied`. A
+`CodeDeployLambdaAliasUpdate` policy on such an alias fails with `ValidationError`, as Floci's CodeDeploy deploys to
+functions of its own account.
+
 SAM `DeploymentPreference` generates a shared CodeDeploy application, a deployment
 group per enabled function and the alias update policy above. The generated groups
 preserve deployment types, hooks, alarms and trigger configurations. A custom

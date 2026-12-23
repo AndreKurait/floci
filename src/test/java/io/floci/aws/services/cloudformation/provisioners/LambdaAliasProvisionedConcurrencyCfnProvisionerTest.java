@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static io.floci.aws.services.cloudformation.CfnResourceAccesses.uncheckedFunctions;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -32,11 +33,12 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
     private static final String ARN = "arn:aws:lambda:us-east-1:000000000000:function:pc-function:live";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final LambdaService lambda = mock(LambdaService.class);
+    private final CfnLambdaFunctions functions = uncheckedFunctions(lambda);
     private final ProvisionedConcurrencyPool pool = mock(ProvisionedConcurrencyPool.class);
     private final LambdaAliasDeployment deployments = mock(LambdaAliasDeployment.class);
     private final AtomicLong time = new AtomicLong();
     private final LambdaVersionAliasCfnProvisioner provisioner = new LambdaVersionAliasCfnProvisioner(
-            lambda, pool, deployments, time::get, delay -> time.addAndGet(delay.toNanos()));
+            lambda, functions, pool, deployments, time::get, delay -> time.addAndGet(delay.toNanos()));
 
     @ParameterizedTest
     @ValueSource(strings = {"[]", "\"bad\"", "{}", "{\"ProvisionedConcurrentExecutions\":null}",
@@ -313,7 +315,7 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
             return status(2, 0, "IN_PROGRESS", null);
         });
         LambdaVersionAliasCfnProvisioner bounded = new LambdaVersionAliasCfnProvisioner(
-                lambda, pool, deployments, clock::get, delay -> {
+                lambda, functions, pool, deployments, clock::get, delay -> {
                     assertEquals(Duration.ofMillis(200), delay);
                     clock.addAndGet(polls.get() == 0 ? Duration.ofMinutes(5).toNanos() - 1 : 1);
                 });
@@ -331,7 +333,7 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         when(pool.put(anyString(), anyString(), anyString(), eq(2), anyString()))
                 .thenReturn(status(2, 0, "IN_PROGRESS", null));
         LambdaVersionAliasCfnProvisioner interrupted = new LambdaVersionAliasCfnProvisioner(
-                lambda, pool, deployments, time::get, delay -> { throw new InterruptedException("test interrupt"); });
+                lambda, functions, pool, deployments, time::get, delay -> { throw new InterruptedException("test interrupt"); });
         StackResource resource = resource();
         boolean interruptPreserved;
         try {

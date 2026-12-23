@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.CfnResourceAccesses.uncheckedFunctions;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -70,13 +71,14 @@ class LambdaVersionAliasCfnProvisionerTest {
             "arn:aws:lambda:us-east-1::runtime:8eeff65f6809a3ce81507fe733fe09b835899b99481ba22fd75b5a7338290ec1";
 
     private final LambdaService lambda = mock(LambdaService.class);
+    private final CfnLambdaFunctions functions = uncheckedFunctions(lambda);
     private final ProvisionedConcurrencyPool concurrency = mock(ProvisionedConcurrencyPool.class);
     private final LambdaAliasDeployment deployments = mock(LambdaAliasDeployment.class);
     private final LambdaVersionAliasCfnProvisioner provisioner = new LambdaVersionAliasCfnProvisioner(
-            lambda, concurrency, deployments);
+            lambda, functions, concurrency, deployments);
     private final TestTime time = TestTime.create();
     private final LambdaVersionAliasCfnProvisioner timed = new LambdaVersionAliasCfnProvisioner(
-            lambda, concurrency, deployments, time::nanoTime, time::sleepAdvancing);
+            lambda, functions, concurrency, deployments, time::nanoTime, time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
@@ -422,7 +424,8 @@ class LambdaVersionAliasCfnProvisionerTest {
         restored.setPhysicalId(ALIAS_ARN);
         provisioner.mergeFailedUpdateResourceTracking(restored, attempted);
         assertEquals("forward-deployment", restored.getAttributes().get(LambdaAliasDeployment.DEPLOYMENT_ATTR));
-        LambdaVersionAliasCfnProvisioner retry = new LambdaVersionAliasCfnProvisioner(lambda, concurrency, deployments);
+        LambdaVersionAliasCfnProvisioner retry =
+                new LambdaVersionAliasCfnProvisioner(lambda, functions, concurrency, deployments);
         assertTrue(retry.rollbackUpdate(restored, event -> {}));
         verify(deployments).shift(eq(restored), eq("us-east-1"), any(), eq("2"),
                 eq(priorPolicy.get("CodeDeployLambdaAliasUpdate")), any());
@@ -759,12 +762,14 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     private StackResource deployAlias(LambdaService real, String properties) throws Exception {
         StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
-        new LambdaVersionAliasCfnProvisioner(real, concurrency, deployments).provision(r, mapper.readTree(properties), ctx());
+        new LambdaVersionAliasCfnProvisioner(real, uncheckedFunctions(real), concurrency, deployments)
+                .provision(r, mapper.readTree(properties), ctx());
         return r;
     }
 
     private void updateAlias(LambdaService real, StackResource r, String previous, String current) throws Exception {
-        new LambdaVersionAliasCfnProvisioner(real, concurrency, deployments).provision(r, mapper.readTree(current),
+        new LambdaVersionAliasCfnProvisioner(real, uncheckedFunctions(real), concurrency, deployments)
+                .provision(r, mapper.readTree(current),
                 ProvisionContexts.update("us-east-1", "000000000000", "my-stack",
                         r.getPhysicalId(), previous));
     }
@@ -976,7 +981,8 @@ class LambdaVersionAliasCfnProvisionerTest {
         r.setPhysicalId(ALIAS_ARN);
 
         RuntimeException thrown = assertThrows(RuntimeException.class,
-                () -> new LambdaVersionAliasCfnProvisioner(lambda, concurrency, deployments, Duration.ofSeconds(5), Duration.ofMillis(1))
+                () -> new LambdaVersionAliasCfnProvisioner(lambda, functions, concurrency, deployments,
+                        Duration.ofSeconds(5), Duration.ofMillis(1))
                         .provision(r, mapper.readTree(WITH_PROVISIONED.replace("\"3\"", "\"4\"")),
                                 ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN,
                                         WITH_PROVISIONED)));
@@ -1024,7 +1030,8 @@ class LambdaVersionAliasCfnProvisionerTest {
                 .thenReturn(provisionedStatus("IN_PROGRESS", null), provisionedStatus("READY", null));
         StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
 
-        new LambdaVersionAliasCfnProvisioner(lambda, concurrency, deployments, Duration.ofSeconds(5), Duration.ofMillis(1))
+        new LambdaVersionAliasCfnProvisioner(lambda, functions, concurrency, deployments,
+                Duration.ofSeconds(5), Duration.ofMillis(1))
                 .provision(r, mapper.readTree(WITH_PROVISIONED), ctx());
 
         verify(concurrency, times(2)).get("us-east-1", "my-fn", "production", "000000000000");
@@ -1056,7 +1063,8 @@ class LambdaVersionAliasCfnProvisionerTest {
         StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
 
         RuntimeException thrown = assertThrows(RuntimeException.class,
-                () -> new LambdaVersionAliasCfnProvisioner(lambda, concurrency, deployments, Duration.ofMillis(20), Duration.ofMillis(1))
+                () -> new LambdaVersionAliasCfnProvisioner(lambda, functions, concurrency, deployments,
+                        Duration.ofMillis(20), Duration.ofMillis(1))
                         .provision(r, mapper.readTree(WITH_PROVISIONED), ctx()));
 
         assertTrue(thrown.getMessage().contains("READY"), thrown.getMessage());
