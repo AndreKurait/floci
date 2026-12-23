@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -293,6 +294,55 @@ class LambdaAddressingCfnProvisionerTest {
         // null; omitting it left the rules the template no longer declares in force.
         assertTrue(captor.getValue().containsKey("Cors"));
         assertNull(captor.getValue().get("Cors"));
+    }
+
+    @Test
+    void anUpdateThatDroppedInvokeModeSetsItBackToBuffered() {
+        ObjectNode before = mapper.createObjectNode()
+                .put("TargetFunctionArn", FN_ARN).put("AuthType", "NONE").put("InvokeMode", "RESPONSE_STREAM");
+        ObjectNode after = mapper.createObjectNode()
+                .put("TargetFunctionArn", FN_ARN).put("AuthType", "NONE");
+
+        Map<String, Object> request = provisionUrlUpdate(before, after);
+
+        // Left out of the request, the URL would keep the streaming mode the template no longer declares.
+        assertEquals("BUFFERED", request.get("InvokeMode"));
+    }
+
+    @Test
+    void anUpdateThatStillDeclaresInvokeModeSendsIt() {
+        ObjectNode before = mapper.createObjectNode()
+                .put("TargetFunctionArn", FN_ARN).put("AuthType", "NONE").put("InvokeMode", "BUFFERED");
+        ObjectNode after = mapper.createObjectNode()
+                .put("TargetFunctionArn", FN_ARN).put("AuthType", "NONE").put("InvokeMode", "RESPONSE_STREAM");
+
+        assertEquals("RESPONSE_STREAM", provisionUrlUpdate(before, after).get("InvokeMode"));
+    }
+
+    @Test
+    void anUpdateNeverTouchesAnInvokeModeNoTemplateDeclared() {
+        ObjectNode before = mapper.createObjectNode()
+                .put("TargetFunctionArn", FN_ARN).put("AuthType", "NONE");
+        ObjectNode after = mapper.createObjectNode()
+                .put("TargetFunctionArn", FN_ARN).put("AuthType", "AWS_IAM");
+
+        assertFalse(provisionUrlUpdate(before, after).containsKey("InvokeMode"));
+    }
+
+    private Map<String, Object> provisionUrlUpdate(ObjectNode before, ObjectNode after) {
+        when(lambda.getFunctionUrlConfig(REGION, FN_ARN, null)).thenReturn(urlConfig(FN_ARN));
+        when(lambda.updateFunctionUrlConfig(eq(REGION), eq(FN_ARN), isNull(), anyMap()))
+                .thenReturn(urlConfig(FN_ARN));
+        StackResource r = urlResource();
+        r.setPhysicalId(FN_ARN);
+        ProvisionContext update = new ProvisionContext(ctx().engine(), REGION, "000000000000",
+                "test-stack", FN_ARN, event -> { }, before);
+
+        provisioner.provision(r, after, update);
+
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.captor();
+        verify(lambda).updateFunctionUrlConfig(eq(REGION), eq(FN_ARN), isNull(), captor.capture());
+        return captor.getValue();
     }
 
     @Test

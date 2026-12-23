@@ -2252,6 +2252,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     // ──────────────────────────── Event Source Mapping (SQS) ────────────────────────────
 
+    /** The batch size a mapping gets when none is given: 10 for an SQS queue, 100 for every other source. */
+    public static int defaultEventSourceBatchSize(String eventSourceArn) {
+        return AwsArnUtils.isArnFor(eventSourceArn, "sqs") ? DEFAULT_SQS_BATCH_SIZE : DEFAULT_STREAM_BATCH_SIZE;
+    }
+
     public EventSourceMapping createEventSourceMapping(String region, Map<String, Object> request) {
         validateEventSourceMappingStructures(request);
 
@@ -2390,10 +2395,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         ResolvedFunctionTarget target = resolveFunctionTarget(resolvedRegion, fnRef);
 
-        // The model documents a per-source default: 10 for SQS, 100 for every other source type.
-        int defaultBatchSize = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
-                ? DEFAULT_SQS_BATCH_SIZE : DEFAULT_STREAM_BATCH_SIZE;
-        int batchSize = toInt(request.get("BatchSize"), defaultBatchSize);
+        int batchSize = toInt(request.get("BatchSize"), defaultEventSourceBatchSize(eventSourceArn));
         Integer maximumBatchingWindowInSeconds = parseMaximumBatchingWindow(request);
         boolean enabled = !Boolean.FALSE.equals(request.get("Enabled"));
 

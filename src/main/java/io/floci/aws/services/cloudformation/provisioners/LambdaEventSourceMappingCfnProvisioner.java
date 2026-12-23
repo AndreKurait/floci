@@ -160,6 +160,15 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             // Lambda leaves the factor as it is for a null, so a dropped one is set back to its default.
             req.putIfAbsent("ParallelizationFactor", 1);
         }
+        if (ctx.previouslyDeclared("BatchSize")) {
+            // A null batch size keeps the current one, so a dropped one is set back to the default of the
+            // source type: 10 for SQS and 100 for the others (CreateEventSourceMapping, BatchSize).
+            req.putIfAbsent("BatchSize", LambdaService.defaultEventSourceBatchSize(eventSourceArn));
+        }
+        if (ctx.previouslyDeclared("Enabled")) {
+            // A dropped Enabled leaves the mapping as it was; its default is true (CreateEventSourceMapping).
+            req.putIfAbsent("Enabled", true);
+        }
 
         if (ctx.isUpdate() && ctx.priorPhysicalId() != null) {
             String uuid = ctx.priorPhysicalId();

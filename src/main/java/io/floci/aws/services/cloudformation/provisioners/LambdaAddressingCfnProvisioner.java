@@ -171,6 +171,9 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         String invokeMode = ctx.resolveOptional(props, "InvokeMode");
         if (invokeMode != null && !invokeMode.isBlank()) {
             request.put("InvokeMode", invokeMode);
+        } else if (ctx.previouslyDeclared("InvokeMode")) {
+            // A dropped mode leaves the URL as it was; its default is BUFFERED (CreateFunctionUrlConfig).
+            request.put("InvokeMode", "BUFFERED");
         }
         Map<String, Object> cors = corsRequest(props, ctx);
         boolean updating = hasUrlConfig(ctx.region(), targetFunctionArn, qualifier);

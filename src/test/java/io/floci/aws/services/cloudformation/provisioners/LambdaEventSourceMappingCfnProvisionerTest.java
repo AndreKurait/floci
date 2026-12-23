@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -299,6 +300,77 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
         verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
         assertEquals(declaredBefore ? 1 : null, captor.getValue().get("ParallelizationFactor"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "arn:aws:sqs:us-east-1:000000000000:orders, true, 10",
+        "arn:aws:kinesis:us-east-1:000000000000:stream/orders, true, 100",
+        "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2024-01-01T00:00:00.000, true, 100",
+        "arn:aws:sqs:us-east-1:000000000000:orders, false,",
+        "arn:aws:kinesis:us-east-1:000000000000:stream/orders, false,"
+    })
+    void aBatchSizeTheUpdateDropsGoesBackToTheDefaultOfItsSource(
+            String eventSourceArn, boolean declaredBefore, Integer expected) {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", eventSourceArn);
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("BatchSize")).thenReturn(declaredBefore);
+
+        assertEquals(expected, provisionAndCaptureUpdateRequest(props, context).get("BatchSize"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anEnabledFlagTheUpdateDropsGoesBackToTrue(boolean declaredBefore) {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("Enabled")).thenReturn(declaredBefore);
+
+        assertEquals(declaredBefore ? true : null, provisionAndCaptureUpdateRequest(props, context).get("Enabled"));
+    }
+
+    @Test
+    void aBatchSizeAndEnabledFlagTheUpdateStillDeclaresAreSentAsGiven() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+        props.put("BatchSize", "5");
+        props.put("Enabled", "false");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("BatchSize")).thenReturn(true);
+        when(context.previouslyDeclared("Enabled")).thenReturn(true);
+
+        Map<String, Object> request = provisionAndCaptureUpdateRequest(props, context);
+
+        assertEquals(5, request.get("BatchSize"));
+        assertEquals(Boolean.FALSE, request.get("Enabled"));
+    }
+
+    @Test
+    void aCreateSendsNoBatchSizeOrEnabledFlagTheTemplateLeavesOut() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+
+        Map<String, Object> request = provisionAndCaptureCreateRequest(props);
+
+        assertFalse(request.containsKey("BatchSize"));
+        assertFalse(request.containsKey("Enabled"));
+    }
+
+    private Map<String, Object> provisionAndCaptureUpdateRequest(ObjectNode props, ProvisionContext context) {
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+
+        provisioner.provision(r, props, context);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
+        return captor.getValue();
     }
 
     @Test
