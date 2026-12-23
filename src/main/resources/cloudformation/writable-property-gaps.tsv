@@ -77,7 +77,7 @@ AWS::ElasticLoadBalancingV2::LoadBalancer	Ipv4IpamPoolId	accepted and ignored
 AWS::ElasticLoadBalancingV2::LoadBalancer	MinimumLoadBalancerCapacity	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryption	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryptionEnabled	accepted and ignored
-AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	accepted and ignored
+AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	accepted and ignored: Floci's KMS applies a key policy without a lockout check, so there is nothing to bypass
 AWS::KinesisFirehose::DeliveryStream	AmazonOpenSearchServerlessDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	AmazonopensearchserviceDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	DatabaseSourceConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
