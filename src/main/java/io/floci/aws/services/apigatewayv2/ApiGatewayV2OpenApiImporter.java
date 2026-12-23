@@ -54,7 +54,9 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     private static final String EXT_INTEGRATION = "x-amazon-apigateway-integration";
     private static final String EXT_AUTHORIZER = "x-amazon-apigateway-authorizer";
     private static final String EXT_ANY_METHOD = "x-amazon-apigateway-any-method";
-    private static final String EXT_CORS = "x-amazon-apigateway-cors";
+    public static final String EXT_CORS = "x-amazon-apigateway-cors";
+    /** Says on a server of the document whether the API's default endpoint is disabled, and its IP address types. */
+    public static final String EXT_ENDPOINT_CONFIGURATION = "x-amazon-apigateway-endpoint-configuration";
     /** Names the authorization of a security scheme without an authorizer: {@code awsSigv4} for IAM. */
     public static final String EXT_AUTH_TYPE = "x-amazon-apigateway-authtype";
 
@@ -158,6 +160,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         if (cors != null) {
             request.put("corsConfiguration", cors);
         }
+        request.putAll(endpointConfiguration(openAPI));
 
         Api api = service.createApi(region, request);
         applySpec(region, api.getApiId(), plan);
@@ -171,7 +174,8 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
      *
      * <p>AWS replaces the whole definition, so every route, integration and authorizer is dropped
      * before the spec is applied. API-level settings that an OpenAPI document cannot express (CORS
-     * when the spec carries no {@code x-amazon-apigateway-cors}, tags, the execute-api toggle) are
+     * when the spec carries no {@code x-amazon-apigateway-cors}, tags, the execute-api toggle of a spec
+     * without {@code x-amazon-apigateway-endpoint-configuration}) are
      * left untouched, which is what keeps a Terraform {@code aws_apigatewayv2_api} whose
      * {@code cors_configuration} lives on the resource rather than in {@code body} from flapping.
      */
@@ -215,6 +219,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         if (cors != null) {
             update.put("corsConfiguration", cors);
         }
+        update.putAll(endpointConfiguration(openAPI));
         if (!update.isEmpty()) {
             service.updateApi(region, apiId, update);
         }
@@ -828,6 +833,24 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             configuration.put("allowCredentials", cors.get("allowCredentials"));
         }
         return configuration.isEmpty() ? null : configuration;
+    }
+
+    /** The endpoint settings of the document's servers. One server that disables the endpoint disables it. */
+    private static Map<String, Object> endpointConfiguration(OpenAPI openAPI) {
+        Map<String, Object> settings = new HashMap<>();
+        for (Server server : openAPI.getServers() == null ? List.<Server>of() : openAPI.getServers()) {
+            Map<String, Object> configuration = extensionAsMap(server.getExtensions(), EXT_ENDPOINT_CONFIGURATION);
+            if (configuration == null) {
+                continue;
+            }
+            if (configuration.get("disableExecuteApiEndpoint") != null) {
+                settings.merge("disableExecuteApiEndpoint",
+                        Boolean.parseBoolean(String.valueOf(configuration.get("disableExecuteApiEndpoint"))),
+                        (one, other) -> (Boolean) one || (Boolean) other);
+            }
+            putIfPresent(settings, "ipAddressType", stringValue(configuration.get("ipAddressType")));
+        }
+        return settings;
     }
 
     // ──────────────────────────── Helpers ────────────────────────────

@@ -10,6 +10,9 @@ import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -636,6 +639,43 @@ class ApiGatewayV2OpenApiImportTest {
         JsonNode route = findRoute(get("/v2/apis/" + apiId + "/routes"), "GET /signed");
         assertNotNull(route);
         assertEquals("AWS_IAM", route.get("authorizationType").asString());
+    }
+
+    @Test
+    @Order(17)
+    void aServerOfTheDocumentDisablesTheDefaultEndpoint() throws Exception {
+        String spec = """
+                {
+                  "openapi": "3.0.1",
+                  "info": {"title": "ClosedApi", "version": "1.0"},
+                  "servers": [
+                    {"url": "https://a.example"%s},
+                    {"url": "https://b.example"}],
+                  "paths": {"/items": {"get": {}}}
+                }
+                """;
+        String endpoint = """
+                , "x-amazon-apigateway-endpoint-configuration":
+                  {"disableExecuteApiEndpoint": %s, "ipAddressType": "dualstack"}""";
+
+        JsonNode imported = mapper.readTree(given().contentType(ContentType.JSON)
+                .body(envelope(spec.formatted(endpoint.formatted("true"))))
+                .when().put("/v2/apis").then().statusCode(201).extract().asString());
+        String apiId = imported.get("apiId").asString();
+        assertTrue(imported.get("disableExecuteApiEndpoint").asBoolean());
+        assertEquals("dualstack", imported.get("ipAddressType").asString());
+        given().contentType(ContentType.JSON).body("{\"stageName\":\"$default\"}")
+                .post("/v2/apis/" + apiId + "/stages").then().statusCode(201);
+        given().get("/execute-api/" + apiId + "/$default/items").then().statusCode(403);
+
+        // A document that says nothing leaves the endpoint as it is.
+        for (Map.Entry<String, Boolean> step : List.of(Map.entry("", true),
+                Map.entry(endpoint.formatted("false"), false))) {
+            JsonNode reimported = mapper.readTree(given().contentType(ContentType.JSON)
+                    .body(envelope(spec.formatted(step.getKey())))
+                    .when().put("/v2/apis/" + apiId).then().statusCode(201).extract().asString());
+            assertEquals(step.getValue(), reimported.get("disableExecuteApiEndpoint").asBoolean(), step.getKey());
+        }
     }
 
     @Test

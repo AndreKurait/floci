@@ -385,13 +385,18 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (!tags.isEmpty()) {
             req.put("tags", tags);
         }
+        // Read before anything changes, so a document that cannot be read leaves the API as it was.
+        JsonNode body = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
         Map<String, Object> cors = parseCors(props != null ? props.get("CorsConfiguration") : null, engine);
+        if (cors == null && body != null) {
+            cors = corsSettings(body.path(ApiGatewayV2OpenApiImporter.EXT_CORS));
+        }
         if (cors != null) {
             req.put("corsConfiguration", cors);
         }
-
-        // Read before anything changes, so a document that cannot be read leaves the API as it was.
-        JsonNode body = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
+        if (body != null) {
+            applyEndpointConfiguration(body, req);
+        }
         String basePath = ctx.resolveOptionalWritten(props, "BasePath");
         boolean failOnWarnings = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "FailOnWarnings"));
         String routePrefix = body == null || basePath == null && !failOnWarnings ? ""
@@ -1161,7 +1166,26 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (corsNode == null || corsNode.isNull()) {
             return null;
         }
-        JsonNode resolved = engine.resolveNode(corsNode);
+        return corsSettings(engine.resolveNode(corsNode));
+    }
+
+    /**
+     * Takes the endpoint settings of the document's servers. The endpoint is disabled when either the document or the
+     * template's own property says so.
+     */
+    private static void applyEndpointConfiguration(JsonNode body, Map<String, Object> request) {
+        for (JsonNode server : body.path("servers")) {
+            JsonNode configuration = server.path(ApiGatewayV2OpenApiImporter.EXT_ENDPOINT_CONFIGURATION);
+            if ("true".equalsIgnoreCase(textOrNull(configuration, "disableExecuteApiEndpoint"))) {
+                request.put("disableExecuteApiEndpoint", true);
+            }
+            if (request.get("ipAddressType") == null) {
+                request.put("ipAddressType", textOrNull(configuration, "ipAddressType"));
+            }
+        }
+    }
+
+    private static Map<String, Object> corsSettings(JsonNode resolved) {
         if (!resolved.isObject()) {
             return null;
         }

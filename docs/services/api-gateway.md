@@ -1596,6 +1596,11 @@ and both refuse: the `{apiId}.execute-api.*` host, and the path-style address of
 API is not a call to the default endpoint and is served. This covers the `@connections` API of a
 WebSocket API as well.
 
+An OpenAPI definition disables the endpoint of an HTTP API on its server object, with
+[`x-amazon-apigateway-endpoint-configuration`](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-swagger-extensions-endpoint-configuration.html).
+`ImportApi`, `ReimportApi` and the `Body` of an `AWS::ApiGatewayV2::Api` read its `disableExecuteApiEndpoint` and
+`ipAddressType`. In a stack, the endpoint is disabled if the document or `DisableExecuteApiEndpoint` says so.
+
 AWS applies the setting when any stage is updated, such as deploying to it. Floci applies it as soon
 as the API is updated, so the next call is already refused or served.
 

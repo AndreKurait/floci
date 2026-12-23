@@ -176,6 +176,31 @@ class ApiGatewayV2SettingsTest {
     }
 
     @Test
+    void aBodyBringsItsCorsAndEndpointSettings() throws Exception {
+        String body = """
+                ,%s"Body":{"openapi":"3.0.1","info":{"title":"t","version":"1"},"paths":{},"servers":[
+                  {"url":"https://a.example","x-amazon-apigateway-endpoint-configuration":{
+                    "disableExecuteApiEndpoint":true,"ipAddressType":"dualstack"}},
+                  {"url":"https://b.example","x-amazon-apigateway-endpoint-configuration":{
+                    "disableExecuteApiEndpoint":false,"ipAddressType":"ipv4"}}],
+                  "x-amazon-apigateway-cors":{"allowOrigins":["https://a.example"],"maxAge":60}}""";
+
+        Api created = service.getApi(REGION, create(API, api(body.formatted(""))).getPhysicalId());
+        assertTrue(created.isDisableExecuteApiEndpoint());
+        assertEquals("dualstack", created.getIpAddressType());
+        assertEquals(List.of("https://a.example"), created.getCorsConfiguration().allowOrigins());
+        assertEquals(60, created.getCorsConfiguration().maxAge());
+
+        Api own = service.getApi(REGION, create(API, api(body.formatted("""
+                "CorsConfiguration":{"AllowOrigins":["https://own.example"]},"DisableExecuteApiEndpoint":false,
+                "IpAddressType":"ipv4","""))).getPhysicalId());
+        assertTrue(own.isDisableExecuteApiEndpoint());
+        assertEquals("ipv4", own.getIpAddressType());
+        assertEquals(List.of("https://own.example"), own.getCorsConfiguration().allowOrigins());
+        assertNull(own.getCorsConfiguration().maxAge());
+    }
+
+    @Test
     void theBasePathOfABodyGoesBeforeItsRoutes() throws Exception {
         for (Map.Entry<String, String> mode : Map.of("prepend", "GET /v1/items", "ignore", "GET /items").entrySet()) {
             StackResource created = create(API,
