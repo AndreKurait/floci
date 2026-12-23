@@ -2,10 +2,12 @@ package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.Association;
@@ -28,8 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The AWS-managed {@code AWS-UpdateSSMAgent} document, which Terraform's {@code aws_ssm_association}
- * references by name without any application code creating it. An association resolved its document
+ * The AWS-managed {@code AWS-UpdateSSMAgent} and {@code AmazonInspector-ManageAWSAgent} documents, which Terraform's
+ * {@code aws_ssm_association} references by name without any application code creating it. An association resolved its document
  * through the caller's own document store, so a managed document answered {@code InvalidDocument} even
  * though the built-in documents were already readable through {@code GetDocument} and {@code ListDocuments}.
  *
@@ -40,7 +42,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SsmAwsManagedDocumentIntegrationTest {
 
     private static final String AGENT_DOCUMENT = "AWS-UpdateSSMAgent";
+    private static final String INSPECTOR_DOCUMENT = "AmazonInspector-ManageAWSAgent";
     private static final String SESSION_DOCUMENT = "AWS-StartSSHSession";
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-inspector-agent");
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private SsmClient ssm;
@@ -90,10 +96,28 @@ class SsmAwsManagedDocumentIntegrationTest {
                 f -> f.key("Owner").values("Amazon"),
                 f -> f.key("DocumentType").values("Command"))).documentIdentifiers();
 
-        assertEquals(List.of(AGENT_DOCUMENT), documents.stream().map(DocumentIdentifier::name).toList());
-        assertEquals("Amazon", documents.getFirst().owner());
-        assertEquals("Command", documents.getFirst().documentTypeAsString());
-        assertEquals("2.2", documents.getFirst().schemaVersion());
+        assertEquals(List.of(AGENT_DOCUMENT, INSPECTOR_DOCUMENT),
+                documents.stream().map(DocumentIdentifier::name).sorted().toList());
+        assertTrue(documents.stream().allMatch(document -> "Amazon".equals(document.owner())
+                && "Command".equals(document.documentTypeAsString()) && "2.2".equals(document.schemaVersion())),
+                documents::toString);
+    }
+
+    /** Without a document of its own, as a template that installs the agent on the instances of its stack does it. */
+    @Test
+    void aStackAssociatesTheInspectorDocumentWithItsInstances() {
+        stack.create("""
+                {"Resources": {"InspectorAgent": {"Type": "AWS::SSM::Association", "Properties": {
+                  "AssociationName": "%1$s", "Name": "AmazonInspector-ManageAWSAgent",
+                  "Parameters": {"Operation": ["Install"]},
+                  "Targets": [{"Key": "tag:aws:cloudformation:stack-name", "Values": ["%1$s"]}]}}}}
+                """.formatted(stack.name()));
+
+        AssociationDescription association = ssm.describeAssociation(r -> r.associationId(
+                ssm.listAssociations(l -> l.associationFilterList(f -> f.key("AssociationName").value(stack.name())))
+                        .associations().getFirst().associationId())).associationDescription();
+        assertEquals(INSPECTOR_DOCUMENT, association.name());
+        assertEquals(Map.of("Operation", List.of("Install")), association.parameters());
     }
 
     @Test

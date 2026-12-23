@@ -13,6 +13,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -166,14 +168,15 @@ class SsmCommandIamIntegrationTest {
         }
     }
 
-    @Test
-    void builtInShellDocumentUsesItsAwsOwnedResourceArn() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS-RunShellScript", "AmazonInspector-ManageAWSAgent"})
+    void aDocumentAwsOwnsIsAuthorizedOnItsArnWithoutAnAccount(String document) throws Exception {
         Fixture fixture = fixture();
         try (SignedIamUsers.User user = user(List.of(
-                grant("Allow", "arn:aws:ssm:us-east-1::document/AWS-RunShellScript"),
+                grant("Allow", "arn:aws:ssm:us-east-1::document/" + document),
                 grant("Allow", INSTANCE + fixture.instance())));
              SsmClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            assertNotNull(assertDoesNotThrow(() -> send(fixture, actor, "AWS-RunShellScript", fixture.instance())));
+            assertNotNull(assertDoesNotThrow(() -> send(fixture, actor, document, fixture.instance())));
         }
     }
 
