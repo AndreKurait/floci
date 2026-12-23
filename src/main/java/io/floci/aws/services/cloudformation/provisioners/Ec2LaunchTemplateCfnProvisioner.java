@@ -84,13 +84,6 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         // The ownership record this deployment replaces, kept in the rollback snapshot, since the
         // rollback walker keeps the attempted resource's attributes.
         String priorTagKeys = r.getAttributes().get(TAG_KEYS_ATTR);
-        LaunchTemplateData.IamInstanceProfile profile = data.getIamInstanceProfile();
-        ObjectNode roles = MAPPER.createObjectNode();
-        if (profile != null) {
-            roles.putObject("LaunchTemplateData").putObject("IamInstanceProfile")
-                    .put("Arn", profile.getArn()).put("Name", profile.getName());
-        }
-        ctx.passRoles(r, props, Map.of("ec2:CreateLaunchTemplate", roles));
         // UpdateStack re-provisions every resource. Creating unconditionally meant an explicit
         // LaunchTemplateName hit InvalidLaunchTemplateName.AlreadyExistsException, while an
         // omitted one minted a second randomly named template and orphaned the first. A template

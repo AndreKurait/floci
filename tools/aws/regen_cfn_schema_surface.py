@@ -8,10 +8,13 @@ comparison uses, committed, so it runs on every pull request. One row per resour
 `supported-resource-types.tsv`:
 
     <type><TAB><read-only attributes, comma separated><TAB><writable properties, comma separated>
+        [<TAB>iam:PassRole]
 
 Read-only attributes are the top-level `readOnlyProperties` pointers, which are the `Fn::GetAtt`
 names. Writable properties are the top-level `properties` keys that are neither read-only nor
-deprecated; write-only ones are writable. Nested members are out. Names are sorted. A type with no
+deprecated; write-only ones are writable. Nested members are out. Names are sorted. The last column
+is there for a type whose `create` or `update` handler lists the permission `iam:PassRole`, which
+`CfnRoleRequestsTest` compares with the types whose roles a stack has to be allowed to pass. A type with no
 schema in the archive has no row, and the test accepts that only for the types it declares schema-less.
 
 The schemas are the ones AWS publishes for us-east-1, the same `describe-type` returns:
@@ -88,6 +91,12 @@ def surface(schema: dict) -> tuple[list[str], list[str]]:
     return sorted(read_only), sorted(writable)
 
 
+def passes_role(schema: dict) -> bool:
+    """Whether creating or updating the resource needs iam:PassRole."""
+    handlers = schema.get("handlers", {})
+    return any("iam:PassRole" in handlers.get(handler, {}).get("permissions", []) for handler in ("create", "update"))
+
+
 def fetch_schemas(resource_types: list[str], source_dir: Path | None) -> tuple[dict[str, dict], str]:
     """The schema of every resource type that has one, and where they came from."""
     schemas: dict[str, dict] = {}
@@ -109,7 +118,8 @@ def render(schemas: dict[str, dict]) -> str:
     rows = []
     for resource_type in sorted(schemas):
         read_only, writable = surface(schemas[resource_type])
-        rows.append(f"{resource_type}\t{','.join(read_only)}\t{','.join(writable)}\n")
+        role = "\tiam:PassRole" if passes_role(schemas[resource_type]) else ""
+        rows.append(f"{resource_type}\t{','.join(read_only)}\t{','.join(writable)}{role}\n")
     return "".join(rows)
 
 

@@ -139,7 +139,6 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         if (replaces && ctx.reusesPriorEntity(name)) {
             throw CfnExceptions.customNamedReplacement(name);
         }
-        passClusterRoles(r, props, ctx);
         Cluster live = updates && !replaces ? liveCluster(ctx.priorPhysicalId()) : null;
         if (live != null) {
             updateInPlace(r, props, ctx, live, changes);
@@ -180,19 +179,6 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             // new one is removed if the update rolls back.
             ReplacementCleanup.record(r, ctx, attributesBefore, replaces);
         }
-    }
-
-    /** Whoever runs the stack may pass the cluster's role to EKS and the role of Auto Mode's nodes to EC2. */
-    private static void passClusterRoles(StackResource r, JsonNode props, ProvisionContext ctx) {
-        if (!ctx.checksPassedRoles()) {
-            return;
-        }
-        ObjectNode request = ProvisionContext.roleRequest("roleArn", ctx.resolveOptional(props, "RoleArn"));
-        ComputeConfig compute = createSetting(props, "ComputeConfig", ctx, new TypeReference<>() { });
-        if (compute != null) {
-            request.set("computeConfig", ProvisionContext.roleRequest("nodeRoleArn", compute.nodeRoleArn()));
-        }
-        ctx.passRoles(r, props, Map.of("eks:CreateCluster", request));
     }
 
     /**
@@ -844,7 +830,6 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         if (replaces && ctx.reusesPriorEntity(clusterName + "/" + nodegroupName)) {
             throw CfnExceptions.customNamedReplacement(nodegroupName);
         }
-        ctx.passRole(r, props, "eks:CreateNodegroup", "nodeRole", ctx.resolveOptional(props, "NodeRole"));
         Nodegroup live = prior != null && !replaces ? liveNodegroup(prior[0], prior[1]) : null;
         if (live != null) {
             updateNodegroupInPlace(r, props, ctx, live, changes);

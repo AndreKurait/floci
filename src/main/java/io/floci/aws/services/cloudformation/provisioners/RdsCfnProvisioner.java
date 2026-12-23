@@ -37,11 +37,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -855,7 +853,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (desiredGroups != null) {
             rdsService.requireVpcSecurityGroupsFit(ctx.region(), id, subnetGroupName, desiredGroups);
         }
-        requireMayPassAddedRoles(roles, instance, region);
         BackupReplication replication = backupReplication(props, engine);
         if (created && replication != null) {
             Integer declared = parseOptionalIntProp(props, "BackupRetentionPeriod", engine);
@@ -871,7 +868,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             DbInstanceSettings changes = changedInstanceSettings(props, ctx, instance)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
-            requireMayPassMonitoringRole("rds:ModifyDBInstance", changes, region);
             // A template that drops the source of a read replica makes it an instance of its own.
             boolean promotes = ctx.previouslyDeclared("SourceDBInstanceIdentifier") && instance.hasReadReplicaSource()
                     && blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine)) == null;
@@ -900,14 +896,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             DbInstanceSettings settings = instanceSettings(props, engine, true)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
-            requireMayPassMonitoringRole("rds:ModifyDBInstance", settings, region);
             instance = copiedDbInstance(id, props, ctx, settings, vpcSecurityGroups, declaredTags);
         } else {
             Boolean autoMinorVersionUpgrade = parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine);
             DbInstanceSettings settings = instanceSettings(props, engine, false)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
-            requireMayPassMonitoringRole("rds:CreateDBInstance", settings, region);
             instance = rdsService.createDbInstance(
                     id,
                     resolveOptional(props, "Engine", engine),
@@ -1564,8 +1558,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         List<String> securityGroupIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
         // refused before a cluster is created or modified, as the API refuses a request it cannot take
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
-        requireMayPassClusterMonitoringRole(apiSettings, cluster, region);
-        requireMayPassClusterRoles(roles, cluster, readAssociatedRoles(ASSOCIATED_ROLES.read(attributesBefore)), region);
         apiSettings.validate(rdsService, region, id, created,
                 created ? resolveOptional(props, "Engine", engine) : cluster.getEngineIdentifier());
         // the port and the global cluster are set when the cluster is created; ModifyDBCluster has neither
@@ -1758,42 +1750,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 parseOptionalIntProp(props, "MonitoringInterval", engine),
                 blankToNull(resolveOptional(props, "MonitoringRoleArn", engine)),
                 blankToNull(resolveOptional(props, "PerformanceInsightsKmsKeyId", engine)));
-    }
-
-    /**
-     * RDS sends metrics as the monitoring role, so a stack that names one it does not already have on
-     * the cluster ({@code cluster} null for a create) has to be allowed to pass it, as the same
-     * CreateDBCluster or ModifyDBCluster request is.
-     */
-    private void requireMayPassClusterMonitoringRole(DbClusterApiSettings settings, DbCluster cluster,
-                                                     String region) {
-        String role = settings.monitoringRoleArn();
-        if (role != null && (cluster == null || !role.equals(cluster.getMonitoringRoleArn()))) {
-            operationCaller.requireMayPassRoles(cluster == null ? "rds:CreateDBCluster" : "rds:ModifyDBCluster",
-                    Map.of("MonitoringRoleArn", role), region);
-        }
-    }
-
-    /**
-     * Each role the stack is about to associate with the cluster has to be one it may pass, as the
-     * AddRoleToDBCluster request is. Asked before the cluster is created or changed, so a refusal
-     * leaves nothing behind. {@code cluster} is null for a create, which associates every role; an
-     * update adds the roles {@link #reconcileClusterRoles} adds: those the last template did not
-     * declare, or that are no longer attached. A role removed or left as it is asks nothing.
-     */
-    private void requireMayPassClusterRoles(List<DbRoleAssociation> roles, DbCluster cluster,
-                                            List<DbRoleAssociation> lastDeclared, String region) {
-        Set<String> toPass = new LinkedHashSet<>();
-        for (DbRoleAssociation role : roles) {
-            boolean added = cluster == null || !containsRole(lastDeclared, role)
-                    || !containsRole(cluster.getAssociatedRoles(), role);
-            if (added && role.getRoleArn() != null && !role.getRoleArn().isBlank()) {
-                toPass.add(role.getRoleArn());
-            }
-        }
-        for (String roleArn : toPass) {
-            operationCaller.requireMayPassRoles("rds:AddRoleToDBCluster", Map.of("RoleArn", roleArn), region);
-        }
     }
 
     private static Long toLong(Integer value) {
@@ -2362,9 +2318,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "REQUIRED".equalsIgnoreCase(a.getIamAuth())
                         || "ENABLED".equalsIgnoreCase(a.getIamAuth()));
         Map<String, String> tags = parseCfnTags(props != null ? props.get("Tags") : null, engine);
-        if (r.getPhysicalId() == null) {
-            requireMayPassProxyRole("rds:CreateDBProxy", roleArn, region);
-        }
         DbProxy proxy = r.getPhysicalId() == null
                 ? rdsService.createDbProxy(name, engineFamily, requireTls, iamAuth,
                 defaultAuthScheme, roleArn, subnetIds, sgIds, auth, idleClientTimeout,
@@ -2378,11 +2331,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (proxy.getVpcId() != null) {
             r.getAttributes().put("VpcId", proxy.getVpcId());
         }
-    }
-
-    /** The proxy reads its secrets as its role, so whoever gives it one has to be allowed to pass it. */
-    private void requireMayPassProxyRole(String operation, String roleArn, String region) {
-        operationCaller.requireMayPassRoles(operation, Collections.singletonMap("RoleArn", roleArn), region);
     }
 
     private DbProxy updateDbProxy(
@@ -2414,9 +2362,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     "Changing DBProxyName, EngineFamily, VpcSubnetIds, EndpointNetworkType, or "
                             + "TargetConnectionNetworkType requires CloudFormation replacement, "
                             + "which is not yet supported by Floci.", 400);
-        }
-        if (!Objects.equals(existing.getRoleArn(), roleArn)) {
-            requireMayPassProxyRole("rds:ModifyDBProxy", roleArn, region);
         }
         return rdsService.modifyDbProxy(existing.getDbProxyName(), defaultAuthScheme, auth,
                 requireTls, idleClientTimeout, debugLogging, roleArn,
@@ -2766,27 +2711,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         return prior != null && !Objects.equals(availabilityZone,
                 blankToNull(resolveOptional(prior, "AvailabilityZone", ctx.priorEngine())))
                 && !(availabilityZone == null && Boolean.TRUE.equals(multiAz));
-    }
-
-    /** RDS sends metrics as the monitoring role, so whoever names one has to be allowed to pass it. */
-    private void requireMayPassMonitoringRole(String operation, DbInstanceSettings settings, String region) {
-        if (settings.monitoringRoleArn() != null) {
-            operationCaller.requireMayPassRoles(operation,
-                    Map.of("MonitoringRoleArn", settings.monitoringRoleArn()), region);
-        }
-    }
-
-    /**
-     * RDS acts as the roles of an instance, so whoever has a stack add one has to be allowed to pass it. One the
-     * instance, null for a new one, has already is not passed again.
-     */
-    private void requireMayPassAddedRoles(List<DbRoleAssociation> roles, DbInstance instance, String region) {
-        for (DbRoleAssociation role : roles) {
-            if (instance == null || !containsRole(instance.getAssociatedRoles(), role)) {
-                operationCaller.requireMayPassRoles("rds:AddRoleToDBInstance",
-                        Collections.singletonMap("RoleArn", role.getRoleArn()), region);
-            }
-        }
     }
 
     private Boolean changedBoolean(JsonNode props, String name, ProvisionContext ctx) {

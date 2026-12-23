@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.List;
 import java.util.Map;
@@ -89,8 +90,7 @@ class CfnPassedRolesTest {
 
     @Test
     void theRolesOfEveryRequestAreRemembered() {
-        Map<String, JsonNode> both = Map.of(RULE, ProvisionContext.roleRequest("RoleArn", "a"),
-                TARGETS, ProvisionContext.roleRequest("RoleArn", "b"));
+        List<RoleRequest> both = List.of(request(RULE, "a"), request(TARGETS, "b"));
         updating.require(resource, true, both, REGION);
         updating.require(resource, false, both, REGION);
 
@@ -115,14 +115,18 @@ class CfnPassedRolesTest {
         when(access.enforces()).thenReturn(false);
 
         new ProvisionContext(null, REGION, "000000000000", "stack", null, event -> { }, null, null, null, null, null,
-                null, updating).passRole(resource, null, RULE, "RoleArn", "a");
+                null, updating).passRoles(resource, null, request("a"));
 
         verify(access, never()).passedRoles(any(), any(), any());
         assertEquals(Map.of(), resource.getAttributes());
     }
 
-    private static Map<String, JsonNode> request(String role) {
-        return Map.of(RULE, ProvisionContext.roleRequest("RoleArn", role));
+    private static List<RoleRequest> request(String role) {
+        return List.of(request(RULE, role));
+    }
+
+    private static RoleRequest request(String operation, String role) {
+        return new RoleRequest(operation, JsonNodeFactory.instance.objectNode().put("RoleArn", role));
     }
 
     private void verifyAsked(int times) {

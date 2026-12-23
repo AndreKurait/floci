@@ -80,9 +80,6 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         String executionRoleName = ctx.resolveOptionalWritten(props, "ExecutionRoleName");
         JsonNode autoDeployment = props.path("AutoDeployment");
         List<InstanceGroup> groups = resolveGroups(props, ctx);
-        if (administrationRoleArn != null && !administrationRoleArn.isBlank()) {
-            ctx.passRole(r, props, "cloudformation:CreateStackSet", "AdministrationRoleARN", administrationRoleArn);
-        }
 
         if (ctx.isUpdate()) {
             if (requiresUpdateRecovery(r)) {

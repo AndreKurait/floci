@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2ServiceFixture;
@@ -15,6 +14,8 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
@@ -25,7 +26,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 
 /** What the AWS::ApiGatewayV2 resources store of their optional settings, over the real service. */
@@ -46,6 +46,15 @@ class ApiGatewayV2SettingsTest {
             "IpAddressType":"dualstack","Tags":{"team":"one"}""";
     private static final String QUICK_CREATE = """
             ,"Target":"%s","CredentialsArn":"%s","RouteKey":"GET /items\"""".formatted(FUNCTION, ROLE);
+    private static final String INTEGRATION_ROLE = """
+            ,"Body":{"openapi":"3.0.1","info":{"title":"t","version":"1"},"paths":{"/items":{
+              "x-amazon-apigateway-any-method":{"x-amazon-apigateway-integration":{"type":"aws_proxy",
+              "uri":"%s","credentials":"%s","payloadFormatVersion":"1.0"}}}}}""";
+    private static final String AUTHORIZER_ROLE = """
+            ,"Body":{"openapi":"3.0.1","info":{"title":"t","version":"1"},"paths":{},"components":{"securitySchemes":{
+              "own":{"type":"apiKey","name":"token","in":"header","x-amazon-apigateway-authorizer":{"type":"request",
+              "authorizerUri":"%s","authorizerCredentials":"%s","identitySource":"$request.header.token",
+              "authorizerPayloadFormatVersion":"2.0"}}}}}""";
     private static final String BODY = """
             ,"Body":{"openapi":"3.0.1","info":{"title":"t","version":"1"},"servers":[{"url":"https://a.example/v1"}],
               "paths":{"/%s":{"get":{"x-amazon-apigateway-integration":{"type":"http_proxy","httpMethod":"GET",
@@ -62,7 +71,6 @@ class ApiGatewayV2SettingsTest {
             "Tags":{"team":"one"}""";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final CfnRolePass rolePass = mock(CfnRolePass.class);
     private ApiGatewayV2Service service;
     private CfnResourceDispatcher provisioner;
     private String apiId;
@@ -70,12 +78,7 @@ class ApiGatewayV2SettingsTest {
     @BeforeEach
     void setUp() {
         service = ApiGatewayV2ServiceFixture.service(new InMemoryStorageFactory(ACCOUNT), REGION, ACCOUNT);
-        provisioner = CfnProvisionerFixture.builder()
-                .apiGatewayV2(service)
-                .objectMapper(mapper)
-                .provisioners(new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper,
-                        rolePass))
-                .build();
+        provisioner = provisioner(CfnResourceAccesses.unchecked());
         apiId = service.createApi(REGION, Map.of("name", "settings-api", "protocolType", "WEBSOCKET",
                 "routeSelectionExpression", "$request.body.action")).getApiId();
     }
@@ -181,15 +184,27 @@ class ApiGatewayV2SettingsTest {
         }
     }
 
-    @Test
-    void aRoleTheStackMayNotPassLeavesTheApiAsItWas() throws Exception {
+    private CfnResourceDispatcher provisioner(CfnResourceAccess access) {
+        return CfnProvisionerFixture.builder()
+                .apiGatewayV2(service)
+                .objectMapper(mapper)
+                .provisioners(new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper))
+                .access(access)
+                .build();
+    }
+
+    /** The role of the integration a quick create makes, and those of an integration and an authorizer of a body. */
+    @ParameterizedTest
+    @ValueSource(strings = {",\"Target\":\"%s\",\"CredentialsArn\":\"%s\"", INTEGRATION_ROLE, AUTHORIZER_ROLE})
+    void aRoleTheStackMayNotPassLeavesTheApiAsItWas(String naming) throws Exception {
         StackResource created = create(API, api(""));
-        doThrow(new AwsException("AccessDeniedException", "may not pass", 403)).when(rolePass)
-                .require(ROLE, "apigateway", REGION);
+        provisioner = provisioner(CfnResourceAccesses.enforcing("""
+                {"Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
+                 {"Effect":"Deny","Action":"iam:PassRole","Resource":"%s"}]}""".formatted(ROLE)));
 
-        StackResource refused = update(created, api(""), api(API_SETTINGS + QUICK_CREATE));
+        StackResource refused = update(created, api(""), api(API_SETTINGS + naming.formatted(FUNCTION, ROLE)));
 
-        assertEquals("may not pass", refused.getStatusReason());
+        assertTrue(refused.getStatusReason().contains("iam:PassRole on resource: " + ROLE), refused.getStatusReason());
         assertNull(service.getApi(REGION, created.getPhysicalId()).getVersion());
         assertEquals(List.of(), service.getIntegrations(REGION, created.getPhysicalId()));
     }

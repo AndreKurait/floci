@@ -3,17 +3,20 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks.Check;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -93,13 +96,27 @@ public class CfnResourceAccess {
 
     private RoleResourceAccessAuthorizer.CheckDecision decision(String partition, String region, SentRequest request) {
         Caller.Session caller = caller(partition);
-        boolean forwarded = operationCallers.forwardsCaller();
-        return (check, context) -> {
-            Map<String, List<String>> keys = forwarded
-                    ? IamEnforcementFilter.withForwardedCall(context, CLOUDFORMATION) : context;
-            return roleAccess.sessionRefusal(caller.policies(), caller.session(), check.action(), check.resource(),
-                    region, keys, request.body());
-        };
+        return (check, context) -> roleAccess.sessionRefusal(caller.policies(), caller.session(), check.action(),
+                check.resource(), region, asCalled(context), request.body());
+    }
+
+    /**
+     * {@code context} with what the request says of how it was made. A role CloudFormation assumed makes its requests
+     * itself. For the caller of the operation CloudFormation makes them, so {@code aws:ViaAWSService} is true and
+     * {@code aws:CalledVia} names it. So does Cloud Control, but no AWS page says what {@code aws:CalledVia} names
+     * there, so an Allow on it does not hold.
+     */
+    private Map<String, List<String>> asCalled(Map<String, List<String>> context) {
+        if (!operationCallers.forwardsCaller()) {
+            return context;
+        }
+        if (CloudFormationExecutionScope.checked().filter(ExecutionIdentity::cloudControl).isEmpty()) {
+            return IamEnforcementFilter.withForwardedCall(context, CLOUDFORMATION);
+        }
+        Map<String, List<String>> forwarded = new HashMap<>(context);
+        IamConditionContextResolver.putForwardedCallValues(forwarded);
+        IamConditionContextResolver.putCalledViaUnknown(forwarded);
+        return forwarded;
     }
 
     private Caller.Session caller(String partition) {

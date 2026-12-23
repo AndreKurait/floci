@@ -124,7 +124,6 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
 
         ObjectNode request = mapper.createObjectNode();
         request.set("pipeline", declaration);
-        ctx.passRoles(r, props, Map.of("codepipeline:CreatePipeline", request));
         JsonNode response;
         if (create) {
             if (tags != null && tags.isArray() && !tags.isEmpty()) {

@@ -194,8 +194,6 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         String availabilityZone = blankToNull(ctx.resolveOptional(props, "AvailabilityZoneName"));
         Desired desired = desired(props, ctx, availabilityZone != null);
         requireProvisionedThroughput(desired);
-        ctx.passRoles(r, props, Map.of("elasticfilesystem:CreateReplicationConfiguration",
-                desired.replication().request()));
 
         // Encrypted, KmsKeyId, PerformanceMode and AvailabilityZoneName are create-only, so a change
         // to any of them, or a file system that is gone, is a replacement: a new file system is

@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -98,6 +99,8 @@ public class CloudFormationTemplateEngine {
      * including nested intrinsic calls.
      */
     private int dynamicReferencesSuspended;
+    /** During {@link #readingOnce}, each value read from outside the stack by what names it; else null. */
+    private Map<List<String>, String> outsideValues;
 
     /**
      * A minimal engine for a resource provisioned outside any stack (Cloud Control CreateResource).
@@ -233,6 +236,31 @@ public class CloudFormationTemplateEngine {
         this.parameterTypes = parameterTypes;
         this.attributeValueResolver = attributeValueResolver;
         this.retainFailedResources = retainFailedResources;
+    }
+
+    /**
+     * Runs {@code work} with every dynamic reference, export and stack output keeping the value it was first read with,
+     * so that a property checked and then used is one value, though a parameter or another stack changes in between.
+     */
+    public void readingOnce(Runnable work) {
+        outsideValues = new HashMap<>();
+        try {
+            work.run();
+        } finally {
+            outsideValues = null;
+        }
+    }
+
+    private String read(List<String> name, Supplier<String> value) {
+        if (outsideValues == null) {
+            return value.get();
+        }
+        String known = outsideValues.get(name);
+        if (known == null) {
+            known = value.get();
+            outsideValues.put(name, known);
+        }
+        return known;
     }
 
     /** Gives the engine the template's {@code Resources}, which {@link #declared} reads. */
@@ -531,7 +559,7 @@ public class CloudFormationTemplateEngine {
                 || !CfnDynamicReferences.holdsDynamicReference(value)) {
             return StringNode.valueOf(value);
         }
-        return StringNode.valueOf(dynamicReferenceResolver.apply(value));
+        return StringNode.valueOf(read(List.of("Reference", value), () -> dynamicReferenceResolver.apply(value)));
     }
 
     /**
@@ -1215,7 +1243,7 @@ public class CloudFormationTemplateEngine {
     private String resolveImportValue(JsonNode node) {
         String exportName = resolve(node);
         if (importValueResolver != null) {
-            String value = importValueResolver.apply(exportName);
+            String value = read(List.of("Export", exportName), () -> importValueResolver.apply(exportName));
             if (value != null) {
                 return value;
             }
@@ -1281,7 +1309,12 @@ public class CloudFormationTemplateEngine {
             throw new AwsException("ValidationError",
                     "Template error: Fn::GetStackOutput cannot be resolved outside a stack", 400);
         }
-        return stackOutputResolver.resolve(referencedStack, outputName, referencedRegion, roleArn);
+        return stackOutput(referencedStack, outputName, referencedRegion, roleArn);
+    }
+
+    private String stackOutput(String stack, String output, String outputRegion, String roleArn) {
+        return read(Arrays.asList("Output", stack, output, outputRegion, roleArn),
+                () -> stackOutputResolver.resolve(stack, output, outputRegion, roleArn));
     }
 
     /**

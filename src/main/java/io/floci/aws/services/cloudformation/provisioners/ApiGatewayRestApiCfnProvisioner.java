@@ -485,6 +485,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // applyOpenApiSpec is the only place that turns it into resources and methods. Resolved
         // before anything changes, so a document that cannot be read leaves the API as it was.
         JsonNode openApiDocument = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
+        ctx.passRoles(r, props, openApiDocument == null ? List.of()
+                : List.of(new RoleRequest("apigateway:ImportRestApi", openApiDocument)));
         // The declared resource policy, a JSON object or its string form. CloudFormation makes it the
         // API's policy whatever the document carries, and API Gateway enforces it on execute-api:Invoke:
         // without it every caller from another account is refused.

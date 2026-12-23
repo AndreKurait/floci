@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestChecks.Check;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,22 +41,22 @@ public final class CfnPassedRoles {
     }
 
     /**
-     * Requires the permission for the roles {@code requests} pass, each a request's body by its operation.
+     * Requires the permission for the roles {@code requests} pass.
      *
      * @throws AwsException {@code AccessDenied} when one of them may not be passed
      */
-    void require(StackResource resource, boolean changed, Map<String, JsonNode> requests, String region) {
-        Map<String, List<Check>> passed = new LinkedHashMap<>();
+    void require(StackResource resource, boolean changed, List<RoleRequest> requests, String region) {
+        Map<RoleRequest, List<Check>> passed = new LinkedHashMap<>();
         TreeSet<String> roles = new TreeSet<>();
-        requests.forEach((operation, body) -> {
-            List<Check> checks = access.passedRoles(operation, body, region);
-            passed.put(operation, checks);
+        for (RoleRequest request : requests) {
+            List<Check> checks = access.passedRoles(request.operation(), request.body(), region);
+            passed.put(request, checks);
             checks.forEach(check -> roles.add(check.resource() + check.context()));
-        });
+        }
         String allowed = String.join(" ", roles);
         if ((changed && !restores) || !allowed.equals(resource.getAttributes().get(PASSED_ROLES_ATTR))) {
-            passed.forEach((operation, checks) ->
-                    access.requirePassedRoles(operation, requests.get(operation), region, checks));
+            passed.forEach((request, checks) ->
+                    access.requirePassedRoles(request.operation(), request.body(), region, checks));
         }
         resource.getAttributes().put(PASSED_ROLES_ATTR, allowed);
     }

@@ -96,8 +96,6 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         JsonNode resolvedProps = props != null ? ctx.engine().resolveNode(props) : MAPPER.createObjectNode();
         ServerSettings settings = ServerSettings.of(resolvedProps);
-        ctx.passRoles(resource, props,
-                Map.of(ctx.isUpdate() ? "transfer:UpdateServer" : "transfer:CreateServer", resolvedProps));
 
         Server server;
         if (ctx.isUpdate()) {

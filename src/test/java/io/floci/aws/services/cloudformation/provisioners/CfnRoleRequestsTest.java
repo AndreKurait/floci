@@ -1,0 +1,245 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestChecks.Check;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.InstanceProfile;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/** The roles each type's template gives it, as the generated table of passed roles reads them. */
+class CfnRoleRequestsTest {
+
+    private static final Path SCHEMAS = Path.of("src/test/resources/cloudformation/schema-surface.tsv");
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+    private static final String ROLES = "arn:aws:iam::" + ACCOUNT + ":role/";
+    private static final String PROFILE = "arn:aws:iam::" + ACCOUNT + ":instance-profile/profile";
+
+    /** Their provisioners call {@link ProvisionContext#passRoles}, as a role is not, or not only, a template value. */
+    private static final Set<String> ASKED_BY_THE_PROVISIONER =
+            Set.of("AWS::ApiGateway::RestApi", "AWS::EC2::Instance", "AWS::Lambda::Function");
+
+    private static final Map<String, String> ASKED_NOWHERE = Map.of(
+            "AWS::Cognito::UserPoolUser", "no property of the type and no member of AdminCreateUser names a role",
+            "AWS::IAM::InstanceProfile", "CfnIam asks for it with iam:AddRoleToInstanceProfile");
+
+    /**
+     * A resource of each type with every kind of role it is given ("@name" for an ARN), and the roles it passes, each
+     * with the service it goes to. "profile" is an instance profile that holds the role "launched".
+     */
+    private static final String SAMPLES = """
+            AWS::ApiGateway::Account | {"CloudWatchRoleArn":"@a"} | a>apigateway
+            AWS::ApiGateway::Authorizer | {"AuthorizerCredentials":"@a"} | a>apigateway
+            AWS::ApiGateway::Method | {"Integration":{"Type":"AWS","Credentials":"@a"}} | a>apigateway
+            AWS::ApiGatewayV2::Authorizer | {"AuthorizerCredentialsArn":"@a"} | a>apigateway
+            AWS::ApiGatewayV2::Integration | {"CredentialsArn":"@a"} | a>apigateway
+            AWS::AppConfig::ConfigurationProfile | {"RetrievalRoleArn":"@a"} | a>appconfig
+            AWS::AppConfig::Environment | {"Monitors":[{"AlarmRoleArn":"@a"}]} | a>appconfig
+            AWS::AppSync::DataSource | {"ServiceRoleArn":"@a"} | a>appsync
+            AWS::AppSync::GraphQLApi | {"LogConfig":{"CloudWatchLogsRoleArn":"@a"},"MergedApiExecutionRoleArn":"@b"} | a>appsync b>appsync
+            AWS::ApplicationAutoScaling::ScalableTarget | {"RoleARN":"@a"} | a>application-autoscaling
+            AWS::AutoScaling::AutoScalingGroup | {"LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"},"LifecycleHookSpecificationList":[{"RoleARN":"@a"}],"ServiceLinkedRoleARN":"@b"} | a>autoscaling b>autoscaling launched>ec2
+            AWS::AutoScaling::LaunchConfiguration | {"IamInstanceProfile":"profile"} | launched>ec2
+            AWS::AutoScaling::LifecycleHook | {"RoleARN":"@a"} | a>autoscaling
+            AWS::Batch::ComputeEnvironment | {"ServiceRole":"@a","ComputeResources":{"InstanceRole":"%1$s","SpotIamFleetRole":"@b"}} | a>batch b>spotfleet launched>ec2
+            AWS::Batch::JobDefinition | {"ContainerProperties":{"JobRoleArn":"@a","ExecutionRoleArn":"@b"},"EcsProperties":{"TaskProperties":[{"TaskRoleArn":"@c"}]},"NodeProperties":{"NodeRangeProperties":[{"Container":{"JobRoleArn":"@d"}}]}} | a>ecs-tasks b>ecs-tasks c>ecs-tasks d>ecs-tasks
+            AWS::BedrockAgentCore::Memory | {"MemoryExecutionRoleArn":"@a"} | a>bedrock-agentcore
+            AWS::BedrockAgentCore::Runtime | {"RoleArn":"@a"} | a>bedrock-agentcore
+            AWS::CloudFormation::StackSet | {"AdministrationRoleARN":"@a"} | a>cloudformation
+            AWS::CloudTrail::Trail | {"CloudWatchLogsRoleArn":"@a"} | a>cloudtrail
+            AWS::CodeBuild::Project | {"ServiceRole":"@a","BuildBatchConfig":{"ServiceRole":"@b"}} | a>codebuild b>codebuild
+            AWS::CodeDeploy::DeploymentGroup | {"ServiceRoleArn":"@a"} | a>codedeploy
+            AWS::CodePipeline::Pipeline | {"RoleArn":"@a","Stages":[{"OnSuccess":{"Conditions":[{"Rules":[{"RoleArn":"@b"}]}]}}]} | a>codepipeline b>codepipeline
+            AWS::Cognito::UserPool | {"SmsConfiguration":{"SnsCallerArn":"@a"}} | a
+            AWS::Cognito::UserPoolClient | {"AnalyticsConfiguration":{"RoleArn":"@a"}} | a
+            AWS::Cognito::UserPoolGroup | {"RoleArn":"@a"} | a
+            AWS::EC2::FlowLog | {"DeliverLogsPermissionArn":"@a"} | a>vpc-flow-logs
+            AWS::EC2::LaunchTemplate | {"LaunchTemplateData":{"IamInstanceProfile":{"Arn":"%1$s"}}} | launched>ec2
+            AWS::ECS::CapacityProvider | {"ManagedInstancesProvider":{"InfrastructureRoleArn":"@a"}} | a>ecs
+            AWS::ECS::Service | {"TaskDefinition":"web:1","Role":"@a","LoadBalancers":[{"AdvancedConfiguration":{"RoleArn":"@b"}}],"VolumeConfigurations":[{"ManagedEBSVolume":{"RoleArn":"@c"}}]} | a>ecs b>ecs c>ecs task>ecs-tasks
+            AWS::ECS::TaskDefinition | {"TaskRoleArn":"@a","ExecutionRoleArn":"@b"} | a>ecs-tasks b>ecs-tasks
+            AWS::EFS::FileSystem | {"ReplicationConfiguration":{"Destinations":[{"RoleArn":"@a"}]}} | a>elasticfilesystem
+            AWS::EKS::Cluster | {"RoleArn":"@a","ComputeConfig":{"NodeRoleArn":"@b"}} | a>eks b>ec2
+            AWS::EKS::Nodegroup | {"NodeRole":"@a"} | a>eks
+            AWS::EMR::Cluster | {"ServiceRole":"@a","JobFlowRole":"profile","AutoScalingRole":"@b"} | a>elasticmapreduce b>application-autoscaling launched>ec2
+            AWS::EMR::Studio | {"ServiceRole":"@a","UserRole":"@b"} | a b
+            AWS::Events::Rule | {"RoleArn":"@a","Targets":[{"Id":"1","RoleArn":"@b"}]} | a>events b>events
+            AWS::EventsV2::Subscriber | {"InvokeConfiguration":{"RoleArn":"@a"}} | a>events
+            AWS::GuardDuty::MalwareProtectionPlan | {"Role":"@a"} | a>malware-protection-plan.guardduty
+            AWS::IoT::TopicRule | {"TopicRulePayload":{"Actions":[{"S3":{"RoleArn":"@a"}},{"DynamoDBv2":{"RoleArn":"@b"}}],"ErrorAction":{"Sqs":{"RoleArn":"@c"}}}} | a>iot b>iot c>iot
+            AWS::KinesisFirehose::DeliveryStream | {"ExtendedS3DestinationConfiguration":{"RoleARN":"@a"},"KinesisStreamSourceConfiguration":{"RoleARN":"@b"}} | a>firehose b>firehose
+            AWS::Lambda::MicrovmImage | {"BuildRoleArn":"@a"} | a>lambda
+            AWS::Lambda::NetworkConnector | {"OperatorRole":"@a"} | a>lambda
+            AWS::Lambda::WebFunctionRevision | {"ServiceConfig":{"ExecutionRoleArn":"@a"}} | a>lambda
+            AWS::Logs::SubscriptionFilter | {"RoleArn":"@a"} | a>logs
+            AWS::Pipes::Pipe | {"RoleArn":"@a"} | a>pipes
+            AWS::RDS::DBCluster | {"MonitoringRoleArn":"@a","DomainIAMRoleName":"b","AssociatedRoles":[{"RoleArn":"@c"}]} | a>rds b>rds c>rds
+            AWS::RDS::DBInstance | {"MonitoringRoleArn":"@a","DomainIAMRoleName":"b","AssociatedRoles":[{"RoleArn":"@c"},{"RoleArn":"@d"}]} | a>rds b>rds c>rds d>rds
+            AWS::RDS::DBProxy | {"RoleArn":"@a"} | a>rds
+            AWS::Redshift::Cluster | {"IamRoles":["@a","@b"]} | a>redshift b>redshift
+            AWS::RedshiftServerless::Namespace | {"DefaultIamRoleArn":"@a","IamRoles":["@a","@b"]} | a>redshift-serverless b>redshift-serverless
+            AWS::S3::Bucket | {"ReplicationConfiguration":{"Role":"@a"}} | a>s3
+            AWS::SES::ConfigurationSetEventDestination | {"EventDestination":{"KinesisFirehoseDestination":{"IAMRoleARN":"@a"}}} | a>ses
+            AWS::SES::ReceiptRule | {"Rule":{"Actions":[{"S3Action":{"IamRoleArn":"@a"}},{"ConnectAction":{"IAMRoleARN":"@b"}}]}} | a>ses b>ses
+            AWS::SNS::Subscription | {"SubscriptionRoleArn":"@a"} | a>sns
+            AWS::SNS::Topic | {"DeliveryStatusLogging":[{"Protocol":"http/s","SuccessFeedbackRoleArn":"@a"},{"Protocol":"sqs","FailureFeedbackRoleArn":"@b"}]} | a>sns b>sns
+            AWS::SSM::Association | {"AssociationDispatchAssumeRole":"@a"} | a>ssm
+            AWS::SSM::Document | {"DocumentType":"Automation","Content":{"schemaVersion":"0.3","assumeRole":"@a"}} | a>ssm
+            AWS::Scheduler::Schedule | {"Target":{"RoleArn":"@a"}} | a>scheduler
+            AWS::StepFunctions::StateMachine | {"RoleArn":"@a"} | a>states
+            AWS::Transfer::Server | {"LoggingRole":"@a","IdentityProviderDetails":{"InvocationRole":"@b"},"WorkflowDetails":{"OnUpload":[{"ExecutionRole":"@c"}]}} | a>transfer b>transfer c>transfer
+            AWS::Transfer::User | {"Role":"@a"} | a>transfer
+            """.formatted(PROFILE);
+
+    private record Sample(String type, String properties, String roles) {
+        @Override
+        public String toString() {
+            return type;
+        }
+    }
+
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private CfnResourceAccess access;
+
+    @BeforeEach
+    void holdTheRoles() {
+        IamService iam = mock(IamService.class);
+        for (String name : List.of("a", "b", "c", "d", "launched")) {
+            when(iam.findRole(ACCOUNT, name)).thenReturn(Optional.of(new IamRole("AROA", name, "/", ROLES + name, "{}")));
+        }
+        InstanceProfile profile = new InstanceProfile("AIPA", "profile", "/", PROFILE);
+        profile.getRoleNames().add("launched");
+        when(iam.findInstanceProfile(ACCOUNT, "profile")).thenReturn(Optional.of(profile));
+        access = CfnResourceAccesses.enforcing("{}", iam, List.of(new PassedRoleLookup() {
+            @Override
+            public List<String> taskDefinitionRoles(String kind, String reference, String region) {
+                return List.of(ROLES + "task");
+            }
+
+            @Override
+            public Optional<String> launchTemplateInstanceProfile(String templateId, String templateName,
+                                                                  String version, String region) {
+                return Optional.of("profile");
+            }
+        }));
+    }
+
+    @Test
+    void everyTypeAwsNeedsTheRolePassedForIsAskedForSomewhere() throws IOException {
+        Set<String> missing = Files.readAllLines(SCHEMAS).stream().filter(row -> row.endsWith("\tiam:PassRole"))
+                .map(row -> row.substring(0, row.indexOf('\t'))).collect(Collectors.toCollection(TreeSet::new));
+        assertTrue(missing.size() > 50, () -> "the schemas name the permission for only " + missing);
+        missing.removeAll(CfnRoleRequests.types());
+        missing.removeAll(ASKED_BY_THE_PROVISIONER);
+        missing.removeAll(ASKED_NOWHERE.keySet());
+
+        assertEquals(Set.of(), missing, "A stack could give these a role its deployer may not pass: add them to "
+                + "CfnRoleRequests, or call ProvisionContext.passRoles in their provisioner");
+    }
+
+    /** Each check of a resource replaces what the one before remembered. */
+    @Test
+    void noTypeIsAskedForTwice() {
+        assertTrue(ASKED_BY_THE_PROVISIONER.stream().noneMatch(CfnRoleRequests.types()::contains));
+    }
+
+    @Test
+    void everyTypeHasASample() {
+        assertEquals(new TreeSet<>(CfnRoleRequests.types()),
+                samples().map(Sample::type).collect(Collectors.toCollection(TreeSet::new)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("samples")
+    void theRolesOfATypeAreRead(Sample sample) {
+        assertEquals(sample.roles(), passed(sample.type(), sample.properties(), UnaryOperator.identity()));
+    }
+
+    @Test
+    void aStackSetWithoutAnAdministrationRoleGetsTheDefaultOneUnlessAwsManagesItsRoles() {
+        assertEquals("AWSCloudFormationStackSetAdministrationRole>cloudformation",
+                passed("AWS::CloudFormation::StackSet", "{}", UnaryOperator.identity()));
+        assertEquals("", passed("AWS::CloudFormation::StackSet", "{\"PermissionModel\":\"SERVICE_MANAGED\"}",
+                UnaryOperator.identity()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"Fn::Split\":[\"|\",\"@a|@b\"]}", "\"@a,@b\"", "[\"@a\",{\"Fn::Sub\":\"@b\"}]"})
+    void aListOfRolesIsReadHoweverTheTemplateGivesIt(String roles) {
+        assertEquals("a>redshift b>redshift",
+                passed("AWS::Redshift::Cluster", "{\"IamRoles\":" + roles + "}", UnaryOperator.identity()));
+    }
+
+    @Test
+    void aRunbookGivenAsTextIsReadInTheFormatItIsIn() {
+        assertEquals("a>ssm", passed("AWS::SSM::Document", """
+                {"DocumentType":"Automation","DocumentFormat":"YAML","Content":"assumeRole: '@a'\\n"}""",
+                UnaryOperator.identity()));
+    }
+
+    /** A provisioner that resolves the member again would give the resource the role behind it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"\"{{resolve:ssm:/role}}\"", "\"{{resolve:ssm:/role}}\",\"Uri\":\"arn\""})
+    void aRoleWhoseValueIsAnotherReferenceIsRefused(String credentials) {
+        AwsException refused = assertThrows(AwsException.class, () -> passed("AWS::ApiGateway::Method",
+                "{\"Integration\":{\"Credentials\":" + credentials + "}}", value -> "{{resolve:ssm:/hidden}}"));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+    }
+
+    @Test
+    void onlyTheResolvedPropertiesAreTheOnesThatNameRoles() {
+        assertEquals("a>rds", passed("AWS::RDS::DBProxy", """
+                {"RoleArn":"@a","Auth":[{"SecretArn":"{{resolve:secretsmanager:db}}"}]}""", value -> {
+            throw new AssertionError("resolved " + value);
+        }));
+    }
+
+    static Stream<Sample> samples() {
+        return SAMPLES.lines().map(line -> line.split(" \\| ")).map(row -> new Sample(row[0], row[1], row[2]));
+    }
+
+    private String passed(String type, String properties, UnaryOperator<String> references) {
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(ACCOUNT, REGION, "stack", mapper,
+                references);
+        return CfnRoleRequests.of(type, mapper.readTree(properties.replace("@", ROLES)), engine).stream()
+                .flatMap(request -> access.passedRoles(request.operation(), request.body(), REGION).stream())
+                .map(CfnRoleRequestsTest::shown).sorted().collect(Collectors.joining(" "));
+    }
+
+    private static String shown(Check check) {
+        List<String> service = check.context().get("iam:PassedToService");
+        return check.resource().substring(check.resource().lastIndexOf('/') + 1)
+                + (service == null ? "" : ">" + service.getFirst().replace(".amazonaws.com", ""));
+    }
+}

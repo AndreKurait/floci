@@ -69,7 +69,6 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         PipeSettings settings = settings(props, ctx);
 
         Map<String, String> tags = parseCfnTags(props != null ? props.get("Tags") : null, ctx);
-        ctx.passRole(r, props, "pipes:CreatePipe", "RoleArn", roleArn);
 
         // provision is also the update path. createPipe throws ConflictException on an existing
         // name, and stablePhysicalName keeps that name steady across updates, so a second

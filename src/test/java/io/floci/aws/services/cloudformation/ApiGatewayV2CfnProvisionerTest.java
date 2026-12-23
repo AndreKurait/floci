@@ -63,8 +63,7 @@ class ApiGatewayV2CfnProvisionerTest {
         provisioner = CfnProvisionerFixture.builder()
                 .apiGatewayV2(apiGatewayV2Service)
                 .objectMapper(mapper)
-                .provisioners(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, mock(S3Service.class), mapper,
-                        mock(CfnRolePass.class)))
+                .provisioners(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, mock(S3Service.class), mapper))
                 .build();
 
         Api api = new Api();

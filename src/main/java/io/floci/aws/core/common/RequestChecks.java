@@ -589,14 +589,6 @@ public final class RequestChecks {
         return passedRoleChecks(PassedRoles.ofForm(operation, form, roles.in(partition, accountId, region)));
     }
 
-    /**
-     * What passing the role {@code roleArn} to {@code service} needs, where no request of the service's own API carries
-     * it, as for a stack; nothing where the ARN names no role, as {@link PassedRoles} reads a request's.
-     */
-    public static List<Check> rolePass(String roleArn, String service) {
-        return passedRoleChecks(PassedRoles.passed(List.of(roleArn), service));
-    }
-
     private static List<Check> passedRoleChecks(List<PassedRoles.PassedRole> passedRoles) {
         List<Check> checks = new ArrayList<>();
         for (PassedRoles.PassedRole passed : passedRoles) {

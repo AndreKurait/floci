@@ -14,6 +14,7 @@ import org.mockito.ArgumentMatchers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -107,6 +108,49 @@ class CfnResourceDispatcherTest {
         }
         DisabledServiceProvisioner disabled = new DisabledServiceProvisioner(TYPE);
         assertEquals("owner|resource", disabledDispatcher(disabled).publicPhysicalId(TYPE, "owner|resource"));
+    }
+
+    /** The provisioner never runs for a role that may not be passed, and gets the role that was checked. */
+    @Test
+    void theRolesOfATemplateAreAskedForBeforeTheProvisionerRunsAndAreTheOnesItGets() {
+        String allowed = "arn:aws:iam::000000000000:role/allowed";
+        List<String> given = new ArrayList<>();
+        CfnResourceProvisioner pipes = new CfnResourceProvisioner() {
+            @Override
+            public Set<String> resourceTypes() {
+                return Set.of("AWS::Pipes::Pipe");
+            }
+
+            @Override
+            public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+                given.add(ctx.resolveOptional(properties, "RoleArn"));
+                resource.setPhysicalId("pipe");
+            }
+
+            @Override
+            public void delete(String resourceType, String physicalId, String region) {
+            }
+        };
+        CfnResourceDispatcher enforcing = new CfnResourceDispatcher(mapper,
+                new CloudFormationResourceRegistry(List.of(pipes)), dynamicReferences, null,
+                CfnResourceAccesses.enforcing("""
+                        {"Statement":{"Effect":"Allow","Action":"iam:PassRole","Resource":"%s","Condition":{
+                         "StringEquals":{"iam:PassedToService":"pipes.amazonaws.com"}}}}""".formatted(allowed)));
+        List<String> parameter = new ArrayList<>(List.of(allowed, "arn:aws:iam::000000000000:role/other"));
+        CloudFormationTemplateEngine changing = CloudFormationTemplateEngine.standalone("000000000000", "us-east-1",
+                "stack", mapper, value -> parameter.size() > 1 ? parameter.removeFirst() : parameter.getFirst());
+        JsonNode properties = mapper.readTree("{\"RoleArn\":\"{{resolve:ssm:/role}}\"}");
+
+        StackResource created = enforcing.provision("Pipe", "AWS::Pipes::Pipe", properties, changing, "us-east-1",
+                "000000000000", "stack");
+        StackResource refused = enforcing.provision("Pipe", "AWS::Pipes::Pipe", properties, changing, "us-east-1",
+                "000000000000", "stack");
+
+        assertEquals("CREATE_COMPLETE", created.getStatus(), created.getStatusReason());
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertTrue(refused.getStatusReason().contains("iam:PassRole on resource: arn:aws:iam::000000000000:role/other"),
+                refused.getStatusReason());
+        assertEquals(List.of(allowed), given);
     }
 
     /**

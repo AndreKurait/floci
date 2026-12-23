@@ -2887,6 +2887,20 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * Adds the keys naming the services a request came through as unknown ({@link IamPolicyEvaluator#UNKNOWN_KEYS}),
+     * beside those the context lists already: for a request a service makes for the caller where nothing AWS publishes
+     * says what they name. An Allow that depends on one does not hold then, and a Deny does.
+     */
+    public static void putCalledViaUnknown(Map<String, List<String>> conditions) {
+        List<String> unknown = new ArrayList<>(conditions.getOrDefault(IamPolicyEvaluator.UNKNOWN_KEYS, List.of()));
+        for (ValueSource source : List.of(ValueSource.CALLED_VIA, ValueSource.CALLED_VIA_FIRST,
+                ValueSource.CALLED_VIA_LAST)) {
+            unknown.addAll(IamGlobalConditionKeys.keys(source));
+        }
+        conditions.put(IamPolicyEvaluator.UNKNOWN_KEYS, unknown);
+    }
+
+    /**
      * The chain of services a request {@code service} makes for the caller comes through: {@code service} alone, or,
      * for a request that {@code forwardedBy} forwarded for the caller first (a read Athena sends S3 with the caller's
      * forward access session, for which S3 asks AWS KMS), {@code forwardedBy} and then {@code service}. A null

@@ -71,8 +71,12 @@ public class GetStackOutputRoleAuthorizer {
      */
     public enum Basis { RESOLVED, NO_KEY, LEGACY_KEY, EXECUTION_ROLE, NO_EXECUTION_ROLE }
 
-    /** An operation carries its principal and permission ceilings, never the request's credentials. */
-    public record ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified, Basis basis) {
+    /**
+     * An operation carries its principal and permission ceilings, never the request's credentials.
+     * {@code cloudControl}: it is a request of Cloud Control and not a stack operation.
+     */
+    public record ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified, Basis basis,
+                                    boolean cloudControl) {
         public ExecutionIdentity {
             Objects.requireNonNull(basis, "basis");
             if (policies != null) {
@@ -87,12 +91,20 @@ public class GetStackOutputRoleAuthorizer {
             }
         }
 
+        public ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified, Basis basis) {
+            this(caller, policies, signatureVerified, basis, false);
+        }
+
         public ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified) {
             this(caller, policies, signatureVerified, Basis.RESOLVED);
         }
 
         public ExecutionIdentity(CallerArns caller, CallerContext policies) {
             this(caller, policies, false);
+        }
+
+        ExecutionIdentity throughCloudControl() {
+            return new ExecutionIdentity(caller, policies, signatureVerified, basis, true);
         }
     }
 

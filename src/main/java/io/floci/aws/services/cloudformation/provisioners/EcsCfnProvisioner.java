@@ -363,7 +363,6 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 linuxParameters.withArrayProperty("tmpfs");
             }
         }
-        ctx.passRoles(r, template, Map.of("ecs:RegisterTaskDefinition", request));
         TaskDefinition td = ecsService.registerTaskDefinition(ecsJsonHandler.parseTaskDefinition(request), ctx.region());
 
         r.setPhysicalId(td.getTaskDefinitionArn());
@@ -424,13 +423,6 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (serviceName == null || serviceName.isBlank()) {
             serviceName = ctx.generatePhysicalName(r.getLogicalId(), 255, false);
-        }
-
-        if (ctx.checksPassedRoles()) {
-            // A create's request, which names every role an update's does.
-            ObjectNode roles = props == null ? MAPPER.createObjectNode()
-                    : (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
-            ctx.passRoles(r, props, Map.of("ecs:CreateService", roles.put("taskDefinition", taskDefinition)));
         }
 
         EcsServiceModel svc;

@@ -22,6 +22,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -117,7 +118,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         LambdaFunction existing = getExistingLambda(region, r.getPhysicalId());
         LambdaDesiredState desired = buildLambdaDesiredState(r, props, ctx, existing);
         boolean replacement = lambdaRequiresReplacement(r, desired, existing);
-        ctx.passRole(r, props, "lambda:CreateFunction", "Role", (String) desired.createRequest().get("Role"));
+        ctx.passRoles(r, props, List.of(new RoleRequest("lambda:CreateFunction", JsonNodeFactory.instance.objectNode()
+                .put("Role", (String) desired.createRequest().get("Role")))));
 
         LambdaFunction func;
         if (existing == null || replacement) {

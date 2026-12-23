@@ -9,11 +9,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
@@ -1057,5 +1059,28 @@ class CloudFormationTemplateEngineTest {
     void resolveNodeWithNoResolverLeavesDynamicReferenceSyntaxVerbatim() {
         assertEquals("{{resolve:ssm:/demo/url}}",
                 engine().resolveNode(json("\"{{resolve:ssm:/demo/url}}\"")).asString());
+    }
+
+    /** What a check read is what is used after it, and nothing is kept for the next resource. */
+    @Test
+    void valuesFromOutsideTheStackAreReadOnceWhileACheckAndItsUseRun() {
+        AtomicInteger reads = new AtomicInteger();
+        CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "id", Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), mapper,
+                (Function<String, String>) name -> name + reads.incrementAndGet(),
+                (UnaryOperator<String>) value -> "value" + reads.incrementAndGet());
+        JsonNode reference = StringNode.valueOf("{{resolve:ssm:/role}}");
+        JsonNode other = StringNode.valueOf("{{resolve:ssm:/other}}");
+        JsonNode export = mapper.readTree("{\"Fn::ImportValue\":\"role\"}");
+
+        engine.readingOnce(() -> {
+            assertEquals("value1", engine.resolve(reference));
+            assertEquals("role2", engine.resolve(export));
+            assertEquals("value1", engine.resolve(reference));
+            assertEquals("role2", engine.resolve(export));
+            assertEquals("value3", engine.resolve(other));
+        });
+
+        assertEquals("value4", engine.resolve(reference));
     }
 }

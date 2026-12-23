@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
@@ -708,6 +709,8 @@ final class PassedRoles {
                 }
                 passed.addAll(openApiRoles(member, texts.stream()
                         .map(text -> document(text, "OpenAPI definition")).toList()));
+                importedRoles(operation, texts, lookups).stream().filter(role -> !passed.contains(role))
+                        .forEach(passed::add);
                 continue;
             }
             if (!whenHolds(operation, member, form, body, lookups) || namesAny(member.unless(), form, body)) {
@@ -1172,6 +1175,19 @@ final class PassedRoles {
             }
         }
         return passed(roles, member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
+    }
+
+    /**
+     * The roles the import of a REST API gives its methods and authorizers, found with the parser it uses, so a role
+     * that parser alone finds in a definition is not passed unasked.
+     */
+    private static List<PassedRole> importedRoles(String operation, List<String> definitions, Lookups lookups) {
+        if (!"apigateway:ImportRestApi".equals(operation) && !"apigateway:PutRestApi".equals(operation)) {
+            return List.of();
+        }
+        return definitions.stream().filter(Objects::nonNull)
+                .flatMap(definition -> passed(lookups.importedRestApiRoles(definition), API_GATEWAY).stream())
+                .toList();
     }
 
     /**

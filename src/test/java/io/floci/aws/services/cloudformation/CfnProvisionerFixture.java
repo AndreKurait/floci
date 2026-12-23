@@ -398,6 +398,7 @@ final class CfnProvisionerFixture {
         private boolean registryChosenByTest;
         private CfnDynamicReferences dynamicReferences;
         private EmulatorConfig config;
+        private CfnResourceAccess access = CfnResourceAccesses.unchecked();
 
         private Builder() {
             this.objectMapper = JacksonConfig.jsonMapper();
@@ -469,7 +470,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new S3VectorsCfnProvisioner(s3VectorsService));
             }
             if (s3Service != null) {
-                discovered.add(new S3CfnProvisioner(s3Service, mock(CfnRolePass.class)));
+                discovered.add(new S3CfnProvisioner(s3Service));
             }
             if (waitConditionSignals == null && s3Service != null && presigner != null && reachableEndpoint != null) {
                 discovered.add(new WaitConditionHandleCfnProvisioner(s3Service, presigner, reachableEndpoint));
@@ -609,8 +610,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new ApplicationAutoScalingCfnProvisioner(applicationAutoScalingService, objectMapper));
             }
             if (apiGatewayV2Service != null) {
-                discovered.add(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, s3Service, objectMapper,
-                        mock(CfnRolePass.class)));
+                discovered.add(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, s3Service, objectMapper));
             }
             if (autoScalingService != null) {
                 discovered.add(new AutoScalingGroupCfnProvisioner(autoScalingService));
@@ -1294,6 +1294,12 @@ final class CfnProvisionerFixture {
                     : new CloudFormationResourceRegistry(inferredProvisioners());
         }
 
+        /** Who may do what with a stack's resources; without one everyone may, as with IAM enforcement off. */
+        Builder access(CfnResourceAccess access) {
+            this.access = access;
+            return this;
+        }
+
         public CfnResourceDispatcher build() {
             if (!registryChosenByTest) {
                 resourceRegistry = buildRegistry();
@@ -1303,7 +1309,7 @@ final class CfnProvisionerFixture {
                     objectMapper,
                     resourceRegistry,
                     dynamicReferences,
-                    config, CfnResourceAccesses.unchecked());
+                    config, access);
         }
     }
 

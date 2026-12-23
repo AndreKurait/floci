@@ -87,7 +87,29 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         TRANSFER_SERVER("AWS::Transfer::Server", "transfer", """
                 "LoggingRole":"%3$s\""""),
         TRANSFER_SERVER_WORKFLOW("AWS::Transfer::Server", "transfer", """
-                "WorkflowDetails":{"OnUpload":[{"WorkflowId":"w-1","ExecutionRole":"%3$s"}]}""");
+                "WorkflowDetails":{"OnUpload":[{"WorkflowId":"w-1","ExecutionRole":"%3$s"}]}"""),
+        TOPIC("AWS::SNS::Topic", "sns", """
+                "DeliveryStatusLogging":[{"Protocol":"sqs","SuccessFeedbackRoleArn":"%3$s"}]"""),
+        TOPIC_RULE("AWS::IoT::TopicRule", "iot", """
+                "TopicRulePayload":{"Sql":"SELECT * FROM 'a'","Actions":[{"Sqs":{"RoleArn":"%3$s",
+                "QueueUrl":"http://localhost:4566/%2$s/queue"}}]}"""),
+        JOB_DEFINITION("AWS::Batch::JobDefinition", "ecs-tasks", """
+                "Type":"container","ContainerProperties":{"Image":"busybox","JobRoleArn":"%3$s",
+                "ResourceRequirements":[{"Type":"VCPU","Value":"1"},{"Type":"MEMORY","Value":"512"}]}"""),
+        LAUNCH_CONFIGURATION("AWS::AutoScaling::LaunchConfiguration", "ec2", """
+                "ImageId":"ami-12345678","InstanceType":"t3.micro","IamInstanceProfile":"%1$s\""""),
+        RUNBOOK("AWS::SSM::Document", "ssm", """
+                "DocumentType":"Automation","UpdateMethod":"NewVersion","Content":{"schemaVersion":"0.3",
+                "assumeRole":"%3$s","mainSteps":[{"name":"wait","action":"aws:sleep",
+                "inputs":{"Duration":"PT1S"}}]}"""),
+        REST_API("AWS::ApiGateway::RestApi", "apigateway", """
+                "Body":{"swagger":"2.0","info":{"title":"api","version":"1"},"paths":{"/":{"get":{"responses":{},
+                "x-amazon-apigateway-integration":{"type":"aws","httpMethod":"POST","credentials":"%3$s",
+                "uri":"arn:aws:apigateway:us-east-1:sqs:path/%2$s/queue"}}}}}"""),
+        HTTP_API("AWS::ApiGatewayV2::Api", "apigateway", """
+                "Body":{"openapi":"3.0.1","info":{"title":"api","version":"1"},"paths":{"/":{"get":{
+                "x-amazon-apigateway-integration":{"type":"aws_proxy","credentials":"%3$s",
+                "payloadFormatVersion":"2.0","uri":"arn:aws:lambda:us-east-1:%2$s:function:handler"}}}}}""");
 
         private final String type;
         private final String service;
@@ -177,6 +199,23 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
                 containsString("assumed-role/able-" + suffix + "/AWSCloudFormation"));
     }
 
+    /**
+     * The import puts the account in the place of its variable, so the role it gives the method is not the text the
+     * document holds.
+     */
+    @Test
+    void aRoleARestApisDocumentNamesIndirectlyIsAskedFor() {
+        String indirect = resource("AWS::ApiGateway::RestApi", """
+                "Body":{"swagger":"2.0","info":{"title":"api","version":"1"},"paths":{
+                "/a":{"get":{"responses":{},"x-amazon-apigateway-integration":{"type":"aws","httpMethod":"POST",
+                "credentials":"%s","uri":"arn:aws:apigateway:us-east-1:sqs:path/%s/queue"}}}}}"""
+                .formatted(first.replace(account, "${AWS::AccountId}"), account));
+
+        assertCreateRefused(caller(STACKS_ONLY), indirect, "iam:PassRole", first);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, pass(first, "apigateway")), indirect, "CREATE_COMPLETE");
+    }
+
     /** The unchanged template names a parameter that now holds another role. */
     @Test
     void anotherRoleBehindAnUnchangedTemplateIsAskedFor() {
@@ -217,7 +256,8 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         String trust = TRUST_EC2.replace("\"ec2.amazonaws.com\"", "[\"ec2.amazonaws.com\",\"lambda.amazonaws.com\","
                 + "\"states.amazonaws.com\",\"ecs-tasks.amazonaws.com\",\"scheduler.amazonaws.com\","
                 + "\"pipes.amazonaws.com\",\"events.amazonaws.com\",\"codebuild.amazonaws.com\","
-                + "\"codepipeline.amazonaws.com\",\"firehose.amazonaws.com\",\"transfer.amazonaws.com\","
+                + "\"codepipeline.amazonaws.com\",\"firehose.amazonaws.com\",\"sns.amazonaws.com\","
+                + "\"iot.amazonaws.com\",\"ssm.amazonaws.com\",\"apigateway.amazonaws.com\",\"transfer.amazonaws.com\","
                 + "\"elasticfilesystem.amazonaws.com\"]");
         String named = name + "-" + suffix;
         String arn = EnforcementFixtures.createRole(cleanup, port(), account, "/", named, trust, NOTHING);

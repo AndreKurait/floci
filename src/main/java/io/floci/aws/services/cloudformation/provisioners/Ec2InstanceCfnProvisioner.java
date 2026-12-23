@@ -216,8 +216,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     Ec2CfnMetadataOptions.parseDeclaredMembers(attributesBefore.get(DECLARED_METADATA_OPTIONS_ATTR)),
                     metadataOptions);
             if (iamInstanceProfileArn != null && !iamInstanceProfileArn.equals(prior.getIamInstanceProfileArn())) {
-                ctx.passRoles(r, props,
-                        Map.of("ec2:AssociateIamInstanceProfile", profileRequest(iamInstanceProfileArn)));
+                ctx.passRoles(r, props, List.of(
+                        new RoleRequest("ec2:AssociateIamInstanceProfile", profileRequest(iamInstanceProfileArn))));
             }
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
@@ -281,7 +281,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (ltData != null && primaryInterface == null && !props.has("SecurityGroupIds")) {
             securityGroupIds = ltData.getSecurityGroupIds();
         }
-        ctx.passRoles(r, props, Map.of("ec2:RunInstances", profileRequest(iamInstanceProfileArn)));
+        ctx.passRoles(r, props,
+                List.of(new RoleRequest("ec2:RunInstances", profileRequest(iamInstanceProfileArn))));
         Reservation reservation;
         // The caller of a stack operation is checked for the role it passes, not for the keys of the volumes.
         try (EbsKeyUser.Scope unchecked = EbsKeyUser.unchecked().enter()) {

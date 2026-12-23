@@ -279,7 +279,17 @@ public class CfnResourceDispatcher {
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
                 String chosenId = ctx.isUpdate() ? null
                         : chosenIds.of(resourceType, accountId, region, stackName, logicalId);
-                ChosenResourceId.during(chosenId, () -> owner.provision(resource, properties, ctx));
+                Runnable provision = () -> ChosenResourceId.during(chosenId,
+                        () -> owner.provision(resource, properties, ctx));
+                if (ctx.checksPassedRoles() && CfnRoleRequests.types().contains(resourceType)) {
+                    // What is checked is what the provisioner then gets, whatever changes meanwhile.
+                    engine.readingOnce(() -> {
+                        ctx.passRoles(resource, properties, CfnRoleRequests.of(resourceType, properties, engine));
+                        provision.run();
+                    });
+                } else {
+                    provision.run();
+                }
                 // A provisioner that migrated a stub without writing its own Arn would leave the
                 // stub's, and the real resource would read as a stub on its next update.
                 String arn = resource.getAttributes().get("Arn");

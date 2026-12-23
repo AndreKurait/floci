@@ -16,7 +16,6 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -88,8 +87,7 @@ class LambdaCfnProvisionerEnvironmentKeyTest {
         when(regions.getAccountId()).thenReturn(ACCOUNT);
         when(regions.partitionForRegion(REGION)).thenReturn("aws");
         provisioner = new LambdaCfnProvisioner(lambda, mock(LambdaLayerService.class), mock(S3Service.class), null,
-                new CfnOperationCaller(roleAuthorizer, enforcement, regions,
-                        mock(RoleResourceAccessAuthorizer.class)));
+                new CfnOperationCaller(roleAuthorizer, enforcement, regions));
     }
 
     private static ProvisionContext ctx(String priorPhysicalId) {

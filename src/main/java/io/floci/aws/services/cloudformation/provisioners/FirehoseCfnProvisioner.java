@@ -120,14 +120,6 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
         }
 
         KinesisStreamSource source = update ? null : kinesisSource(props, ctx);
-        if (ctx.checksPassedRoles()) {
-            ObjectNode roles = props == null ? MAPPER.createObjectNode()
-                    : (ObjectNode) ctx.engine().resolveNode(props);
-            if (s3 != null) {
-                roles.putObject("S3DestinationConfiguration").put("RoleARN", s3.getRoleArn());
-            }
-            ctx.passRoles(r, props, Map.of("firehose:CreateDeliveryStream", roles));
-        }
 
         // provision is also the update path: createDeliveryStream refuses an existing name, so an update that keeps
         // the stream reconciles it.

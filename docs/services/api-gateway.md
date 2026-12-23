@@ -2043,8 +2043,9 @@ An API's `Target`, `CredentialsArn` and `RouteKey` are its quick create, as in `
 (`$default` without a `RouteKey`) and an auto-deployed `$default` stage, each returned with `apiGatewayManaged` set.
 `UpdateApi` and a stack update change that integration and route, and a stack update that adds a `Target` creates
 them. [A target cannot be removed](https://docs.aws.amazon.com/apigatewayv2/latest/api-reference/apis-apiid.html), so
-a template that drops it keeps them. With IAM enforcement on, the identity running the stack needs `iam:PassRole` on
-`CredentialsArn`, as the caller of `CreateApi` does.
+a template that drops it keeps them. With IAM enforcement on, the identity running the stack needs
+[`iam:PassRole`](cloudformation.md#permissions-for-a-stacks-resources) on `CredentialsArn` and on the roles the `Body`
+names.
 
 ### CloudFormation V2 child replacement
 

@@ -2,9 +2,12 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks.Check;
 import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.Basis;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -16,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -142,6 +146,48 @@ class CfnResourceAccessTest {
         assertEquals(List.of("app"), keys.getValue().get("iam:ResourceTag/name"));
         assertEquals(forwards ? List.of("cloudformation.amazonaws.com") : null, keys.getValue().get("aws:CalledVia"));
         assertEquals(forwards ? List.of("true") : null, keys.getValue().get("aws:ViaAWSService"));
+    }
+
+    /**
+     * CloudFormation makes the request for the caller of the operation, and an execution role makes it itself. Cloud
+     * Control makes it for the caller too, but what {@code aws:CalledVia} names there is not known, so an Allow that
+     * depends on it does not hold and a Deny does.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "Allow | \"ForAnyValue:StringEquals\": {\"aws:CalledVia\": \"cloudformation.amazonaws.com\"} | true | false | false",
+            "Allow | \"StringEquals\": {\"aws:CalledViaLast\": \"cloudformation.amazonaws.com\"}         | true | false | false",
+            "Deny  | \"ForAnyValue:StringEquals\": {\"aws:CalledVia\": \"cloudformation.amazonaws.com\"} | false | true | false",
+            "Allow | \"Bool\": {\"aws:ViaAWSService\": \"true\"}                                         | true | false | true",
+            "Allow | \"Bool\": {\"aws:ViaAWSService\": \"false\"}                                        | false | true | false"})
+    void aRoleIsPassedByWhoMakesTheRequest(String effect, String condition, boolean caller, boolean executionRole,
+                                           boolean throughCloudControl) {
+        String always = "Deny".equals(effect) ? "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}," : "";
+        CfnResourceAccess decides = CfnResourceAccesses.enforcing("""
+                {"Statement": [%s{"Effect": "%s", "Action": "iam:PassRole", "Resource": "*", "Condition": {%s}}]}"""
+                .formatted(always, effect, condition));
+        ExecutionIdentity identity = new ExecutionIdentity(this.caller.session(), CallerContext.of(List.of()), true);
+
+        assertEquals(caller, passes(decides, identity));
+        assertEquals(executionRole, passes(decides, new ExecutionIdentity(this.caller.session(),
+                CallerContext.of(List.of()), true, Basis.EXECUTION_ROLE)));
+        assertEquals(throughCloudControl, passes(decides, identity.throughCloudControl()));
+    }
+
+    private static boolean passes(CfnResourceAccess access, ExecutionIdentity identity) {
+        JsonNode body = JacksonConfig.jsonMapper().readTree(
+                "{\"MonitoringRoleArn\":\"arn:aws:iam::" + CfnResourceAccesses.ACCOUNT + ":role/metrics\"}");
+        return CloudFormationExecutionScope.call(identity, () -> {
+            List<Check> roles = access.passedRoles("rds:CreateDBInstance", body, "us-east-1");
+            assertEquals(1, roles.size());
+            try {
+                access.requirePassedRoles("rds:CreateDBInstance", body, "us-east-1", roles);
+                return true;
+            } catch (AwsException refused) {
+                assertEquals("AccessDenied", refused.getErrorCode());
+                return false;
+            }
+        });
     }
 
     /** Has the authorizer decide one check of the request, as the real one does. */

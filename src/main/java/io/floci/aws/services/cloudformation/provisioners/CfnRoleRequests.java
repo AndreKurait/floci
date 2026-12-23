@@ -1,0 +1,252 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.ApiShapeConverter;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+
+import static java.util.Map.entry;
+
+/**
+ * The roles a template gives each type of resource, as the create request of its service that takes them, which names
+ * every role an update's does. The dispatcher has the generated table of passed roles read them before the provisioner
+ * runs ({@link CfnPassedRoles}).
+ *
+ * <p>The types whose role a template need not name are asked for by their provisioner instead
+ * ({@link ProvisionContext#passRoles}): a function's default role, the profile of an instance's launch template, and
+ * the roles in an API's OpenAPI document. {@code CfnRoleRequestsTest} fails for a type AWS's schema needs
+ * {@code iam:PassRole} for that is in neither place.
+ */
+final class CfnRoleRequests {
+
+    /** Properties holding a list of role ARNs, which a list function or a comma-joined value can give as well. */
+    private static final Set<String> ROLE_LISTS = Set.of("IamRoles");
+
+    /**
+     * How a type's roles are read: the only properties that are resolved for it, since resolving one can be a request
+     * of its own (a secret's value), and the requests made of them.
+     */
+    private record Roles(List<String> properties, Function<ObjectNode, List<RoleRequest>> requests) {
+    }
+
+    private static final Map<String, Roles> BY_TYPE = Map.ofEntries(
+            entry("AWS::ApiGateway::Account", new Roles(List.of("CloudWatchRoleArn"), CfnRoleRequests::account)),
+            entry("AWS::ApiGateway::Authorizer", lower("apigateway:CreateAuthorizer", "AuthorizerCredentials")),
+            entry("AWS::ApiGateway::Method", lowerIn("Integration", "apigateway:PutIntegration")),
+            entry("AWS::ApiGatewayV2::Authorizer", lower("apigateway:CreateAuthorizer", "AuthorizerCredentialsArn")),
+            entry("AWS::ApiGatewayV2::Integration", lower("apigateway:CreateIntegration", "CredentialsArn")),
+            entry("AWS::AppConfig::ConfigurationProfile",
+                    same("appconfig:CreateConfigurationProfile", "RetrievalRoleArn")),
+            entry("AWS::AppConfig::Environment", same("appconfig:CreateEnvironment", "Monitors")),
+            entry("AWS::AppSync::DataSource", lower("appsync:CreateDataSource", "ServiceRoleArn")),
+            entry("AWS::AppSync::GraphQLApi",
+                    lower("appsync:CreateGraphqlApi", "LogConfig", "MergedApiExecutionRoleArn")),
+            entry("AWS::ApplicationAutoScaling::ScalableTarget",
+                    same("application-autoscaling:RegisterScalableTarget", "RoleARN")),
+            entry("AWS::AutoScaling::AutoScalingGroup", same("autoscaling:CreateAutoScalingGroup", "LaunchTemplate",
+                    "MixedInstancesPolicy", "LifecycleHookSpecificationList", "ServiceLinkedRoleARN")),
+            entry("AWS::AutoScaling::LaunchConfiguration",
+                    same("autoscaling:CreateLaunchConfiguration", "IamInstanceProfile", "InstanceId")),
+            entry("AWS::AutoScaling::LifecycleHook", same("autoscaling:PutLifecycleHook", "RoleARN")),
+            entry("AWS::Batch::ComputeEnvironment",
+                    lower("batch:CreateComputeEnvironment", "ServiceRole", "ComputeResources")),
+            entry("AWS::Batch::JobDefinition",
+                    lower("batch:RegisterJobDefinition", "ContainerProperties", "EcsProperties", "NodeProperties")),
+            entry("AWS::BedrockAgentCore::Memory", lower("bedrock-agentcore:CreateMemory", "MemoryExecutionRoleArn")),
+            entry("AWS::BedrockAgentCore::Runtime", lower("bedrock-agentcore:CreateAgentRuntime", "RoleArn")),
+            entry("AWS::CloudFormation::StackSet",
+                    same("cloudformation:CreateStackSet", "AdministrationRoleARN", "PermissionModel")),
+            entry("AWS::CloudTrail::Trail", same("cloudtrail:CreateTrail", "CloudWatchLogsRoleArn")),
+            entry("AWS::CodeBuild::Project", lower("codebuild:CreateProject", "ServiceRole", "BuildBatchConfig")),
+            entry("AWS::CodeDeploy::DeploymentGroup", lower("codedeploy:CreateDeploymentGroup", "ServiceRoleArn")),
+            entry("AWS::CodePipeline::Pipeline", new Roles(List.of("RoleArn", "Stages"), CfnRoleRequests::pipeline)),
+            entry("AWS::Cognito::UserPool", same("cognito-idp:CreateUserPool", "SmsConfiguration")),
+            entry("AWS::Cognito::UserPoolClient", same("cognito-idp:CreateUserPoolClient", "AnalyticsConfiguration")),
+            entry("AWS::Cognito::UserPoolGroup", same("cognito-idp:CreateGroup", "RoleArn")),
+            entry("AWS::EC2::FlowLog", same("ec2:CreateFlowLogs", "DeliverLogsPermissionArn")),
+            entry("AWS::EC2::LaunchTemplate", same("ec2:CreateLaunchTemplate", "LaunchTemplateData")),
+            entry("AWS::ECS::CapacityProvider", lower("ecs:CreateCapacityProvider", "ManagedInstancesProvider")),
+            entry("AWS::ECS::Service", lower("ecs:CreateService", "TaskDefinition", "Role", "LoadBalancers",
+                    "DeploymentConfiguration", "ServiceConnectConfiguration", "VolumeConfigurations",
+                    "VpcLatticeConfigurations")),
+            entry("AWS::ECS::TaskDefinition", lower("ecs:RegisterTaskDefinition", "TaskRoleArn", "ExecutionRoleArn")),
+            entry("AWS::EFS::FileSystem",
+                    sameIn("ReplicationConfiguration", "elasticfilesystem:CreateReplicationConfiguration")),
+            entry("AWS::EKS::Cluster", lower("eks:CreateCluster", "RoleArn", "ComputeConfig")),
+            entry("AWS::EKS::Nodegroup", lower("eks:CreateNodegroup", "NodeRole")),
+            entry("AWS::EMR::Cluster",
+                    same("elasticmapreduce:RunJobFlow", "ServiceRole", "JobFlowRole", "AutoScalingRole")),
+            entry("AWS::EMR::Studio", same("elasticmapreduce:CreateStudio", "ServiceRole", "UserRole")),
+            entry("AWS::Events::Rule", new Roles(List.of("RoleArn", "Targets"), CfnRoleRequests::rule)),
+            entry("AWS::EventsV2::Subscriber", same("events:CreateSubscriber", "InvokeConfiguration")),
+            entry("AWS::GuardDuty::MalwareProtectionPlan", same("guardduty:CreateMalwareProtectionPlan", "Role")),
+            entry("AWS::IoT::TopicRule", lowerIn("TopicRulePayload", "iot:CreateTopicRule")),
+            entry("AWS::KinesisFirehose::DeliveryStream", same("firehose:CreateDeliveryStream",
+                    "S3DestinationConfiguration", "ExtendedS3DestinationConfiguration",
+                    "AmazonOpenSearchServerlessDestinationConfiguration",
+                    "AmazonopensearchserviceDestinationConfiguration", "ElasticsearchDestinationConfiguration",
+                    "HttpEndpointDestinationConfiguration", "IcebergDestinationConfiguration",
+                    "RedshiftDestinationConfiguration", "SnowflakeDestinationConfiguration",
+                    "SplunkDestinationConfiguration", "DatabaseSourceConfiguration",
+                    "KinesisStreamSourceConfiguration", "MSKSourceConfiguration")),
+            entry("AWS::Lambda::MicrovmImage", lower("lambda:CreateMicrovmImage", "BuildRoleArn")),
+            entry("AWS::Lambda::NetworkConnector", same("lambda:CreateNetworkConnector", "OperatorRole")),
+            entry("AWS::Lambda::WebFunctionRevision", lower("lambda:CreateWebFunctionRevision", "ServiceConfig")),
+            entry("AWS::Logs::SubscriptionFilter", lower("logs:PutSubscriptionFilter", "RoleArn")),
+            entry("AWS::Pipes::Pipe", same("pipes:CreatePipe", "RoleArn")),
+            entry("AWS::RDS::DBCluster", same("rds:CreateDBCluster", "MonitoringRoleArn",
+                    "DomainIAMRoleName", "AssociatedRoles")),
+            entry("AWS::RDS::DBInstance", new Roles(List.of("MonitoringRoleArn", "DomainIAMRoleName",
+                    "AssociatedRoles"), CfnRoleRequests::dbInstance)),
+            entry("AWS::RDS::DBProxy", same("rds:CreateDBProxy", "RoleArn")),
+            entry("AWS::Redshift::Cluster", same("redshift:CreateCluster", "IamRoles")),
+            entry("AWS::RedshiftServerless::Namespace",
+                    lower("redshift-serverless:CreateNamespace", "DefaultIamRoleArn", "IamRoles")),
+            entry("AWS::S3::Bucket", sameIn("ReplicationConfiguration", "s3:PutBucketReplication")),
+            entry("AWS::SES::ConfigurationSetEventDestination",
+                    same("ses:CreateConfigurationSetEventDestination", "EventDestination")),
+            entry("AWS::SES::ReceiptRule", same("ses:CreateReceiptRule", "Rule")),
+            entry("AWS::SNS::Subscription",
+                    new Roles(List.of("SubscriptionRoleArn"), attributes -> attributes("sns:Subscribe", attributes))),
+            entry("AWS::SNS::Topic", new Roles(List.of("DeliveryStatusLogging"), CfnRoleRequests::topic)),
+            entry("AWS::SSM::Association", same("ssm:CreateAssociation", "AssociationDispatchAssumeRole")),
+            entry("AWS::SSM::Document",
+                    new Roles(List.of("Content", "DocumentType", "DocumentFormat"), CfnRoleRequests::document)),
+            entry("AWS::Scheduler::Schedule", same("scheduler:CreateSchedule", "Target")),
+            entry("AWS::StepFunctions::StateMachine", lower("states:CreateStateMachine", "RoleArn")),
+            entry("AWS::Transfer::Server",
+                    same("transfer:CreateServer", "LoggingRole", "IdentityProviderDetails", "WorkflowDetails")),
+            entry("AWS::Transfer::User", same("transfer:CreateUser", "Role")));
+
+    private CfnRoleRequests() {
+    }
+
+    /** The types whose roles are read here. */
+    static Set<String> types() {
+        return BY_TYPE.keySet();
+    }
+
+    /**
+     * The requests that give a resource of {@code resourceType} the roles {@code props} name.
+     *
+     * @throws AwsException {@code AccessDenied} when a resolved value still holds a dynamic reference. CloudFormation
+     *         resolves none a value brings with it, but a provisioner that resolves a member of its own again would, to
+     *         a role nothing here has seen.
+     */
+    static List<RoleRequest> of(String resourceType, JsonNode props, CloudFormationTemplateEngine engine) {
+        Roles roles = BY_TYPE.get(resourceType);
+        if (roles == null || props == null) {
+            return List.of();
+        }
+        ObjectNode resolved = JsonNodeFactory.instance.objectNode();
+        for (String property : roles.properties()) {
+            if (props.hasNonNull(property)) {
+                JsonNode value = value(property, props.get(property), engine);
+                if (value != null && !value.isMissingNode()) {
+                    refuseReferences(property, value);
+                    resolved.set(property, value);
+                }
+            }
+        }
+        return roles.requests().apply(resolved);
+    }
+
+    private static JsonNode value(String property, JsonNode declared, CloudFormationTemplateEngine engine) {
+        if (!ROLE_LISTS.contains(property)) {
+            return engine.resolveNodeOmittingNoValue(declared);
+        }
+        ArrayNode roles = JsonNodeFactory.instance.arrayNode();
+        engine.resolveStringList(engine.omitNoValue(declared)).forEach(roles::add);
+        return roles;
+    }
+
+    private static void refuseReferences(String property, JsonNode value) {
+        if (value.isString() && CfnDynamicReferences.holdsDynamicReference(value.stringValue())) {
+            throw new AwsException("AccessDenied", "The value of " + property
+                    + " is itself a dynamic reference, so the role it gives is not known.", 403);
+        }
+        value.forEach(member -> refuseReferences(property, member));
+    }
+
+    /** A request with the properties as its members. */
+    private static Roles same(String operation, String... properties) {
+        return new Roles(List.of(properties), body -> List.of(new RoleRequest(operation, body)));
+    }
+
+    /** A request with the properties as its members, their names in lower camel case. */
+    private static Roles lower(String operation, String... properties) {
+        return new Roles(List.of(properties), body -> List.of(new RoleRequest(operation, lowerCamel(body))));
+    }
+
+    /** A request with the members of the structure {@code property}. */
+    private static Roles sameIn(String property, String operation) {
+        return new Roles(List.of(property), body -> List.of(new RoleRequest(operation, body.path(property))));
+    }
+
+    private static Roles lowerIn(String property, String operation) {
+        return new Roles(List.of(property),
+                body -> List.of(new RoleRequest(operation, lowerCamel(body.path(property)))));
+    }
+
+    private static JsonNode lowerCamel(JsonNode node) {
+        return ApiShapeConverter.convert(node, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+    }
+
+    private static List<RoleRequest> account(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.putArray("patchOperations").addObject().put("op", "replace").put("path", "/cloudwatchRoleArn")
+                .set("value", props.path("CloudWatchRoleArn"));
+        return List.of(new RoleRequest("apigateway:UpdateAccount", body));
+    }
+
+    private static List<RoleRequest> pipeline(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("pipeline", lowerCamel(props));
+        return List.of(new RoleRequest("codepipeline:CreatePipeline", body));
+    }
+
+    private static List<RoleRequest> rule(ObjectNode props) {
+        return List.of(new RoleRequest("events:PutRule", props), new RoleRequest("events:PutTargets", props));
+    }
+
+    /** The roles CreateDBInstance has no member for are added once the instance exists, each by a request. */
+    private static List<RoleRequest> dbInstance(ObjectNode props) {
+        List<RoleRequest> requests = new ArrayList<>();
+        requests.add(new RoleRequest("rds:CreateDBInstance", props));
+        props.path("AssociatedRoles").forEach(role -> requests.add(new RoleRequest("rds:AddRoleToDBInstance", role)));
+        return requests;
+    }
+
+    private static List<RoleRequest> topic(ObjectNode props) {
+        ObjectNode attributes = JsonNodeFactory.instance.objectNode();
+        props.path("DeliveryStatusLogging").forEach(logging -> {
+            // The provisioner refuses a protocol SNS has no attributes for.
+            String prefix = SnsCfnProvisioner.FEEDBACK_PREFIXES.get(JsonNodes.asText(logging.path("Protocol")));
+            logging.properties().forEach(member -> attributes.set(prefix + member.getKey(), member.getValue()));
+        });
+        return attributes("sns:CreateTopic", attributes);
+    }
+
+    private static List<RoleRequest> attributes(String operation, ObjectNode attributes) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("Attributes", attributes);
+        return List.of(new RoleRequest(operation, body));
+    }
+
+    /** The template can give the content as an object, where the request takes its text. */
+    private static List<RoleRequest> document(ObjectNode props) {
+        JsonNode content = props.path("Content");
+        return List.of(new RoleRequest("ssm:CreateDocument",
+                content.isObject() ? props.put("Content", content.toString()) : props));
+    }
+}

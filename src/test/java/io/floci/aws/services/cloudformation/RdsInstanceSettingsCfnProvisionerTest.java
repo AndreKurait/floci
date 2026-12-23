@@ -36,7 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -128,8 +127,6 @@ class RdsInstanceSettingsCfnProvisionerTest {
                 31, "open-source-rds-extended-support-disabled", List.of("postgresql", "upgrade"), null, 200, "gp3",
                 null, "postgresql-license", 12000, 500, null, "standard"), sent.get(21));
         assertEquals(6000, sent.get(23));
-        verify(operationCaller).requireMayPassRoles("rds:CreateDBInstance", Map.of("MonitoringRoleArn", ROLE),
-                "us-east-1");
     }
 
     @Test
@@ -146,7 +143,6 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertEquals(true, sent.get(7));
         assertEquals(new DbInstanceSettings(null, null, 14, null, null, null), sent.get(8));
         assertEquals(new DbInstanceScalingChanges(null, null, null, null, false, 6001), sent.get(10));
-        verify(operationCaller, never()).requireMayPassRoles(eq("rds:ModifyDBInstance"), anyMap(), anyString());
     }
 
     /** The storage limit goes to the storage there is, which turns autoscaling off, and the log types are turned off. */
@@ -211,24 +207,6 @@ class RdsInstanceSettingsCfnProvisionerTest {
         }
         assertEquals(replaces ? 2 : 1, arguments("createDbInstance").size());
         assertEquals(replaces ? 0 : 1, arguments("modifyDbInstance").size());
-    }
-
-    @Test
-    void aMonitoringRoleTheStackMayNotPassFailsItBeforeAnythingIsCreatedOrChanged() {
-        doThrow(new AwsException("AccessDenied", "may not pass the role", 403)).when(operationCaller)
-                .requireMayPassRoles(anyString(), anyMap(), anyString());
-
-        StackResource refused = provision(SETTINGS, null, null, Map.of());
-        assertEquals("CREATE_FAILED", refused.getStatus());
-        assertTrue(refused.getStatusReason().contains("may not pass the role"), refused.getStatusReason());
-        assertEquals(List.of(), arguments("createDbInstance"));
-
-        String plain = "{\"Engine\":\"postgres\"}";
-        StackResource created = create(plain);
-        StackResource unchanged = provision(SETTINGS.replace("\"AvailabilityZone\":\"us-east-1b\",", ""),
-                created.getPhysicalId(), plain, created.getAttributes());
-        assertTrue(unchanged.getStatusReason().contains("may not pass the role"), unchanged.getStatusReason());
-        assertEquals(List.of(), arguments("modifyDbInstance"));
     }
 
     @Test
@@ -323,8 +301,6 @@ class RdsInstanceSettingsCfnProvisionerTest {
                         null, "postgresql-license", 12000, 500, null, "standard"),
                 false, new DbInstanceScalingChanges(null, 50, "16.4", null), true, "params"),
                 arguments("modifyDbInstance").getFirst());
-        verify(operationCaller).requireMayPassRoles("rds:ModifyDBInstance", Map.of("MonitoringRoleArn", ROLE),
-                "us-east-1");
     }
 
     /** A restored instance has the default windows, a replica those of its source. */

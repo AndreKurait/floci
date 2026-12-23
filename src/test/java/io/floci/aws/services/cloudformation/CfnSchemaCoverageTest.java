@@ -80,6 +80,7 @@ class CfnSchemaCoverageTest {
     private static final int UNCHECKED_ROWS = 70;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
+    private static final String PASSES_ROLE = "iam:PassRole";
     private static final Path SCHEMA_SURFACE =
             Path.of("src/test/resources/cloudformation/schema-surface.tsv");
     private static final Path PROVISIONERS = MainSources.packageDir(CfnResourceProvisioner.class);
@@ -1019,8 +1020,8 @@ class CfnSchemaCoverageTest {
                 continue;
             }
             String[] parts = line.split("\t", -1);
-            if (parts.length != 3) {
-                throw new AssertionError("Expected 'type<TAB>attributes<TAB>properties' in "
+            if (parts.length != 3 && !(parts.length == 4 && PASSES_ROLE.equals(parts[3]))) {
+                throw new AssertionError("Expected 'type<TAB>attributes<TAB>properties[<TAB>" + PASSES_ROLE + "]' in "
                         + SCHEMA_SURFACE + " but found: " + line);
             }
             if (parts[0].isBlank()) {

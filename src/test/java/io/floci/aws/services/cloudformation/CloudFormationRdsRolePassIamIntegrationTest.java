@@ -47,6 +47,10 @@ class CloudFormationRdsRolePassIamIntegrationTest {
                   "DBInstanceClass": "db.t4g.small", "AllocatedStorage": 20, "MasterUsername": "dbadmin",
                   "MasterUserPassword": "password123",
                   "AssociatedRoles": [{"FeatureName": "s3Import", "RoleArn": "%s"}]}}"""),
+        CLUSTER("""
+                "Db": {"Type": "AWS::RDS::DBCluster", "Properties": {"Engine": "aurora-postgresql",
+                  "MasterUsername": "dbadmin", "MasterUserPassword": "password123",
+                  "AssociatedRoles": [{"FeatureName": "s3Import", "RoleArn": "%s"}]}}"""),
         PROXY("""
                 "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.45.0.0/16"}},
                 "A": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.45.0.0/24",

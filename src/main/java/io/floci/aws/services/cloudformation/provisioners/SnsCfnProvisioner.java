@@ -54,7 +54,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
      * The {@code DeliveryStatusLogging} protocols and the prefix SetTopicAttributes gives each one's
      * feedback attributes ({@code SQSSuccessFeedbackRoleArn} and the like).
      */
-    private static final Map<String, String> FEEDBACK_PREFIXES = Map.of("http/s", "HTTP", "sqs", "SQS",
+    static final Map<String, String> FEEDBACK_PREFIXES = Map.of("http/s", "HTTP", "sqs", "SQS",
             "lambda", "Lambda", "firehose", "Firehose", "application", "Application");
     private static final List<String> FEEDBACK_SUFFIXES = List.of("SuccessFeedbackRoleArn",
             "SuccessFeedbackSampleRate", "FailureFeedbackRoleArn");

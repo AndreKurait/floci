@@ -46,6 +46,16 @@ def test_render_has_one_row_per_type_and_empty_columns_stay_columns():
         "AWS::Test::Thing\tArn\tName,Nested,Secret\n")
 
 
+def test_a_type_that_passes_a_role_on_create_or_update_says_so():
+    def handled(handler):
+        return {**SCHEMA, "handlers": {handler: {"permissions": ["test:Do", "iam:PassRole"]}}}
+
+    assert r.render({"AWS::Test::Thing": handled("update")}) == (
+        "AWS::Test::Thing\tArn\tName,Nested,Secret\tiam:PassRole\n")
+    assert not r.passes_role(handled("delete"))
+    assert not r.passes_role(SCHEMA)
+
+
 def test_sync_then_verify_from_a_saved_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "SCHEMALESS", frozenset({"Custom::NoSchema"}))
     source = tmp_path / "schemas"

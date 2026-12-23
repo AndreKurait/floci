@@ -8,8 +8,6 @@ import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.Executi
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -110,10 +108,11 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /**
      * Requires {@code iam:PassRole} for the roles {@code resource} is given ({@link CfnPassedRoles}): those
-     * {@code requests}, by operation the bodies its service is sent or would be sent for them, pass as a direct request
-     * does. A provisioner calls it once, with all of them, before it changes anything.
+     * {@code requests} name, as its service needs it of the same requests made directly. It is called once for a
+     * resource, with all of them, before anything changes: by the dispatcher for the types {@link CfnRoleRequests}
+     * reads, and by the provisioner of any other.
      */
-    void passRoles(StackResource resource, JsonNode props, Map<String, JsonNode> requests) {
+    void passRoles(StackResource resource, JsonNode props, List<RoleRequest> requests) {
         if (!checksPassedRoles()) {
             return;
         }
@@ -122,20 +121,9 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                 || !changed.dropped().isEmpty(), requests, region);
     }
 
-    /** Whether {@link #passRoles} decides anything, so that a request made for it alone is made only then. */
+    /** Whether {@link #passRoles} decides anything. */
     boolean checksPassedRoles() {
         return passedRoles != null && passedRoles.enforced();
-    }
-
-    /** {@link #passRoles(StackResource, JsonNode, Map)} for a request naming one role, in {@code member}. */
-    void passRole(StackResource resource, JsonNode props, String operation, String member, String roleArn) {
-        passRoles(resource, props, Map.of(operation, roleRequest(member, roleArn)));
-    }
-
-    /** A request's body with nothing but the role in {@code member}, left out for none. */
-    static ObjectNode roleRequest(String member, String roleArn) {
-        ObjectNode request = JsonNodeFactory.instance.objectNode();
-        return roleArn == null ? request : request.put(member, roleArn);
     }
 
     /** Authenticated caller or validated execution role, available only during this operation. */

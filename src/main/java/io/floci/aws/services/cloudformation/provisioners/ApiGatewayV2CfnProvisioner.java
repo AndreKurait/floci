@@ -13,7 +13,6 @@ import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.apigatewayv2.model.VpcLink;
-import io.floci.aws.services.cloudformation.CfnRolePass;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -25,6 +24,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -77,15 +77,13 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private final ApiGatewayV2Service apiGatewayV2Service;
     private final S3Service s3Service;
     private final ObjectMapper objectMapper;
-    private final CfnRolePass rolePass;
 
     @Inject
     public ApiGatewayV2CfnProvisioner(ApiGatewayV2Service apiGatewayV2Service, S3Service s3Service,
-                                      ObjectMapper objectMapper, CfnRolePass rolePass) {
+                                      ObjectMapper objectMapper) {
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.s3Service = s3Service;
         this.objectMapper = objectMapper;
-        this.rolePass = rolePass;
     }
 
     @Override
@@ -380,7 +378,6 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         req.put("target", ctx.resolveOptionalWritten(props, "Target"));
         req.put("routeKey", ctx.resolveOptionalWritten(props, "RouteKey"));
         String credentialsArn = ctx.resolveOptionalWritten(props, "CredentialsArn");
-        rolePass.require(credentialsArn, "apigateway", region);
         req.put("credentialsArn", credentialsArn);
 
         Map<String, String> tags = parseTags(props != null ? props.get("Tags") : null, engine);
@@ -398,6 +395,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         boolean failOnWarnings = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "FailOnWarnings"));
         String routePrefix = body == null || basePath == null && !failOnWarnings ? ""
                 : ApiGatewayV2OpenApiImporter.routePrefix(body.toString(), basePath, failOnWarnings);
+
+        passApiRoles(r, props, credentialsArn, body, ctx);
 
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(API_SNAPSHOT);
@@ -426,6 +425,21 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 () -> deleteApi(region, api.getApiId()),
                 () -> { },
                 () -> reconcileBodyRoutes(r, region, api.getApiId(), body, routePrefix));
+    }
+
+    /** The role of the integration a quick create makes and those the OpenAPI document names. */
+    private static void passApiRoles(StackResource resource, JsonNode props, String credentialsArn, JsonNode body,
+                                     ProvisionContext ctx) {
+        ObjectNode created = JsonNodeFactory.instance.objectNode();
+        if (credentialsArn != null) {
+            created.put("credentialsArn", credentialsArn);
+        }
+        ObjectNode imported = JsonNodeFactory.instance.objectNode();
+        if (body != null) {
+            imported.put("body", body.toString());
+        }
+        ctx.passRoles(resource, props, List.of(new RoleRequest("apigateway:CreateApi", created),
+                new RoleRequest("apigateway:ImportApi", imported)));
     }
 
     private void rememberApi(StackResource resource, String region, String apiId) {
