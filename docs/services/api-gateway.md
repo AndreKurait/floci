@@ -1015,6 +1015,22 @@ Response caching needs both switches AWS requires: `cacheClusterEnabled` on the 
 
 A REST stage with `tracingEnabled` writes one segment to Floci's [X-Ray](xray.md#segments-floci-records) for each request it serves, so `BatchGetTraces`, `GetTraceSummaries` and `GetServiceGraph` return it. The segment is named `{apiName}/{stageName}`, has origin `AWS::ApiGateway::Stage`, and carries the API id, stage, request id, the request's method, URL, user agent and client address, and the response status (`fault` from 500, `error` from 400, `throttle` for 429). It joins the trace the request's `X-Amzn-Trace-Id` header names, with the caller's `Parent` as its parent; a request without the header starts a trace, and `Sampled=0` is not recorded. An `Active` Lambda function the request invokes continues the trace. The segment is stored in the API's account and Region, and `floci.services.xray.enabled=false` turns recording off. Subsegments for the integration and authorizer, and HTTP and WebSocket APIs, are not recorded.
 
+### CloudWatch metrics
+
+Floci publishes the `AWS/ApiGateway` metrics of the REST API stages that served a request to its CloudWatch once a minute, on the same schedule as the other generated metrics: each publication runs just after a minute boundary and is stamped with the minute that ended. Alarms, `GetMetricData`, `GetMetricStatistics` and `ListMetrics` see them with no `PutMetricData`.
+
+| Metric | Unit | Counts |
+|--------|------|--------|
+| `Count` | `Count` | Requests the stage served, whatever the answer |
+| `4XXError` | `Count` | Requests answered with a 4xx status, including a gateway refusal such as a missing key or a denied authorizer |
+| `5XXError` | `Count` | Requests answered with a 5xx status |
+| `Latency` | `Milliseconds` | Time from the request's arrival to its answer |
+| `IntegrationLatency` | `Milliseconds` | Time the integration took, for a request that reached one; a request refused before it, or served from the stage cache, has none |
+| `CacheHitCount` | `Count` | Requests of a method with caching on that the stage cache answered |
+| `CacheMissCount` | `Count` | Requests of a method with caching on that the integration answered |
+
+Each is published on `ApiName`; on `ApiName` and `Stage`; and, for a request whose method has `metricsEnabled` on (`/<resource>/<method>/metrics/enabled`, or `/*/*/metrics/enabled` for the stage), on `ApiName`, `Method`, `Resource` and `Stage`, where `Resource` is the matched resource's path, for example `/users/{id}`. `ApiName` is the API's name without characters outside ASCII, or its id when none remain. A stage with no request in the minute publishes nothing, so an alarm sees missing data for it. `FLOCI_SERVICES_APIGATEWAY_CLOUDWATCH_METRICS_ENABLED=false` switches the publisher off, and the published stage also appears under `AWS::ApiGateway::Stage` for CloudWatch OTel enrichment. HTTP and WebSocket APIs publish no metrics, and neither do `DataProcessed` or `ThrottledCount`.
+
 ### VPC Links
 
 The five REST VPC Link operations (`CreateVpcLink`, `GetVpcLink`, `GetVpcLinks`, `UpdateVpcLink`, `DeleteVpcLink`) are emulated at `/vpclinks`. `CreateVpcLink` requires a name and at least one target ARN, answers `202`, and provisions the link as `AVAILABLE` immediately rather than transitioning through `PENDING`. Since Floci has no real VPC, a valid link routes straight to the integration URI; what is enforced is that the link exists and is available. `UpdateVpcLink` follows AWS's patch-operation table: only `replace` on `/name` and `/description` is accepted, and any other operation or path returns `BadRequestException` rather than being applied or silently ignored.
@@ -1274,6 +1290,7 @@ domains are not emulated). Invoke URLs use the partition's DNS suffix
 | `FLOCI_SERVICES_APIGATEWAY_VTL_MAX_LOOPS` | `10000` | Maximum `#foreach` iterations a VTL mapping template may execute |
 | `FLOCI_SERVICES_APIGATEWAY_VTL_MAX_OUTPUT_CHARS` | `1048576` | Maximum characters a VTL mapping template may render |
 | `FLOCI_SERVICES_APIGATEWAY_VTL_TIMEOUT_MILLIS` | `5000` | Maximum wall-clock time a VTL mapping template may spend evaluating |
+| `FLOCI_SERVICES_APIGATEWAY_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/ApiGateway` metrics of the REST API stages that served a request to CloudWatch once a minute, see [CloudWatch metrics](#cloudwatch-metrics) |
 
 VTL (Velocity Template Language) mapping templates render inside a reflection-restricted sandbox
 (`SecureUberspector`, with `Class`, `ClassLoader`, `Runtime`, `ProcessBuilder`, `System`, `Thread`,

@@ -2158,6 +2158,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
          *  Env: FLOCI_SERVICES_APIGATEWAY_VTL_TIMEOUT_MILLIS */
         @WithDefault("5000")
         long vtlTimeoutMillis();
+
+        /**
+         * Publishes the AWS/ApiGateway metrics of the REST API stages that served a request, to CloudWatch once a
+         * minute. When off, requests are served as before and none is counted.
+         * Env: FLOCI_SERVICES_APIGATEWAY_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
     }
 
     interface IamServiceConfig {

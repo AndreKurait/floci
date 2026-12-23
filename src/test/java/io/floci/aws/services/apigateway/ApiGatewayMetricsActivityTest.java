@@ -1,0 +1,209 @@
+package io.floci.aws.services.apigateway;
+
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Drained;
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Samples;
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Scope;
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Series;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ApiGatewayMetricsActivityTest {
+
+    private static final long MILLI = 1_000_000L;
+    private static final Series API = new Series(Scope.API, null, null);
+    private static final Series STAGE = new Series(Scope.STAGE, null, null);
+    private static final Series ORDERS = new Series(Scope.METHOD, "GET", "/orders");
+
+    private AtomicLong nanos;
+    private ApiGatewayMetricsActivity activity;
+
+    @BeforeEach
+    void setUp() {
+        nanos = new AtomicLong(1_000 * MILLI);
+        activity = new ApiGatewayMetricsActivity(nanos::get);
+    }
+
+    @Test
+    void aRequestCountsAsOneSampleOfEveryMetricItHasUnderTheApiAndTheStage() {
+        activity.begin();
+        activity.stage("111111111111", "eu-west-1", "abc123", "shop", "prod");
+        activity.integrationStarted();
+        nanos.addAndGet(30 * MILLI);
+        activity.integrationFinished();
+        nanos.addAndGet(10 * MILLI);
+        activity.finish(200);
+
+        Map<Series, Map<String, Samples>> series = onlyStage();
+
+        assertEquals(Set.of(API, STAGE), series.keySet());
+        for (Series key : List.of(API, STAGE)) {
+            Map<String, Samples> samples = series.get(key);
+            assertSamples(samples.get("Count"), 1, 1);
+            assertSamples(samples.get("4XXError"), 1, 0);
+            assertSamples(samples.get("5XXError"), 1, 0);
+            assertSamples(samples.get("Latency"), 1, 40);
+            assertSamples(samples.get("IntegrationLatency"), 1, 30);
+            assertFalse(samples.containsKey("CacheHitCount"));
+            assertFalse(samples.containsKey("CacheMissCount"));
+        }
+    }
+
+    @Test
+    void anErrorStatusCountsInItsClassAndNotTheOther() {
+        request(404, 5);
+        request(502, 5);
+        request(200, 5);
+
+        Map<String, Samples> samples = onlyStage().get(STAGE);
+
+        assertSamples(samples.get("Count"), 3, 3);
+        assertSamples(samples.get("4XXError"), 3, 1);
+        assertSamples(samples.get("5XXError"), 3, 1);
+    }
+
+    @Test
+    void theSamplesOfSeveralRequestsKeepTheirMinimumAndMaximum() {
+        request(200, 10);
+        request(200, 50);
+        request(200, 30);
+
+        Samples latency = onlyStage().get(STAGE).get("Latency");
+
+        assertEquals(3, latency.count());
+        assertEquals(90, latency.sum(), 0.001);
+        assertEquals(10, latency.minimum(), 0.001);
+        assertEquals(50, latency.maximum(), 0.001);
+    }
+
+    @Test
+    void aRequestWithoutAnIntegrationHasNoIntegrationLatency() {
+        request(403, 5);
+
+        assertFalse(onlyStage().get(STAGE).containsKey("IntegrationLatency"));
+    }
+
+    @Test
+    void aMethodWithDetailedMetricsHasItsOwnSeriesAsWell() {
+        activity.begin();
+        activity.stage("111111111111", "eu-west-1", "abc123", "shop", "prod");
+        activity.method("GET", "/orders");
+        nanos.addAndGet(5 * MILLI);
+        activity.finish(500);
+
+        Map<Series, Map<String, Samples>> series = onlyStage();
+
+        assertEquals(3, series.size());
+        assertSamples(series.get(ORDERS).get("Count"), 1, 1);
+        assertSamples(series.get(ORDERS).get("5XXError"), 1, 1);
+        assertSamples(series.get(ORDERS).get("Latency"), 1, 5);
+    }
+
+    @Test
+    void aMethodWithoutDetailedMetricsHasNoSeriesOfItsOwn() {
+        request(200, 5);
+
+        assertNull(onlyStage().get(ORDERS));
+    }
+
+    @Test
+    void cacheAnswersCountAsHitsAndMissesOnlyForRequestsThatConsultedTheCache() {
+        activity.begin();
+        activity.stage("111111111111", "eu-west-1", "abc123", "shop", "prod");
+        activity.cache(true);
+        activity.finish(200);
+        activity.begin();
+        activity.stage("111111111111", "eu-west-1", "abc123", "shop", "prod");
+        activity.cache(false);
+        activity.finish(200);
+        request(200, 1);
+
+        Map<String, Samples> samples = onlyStage().get(STAGE);
+
+        assertSamples(samples.get("CacheHitCount"), 1, 1);
+        assertSamples(samples.get("CacheMissCount"), 1, 1);
+        assertSamples(samples.get("Count"), 3, 3);
+    }
+
+    @Test
+    void aRequestThatNeverReachedAStageCountsNowhere() {
+        activity.begin();
+        nanos.addAndGet(5 * MILLI);
+        activity.finish(404);
+
+        assertTrue(activity.drain().isEmpty());
+    }
+
+    @Test
+    void finishingWithoutBeginningCountsNothing() {
+        activity.finish(200);
+
+        assertTrue(activity.drain().isEmpty());
+    }
+
+    @Test
+    void aFinishedRequestDoesNotLeakIntoTheNextOneOnTheSameThread() {
+        request(500, 5);
+        activity.begin();
+        activity.finish(200);
+
+        assertEquals(1, activity.drain().size());
+        assertTrue(activity.drain().isEmpty());
+    }
+
+    @Test
+    void eachStageHasItsOwnSamples() {
+        activity.begin();
+        activity.stage("111111111111", "eu-west-1", "abc123", "shop", "prod");
+        activity.finish(200);
+        activity.begin();
+        activity.stage("111111111111", "eu-west-1", "abc123", "shop", "dev");
+        activity.finish(200);
+
+        List<Drained> drained = activity.drain();
+
+        assertEquals(2, drained.size());
+        for (Drained stage : drained) {
+            assertSamples(stage.series().get(STAGE).get("Count"), 1, 1);
+        }
+    }
+
+    @Test
+    void drainingStartsTheNextTickEmpty() {
+        request(200, 5);
+
+        assertEquals(1, activity.drain().size());
+        assertTrue(activity.drain().isEmpty());
+    }
+
+    private void request(int status, long latencyMillis) {
+        activity.begin();
+        activity.stage("111111111111", "eu-west-1", "abc123", "shop", "prod");
+        nanos.addAndGet(latencyMillis * MILLI);
+        activity.finish(status);
+    }
+
+    private Map<Series, Map<String, Samples>> onlyStage() {
+        List<Drained> drained = activity.drain();
+        assertEquals(1, drained.size());
+        assertEquals("abc123", drained.getFirst().stage().apiId());
+        assertEquals("prod", drained.getFirst().stage().stageName());
+        return drained.getFirst().series();
+    }
+
+    private static void assertSamples(Samples samples, long count, double sum) {
+        assertNotNull(samples);
+        assertEquals(count, samples.count(), "count");
+        assertEquals(sum, samples.sum(), 0.001, "sum");
+    }
+}

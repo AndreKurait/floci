@@ -195,6 +195,8 @@ public class ApiGatewayExecuteController {
     private final ExecuteApiResourcePolicy resourcePolicy;
     /** Records a traced stage's segment; null where a test builds the controller without X-Ray. */
     private final XraySegmentRecorder xray;
+    /** Counts the requests of a REST stage into its CloudWatch metrics; null where a test builds the controller without. */
+    private final ApiGatewayMetricsActivity metrics;
     private final ResponseParameterMapper responseParameterMapper =
             new ResponseParameterMapper(new ContextValueResolver());
 
@@ -227,7 +229,7 @@ public class ApiGatewayExecuteController {
                 vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service, sqsQueryHandler, routeContext,
                 jwtSignatureVerifier, requestContext, sigV4Authorizer, restLambdaAuthorizer,
                 authorizerPolicyEvaluator, serviceCallAuthorizer, serviceRoleCallAuthorizer, callerCallAuthorizer,
-                cloudMapInstanceResolver, httpProxyInvoker, clock, integrationAuthorizer, resourcePolicy, null);
+                cloudMapInstanceResolver, httpProxyInvoker, clock, integrationAuthorizer, resourcePolicy, null, null);
     }
 
     @Inject
@@ -256,8 +258,10 @@ public class ApiGatewayExecuteController {
                                        Clock clock,
                                        ApiGatewayIntegrationAuthorizer integrationAuthorizer,
                                        ExecuteApiResourcePolicy resourcePolicy,
-                                       XraySegmentRecorder xray) {
+                                       XraySegmentRecorder xray,
+                                       ApiGatewayMetricsActivity metrics) {
         this.xray = xray;
+        this.metrics = metrics;
         this.apiGatewayService = apiGatewayService;
         this.cognitoAuthorizer = cognitoAuthorizer;
         this.apiGatewayV2Service = apiGatewayV2Service;
@@ -585,19 +589,56 @@ public class ApiGatewayExecuteController {
 
     Response dispatch(String httpMethod, String apiId, String stageName,
                               String proxy, HttpHeaders headers, UriInfo uriInfo, byte[] body) {
-        if (xray == null) {
+        if (xray == null && metrics == null) {
             return dispatchRequest(httpMethod, apiId, stageName, proxy, headers, uriInfo, body);
         }
+        if (metrics != null) {
+            metrics.begin();
+        }
         Response response = null;
+        int failedStatus = Response.Status.INTERNAL_SERVER_ERROR.getStatusCode();
         try {
             response = dispatchRequest(httpMethod, apiId, stageName, proxy, headers, uriInfo, body);
             return response;
+        } catch (AwsException failure) {
+            failedStatus = failure.getHttpStatus();
+            throw failure;
         } finally {
-            Optional<XraySegmentRecorder.Trace> trace = xray.takeCurrent();
-            if (trace.isPresent()) {
-                recordStageSegment(trace.get(), httpMethod, apiId, stageName, headers, uriInfo,
-                        response == null ? Response.Status.INTERNAL_SERVER_ERROR.getStatusCode() : response.getStatus());
+            int status = response == null ? failedStatus : response.getStatus();
+            if (metrics != null) {
+                metrics.finish(status);
             }
+            Optional<XraySegmentRecorder.Trace> trace = xray == null ? Optional.empty() : xray.takeCurrent();
+            if (trace.isPresent()) {
+                recordStageSegment(trace.get(), httpMethod, apiId, stageName, headers, uriInfo, status);
+            }
+        }
+    }
+
+    /** Names the request the stage its metrics count under, once the stage is known. */
+    private void observeStage(String region, String apiId, String stageName) {
+        if (metrics != null) {
+            metrics.stage(requestContext.getAccountId(), region, apiId, restApiName(region, apiId), stageName);
+        }
+    }
+
+    /** Where the stage has detailed metrics on for the method, names the method and resource they count under. */
+    private void observeMethod(Stage stage, String httpMethod, String resourcePath) {
+        if (metrics != null) {
+            MethodSetting setting = methodSettingFor(stage, resourcePath, httpMethod);
+            if (setting != null && setting.isMetricsEnabled()) {
+                metrics.method(httpMethod, resourcePath);
+            }
+        }
+    }
+
+    /** The name of the REST API, or its id when it is gone. */
+    private String restApiName(String region, String apiId) {
+        try {
+            return apiGatewayService.getRestApi(region, apiId).getName();
+        } catch (AwsException gone) {
+            LOG.debugv("The REST API {0} is gone, so it is named by its id: {1}", apiId, gone.getMessage());
+            return apiId;
         }
     }
 
@@ -708,6 +749,7 @@ public class ApiGatewayExecuteController {
         }
         Stage stage = resolved.stage();
         beginTrace(region, stage, headers);
+        observeStage(region, apiId, stageName);
 
         String path = "/" + (proxy == null ? "" : proxy);
         GatewayResponseScope scope = new GatewayResponseScope(region, apiId, stageName, stage, httpMethod, path,
@@ -748,6 +790,7 @@ public class ApiGatewayExecuteController {
             return restNoMatch(scope);
         }
         scope = scope.withResource(matched);
+        observeMethod(stage, httpMethod, matched.getPath());
 
         // 1. Authorizer. With apiKeySource AUTHORIZER the x-api-key header is not read: the key is
         // the usageIdentifierKey the Lambda authorizer returns, resolved once it has run.
@@ -856,12 +899,28 @@ public class ApiGatewayExecuteController {
             CachedResponse cached = stageCache.get(cacheKey);
             if (cached != null && cached.expiresAt() > clock.millis()) {
                 LOG.debugv("execute-api: cache hit for {0} {1}/{2}{3}", httpMethod, apiId, stageName, path);
+                if (metrics != null) {
+                    metrics.cache(true);
+                }
                 return fromCache(cached);
+            }
+            if (metrics != null) {
+                metrics.cache(false);
             }
             stageCache.remove(cacheKey, cached);
         }
 
-        Response response = executeIntegration(scope, proxy, integration, authorizerResult, verifiedCredential);
+        Response response;
+        if (metrics != null) {
+            metrics.integrationStarted();
+        }
+        try {
+            response = executeIntegration(scope, proxy, integration, authorizerResult, verifiedCredential);
+        } finally {
+            if (metrics != null) {
+                metrics.integrationFinished();
+            }
+        }
 
         // Only successful responses are cached — AWS does not serve an error from the cache.
         if (stageCache != null && response.getStatus() < 400) {
