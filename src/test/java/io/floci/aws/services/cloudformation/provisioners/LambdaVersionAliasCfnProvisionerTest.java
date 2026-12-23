@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static io.floci.aws.services.cloudformation.CfnResourceAccesses.uncheckedFunctions;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
@@ -66,6 +67,8 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     private static final String ALIAS_ARN =
             "arn:aws:lambda:us-east-1:000000000000:function:my-fn:production";
+
+    private static final String OTHERS_FUNCTION = "arn:aws:lambda:us-east-1:111111111111:function:my-fn";
 
     private static final String RUNTIME_ARN =
             "arn:aws:lambda:us-east-1::runtime:8eeff65f6809a3ce81507fe733fe09b835899b99481ba22fd75b5a7338290ec1";
@@ -354,9 +357,13 @@ class LambdaVersionAliasCfnProvisionerTest {
     }
 
     private ProvisionContext updateContext(JsonNode policy, JsonNode priorPolicy) {
+        return updateContext(ALIAS_ARN, policy, priorPolicy);
+    }
+
+    private ProvisionContext updateContext(String aliasArn, JsonNode policy, JsonNode priorPolicy) {
         ProvisionContext create = ctx();
         return new ProvisionContext(create.engine(), create.region(), create.accountId(), create.stackName(),
-                ALIAS_ARN, event -> {}, mapper.createObjectNode(), policy, priorPolicy);
+                aliasArn, event -> {}, mapper.createObjectNode(), policy, priorPolicy);
     }
 
     private ObjectNode aliasProperties() {
@@ -394,6 +401,54 @@ class LambdaVersionAliasCfnProvisionerTest {
         order.verify(lambda).updateAlias("us-east-1", "my-fn", "production", "2", "previous", Map.of("1", 0.25));
         order.verify(concurrency).put("us-east-1", "my-fn", "production", 2, "000000000000");
         verify(lambda, never()).createAlias(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anotherAccountsAliasThatWentBackIsReadyWhenTheRollbackEnds() {
+        when(concurrency.get("us-east-1", OTHERS_FUNCTION, "production", "000000000000"))
+                .thenReturn(capacity("READY", 2, null), capacity("IN_PROGRESS", 0, null), capacity("READY", 2, null));
+
+        rollBackAnotherAccountsAlias(othersAlias("3"));
+
+        verify(lambda).updateAlias("us-east-1", OTHERS_FUNCTION, "production", "2", "", Map.of());
+        verify(concurrency, times(3)).get("us-east-1", OTHERS_FUNCTION, "production", "000000000000");
+        verify(concurrency, never()).put(any(), any(), any(), anyInt(), any());
+    }
+
+    @Test
+    void anotherAccountsAliasThatNeverMovedIsNotWaitedFor() {
+        when(concurrency.get("us-east-1", OTHERS_FUNCTION, "production", "000000000000"))
+                .thenReturn(capacity("READY", 2, null), capacity("IN_PROGRESS", 1, null));
+
+        rollBackAnotherAccountsAlias(othersAlias("2"));
+
+        verify(lambda, never()).updateAlias(any(), any(), any(), eq("2"), any(), any());
+        verify(concurrency, times(2)).get("us-east-1", OTHERS_FUNCTION, "production", "000000000000");
+        verify(concurrency, never()).put(any(), any(), any(), anyInt(), any());
+    }
+
+    /** Fails an update of the alias at version 2, which leaves it as {@code left}, and rolls it back. */
+    private void rollBackAnotherAccountsAlias(LambdaAlias left) {
+        when(lambda.inNamedAccount(any(), any(), any()))
+                .thenAnswer(call -> call.<Supplier<Object>>getArgument(2).get());
+        doReturn(othersAlias("2"), left).when(lambda).getAlias("us-east-1", OTHERS_FUNCTION, "production");
+        AwsException refused = new AwsException("AccessDeniedException", "not authorized", 403);
+        when(lambda.updateAlias(any(), any(), any(), eq("3"), any(), any())).thenThrow(refused);
+        StackResource resource = resource("AWS::Lambda::Alias", "Alias");
+        resource.setPhysicalId(OTHERS_FUNCTION + ":production");
+
+        assertSame(refused, assertThrows(AwsException.class, () -> timed.provision(resource,
+                aliasProperties().put("FunctionName", OTHERS_FUNCTION),
+                updateContext(OTHERS_FUNCTION + ":production", null, null))));
+
+        assertEquals(0, refused.getSuppressed().length);
+        assertFalse(resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    private LambdaAlias othersAlias(String functionVersion) {
+        LambdaAlias alias = alias(functionVersion);
+        alias.setAliasArn(OTHERS_FUNCTION + ":production");
+        return alias;
     }
 
     @Test

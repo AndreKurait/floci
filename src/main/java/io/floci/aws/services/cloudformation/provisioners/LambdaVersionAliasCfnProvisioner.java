@@ -467,8 +467,8 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         snapshot.put("region", ctx.region()).put("account", ctx.accountId());
         snapshot.set("alias", MAPPER.valueToTree(alias));
         snapshot.set("policy", LambdaAliasDeployment.resolvedPolicy(ctx.priorUpdatePolicy()));
-        requestedConcurrency(ctx.region(), functions.functionOf(alias.getAliasArn()), alias.getName(), ctx.accountId())
-                .ifPresentOrElse(count -> snapshot.put("provisionedCount", count),
+        heldConcurrency(ctx.region(), functions.functionOf(alias.getAliasArn()), alias.getName(), ctx.accountId())
+                .ifPresentOrElse(held -> snapshot.put("provisionedCount", held.requested()),
                         () -> LOG.debugv("Alias {0} has no prior provisioned concurrency", alias.getAliasArn()));
         resource.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         resource.getAttributes().remove(LambdaAliasDeployment.DEPLOYMENT_ATTR);
@@ -531,18 +531,21 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         deployments.shift(resource, region, current, prior.getFunctionVersion(), policy, rollbackProgress);
         // On another account's function only what differs is asked for: the update may have been refused that right.
         boolean asked = functions.isAnotherAccounts(functionName);
-        if (!asked || !hasSettingsOf(prior, current)) {
+        boolean restored = !asked || !hasSettingsOf(prior, current);
+        if (restored) {
             updateAlias(region, functionName, prior.getName(), prior.getFunctionVersion(),
                     prior.getDescription() != null ? prior.getDescription() : "",
                     prior.getRoutingConfig() != null ? prior.getRoutingConfig() : Map.of());
         }
-        Optional<Integer> held = asked
-                ? requestedConcurrency(region, functionName, prior.getName(), account) : Optional.empty();
+        Optional<ProvisionedConcurrencyPool.Status> held = asked
+                ? heldConcurrency(region, functionName, prior.getName(), account) : Optional.empty();
         if (snapshot.has("provisionedCount")) {
             int count = snapshot.path("provisionedCount").asInt();
-            if (!held.equals(Optional.of(count))) {
-                ProvisionedConcurrencyPool.Status status = putProvisionedConcurrency(
-                        region, functionName, prior.getName(), count, account);
+            boolean kept = held.isPresent() && held.get().requested() == count;
+            // An alias that went back to its version has its environments started there anew.
+            if (restored || !kept) {
+                ProvisionedConcurrencyPool.Status status = kept ? held.get()
+                        : putProvisionedConcurrency(region, functionName, prior.getName(), count, account);
                 awaitProvisionedConcurrency("alias", functionName, prior.getName(), count, status, region, account);
             }
         } else if (!asked || held.isPresent()) {
@@ -638,11 +641,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
                         Objects.requireNonNullElse(current.getRoutingConfig(), Map.of()));
     }
 
-    /** The provisioned concurrency that was asked for on {@code qualifier}, when it has any. */
-    private Optional<Integer> requestedConcurrency(String region, String functionName, String qualifier,
-                                                   String account) {
+    /** The provisioned concurrency of {@code qualifier}, when it has any. */
+    private Optional<ProvisionedConcurrencyPool.Status> heldConcurrency(String region, String functionName,
+                                                                         String qualifier, String account) {
         try {
-            return Optional.of(getProvisionedConcurrency(region, functionName, qualifier, account).requested());
+            return Optional.of(getProvisionedConcurrency(region, functionName, qualifier, account));
         } catch (AwsException failure) {
             if (!"ProvisionedConcurrencyConfigNotFoundException".equals(failure.getErrorCode())) {
                 throw failure;
