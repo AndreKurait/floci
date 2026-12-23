@@ -46,7 +46,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
-import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -476,18 +475,17 @@ class SageMakerTrainingRunnerTest {
         }
     }
 
-    // Catches: a stop that comes before the run has begun being forgotten, and the job training on to its end. Waits
-    // out a short time for a run that should end without doing anything.
+    // Catches: a stop that comes before the run has begun being forgotten, and the job training on to its end.
     @Test
-    void aStopThatComesBeforeTheRunBeginsCreatesNoContainer() throws InterruptedException {
+    void aStopThatComesBeforeTheRunBeginsCreatesNoContainer() throws Exception {
         PurgeFixture fixture = new PurgeFixture();
         TrainingJobResource job = fixture.job(ACCOUNT);
         try {
             fixture.runner.stop(job);
-            fixture.runner.runAsync(job, fixture.service);
 
-            verify(fixture.lifecycle, after(500).never()).create(any());
-            fixture.awaitEnd(ACCOUNT);
+            fixture.runner.runAsync(job, fixture.service, 0).get(5, TimeUnit.SECONDS);
+
+            verify(fixture.lifecycle, never()).create(any());
             verify(fixture.service, never()).updateTrainingJob(any());
         } finally {
             fixture.runner.stopManagedContainers();

@@ -45,6 +45,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 @ApplicationScoped
@@ -110,8 +111,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         runAsync(job, service, RetryingTarCopier.DEFAULT_BACKOFF_MS);
     }
 
-    void runAsync(TrainingJobResource job, SageMakerService service, long backoffMillis) {
-        executor.submit(() -> run(job, service, backoffMillis));
+    Future<?> runAsync(TrainingJobResource job, SageMakerService service, long backoffMillis) {
+        return executor.submit(() -> run(job, service, backoffMillis));
     }
 
     private void run(TrainingJobResource job, SageMakerService service, long backoffMillis) {
