@@ -2954,6 +2954,186 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         "No nodegroup found for name: " + nodegroupName, 404));
     }
 
+    /**
+     * Changes a node group in place: each of the members UpdateNodegroupConfig and UpdateNodegroupVersion change
+     * ({@code scalingConfig}, {@code labels}, {@code taints}, {@code updateConfig}, {@code nodeRepairConfig},
+     * {@code warmPoolConfig}, {@code version}, {@code releaseVersion} and {@code launchTemplate}) that
+     * {@code changes} names replaces the stored one, and any other member of it is not read. A size
+     * {@code scalingConfig} leaves out stays, and the node group's Auto Scaling group takes the new sizes. Everything
+     * is checked before anything is written.
+     *
+     * <p>The cluster's one node stands for its node groups' nodes and is not replaced, so, as for a node group created
+     * on a running cluster, labels and taints do not reach it, nor does the user data of a launch template version.
+     */
+    public Nodegroup updateNodeGroup(String clusterName, String nodegroupName, Nodegroup changes) {
+        Cluster cluster = describeCluster(clusterName);
+        String clusterKey = clusterKey(cluster);
+        String accountId = regionResolver.getAccountId();
+        synchronized (capacityLock(accountId, clusterKey)) {
+            Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
+            Nodegroup next = nodeGroup.copy();
+            if (changes.getScalingConfig() != null) {
+                next.setScalingConfig(mergedScalingConfig(nodeGroup.getScalingConfig(), changes.getScalingConfig()));
+            }
+            next.setLabels(namedOr(changes.getLabels(), nodeGroup.getLabels()));
+            next.setTaints(namedOr(changes.getTaints(), nodeGroup.getTaints()));
+            next.setUpdateConfig(namedOr(changes.getUpdateConfig(), nodeGroup.getUpdateConfig()));
+            next.setNodeRepairConfig(namedOr(changes.getNodeRepairConfig(), nodeGroup.getNodeRepairConfig()));
+            next.setWarmPoolConfig(namedOr(changes.getWarmPoolConfig(), nodeGroup.getWarmPoolConfig()));
+            boolean versionChanges = changesVersion(changes);
+            if (versionChanges) {
+                changeNodeGroupVersion(cluster, nodeGroup, changes, next);
+            }
+            storeNodeGroupSettings(accountId, cluster, nodeGroup, next);
+            if (!config.services().eks().mock()
+                    && (versionChanges || changes.getLabels() != null || changes.getTaints() != null)) {
+                LOG.infov("EKS node group {0} of cluster {1} is updated without replacing the running node; changed "
+                        + "labels, taints, AMI release and launch template user data are not applied to it",
+                        nodegroupName, clusterName);
+            }
+            return nodeGroup;
+        }
+    }
+
+    /**
+     * Puts back the settings {@link #updateNodeGroup} changes, as {@code before} holds them, with none of its checks: a
+     * stack rollback may return to a version or launch template version an update would refuse.
+     */
+    public void restoreNodeGroup(String clusterName, String nodegroupName, Nodegroup before) {
+        Cluster cluster = describeCluster(clusterName);
+        String accountId = regionResolver.getAccountId();
+        synchronized (capacityLock(accountId, clusterKey(cluster))) {
+            storeNodeGroupSettings(accountId, cluster, describeNodeGroup(clusterName, nodegroupName), before);
+        }
+    }
+
+    /** {@code named}, or {@code current} when an update leaves it out. */
+    private static <T> T namedOr(T named, T current) {
+        return named != null ? named : current;
+    }
+
+    /** Whether {@code changes} names a member of UpdateNodegroupVersion. */
+    private static boolean changesVersion(Nodegroup changes) {
+        return changes.getVersion() != null || changes.getReleaseVersion() != null
+                || changes.getLaunchTemplate() != null;
+    }
+
+    /** Writes the settings of {@code settings} that an update can change to {@code nodeGroup}, and stores it. */
+    private void storeNodeGroupSettings(String accountId, Cluster cluster, Nodegroup nodeGroup, Nodegroup settings) {
+        NodegroupScalingConfig sizes = withDefaultSizes(settings.getScalingConfig());
+        String groupName = autoScalingGroupName(nodeGroup);
+        if (autoScaling != null && groupName != null
+                && !sameSizes(sizes, withDefaultSizes(nodeGroup.getScalingConfig()))) {
+            String region = resolveClusterRegion(cluster);
+            RequestScopes.runAs(accountId, region, () -> autoScaling.resizeEksManagedGroup(region, groupName,
+                    sizes.getMinSize(), sizes.getMaxSize(), sizes.getDesiredSize()));
+        }
+        nodeGroup.setScalingConfig(settings.getScalingConfig());
+        nodeGroup.setLabels(settings.getLabels());
+        nodeGroup.setTaints(settings.getTaints());
+        nodeGroup.setUpdateConfig(settings.getUpdateConfig());
+        nodeGroup.setNodeRepairConfig(settings.getNodeRepairConfig());
+        nodeGroup.setWarmPoolConfig(settings.getWarmPoolConfig());
+        nodeGroup.setVersion(settings.getVersion());
+        nodeGroup.setReleaseVersion(settings.getReleaseVersion());
+        nodeGroup.setLaunchTemplate(settings.getLaunchTemplate());
+        nodeGroup.setModifiedAt(Instant.now());
+        nodeGroupStorage.put(nodeGroupKey(clusterKey(cluster), nodeGroup.getNodegroupName()), nodeGroup);
+    }
+
+    /**
+     * The version half of {@link #updateNodeGroup}, with the rules of EKS's reference: a node group's Kubernetes
+     * version is moved to the cluster's, which is the one the cluster's node runs, and its launch template must be the
+     * one it was created with, in another version. A release the request does not name is the one a create would give.
+     */
+    private void changeNodeGroupVersion(Cluster cluster, Nodegroup nodeGroup, Nodegroup changes, Nodegroup next) {
+        if (changes.getVersion() != null) {
+            if (!changes.getVersion().equals(nodeGroup.getVersion())
+                    && !changes.getVersion().equals(cluster.getVersion())) {
+                throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                        + " can only be updated to its cluster's Kubernetes version, " + cluster.getVersion(), 400);
+            }
+            next.setVersion(changes.getVersion());
+        }
+        String region = resolveClusterRegion(cluster);
+        if (changes.getLaunchTemplate() != null) {
+            requireSameLaunchTemplate(region, nodeGroup, changes.getLaunchTemplate());
+            next.setLaunchTemplate(changes.getLaunchTemplate());
+        }
+        next.setReleaseVersion(changes.getReleaseVersion() != null ? changes.getReleaseVersion()
+                : defaultReleaseVersion(null, validateLaunchTemplate(region, next.getLaunchTemplate()),
+                        next.getVersion(), next.getAmiType()));
+    }
+
+    private void requireSameLaunchTemplate(String region, Nodegroup nodeGroup, Object requested) {
+        if (nodeGroup.getLaunchTemplate() == null) {
+            throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                    + " was not created with a launch template, so it cannot be updated with one", 400);
+        }
+        validateLaunchTemplate(region, requested);
+        if (!Objects.equals(launchTemplateId(region, requested),
+                launchTemplateId(region, nodeGroup.getLaunchTemplate()))) {
+            throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                    + " must be updated with the launch template it was created with", 400);
+        }
+    }
+
+    /** The ID of the launch template {@code specification} names by its ID or its name; null when there is none. */
+    private String launchTemplateId(String region, Object specification) {
+        if (!(specification instanceof Map<?, ?> map)) {
+            return null;
+        }
+        String id = asNonBlankString(map.get("id"));
+        String name = asNonBlankString(map.get("name"));
+        return id != null || name == null ? id
+                : ec2Service.describeLaunchTemplates(region, List.of(), List.of(name), Map.of()).getFirst()
+                        .getLaunchTemplateId();
+    }
+
+    /** The sizes {@code requested} names, and {@code current}'s where it leaves one out, in EKS's order. */
+    private static NodegroupScalingConfig mergedScalingConfig(NodegroupScalingConfig current,
+                                                              NodegroupScalingConfig requested) {
+        NodegroupScalingConfig merged = new NodegroupScalingConfig();
+        NodegroupScalingConfig kept = current != null ? current : new NodegroupScalingConfig();
+        merged.setMinSize(namedOr(requested.getMinSize(), kept.getMinSize()));
+        merged.setMaxSize(namedOr(requested.getMaxSize(), kept.getMaxSize()));
+        merged.setDesiredSize(namedOr(requested.getDesiredSize(), kept.getDesiredSize()));
+        Integer min = merged.getMinSize();
+        Integer max = merged.getMaxSize();
+        Integer desired = merged.getDesiredSize();
+        if (min != null && desired != null && min > desired) {
+            throw new AwsException("InvalidParameterException",
+                    "Minimum capacity " + min + " can't be greater than desired size " + desired, 400);
+        }
+        if (max != null && desired != null && desired > max) {
+            throw new AwsException("InvalidParameterException",
+                    "desired capacity " + desired + " can't be greater than max size " + max, 400);
+        }
+        if (min != null && max != null && min > max) {
+            throw new AwsException("InvalidParameterException",
+                    "Minimum capacity " + min + " can't be greater than max size " + max, 400);
+        }
+        return merged;
+    }
+
+    /** {@code scaling} with a value for each size it leaves out: one node, or as few as the sizes it names allow. */
+    private NodegroupScalingConfig withDefaultSizes(NodegroupScalingConfig scaling) {
+        NodegroupScalingConfig named = scaling != null ? scaling : defaultScalingConfig();
+        NodegroupScalingConfig sizes = new NodegroupScalingConfig();
+        int desired = Objects.requireNonNullElse(named.getDesiredSize(),
+                Objects.requireNonNullElse(named.getMinSize(), 1));
+        sizes.setDesiredSize(desired);
+        sizes.setMinSize(Objects.requireNonNullElse(named.getMinSize(), Math.min(1, desired)));
+        sizes.setMaxSize(Objects.requireNonNullElse(named.getMaxSize(), Math.max(1, desired)));
+        return sizes;
+    }
+
+    private static boolean sameSizes(NodegroupScalingConfig one, NodegroupScalingConfig other) {
+        return Objects.equals(one.getMinSize(), other.getMinSize())
+                && Objects.equals(one.getMaxSize(), other.getMaxSize())
+                && Objects.equals(one.getDesiredSize(), other.getDesiredSize());
+    }
+
     public List<String> listNodeGroups(String clusterName) {
         describeCluster(clusterName);
         String prefix = requestClusterKey(clusterName) + "/";
@@ -3586,15 +3766,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return;
         }
         String region = resolveClusterRegion(cluster);
-        NodegroupScalingConfig defaults = defaultScalingConfig();
-        NodegroupScalingConfig scaling = nodeGroup.getScalingConfig() != null ? nodeGroup.getScalingConfig() : defaults;
+        NodegroupScalingConfig sizes = withDefaultSizes(nodeGroup.getScalingConfig());
         List<String> subnets = nodeGroup.getSubnets() != null ? nodeGroup.getSubnets() : List.of();
         try {
             RequestScopes.runAs(accountId, region, () -> {
                 autoScaling.createEksManagedGroup(region, groupName,
-                        Objects.requireNonNullElse(scaling.getMinSize(), defaults.getMinSize()),
-                        Objects.requireNonNullElse(scaling.getMaxSize(), defaults.getMaxSize()),
-                        Objects.requireNonNullElse(scaling.getDesiredSize(), defaults.getDesiredSize()),
+                        sizes.getMinSize(), sizes.getMaxSize(), sizes.getDesiredSize(),
                         subnets, nodeGroupAutoScalingTags(cluster.getName(), nodeGroup.getNodegroupName()));
                 Instance node = clusterManager != null ? clusterManager.getRegisteredClusterNodeInstance(cluster) : null;
                 if (node != null) {

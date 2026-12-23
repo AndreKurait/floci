@@ -857,6 +857,16 @@ ALB is made and its address written, but its listener serves no traffic until th
 - **Validation**: When `launchTemplate` is supplied, Floci validates it against EC2. Requests must specify either `id` or `name`, but not both; supplying neither or both is rejected with `InvalidParameterException` (HTTP 400). The template and requested version (defaulting to the template's default version when omitted) must exist in EC2, otherwise the request is rejected with `InvalidParameterException` (HTTP 400). The other structured inputs (`remoteAccess`, `taints`, `nodeRepairConfig`, `warmPoolConfig`) are not validated against external resources.
 - **No backfill**: Node groups created before this was supported genuinely had no launch template, taints, remote access, node repair config, or warm pool config, so there is nothing to reconstruct. They continue to omit those members, which is the correct answer for them.
 
+### CloudFormation nodegroups
+
+`AWS::EKS::Nodegroup` creates its nodegroup with every setting above that its template declares. An update changes `ScalingConfig`, `Labels`, `Taints`, `UpdateConfig`, `NodeRepairConfig`, `WarmPoolConfig`, `Version`, `ReleaseVersion` and `LaunchTemplate` in place, and a stack rollback puts them back:
+
+- A property the template drops stays as it is, and so does a size that `ScalingConfig` leaves out.
+- The nodegroup's Auto Scaling group takes the new sizes. Sizes out of order (minimum, desired, maximum) are refused with `InvalidParameterException`, which fails the update.
+- `Version` is only taken when it is the cluster's, the one version EKS accepts there. `LaunchTemplate` may name another version of the launch template the nodegroup was created with, and no other template. A version read from the template, as `Fn::GetAtt` `LatestVersionNumber`, is followed when only the launch template changes. Without a `ReleaseVersion` the nodegroup reports the release a nodegroup created with these settings would.
+- The cluster's one node is not replaced: changed labels and taints, a new AMI release and a new launch template version's user data do not reach the running node, as for a nodegroup created on a running cluster. `DescribeNodegroup` reports the new settings.
+- `ForceUpdateEnabled` is ignored, as no node is drained.
+
 ### Launch template user data execution
 
 When a node group specifies a `launchTemplate`, Floci resolves the launch template from EC2 (by ID or name, and version) and executes any provided user data inside the cluster's running k3s container. If the referenced launch template carries no user data, execution is skipped.
@@ -945,7 +955,7 @@ Each nodegroup has the Auto Scaling group that `DescribeNodegroup` names in `res
 - Attaching a target group to the group, with `AttachLoadBalancerTargetGroups` or as an `elbv2` traffic source with `AttachTrafficSources`, registers the node with it by instance id at once. Detaching it, or detaching the node with `DetachInstances`, deregisters the node, unless the group of another of the cluster's nodegroups still has that target group attached.
 - Deleting the nodegroup deletes its group and deregisters the node the same way, and so does `DeleteAutoScalingGroup` on the group, which still needs `ForceDelete` while the group holds the node and terminates nothing. Deleting the cluster deletes the groups of its nodegroups. A group that cannot be deleted is logged, and the nodegroup or cluster is deleted all the same.
 - Auto Scaling never launches, terminates, replaces or moves the group's instance. `TerminateInstanceInAutoScalingGroup`, `EnterStandby`, `ExitStandby`, `StartInstanceRefresh`, `AttachInstances`, and `SetInstanceHealth` with `Unhealthy`, are refused on the group with a `ValidationError` saying it is managed by EKS for a nodegroup. Its settings still change: `SetDesiredCapacity` and the sizes of `UpdateAutoScalingGroup` change only the capacity the group reports, and a `Healthy` status and scale-in protection are recorded.
-- `DescribeNodegroup` keeps the `scalingConfig` the nodegroup was created with. AWS copies sizes changed on the group directly back into the nodegroup from time to time; Floci does not, and does not implement `UpdateNodegroupConfig` either.
+- `DescribeNodegroup` keeps the `scalingConfig` the nodegroup was created with, or that a [CloudFormation update](#cloudformation-nodegroups) gave it. AWS copies sizes changed on the group directly back into the nodegroup from time to time; Floci does not, and does not implement the `UpdateNodegroupConfig` API either.
 - A nodegroup stored before Floci kept these groups gets its group when Floci's EKS service starts: at Floci's startup when clusters run in Docker, and in mock mode when Floci first uses EKS, at the latest with the first EKS request. The nodegroup records that its group was created, so this happens once: a group deleted through Auto Scaling is not created again.
 
 Floci runs one node per cluster, so the groups of all of a cluster's nodegroups hold the same instance:
@@ -1980,7 +1990,7 @@ The following EKS features are not yet supported:
 
 - `UpdateClusterVersion`
 - `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection` and the EKS Auto Mode members
-- `UpdateNodegroupConfig` / `UpdateNodegroupVersion`
+- `UpdateNodegroupConfig` / `UpdateNodegroupVersion` as API calls (a CloudFormation stack updates its nodegroups in place)
 - Add-ons (`CreateAddon`, `DescribeAddon`, `ListAddons`)
 - Identity provider configs
 - Access policies

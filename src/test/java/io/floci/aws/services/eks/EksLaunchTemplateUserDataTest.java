@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.UserDataPipeline;
@@ -40,6 +41,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -111,6 +113,55 @@ class EksLaunchTemplateUserDataTest {
         assertNotNull(health);
         List<?> issues = (List<?>) health.get("issues");
         assertTrue(issues.isEmpty());
+    }
+
+    @Test
+    void anUpdateTakesAnotherVersionOfTheNodeGroupsLaunchTemplateAloneAndRunsNoUserData() {
+        // Catches: an update that points a node group at another launch template, or at a Kubernetes version its
+        // cluster does not run, and one that runs a new version's user data on the node it does not replace.
+        String encoded = Base64.getEncoder().encodeToString("echo one".getBytes(StandardCharsets.UTF_8));
+        String ltId = createLaunchTemplate("lt-update", encoded);
+        String otherId = createLaunchTemplate("lt-other", encoded);
+        when(clusterManager.executeUserData(any(Cluster.class), any(), any()))
+                .thenReturn(UserDataPipeline.ExecutionResult.success(0L, "ok"));
+        CreateNodeGroupRequest req = nodeGroupRequest("ng-1");
+        req.setLaunchTemplate(Map.of("id", ltId, "version", "1"));
+        Nodegroup created = eksService.createNodeGroup(CLUSTER_NAME, req);
+        eksService.createNodeGroup(CLUSTER_NAME, nodeGroupRequest("ng-plain"));
+        LaunchTemplateData second = new LaunchTemplateData();
+        second.setImageId("ami-0123456789abcdef0");
+        second.setUserData(Base64.getEncoder().encodeToString("echo two".getBytes(StandardCharsets.UTF_8)));
+        ec2Service.createLaunchTemplateVersion(REGION, ltId, null, null, second);
+
+        for (Nodegroup refused : List.of(launchTemplate(Map.of("id", otherId)), launchTemplate(Map.of("id", "lt-none")),
+                version("1.12"))) {
+            assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                    () -> eksService.updateNodeGroup(CLUSTER_NAME, "ng-1", refused)).getErrorCode());
+        }
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class, () -> eksService.updateNodeGroup(
+                CLUSTER_NAME, "ng-plain", launchTemplate(Map.of("id", ltId)))).getErrorCode());
+        assertEquals(Map.of("id", ltId, "version", "1"),
+                eksService.describeNodeGroup(CLUSTER_NAME, "ng-1").getLaunchTemplate());
+
+        Map<String, Object> byName = Map.of("name", "lt-update", "version", "2");
+        eksService.updateNodeGroup(CLUSTER_NAME, "ng-1", launchTemplate(byName));
+        Nodegroup updated = eksService.describeNodeGroup(CLUSTER_NAME, "ng-1");
+        assertEquals(byName, updated.getLaunchTemplate());
+        assertEquals("ami-0123456789abcdef0", updated.getReleaseVersion());
+        assertEquals(created.getNodegroupArn(), updated.getNodegroupArn());
+        verify(clusterManager, times(1)).executeUserData(any(Cluster.class), any(), any());
+    }
+
+    private static Nodegroup launchTemplate(Map<String, Object> specification) {
+        Nodegroup changes = new Nodegroup();
+        changes.setLaunchTemplate(specification);
+        return changes;
+    }
+
+    private static Nodegroup version(String version) {
+        Nodegroup changes = new Nodegroup();
+        changes.setVersion(version);
+        return changes;
     }
 
     @Test

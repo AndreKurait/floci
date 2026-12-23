@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-22",
+    "retrieved": "2026-12-23",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -16,6 +16,7 @@
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
+    "AWS::EKS::Nodegroup": "AWS::EKS::Nodegroup",
     "AWS::EMR::Cluster": "AWS::EMR::Cluster",
     "AWS::EMR::InstanceFleetConfig": "AWS::EMR::InstanceFleetConfig",
     "AWS::EMR::InstanceGroupConfig": "AWS::EMR::InstanceGroupConfig",
@@ -2563,6 +2564,173 @@
       "type": "structure",
       "members": {
         "Enabled": "Boolean"
+      }
+    },
+    "AWS::EKS::Nodegroup": {
+      "type": "structure",
+      "members": {
+        "AmiType": "String",
+        "CapacityType": "String",
+        "ClusterName": "AWS::EKS::Nodegroup.ClusterName",
+        "DiskSize": "Integer",
+        "ForceUpdateEnabled": "Boolean",
+        "InstanceTypes": "AWS::EKS::Nodegroup.InstanceTypes",
+        "Labels": "AWS::EKS::Nodegroup.Labels",
+        "LaunchTemplate": "AWS::EKS::Nodegroup/LaunchTemplateSpecification",
+        "NodegroupName": "AWS::EKS::Nodegroup.NodegroupName",
+        "NodeRole": "String",
+        "ReleaseVersion": "String",
+        "RemoteAccess": "AWS::EKS::Nodegroup/RemoteAccess",
+        "ScalingConfig": "AWS::EKS::Nodegroup/ScalingConfig",
+        "Subnets": "AWS::EKS::Nodegroup.Subnets",
+        "Tags": "AWS::EKS::Nodegroup.Tags",
+        "Taints": "AWS::EKS::Nodegroup.Taints",
+        "UpdateConfig": "AWS::EKS::Nodegroup/UpdateConfig",
+        "NodeRepairConfig": "AWS::EKS::Nodegroup/NodeRepairConfig",
+        "WarmPoolConfig": "AWS::EKS::Nodegroup/WarmPoolConfig",
+        "Version": "String",
+        "Id": "String",
+        "Arn": "String"
+      },
+      "required": [
+        "ClusterName",
+        "NodeRole",
+        "Subnets"
+      ]
+    },
+    "AWS::EKS::Nodegroup.ClusterName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Nodegroup.InstanceTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EKS::Nodegroup.Labels": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::EKS::Nodegroup.NodegroupName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Nodegroup.Subnets": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EKS::Nodegroup.Tags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::EKS::Nodegroup.Taints": {
+      "type": "list",
+      "member": "AWS::EKS::Nodegroup/Taint"
+    },
+    "AWS::EKS::Nodegroup/LaunchTemplateSpecification": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::EKS::Nodegroup/LaunchTemplateSpecification.Id",
+        "Version": "AWS::EKS::Nodegroup/LaunchTemplateSpecification.Version",
+        "Name": "AWS::EKS::Nodegroup/LaunchTemplateSpecification.Name"
+      }
+    },
+    "AWS::EKS::Nodegroup/LaunchTemplateSpecification.Id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Nodegroup/LaunchTemplateSpecification.Name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Nodegroup/LaunchTemplateSpecification.Version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Nodegroup/NodeRepairConfig": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "MaxUnhealthyNodeThresholdCount": "Integer",
+        "MaxUnhealthyNodeThresholdPercentage": "Integer",
+        "MaxParallelNodesRepairedCount": "Integer",
+        "MaxParallelNodesRepairedPercentage": "Integer",
+        "NodeRepairConfigOverrides": "AWS::EKS::Nodegroup/NodeRepairConfig.NodeRepairConfigOverrides"
+      }
+    },
+    "AWS::EKS::Nodegroup/NodeRepairConfig.NodeRepairConfigOverrides": {
+      "type": "list",
+      "member": "AWS::EKS::Nodegroup/NodeRepairConfigOverrides"
+    },
+    "AWS::EKS::Nodegroup/NodeRepairConfigOverrides": {
+      "type": "structure",
+      "members": {
+        "NodeMonitoringCondition": "String",
+        "NodeUnhealthyReason": "String",
+        "MinRepairWaitTimeMins": "Integer",
+        "RepairAction": "String"
+      }
+    },
+    "AWS::EKS::Nodegroup/RemoteAccess": {
+      "type": "structure",
+      "members": {
+        "SourceSecurityGroups": "AWS::EKS::Nodegroup/RemoteAccess.SourceSecurityGroups",
+        "Ec2SshKey": "String"
+      },
+      "required": [
+        "Ec2SshKey"
+      ]
+    },
+    "AWS::EKS::Nodegroup/RemoteAccess.SourceSecurityGroups": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EKS::Nodegroup/ScalingConfig": {
+      "type": "structure",
+      "members": {
+        "MinSize": "Integer",
+        "DesiredSize": "Integer",
+        "MaxSize": "Integer"
+      }
+    },
+    "AWS::EKS::Nodegroup/Taint": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EKS::Nodegroup/Taint.Key",
+        "Value": "AWS::EKS::Nodegroup/Taint.Value",
+        "Effect": "AWS::EKS::Nodegroup/Taint.Effect"
+      }
+    },
+    "AWS::EKS::Nodegroup/Taint.Effect": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Nodegroup/Taint.Key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Nodegroup/Taint.Value": {
+      "type": "string",
+      "minLength": 0
+    },
+    "AWS::EKS::Nodegroup/UpdateConfig": {
+      "type": "structure",
+      "members": {
+        "UpdateStrategy": "String",
+        "MaxUnavailable": "Double",
+        "MaxUnavailablePercentage": "Double"
+      }
+    },
+    "AWS::EKS::Nodegroup/WarmPoolConfig": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "MaxGroupPreparedCapacity": "Integer",
+        "MinSize": "Integer",
+        "PoolState": "String",
+        "ReuseOnScaleIn": "Boolean"
       }
     },
     "AWS::EMR::Cluster": {

@@ -30,6 +30,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -41,6 +42,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for the EKS control-plane types. {@code AWS::EKS::Cluster} and
@@ -69,6 +71,12 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             Set.of("ResourcesVpcConfig", "Logging", "AccessConfig", "UpgradePolicy", "ComputeConfig", "StorageConfig",
                     "KubernetesNetworkConfig", "DeletionProtection");
     private static final String NODEGROUP_SNAPSHOT_ATTR = CfnRollback.EKS_NODEGROUP_UPDATE_SNAPSHOT_ATTR;
+    /** The nodegroup properties updateNodegroupInPlace applies through EksService.updateNodeGroup, besides Tags. */
+    private static final Set<String> NODEGROUP_APPLIED =
+            Set.of("ScalingConfig", "Labels", "Taints", "UpdateConfig", "NodeRepairConfig", "WarmPoolConfig", "Version",
+                    "ReleaseVersion", "LaunchTemplate");
+    /** UpdateConfig's counts, which the registry types as numbers and EKS as integers. */
+    private static final Set<String> UPDATE_CONFIG_COUNTS = Set.of("MaxUnavailable", "MaxUnavailablePercentage");
     // The tag keys the last deployment resolved, reserved ones included, as Ec2Tags.recordKeys records
     // them, so an update removes only those and keeps a tag added outside the stack.
     private static final String TAG_KEYS_ATTR = "__FlociEksClusterTagKeys";
@@ -161,29 +169,38 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * A property in its API request shape, or null when the template leaves it out. The
+     * A cluster property in its API request shape, or null when the template leaves it out. The
      * template value is read against the type the resource schema declares, so a value of another type
      * fails the resource with CloudFormation's wording. The request model has no ServiceIpv6Cidr member
      * of KubernetesNetworkConfig and no ControlPlaneEgressMode member of ResourcesVpcConfig, so those
      * are not read.
      */
     private static <T> T createSetting(JsonNode props, String name, ProvisionContext ctx, TypeReference<T> type) {
-        JsonNode resolved = readSetting(props, name, ctx);
-        if (resolved == null) {
-            return null;
-        }
+        return apiSetting(CLUSTER, name, readSetting(CLUSTER, props, name, ctx), type);
+    }
+
+    /** A nodegroup property in its API request shape, read as {@link #createSetting} reads a cluster's. */
+    private static <T> T nodegroupSetting(JsonNode props, String name, ProvisionContext ctx, TypeReference<T> type) {
+        return apiSetting(NODEGROUP, name, readSetting(NODEGROUP, props, name, ctx), type);
+    }
+
+    private static <T> T apiSetting(String resourceType, String name, JsonNode resolved, TypeReference<T> type) {
+        return resolved == null ? null : bound(resourceType, name,
+                ApiShapeConverter.convert(resolved, ApiShapeConverter.OMIT_NULL_PROPERTIES), type);
+    }
+
+    private static <T> T bound(String resourceType, String name, JsonNode value, TypeReference<T> type) {
         try {
-            return MAPPER.convertValue(ApiShapeConverter.convert(resolved, ApiShapeConverter.OMIT_NULL_PROPERTIES),
-                    type);
+            return MAPPER.convertValue(value, type);
         } catch (IllegalArgumentException | JacksonException e) {
-            throw new AwsException("ValidationError", "AWS::EKS::Cluster " + name + " is not valid: "
+            throw new AwsException("ValidationError", resourceType + " " + name + " is not valid: "
                     + e.getMessage(), 400);
         }
     }
 
-    private static JsonNode readSetting(JsonNode props, String name, ProvisionContext ctx) {
+    private static JsonNode readSetting(String resourceType, JsonNode props, String name, ProvisionContext ctx) {
         CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(ctx.engine());
-        JsonNode resolved = types.readProperty(CLUSTER, props, name);
+        JsonNode resolved = types.readProperty(resourceType, props, name);
         types.finish();
         return resolved;
     }
@@ -193,7 +210,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * {@code ClusterLogging.EnabledTypes[].Type}; the service disables every type not listed.
      */
     private static Logging logging(JsonNode props, ProvisionContext ctx) {
-        JsonNode resolved = readSetting(props, "Logging", ctx);
+        JsonNode resolved = readSetting(CLUSTER, props, "Logging", ctx);
         if (resolved == null) {
             return null;
         }
@@ -341,18 +358,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The tag half of an in-place update, shared by cluster and nodegroup: drives the tags the stack
      * owns to the template's, snapshots them for the rollback and publishes the live entity.
-     * {@code warnReserved} reports a reserved tag change that is ignored, for a type that reads one at create.
-     */
-    private void updateTagsInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String arn,
-                                   Map<String, String> currentTags, String name, String keysAttr,
-                                   String snapshotAttr, Runnable publish, boolean warnReserved) {
-        updateTagsInPlace(r, props, ctx, arn, currentTags, name, keysAttr, snapshotAttr, publish, warnReserved,
-                snapshot -> { }, () -> { });
-    }
-
-    /**
-     * As above, with {@code snapshotExtra} adding what the rollback restores and {@code applyExtra} running
-     * with the tag convergence when the update is applied.
+     * {@code warnReserved} reports a reserved tag change that is ignored, for a type that reads one at create,
+     * {@code snapshotExtra} adds what else the rollback restores and {@code applyExtra} runs with the tag
+     * convergence when the update is applied.
      */
     private void updateTagsInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String arn,
                                    Map<String, String> currentTags, String name, String keysAttr,
@@ -544,6 +552,19 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         return !changes.unchanged().contains(name) && changes.kindOf(name) != null;
     }
 
+    /**
+     * As above, and also for a property the template says as before but whose value moved with a resource it reads:
+     * the latest version of a launch template, or the ID of a resource this update replaces.
+     */
+    private static boolean changed(PropertyChanges changes, String name, ProvisionContext ctx) {
+        PropertyChanges.PropertyChange change = changes.byName().get(name);
+        if (change == null || change.kind() != PropertyChanges.Kind.UNCHANGED) {
+            return changed(changes, name);
+        }
+        return !Objects.equals(ctx.priorEngine().resolveNodeOmittingNoValue(change.prior()),
+                ctx.engine().resolveNodeOmittingNoValue(change.current()));
+    }
+
     private static boolean differs(List<String> desired, List<String> live) {
         return desired != null && !new HashSet<>(desired).equals(new HashSet<>(live == null ? List.of() : live));
     }
@@ -634,6 +655,11 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             eksService.restoreAutoMode(name, MAPPER.convertValue(autoMode.get("compute"), ComputeConfig.class),
                     MAPPER.convertValue(autoMode.get("storage"), StorageConfig.class),
                     MAPPER.convertValue(autoMode.get("loadBalancing"), ElasticLoadBalancing.class));
+        }
+        JsonNode nodegroup = snapshot.get("nodegroup");
+        if (nodegroup != null) {
+            Nodegroup before = MAPPER.convertValue(nodegroup, Nodegroup.class);
+            eksService.restoreNodeGroup(before.getClusterName(), before.getNodegroupName(), before);
         }
         Ec2Tags.restoreRecord(r, keysAttr, snapshot);
         Cluster restored = name != null && snapshot.has("endpoint") ? liveCluster(name) : null;
@@ -740,6 +766,13 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setNodegroupName(nodegroupName);
         request.setNodeRole(ctx.resolveOptional(props, "NodeRole"));
         request.setSubnets(ctx.resolveStringList(props, "Subnets"));
+        request.setAmiType(nodegroupSetting(props, "AmiType", ctx, new TypeReference<>() { }));
+        request.setCapacityType(nodegroupSetting(props, "CapacityType", ctx, new TypeReference<>() { }));
+        request.setDiskSize(nodegroupSetting(props, "DiskSize", ctx, new TypeReference<>() { }));
+        request.setInstanceTypes(nodegroupSetting(props, "InstanceTypes", ctx, new TypeReference<>() { }));
+        request.setRemoteAccess(nodegroupSetting(props, "RemoteAccess", ctx, new TypeReference<>() { }));
+        readUpdatableSettings(request, props, ctx);
+        readVersion(request, props, ctx);
         Map<String, String> templateTags = ctx.resolveTags(props, "Tags");
         request.setTags(ReservedTags.stripReservedTags(templateTags));
 
@@ -755,6 +788,49 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             ReplacementCleanup.record(r, ctx, attributesBefore, replaces);
         }
+    }
+
+    /** The settings UpdateNodegroupConfig changes, each left null when the template leaves it out. */
+    private static void readUpdatableSettings(Nodegroup request, JsonNode props, ProvisionContext ctx) {
+        request.setScalingConfig(nodegroupSetting(props, "ScalingConfig", ctx, new TypeReference<>() { }));
+        // The label keys are the template's own, so they keep their case.
+        JsonNode labels = readSetting(NODEGROUP, props, "Labels", ctx);
+        request.setLabels(labels == null ? null : bound(NODEGROUP, "Labels", labels, new TypeReference<>() { }));
+        request.setTaints(nodegroupSetting(props, "Taints", ctx, new TypeReference<>() { }));
+        request.setUpdateConfig(updateConfig(props, ctx));
+        request.setNodeRepairConfig(nodegroupSetting(props, "NodeRepairConfig", ctx, new TypeReference<>() { }));
+        request.setWarmPoolConfig(nodegroupSetting(props, "WarmPoolConfig", ctx, new TypeReference<>() { }));
+    }
+
+    /** The settings UpdateNodegroupVersion changes, each left null when the template leaves it out. */
+    private static void readVersion(Nodegroup request, JsonNode props, ProvisionContext ctx) {
+        request.setVersion(nodegroupSetting(props, "Version", ctx, new TypeReference<>() { }));
+        request.setReleaseVersion(nodegroupSetting(props, "ReleaseVersion", ctx, new TypeReference<>() { }));
+        request.setLaunchTemplate(nodegroupSetting(props, "LaunchTemplate", ctx, new TypeReference<>() { }));
+    }
+
+    /**
+     * UpdateConfig in the API shape. The registry types its counts as numbers, which are read as they are, so one a
+     * template gives as text, as a parameter's value is, is made the integer EKS takes here.
+     */
+    private static Object updateConfig(JsonNode props, ProvisionContext ctx) {
+        JsonNode resolved = readSetting(NODEGROUP, props, "UpdateConfig", ctx);
+        if (!(resolved instanceof ObjectNode config)) {
+            return null;
+        }
+        for (String count : UPDATE_CONFIG_COUNTS) {
+            JsonNode value = config.get(count);
+            if (value == null) {
+                continue;
+            }
+            try {
+                config.put(count, new BigDecimal(JsonNodes.asText(value)).intValueExact());
+            } catch (ArithmeticException | NumberFormatException e) {
+                throw new AwsException("ValidationError", NODEGROUP + " UpdateConfig." + count
+                        + " is not a whole number: " + JsonNodes.asText(value), 400);
+            }
+        }
+        return apiSetting(NODEGROUP, "UpdateConfig", config, new TypeReference<Map<String, Object>>() { });
     }
 
     private void publishNodegroup(StackResource r, Nodegroup nodegroup) {
@@ -805,15 +881,63 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The update AWS makes for the properties it does not replace on: the nodegroup keeps its name.
-     * EksService has no UpdateNodegroupConfig or UpdateNodegroupVersion, so the one mutable property
-     * floci honors is Tags; a change to any other updatable property is accepted with a warning.
+     * The update AWS makes for the properties it does not replace on: the nodegroup keeps its name. Tags and the
+     * settings of UpdateNodegroupConfig and UpdateNodegroupVersion are applied, each only when the template's value
+     * changed: CloudFormation's reference names no value a dropped one returns to, so it stays as it is.
+     * ForceUpdateEnabled has nothing to force, as floci drains no node, and is accepted with a warning.
      */
     private void updateNodegroupInPlace(StackResource r, JsonNode props, ProvisionContext ctx, Nodegroup live,
                                         PropertyChanges changes) {
-        warnIgnoredChanges("nodegroup", live.getNodegroupName(), changes, Set.of());
+        warnIgnoredChanges("nodegroup", live.getNodegroupName(), changes, NODEGROUP_APPLIED);
+        Nodegroup request = nodegroupChanges(props, ctx, live, changes);
         updateTagsInPlace(r, props, ctx, live.getNodegroupArn(), live.getTags(), live.getNodegroupName(),
-                NODEGROUP_TAG_KEYS_ATTR, NODEGROUP_SNAPSHOT_ATTR, () -> publishNodegroup(r, live), false);
+                NODEGROUP_TAG_KEYS_ATTR, NODEGROUP_SNAPSHOT_ATTR, () -> publishNodegroup(r, live), false, snapshot -> {
+                    if (request != null) {
+                        snapshot.set("nodegroup", MAPPER.valueToTree(live));
+                    }
+                }, () -> {
+                    if (request != null) {
+                        eksService.updateNodeGroup(live.getClusterName(), live.getNodegroupName(), request);
+                    }
+                });
+    }
+
+    /**
+     * The changed settings of a nodegroup, or null when none changed. A change to any of Version, ReleaseVersion and
+     * LaunchTemplate names all three, as the release a nodegroup gets depends on the others. A launch template the
+     * stack declared before Floci applied the property is not the nodegroup's, so a change to it is not sent: the
+     * nodegroup would refuse it as one it was not created with.
+     */
+    private static Nodegroup nodegroupChanges(JsonNode props, ProvisionContext ctx, Nodegroup live,
+                                              PropertyChanges changes) {
+        Nodegroup declared = new Nodegroup();
+        readUpdatableSettings(declared, props, ctx);
+        readVersion(declared, props, ctx);
+        if (declared.getLaunchTemplate() != null && live.getLaunchTemplate() == null
+                && changes.kindOf("LaunchTemplate") != PropertyChanges.Kind.ADDED) {
+            LOG.warnv("EKS nodegroup {0}: it was created without the LaunchTemplate its stack declares, which is "
+                    + "ignored until the nodegroup is replaced", live.getNodegroupName());
+            declared.setLaunchTemplate(null);
+        }
+        Nodegroup request = new Nodegroup();
+        request.setScalingConfig(changed(changes, "ScalingConfig", ctx) ? declared.getScalingConfig() : null);
+        request.setLabels(changed(changes, "Labels", ctx) ? declared.getLabels() : null);
+        request.setTaints(changed(changes, "Taints", ctx) ? declared.getTaints() : null);
+        request.setUpdateConfig(changed(changes, "UpdateConfig", ctx) ? declared.getUpdateConfig() : null);
+        request.setNodeRepairConfig(changed(changes, "NodeRepairConfig", ctx) ? declared.getNodeRepairConfig() : null);
+        request.setWarmPoolConfig(changed(changes, "WarmPoolConfig", ctx) ? declared.getWarmPoolConfig() : null);
+        boolean versionChanged = (changed(changes, "Version", ctx) && declared.getVersion() != null)
+                || (changed(changes, "ReleaseVersion", ctx) && declared.getReleaseVersion() != null)
+                || (changed(changes, "LaunchTemplate", ctx) && declared.getLaunchTemplate() != null);
+        if (versionChanged) {
+            request.setVersion(declared.getVersion());
+            request.setReleaseVersion(declared.getReleaseVersion());
+            request.setLaunchTemplate(declared.getLaunchTemplate());
+        }
+        boolean any = versionChanged || Stream.of(request.getScalingConfig(), request.getLabels(), request.getTaints(),
+                request.getUpdateConfig(), request.getNodeRepairConfig(), request.getWarmPoolConfig())
+                .anyMatch(Objects::nonNull);
+        return any ? request : null;
     }
 
     @Override

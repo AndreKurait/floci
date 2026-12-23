@@ -539,6 +539,121 @@ class EksCfnProvisionerTest {
         assertEquals(List.of("subnet-1", "subnet-2"), request.getValue().getSubnets());
     }
 
+    private static final String NODES = "{\"ClusterName\": \"prod\", \"NodegroupName\": \"workers\", "
+            + "\"NodeRole\": \"arn:aws:iam::000000000000:role/nodes\", \"Subnets\": [\"subnet-1\"], ";
+
+    @Test
+    void aNodegroupIsCreatedWithTheSettingsItsTemplateDeclares() throws Exception {
+        // Catches: a setting the create leaves out, a label key whose case is changed as a member name's is, and a
+        // count given as text, as a parameter's value is, that DescribeNodegroup would return as text.
+        when(eks.createNodeGroup(eq("prod"), any(Nodegroup.class))).thenReturn(workers());
+        provisioner.provision(resource("AWS::EKS::Nodegroup", "Workers"), props(NODES + """
+                "AmiType": "AL2023_x86_64_STANDARD", "CapacityType": "SPOT", "DiskSize": "50",
+                "InstanceTypes": ["m5.large", "m5a.large"], "Version": "1.31", "ReleaseVersion": "1.31.4-20250116",
+                "RemoteAccess": {"Ec2SshKey": "key", "SourceSecurityGroups": ["sg-1"]},
+                "ScalingConfig": {"MinSize": 1, "DesiredSize": 2, "MaxSize": "3"},
+                "Labels": {"Team": "a", "example.com/Role": "web"},
+                "Taints": [{"Key": "Dedicated", "Value": "gpu", "Effect": "NO_SCHEDULE"}],
+                "UpdateConfig": {"MaxUnavailable": "2"}, "NodeRepairConfig": {"Enabled": true},
+                "WarmPoolConfig": {"Enabled": true, "MinSize": 1, "PoolState": "STOPPED"},
+                "LaunchTemplate": {"Id": "lt-1", "Version": 4}}
+                """), ctx());
+
+        ArgumentCaptor<Nodegroup> request = ArgumentCaptor.forClass(Nodegroup.class);
+        verify(eks).createNodeGroup(eq("prod"), request.capture());
+        Nodegroup created = request.getValue();
+        assertEquals("AL2023_x86_64_STANDARD", created.getAmiType());
+        assertEquals("SPOT", created.getCapacityType());
+        assertEquals(50, created.getDiskSize());
+        assertEquals(List.of("m5.large", "m5a.large"), created.getInstanceTypes());
+        assertEquals("1.31", created.getVersion());
+        assertEquals("1.31.4-20250116", created.getReleaseVersion());
+        assertEquals(Map.of("ec2SshKey", "key", "sourceSecurityGroups", List.of("sg-1")), created.getRemoteAccess());
+        assertEquals(List.of(1, 2, 3), List.of(created.getScalingConfig().getMinSize(),
+                created.getScalingConfig().getDesiredSize(), created.getScalingConfig().getMaxSize()));
+        assertEquals(Map.of("Team", "a", "example.com/Role", "web"), created.getLabels());
+        assertEquals(List.of(Map.of("key", "Dedicated", "value", "gpu", "effect", "NO_SCHEDULE")), created.getTaints());
+        assertEquals(Map.of("maxUnavailable", 2), created.getUpdateConfig());
+        assertEquals(Map.of("enabled", true), created.getNodeRepairConfig());
+        assertEquals(Map.of("enabled", true, "minSize", 1, "poolState", "STOPPED"), created.getWarmPoolConfig());
+        assertEquals(Map.of("id", "lt-1", "version", "4"), created.getLaunchTemplate());
+    }
+
+    @Test
+    void aNodegroupUpdateSendsTheChangedSettingsAloneAndARollbackRestoresTheNodegroupBefore() throws Exception {
+        // Catches: an update that sends a setting the template did not change, or resets one it dropped, and a
+        // rollback that leaves the changed ones.
+        Nodegroup live = workers();
+        live.setLabels(new HashMap<>(Map.of("team", "a")));
+        when(eks.createNodeGroup(eq("prod"), any(Nodegroup.class))).thenReturn(live);
+        when(eks.describeNodeGroup("prod", "workers")).thenReturn(live);
+        StackResource r = resource("AWS::EKS::Nodegroup", "Workers");
+        String kept = NODES + "\"NodeRepairConfig\": {\"Enabled\": true}, \"Version\": \"1.31\", ";
+        JsonNode before = props(kept + "\"Labels\": {\"team\": \"a\"}, \"ReleaseVersion\": \"one\", "
+                + "\"Taints\": [{\"Key\": \"a\", \"Effect\": \"NO_EXECUTE\"}]}");
+        provisioner.provision(r, before, ctx());
+
+        JsonNode dropped = props(kept + "\"Labels\": {\"team\": \"a\"}}");
+        provisioner.provision(r, dropped, nodegroupUpdate(before, dropped));
+        verify(eks, never()).updateNodeGroup(any(), any(), any());
+
+        JsonNode after = props(kept + "\"Labels\": {\"team\": \"b\"}, \"ReleaseVersion\": \"two\"}");
+        provisioner.provision(r, after, nodegroupUpdate(before, after));
+        ArgumentCaptor<Nodegroup> request = ArgumentCaptor.forClass(Nodegroup.class);
+        verify(eks).updateNodeGroup(eq("prod"), eq("workers"), request.capture());
+        assertEquals(Map.of("team", "b"), request.getValue().getLabels());
+        assertEquals("two", request.getValue().getReleaseVersion());
+        assertEquals("1.31", request.getValue().getVersion());
+        assertNull(request.getValue().getTaints());
+        assertNull(request.getValue().getNodeRepairConfig());
+        assertNull(request.getValue().getScalingConfig());
+
+        live.setLabels(new HashMap<>(Map.of("team", "b")));
+        assertTrue(provisioner.rollbackUpdate(r));
+        ArgumentCaptor<Nodegroup> restored = ArgumentCaptor.forClass(Nodegroup.class);
+        verify(eks).restoreNodeGroup(eq("prod"), eq("workers"), restored.capture());
+        assertEquals(Map.of("team", "a"), restored.getValue().getLabels());
+        assertNull(restored.getValue().getTaints());
+    }
+
+    @Test
+    void aLaunchTemplateTheNodegroupWasCreatedWithoutIsNotSentUnlessTheUpdateAddsIt() throws Exception {
+        // Catches: a stack from before Floci applied LaunchTemplate that can no longer update its nodegroup.
+        Nodegroup live = workers();
+        when(eks.createNodeGroup(eq("prod"), any(Nodegroup.class))).thenReturn(live);
+        when(eks.describeNodeGroup("prod", "workers")).thenReturn(live);
+        StackResource r = resource("AWS::EKS::Nodegroup", "Workers");
+        JsonNode none = props(NODES + "\"ReleaseVersion\": \"one\"}");
+        provisioner.provision(r, none, ctx());
+        String template = "\"LaunchTemplate\": {\"Id\": \"lt-1\", \"Version\": \"%s\"}, \"ReleaseVersion\": \"%s\"}";
+        JsonNode first = props(NODES + template.formatted("1", "one"));
+        JsonNode second = props(NODES + template.formatted("2", "one"));
+        provisioner.provision(r, second, nodegroupUpdate(first, second));
+        verify(eks, never()).updateNodeGroup(any(), any(), any());
+
+        JsonNode released = props(NODES + template.formatted("2", "two"));
+        provisioner.provision(r, released, nodegroupUpdate(second, released));
+        provisioner.provision(r, first, nodegroupUpdate(none, first));
+        ArgumentCaptor<Nodegroup> request = ArgumentCaptor.forClass(Nodegroup.class);
+        verify(eks, times(2)).updateNodeGroup(eq("prod"), eq("workers"), request.capture());
+        assertNull(request.getAllValues().get(0).getLaunchTemplate());
+        assertEquals("two", request.getAllValues().get(0).getReleaseVersion());
+        assertEquals(Map.of("id", "lt-1", "version", "1"), request.getAllValues().get(1).getLaunchTemplate());
+    }
+
+    private static Nodegroup workers() {
+        Nodegroup workers = new Nodegroup();
+        workers.setNodegroupName("workers");
+        workers.setClusterName("prod");
+        workers.setNodegroupArn("arn:aws:eks:us-east-1:000000000000:nodegroup/prod/workers/uuid");
+        return workers;
+    }
+
+    private ProvisionContext nodegroupUpdate(JsonNode before, JsonNode after) {
+        return new ProvisionContext(ctx().engine(), "us-east-1", "000000000000", "my-stack", "prod/workers",
+                event -> { }, before, PropertyChanges.between("AWS::EKS::Nodegroup", true, before, after));
+    }
+
     @Test
     void deleteRemovesTheClusterByPhysicalId() {
         StackResource r = resource("AWS::EKS::Cluster", "Control");

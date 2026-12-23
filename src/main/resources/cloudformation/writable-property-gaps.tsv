@@ -236,21 +236,7 @@ AWS::EKS::Cluster	OutpostConfig	accepted and ignored
 AWS::EKS::Cluster	RemoteNetworkConfig	accepted and ignored
 AWS::EKS::Cluster	RollbackConfig	accepted and ignored
 AWS::EKS::Cluster	ZonalShiftConfig	accepted and ignored
-AWS::EKS::Nodegroup	AmiType	accepted and ignored
-AWS::EKS::Nodegroup	CapacityType	accepted and ignored
-AWS::EKS::Nodegroup	DiskSize	accepted and ignored
 AWS::EKS::Nodegroup	ForceUpdateEnabled	accepted and ignored
-AWS::EKS::Nodegroup	InstanceTypes	accepted and ignored
-AWS::EKS::Nodegroup	Labels	accepted and ignored
-AWS::EKS::Nodegroup	LaunchTemplate	accepted and ignored
-AWS::EKS::Nodegroup	NodeRepairConfig	accepted and ignored
-AWS::EKS::Nodegroup	ReleaseVersion	accepted and ignored
-AWS::EKS::Nodegroup	RemoteAccess	accepted and ignored
-AWS::EKS::Nodegroup	ScalingConfig	accepted and ignored
-AWS::EKS::Nodegroup	Taints	accepted and ignored
-AWS::EKS::Nodegroup	UpdateConfig	accepted and ignored
-AWS::EKS::Nodegroup	Version	accepted and ignored
-AWS::EKS::Nodegroup	WarmPoolConfig	accepted and ignored
 AWS::EMR::Cluster	AdditionalInfo	accepted with a warning and not stored, as Floci's RunJobFlow keeps none of it
 AWS::ElastiCache::CacheCluster	AZMode	accepted and ignored, a warning is logged
 AWS::ElastiCache::CacheCluster	AutoMinorVersionUpgrade	accepted and ignored

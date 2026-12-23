@@ -2168,6 +2168,26 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     /**
+     * Gives the EKS group {@code name} the sizes its node group was updated to. They are only what the group reports:
+     * the cluster's one node stays its instance. Does nothing when there is no EKS group of that name.
+     */
+    public void resizeEksManagedGroup(String region, String name, int minSize, int maxSize, int desiredCapacity) {
+        String key = asgKey(region, name);
+        synchronized (lockFor(region)) {
+            synchronized (lockFor(key)) {
+                AutoScalingGroup asg = groups.get(key);
+                if (asg == null || !asg.isEksManaged()) {
+                    return;
+                }
+                asg.setMinSize(minSize);
+                asg.setMaxSize(maxSize);
+                asg.setDesiredCapacity(desiredCapacity);
+                groups.put(key, asg);
+            }
+        }
+    }
+
+    /**
      * Puts {@code instance} in service in the EKS group {@code name}, unless it is a member already, and registers
      * it with the group's target groups and Classic Load Balancers. Does nothing when there is no EKS group of that
      * name.
