@@ -103,13 +103,19 @@ public class AutoScalingService implements PassedRoleLookup {
         this(groupChanges, elbV2Service, config, elbClassicService, null);
     }
 
-    @Inject
     AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
                        EmulatorConfig config, ElbClassicService elbClassicService,
                        AutoScalingEventPublisher eventPublisher) {
+        this(groupChanges, elbV2Service, config, elbClassicService, eventPublisher, null);
+    }
+
+    @Inject
+    AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                       EmulatorConfig config, ElbClassicService elbClassicService,
+                       AutoScalingEventPublisher eventPublisher, AutoScalingLifecycleNotifier lifecycleNotifier) {
         this(groupChanges, elbV2Service, config.services().autoscaling().maxCapacityReservationIds(),
                 config.services().autoscaling().multipleCapacityReservationScopes().orElse(List.of()),
-                elbClassicService, Clock.systemUTC(), eventPublisher);
+                elbClassicService, Clock.systemUTC(), eventPublisher, lifecycleNotifier);
     }
 
     AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service) {
@@ -144,7 +150,17 @@ public class AutoScalingService implements PassedRoleLookup {
                                int maxCapacityReservationIds, List<String> multipleCapacityReservationScopes,
                                ElbClassicService elbClassicService, Clock clock,
                                AutoScalingEventPublisher eventPublisher) {
+        this(groupChanges, elbV2Service, maxCapacityReservationIds, multipleCapacityReservationScopes,
+                elbClassicService, clock, eventPublisher, null);
+    }
+
+    private AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                               int maxCapacityReservationIds, List<String> multipleCapacityReservationScopes,
+                               ElbClassicService elbClassicService, Clock clock,
+                               AutoScalingEventPublisher eventPublisher,
+                               AutoScalingLifecycleNotifier lifecycleNotifier) {
         this.eventPublisher = eventPublisher;
+        this.lifecycleNotifier = lifecycleNotifier;
         if (maxCapacityReservationIds < 1) {
             throw new IllegalArgumentException("floci.services.autoscaling.max-capacity-reservation-ids must be positive");
         }
@@ -259,6 +275,7 @@ public class AutoScalingService implements PassedRoleLookup {
 
     private final ElbClassicService elbClassicService;
     private final AutoScalingEventPublisher eventPublisher;
+    private final AutoScalingLifecycleNotifier lifecycleNotifier;
 
     public AutoScalingService(ElbV2Service elbV2Service, ElbClassicService elbClassicService) {
         this(null, elbV2Service, 1, List.of(), elbClassicService);
@@ -2320,35 +2337,63 @@ public class AutoScalingService implements PassedRoleLookup {
                                   String transition, String notificationTargetArn,
                                   String roleArn, String notificationMetadata,
                                   Integer heartbeatTimeout, String defaultResult) {
+        // AWS publishes a test notification to the target before it stores the hook, so a target or role that
+        // fails stores nothing. It is sent outside the group's lock, which delivery to SNS or SQS must not hold.
+        String groupArn = null;
+        String testedTarget = null;
+        String testedRole = null;
         synchronized (lockFor(asgKey(region, asgName))) {
-            requireGroup(region, asgName);
-            validateLifecycleHookName(hookName);
-            if (heartbeatTimeout != null && (heartbeatTimeout < 30 || heartbeatTimeout > 7200)) {
-                throw new AwsException("ValidationError", "HeartbeatTimeout must be between 30 and 7200 seconds", 400);
+            LifecycleHook current = validatedLifecycleHook(region, asgName, hookName, transition,
+                    heartbeatTimeout, defaultResult);
+            if (lifecycleNotifier != null && (notificationTargetArn != null || roleArn != null)) {
+                testedTarget = notificationTargetArn != null
+                        ? notificationTargetArn : current.getNotificationTargetArn();
+                testedRole = roleArn != null ? roleArn : current.getRoleArn();
+                groupArn = requireGroup(region, asgName).getAutoScalingGroupArn();
             }
-            if (defaultResult != null && !Set.of("CONTINUE", "ABANDON").contains(defaultResult)) {
-                throw new AwsException("ValidationError", "DefaultResult must be CONTINUE or ABANDON", 400);
-            }
-            String key = hookKey(region, asgName, hookName);
-            LifecycleHook hook = hooks.getOrDefault(key, new LifecycleHook());
-            if (transition != null && !Set.of("autoscaling:EC2_INSTANCE_LAUNCHING",
-                    "autoscaling:EC2_INSTANCE_TERMINATING").contains(transition)) {
-                throw new AwsException("ValidationError", "Invalid LifecycleTransition", 400);
-            }
-            if (transition == null && hook.getLifecycleTransition() == null) {
-                throw new AwsException("ValidationError", "LifecycleTransition is required for a new hook", 400);
-            }
+        }
+        if (AutoScalingLifecycleNotifier.delivers(testedTarget)) {
+            lifecycleNotifier.testNotification(groupArn, asgName, testedTarget, testedRole);
+        }
+        synchronized (lockFor(asgKey(region, asgName))) {
+            LifecycleHook hook = validatedLifecycleHook(region, asgName, hookName, transition,
+                    heartbeatTimeout, defaultResult);
             hook.setLifecycleHookName(hookName);
             hook.setAutoScalingGroupName(asgName);
             if (transition != null) { hook.setLifecycleTransition(transition); }
-            if (notificationTargetArn != null) { hook.setNotificationTargetArn(notificationTargetArn); }
+            // An empty string removes the target, as the PutLifecycleHook reference describes.
+            if (notificationTargetArn != null) {
+                hook.setNotificationTargetArn(notificationTargetArn.isEmpty() ? null : notificationTargetArn);
+            }
             if (roleArn != null) { hook.setRoleArn(roleArn); }
             if (notificationMetadata != null) { hook.setNotificationMetadata(notificationMetadata); }
             if (heartbeatTimeout != null) { hook.setHeartbeatTimeout(heartbeatTimeout); }
             if (defaultResult != null) { hook.setDefaultResult(defaultResult); }
             hook.setGlobalTimeout(Math.min(172800, hook.getHeartbeatTimeout() * 100));
-            hooks.put(key, hook);
+            hooks.put(hookKey(region, asgName, hookName), hook);
         }
+    }
+
+    /** The stored hook {@code hookName} names, or a new one, once the group exists and the request is valid. */
+    private LifecycleHook validatedLifecycleHook(String region, String asgName, String hookName,
+                                                 String transition, Integer heartbeatTimeout, String defaultResult) {
+        requireGroup(region, asgName);
+        validateLifecycleHookName(hookName);
+        if (heartbeatTimeout != null && (heartbeatTimeout < 30 || heartbeatTimeout > 7200)) {
+            throw new AwsException("ValidationError", "HeartbeatTimeout must be between 30 and 7200 seconds", 400);
+        }
+        if (defaultResult != null && !Set.of("CONTINUE", "ABANDON").contains(defaultResult)) {
+            throw new AwsException("ValidationError", "DefaultResult must be CONTINUE or ABANDON", 400);
+        }
+        LifecycleHook hook = hooks.getOrDefault(hookKey(region, asgName, hookName), new LifecycleHook());
+        if (transition != null && !Set.of("autoscaling:EC2_INSTANCE_LAUNCHING",
+                "autoscaling:EC2_INSTANCE_TERMINATING").contains(transition)) {
+            throw new AwsException("ValidationError", "Invalid LifecycleTransition", 400);
+        }
+        if (transition == null && hook.getLifecycleTransition() == null) {
+            throw new AwsException("ValidationError", "LifecycleTransition is required for a new hook", 400);
+        }
+        return hook;
     }
 
     public void deleteLifecycleHook(String region, String asgName, String hookName) {

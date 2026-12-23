@@ -355,7 +355,7 @@ always excludes `Standby` members, including when `Wait` (the AWS default) or
 
 | Operation | Notes |
 |---|---|
-| `PutLifecycleHook` | Creates or updates a hook: `LifecycleTransition`, `DefaultResult`, `HeartbeatTimeout` |
+| `PutLifecycleHook` | Creates or updates a hook: `LifecycleTransition`, `DefaultResult`, `HeartbeatTimeout`, `NotificationTargetARN`, `RoleARN`, `NotificationMetadata`. An empty `NotificationTargetARN` removes the target. A hook with an SNS topic or SQS queue target sends it a test notification first; see below |
 | `DescribeLifecycleHooks` | Lists hooks for a group |
 | `DeleteLifecycleHook` | Removes a hook |
 | `CompleteLifecycleAction` | Signals `CONTINUE` or `ABANDON` for a pending lifecycle action |
@@ -376,8 +376,28 @@ tokens, deadlines and results are stored with the owning instance.
 
 CodeDeploy installs and completes managed launch hooks for its attached deployment
 groups; see [Auto Scaling launch deployments](codedeploy.md#auto-scaling-launch-deployments).
-Termination lifecycle actions and lifecycle notification delivery to SNS or SQS
-are not implemented yet.
+Termination lifecycle actions are not implemented yet.
+
+#### Notification targets
+
+A hook's `NotificationTargetARN` can name an SNS topic or an SQS queue in the group's
+Region, and `RoleARN` the role Auto Scaling assumes to send to it. When
+`PutLifecycleHook` names a target, Floci sends the test notification before it stores
+the hook, as the role: `Service`, `Time`, `RequestId`, `Event`
+(`autoscaling:TEST_NOTIFICATION`), `AccountId`, `AutoScalingGroupName` and
+`AutoScalingGroupARN`, as the
+[Auto Scaling user guide](https://docs.aws.amazon.com/autoscaling/ec2/userguide/prepare-for-lifecycle-notifications.html)
+lists them. An SNS topic receives them as `Key: value` lines, and an SQS queue as a JSON
+object with the same members. A request that updates only the role or only the target
+tests the pair the hook will have. A target or role that fails the test leaves the hook
+as it was and answers `ValidationError`, naming the reason.
+
+The test fails when the target is not in the group's Region or does not exist, or
+refuses the message. With [IAM enforcement](iam.md) on, it also fails when the role is
+not in the group's account, does not trust `autoscaling.amazonaws.com`, or is not
+allowed `sns:Publish` on the topic or `sqs:SendMessage` and `sqs:GetQueueUrl` on the
+queue, and when the target's KMS key does not allow the role. A target that is neither a
+topic nor a queue, such as a Lambda function, is stored without a test and is not sent to.
 
 ### Scaling Policies
 

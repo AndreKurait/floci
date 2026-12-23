@@ -1450,7 +1450,9 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aServiceLinkedRoleOtherThanTheDefaultAndALifecycleHooksRoleNeedPassRoleForAutoScaling() {
-        String hookRole = role("asg-hook");
+        String queueArn = queue("passrole-hook-queue-" + suffix());
+        String hookRole = autoScalingRole("asg-hook", queueArn);
+        String untrustedRole = role("asg-hook-untrusted");
         String configuration = "passrole-plain-config-" + suffix();
         admin("autoscaling").formParam("Action", "CreateLaunchConfiguration")
                 .formParam("LaunchConfigurationName", configuration).formParam("ImageId", IMAGE)
@@ -1478,9 +1480,13 @@ class IamPassRoleEnforcementIntegrationTest {
         cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteAutoScalingGroup")
                 .formParam("AutoScalingGroupName", group).formParam("ForceDelete", "true").post("/"));
 
-        denied(lifecycleHook(user, group, hookRole).then());
-        user.policy(allow("autoscaling:PutLifecycleHook", "*") + "," + passRole(hookRole, AUTOSCALING));
-        lifecycleHook(user, group, hookRole).then().statusCode(200);
+        denied(lifecycleHook(user, group, hookRole, queueArn).then());
+        user.policy(allow("autoscaling:PutLifecycleHook", "*") + "," + passRole(hookRole, AUTOSCALING) + ","
+                + passRole(untrustedRole, AUTOSCALING));
+        // Auto Scaling publishes a test notification as the role, so a role it cannot assume refuses the hook.
+        lifecycleHook(user, group, untrustedRole, queueArn).then().statusCode(400)
+                .body(containsString("does not trust autoscaling.amazonaws.com"));
+        lifecycleHook(user, group, hookRole, queueArn).then().statusCode(200);
     }
 
     @Test
@@ -1734,11 +1740,11 @@ class IamPassRoleEnforcementIntegrationTest {
                 .formParam("AvailabilityZones.member.1", "us-east-1a");
     }
 
-    private static Response lifecycleHook(User user, String group, String role) {
+    private static Response lifecycleHook(User user, String group, String role, String queueArn) {
         return user.autoscaling("PutLifecycleHook").formParam("AutoScalingGroupName", group)
                 .formParam("LifecycleHookName", "launch")
                 .formParam("LifecycleTransition", "autoscaling:EC2_INSTANCE_LAUNCHING")
-                .formParam("NotificationTargetARN", QUEUE_ARN).formParam("RoleARN", role).post("/");
+                .formParam("NotificationTargetARN", queueArn).formParam("RoleARN", role).post("/");
     }
 
     private String spotProfileArn(User user, String selector, String profile) {
@@ -2375,6 +2381,24 @@ class IamPassRoleEnforcementIntegrationTest {
         return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, path, name + "-" + suffix(),
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
                         + "\"Resource\":\"*\"}]}");
+    }
+
+    /** A queue in the account, deleted with the test, and its ARN. */
+    private String queue(String name) {
+        String url = admin("sqs").formParam("Action", "CreateQueue").formParam("QueueName", name).post("/")
+                .then().statusCode(200).extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> admin("sqs").formParam("Action", "DeleteQueue").formParam("QueueUrl", url)
+                .post("/"));
+        return "arn:aws:sqs:us-east-1:" + ACCOUNT + ":" + name;
+    }
+
+    /** A role Auto Scaling can assume to send to the queue {@code queueArn}, as a lifecycle hook's role has to be. */
+    private String autoScalingRole(String name, String queueArn) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":"
+                        + "{\"Service\":\"" + AUTOSCALING + "\"},\"Action\":\"sts:AssumeRole\"}]}",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":"
+                        + "[\"sqs:SendMessage\",\"sqs:GetQueueUrl\"],\"Resource\":\"" + queueArn + "\"}]}");
     }
 
     /** A role Lambda can assume, as a function's execution role has to be. */
