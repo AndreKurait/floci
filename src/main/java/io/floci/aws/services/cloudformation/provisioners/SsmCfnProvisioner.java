@@ -76,15 +76,16 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         if (type == null) {
             type = "String";
         }
+        String description = ctx.resolveOptional(props, "Description");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         SsmService.validateTagKeys(tags);
         // A dispatcher stub created nothing, so a parameter that takes over its id is a create.
         if (ctx.isUpdate() && !change.replaces() && !CfnResourceDispatcher.isStub(name, attributesBefore)) {
             snapshotBeforeUpdate(r, name, attributesBefore, tags.keySet(), ctx.region());
-            ssmService.putParameter(name, value, type, null, true, ctx.region());
+            ssmService.putParameter(name, value, type, description, true, ctx.region());
             reconcileTags(name, templateTagKeys(attributesBefore), tags, ctx.region());
         } else {
-            ssmService.putParameter(name, value, type, null, false, tags, ctx.region());
+            ssmService.putParameter(name, value, type, description, false, tags, ctx.region());
         }
         r.setPhysicalId(name);
         r.getAttributes().put("Name", name);

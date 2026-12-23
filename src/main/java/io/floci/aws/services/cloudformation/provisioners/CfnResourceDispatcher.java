@@ -132,7 +132,7 @@ public class CfnResourceDispatcher {
      *
      * <p>A resource whose properties set one that Floci accepts and does not apply, as
      * {@link CfnIgnoredProperties} lists them, is provisioned without it, logged at warn and carrying
-     * a status reason that names it. With
+     * a status reason that names it, unless it gives a value of {@link CfnNoEffectValues}. With
      * {@code floci.services.cloudformation.allow-ignored-properties} off it comes back
      * {@code CREATE_FAILED} instead, before anything is provisioned.
      */
@@ -257,7 +257,10 @@ public class CfnResourceDispatcher {
         try {
             CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
             if (owner != null) {
-                List<String> ignored = inStack ? CfnIgnoredProperties.setIn(resourceType, properties) : List.of();
+                List<String> ignored = inStack
+                        ? withoutNoEffectValues(CfnIgnoredProperties.setIn(resourceType, properties), logicalId,
+                                resourceType, properties, engine)
+                        : List.of();
                 if (!ignored.isEmpty() && !ignoredPropertiesAllowed()) {
                     // Before the provisioner runs, so nothing is created for a resource the stack
                     // then rolls back.
@@ -406,6 +409,12 @@ public class CfnResourceDispatcher {
      */
     private boolean ignoredPropertiesAllowed() {
         return config == null || config.services().cloudformation().allowIgnoredProperties();
+    }
+
+    private static List<String> withoutNoEffectValues(List<String> ignored, String logicalId, String resourceType,
+                                                      JsonNode properties, CloudFormationTemplateEngine engine) {
+        return ignored.stream().filter(property -> !CfnNoEffectValues.contains(resourceType, property, logicalId,
+                properties.get(property), engine)).toList();
     }
 
     /** What Floci says about the properties of a resource it accepts and does not apply. */

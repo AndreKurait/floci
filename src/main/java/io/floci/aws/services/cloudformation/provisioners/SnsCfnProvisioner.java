@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -447,6 +448,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         String topicArn = ctx.engine().resolve(props.path("TopicArn"));
         String protocol = ctx.engine().resolve(props.path("Protocol"));
         String endpoint = ctx.engine().resolve(props.path("Endpoint"));
+        // The Region the topic resides in, which is where the subscription lives.
+        String declaredRegion = ctx.resolveOptional(props, "Region");
+        String region = declaredRegion == null || declaredRegion.isBlank() ? ctx.region() : declaredRegion;
 
         Map<String, String> attributes = new HashMap<>();
         // FilterPolicy and RedrivePolicy are JSON documents, so they go through
@@ -476,11 +480,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             subscriptionArn = ctx.priorPhysicalId();
             // A subscription removed outside the stack is not updated or adopted: NotFound before any write.
-            snsService.getSubscriptionAttributes(subscriptionArn, ctx.region());
+            snsService.getSubscriptionAttributes(subscriptionArn, region);
             // Validate the firehose role before changing other attributes, including a removed role.
             if (attributes.containsKey("SubscriptionRoleArn") || ctx.previouslyDeclared("SubscriptionRoleArn")) {
                 snsService.setSubscriptionAttribute(subscriptionArn, "SubscriptionRoleArn",
-                        attributes.getOrDefault("SubscriptionRoleArn", ""), ctx.region());
+                        attributes.getOrDefault("SubscriptionRoleArn", ""), region);
             }
             Map<String, String> desired = new HashMap<>(attributes);
             desired.remove("SubscriptionRoleArn");
@@ -496,10 +500,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 desired.put("FilterPolicyScope", "MessageAttributes");
             }
             desired.forEach((name, value) ->
-                    snsService.setSubscriptionAttribute(subscriptionArn, name, value, ctx.region()));
+                    snsService.setSubscriptionAttribute(subscriptionArn, name, value, region));
         } else {
             SnsService.SubscriptionCreation creation =
-                    snsService.subscribeWithStatus(topicArn, protocol, endpoint, ctx.region(), attributes);
+                    snsService.subscribeWithStatus(topicArn, protocol, endpoint, region, attributes);
             subscriptionArn = creation.subscription().getSubscriptionArn();
             created = creation.created();
         }
@@ -544,7 +548,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             case TOPIC -> CfnDeletes.safeDelete("topic", physicalId,
                     () -> snsService.deleteTopic(physicalId, region), "NotFound");
             case SUBSCRIPTION -> CfnDeletes.safeDelete("subscription", physicalId,
-                    () -> snsService.unsubscribe(physicalId, region), "NotFound");
+                    () -> snsService.unsubscribe(physicalId, AwsArnUtils.regionOrDefault(physicalId, region)),
+                    "NotFound");
             // No entity to remove; the topics keep the last policy written.
             case TOPIC_POLICY -> { }
             default -> throw new IllegalStateException(

@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -91,6 +92,7 @@ public class CloudFormationTemplateEngine {
     private final AttributeValueResolver attributeValueResolver;
     private final boolean retainFailedResources;
     private final List<String> unresolvedIntrinsics = new ArrayList<>();
+    private JsonNode templateResources = MissingNode.getInstance();
     /**
      * Above zero while an intrinsic-only property or {@code Fn::GetStackOutput}'s arguments resolve,
      * including nested intrinsic calls.
@@ -231,6 +233,29 @@ public class CloudFormationTemplateEngine {
         this.parameterTypes = parameterTypes;
         this.attributeValueResolver = attributeValueResolver;
         this.retainFailedResources = retainFailedResources;
+    }
+
+    /** Gives the engine the template's {@code Resources}, which {@link #declared} reads. */
+    public CloudFormationTemplateEngine withTemplateResources(JsonNode resources) {
+        templateResources = resources;
+        return this;
+    }
+
+    /**
+     * The unresolved properties of the resources of {@code type} that the template declares, by logical id, without
+     * those a condition leaves out. Empty when the engine serves no stack's template.
+     */
+    public Map<String, JsonNode> declared(String type) {
+        Map<String, JsonNode> declared = new LinkedHashMap<>();
+        templateResources.properties().forEach(entry -> {
+            JsonNode definition = entry.getValue();
+            String condition = JsonNodes.asText(definition.path("Condition"), null);
+            if (type.equals(JsonNodes.asText(definition.path("Type")))
+                    && (condition == null || conditions.getOrDefault(condition, false))) {
+                declared.put(entry.getKey(), definition.path("Properties"));
+            }
+        });
+        return declared;
     }
 
     public boolean retainFailedResources() {

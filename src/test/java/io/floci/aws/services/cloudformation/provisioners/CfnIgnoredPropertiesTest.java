@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -26,6 +27,7 @@ import static org.mockito.Mockito.when;
 class CfnIgnoredPropertiesTest {
 
     private static final String VAULT = "AWS::Backup::BackupVault";
+    private static final String EIP = "AWS::EC2::EIP";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -107,6 +109,26 @@ class CfnIgnoredPropertiesTest {
     }
 
     @Test
+    void aValueThatChangesNothingIsNeitherNamedNorRefused() {
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone("000000000000", "us-east-1",
+                "my-stack", mapper, value -> value);
+        ObjectNode properties = mapper.createObjectNode().put("Domain", "vpc");
+
+        StackResource resource = dispatcher(new Recording(null, EIP), config(false)).provision("Address", EIP,
+                properties, engine, "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("CREATE_COMPLETE", resource.getStatus());
+        assertNull(resource.getStatusReason());
+
+        properties.put("PublicIpv4Pool", "pool");
+        resource = dispatcher(new Recording(null, EIP), config(true)).provision("Address", EIP, properties, engine,
+                "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("Floci does not apply this property of AWS::EC2::EIP: PublicIpv4Pool. It was accepted and has "
+                + "no effect.", resource.getStatusReason());
+    }
+
+    @Test
     void cloudControlCreatesTheResourceWithoutNamingOrRefusingThem() {
         Recording vault = new Recording(null);
         ObjectNode properties = mapper.createObjectNode().put("BackupVaultName", "vault");
@@ -131,18 +153,24 @@ class CfnIgnoredPropertiesTest {
         return config;
     }
 
-    /** A provisioner of {@value #VAULT} that records whether it ran, and gives the reason it is handed, if any. */
+    /** A provisioner that records whether it ran, and gives the reason it is handed, if any. */
     private static final class Recording implements CfnResourceProvisioner {
         private final String reason;
+        private final String type;
         private boolean provisioned;
 
         private Recording(String reason) {
+            this(reason, VAULT);
+        }
+
+        private Recording(String reason, String type) {
             this.reason = reason;
+            this.type = type;
         }
 
         @Override
         public Set<String> resourceTypes() {
-            return Set.of(VAULT);
+            return Set.of(type);
         }
 
         @Override

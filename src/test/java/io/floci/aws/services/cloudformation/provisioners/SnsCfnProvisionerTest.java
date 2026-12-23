@@ -678,6 +678,39 @@ class SnsCfnProvisionerTest {
         verify(sns).subscribe("t", "sqs", "e", REGION, Map.of());
     }
 
+    @ParameterizedTest
+    @CsvSource({"us-west-2, us-west-2", "us-east-1, us-east-1", "'', us-east-1"})
+    void aSubscriptionIsMadeInTheRegionTheTopicResidesIn(String declared, String expected) {
+        when(sns.subscribeWithStatus(anyString(), anyString(), anyString(), eq(expected), anyMap()))
+                .thenReturn(new SnsService.SubscriptionCreation(subscription("arn:sub"), true));
+
+        StackResource r = provision("AWS::SNS::Subscription", """
+                {"TopicArn": "t", "Protocol": "sqs", "Endpoint": "e", "Region": "%s"}
+                """.formatted(declared));
+
+        verify(sns).subscribeWithStatus("t", "sqs", "e", expected, Map.of());
+        assertEquals("arn:sub", r.getPhysicalId());
+    }
+
+    @Test
+    void aSubscriptionIsUpdatedAndDeletedInTheRegionOfItsTopic() {
+        String arn = "arn:aws:sns:us-west-2:000000000000:events:1";
+        StackResource r = new StackResource();
+        r.setLogicalId("Sub");
+        r.setResourceType("AWS::SNS::Subscription");
+        r.setPhysicalId(arn);
+        r.setAttributes(new HashMap<>());
+
+        provisioner.provision(r, props("""
+                {"TopicArn": "t", "Protocol": "sqs", "Endpoint": "e", "Region": "us-west-2", "RawMessageDelivery": "true"}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", arn));
+        provisioner.delete("AWS::SNS::Subscription", arn, REGION);
+
+        verify(sns).setSubscriptionAttribute(arn, "RawMessageDelivery", "true", "us-west-2");
+        verify(sns).unsubscribe(arn, "us-west-2");
+        verify(sns, never()).subscribeWithStatus(anyString(), anyString(), anyString(), anyString(), anyMap());
+    }
+
     @Test
     void subscriptionRefIsTheSubscriptionArn() {
         when(sns.subscribe(eq(TOPIC_ARN), eq("sqs"), eq("arn:queue"), eq(REGION), anyMap()))

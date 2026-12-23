@@ -400,7 +400,7 @@ establish State Manager inventory collection.
 Like AWS's resource handler, `AWS::SSM::Parameter` is created with one `PutParameter` that carries
 the template's tags and does not overwrite. A name that already exists outside the stack fails the
 resource with `ParameterAlreadyExists`; the stack never overwrites, adopts or deletes that
-parameter. Floci applies the `Name`, `Type`, `Value` and `Tags` properties.
+parameter. Floci applies the `Name`, `Type`, `Value`, `Description` and `Tags` properties.
 
 An update that keeps `Name` overwrites the parameter. When a later resource fails the update, the
 rollback writes the prior value and settings back, as a new SSM version when they changed (the
@@ -437,7 +437,7 @@ cross-resource references.
 | S3 | `Bucket`, `BucketPolicy` (document stored on the bucket; S3 does not evaluate it) |
 | S3 Vectors | `VectorBucket`, `Index` |
 | SQS | `Queue`, `QueuePolicy` (applies policies to queues; reconciles targets on update, restores policies on rollback, and detaches on delete) |
-| SNS | `Topic`, `Subscription`, `TopicPolicy` |
+| SNS | `Topic`, `Subscription` (`Region` is the Region of the topic, and the stack's own when it is left out), `TopicPolicy` |
 | SES | `ConfigurationSet` (Ref returns the set name; `Tags` and every option property are applied on create and updated in place, a dropped option goes back to its default and only the tag keys the stack declared are removed; `SuppressionOptions.ValidationOptions` is accepted and not stored), `ConfigurationSetEventDestination`, `EmailIdentity` (BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS's region- and identity-specific zone assignment), `ReceiptRule` (stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery) |
 | DynamoDB | `Table` (`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one; `TimeToLiveSpecification`, `PointInTimeRecoverySpecification` (recovery on or off with its `RecoveryPeriodInDays`, turned off when an update removes the block), `DeletionProtectionEnabled` and `KinesisStreamSpecification` applied on create and update; failed updates restore prior settings; deletion fails while protection is enabled; rename an enabled TTL attribute by disabling it in one update and enabling the new attribute in a later one; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded; `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting; a `StreamSpecification` `ResourcePolicy` applied to the table's stream on create and update, and detached when an update removes it; a stream switched off keeps its policy, as on AWS), `GlobalTable` (`SSESpecification` applied on create, not on update, with the AWS managed key; a replica's own `SSESpecification` is not read; the `ResourcePolicy` of the replica in the stack's Region applied on create and update, and detached when an update removes it, and that replica's `ReplicaStreamSpecification` `ResourcePolicy` applied to the table's stream the same way; another Region's replica policies are not attached, which a stack event says) |
 | Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `ResourcePolicy` (full function, version and alias ARNs only, as Lambda takes them; overwrites the target's existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))), `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
@@ -532,7 +532,16 @@ Floci does not apply these properties of AWS::S3::Bucket: MetricsConfigurations.
 The properties are the ones listed in `src/main/resources/cloudformation/writable-property-gaps.tsv`
 (see [Properties and `AWS::NoValue`](#properties-and-awsnovalue)), except those it records as rejected
 with a ValidationError, which already fail the resource with an error of their own. A property given
-as `AWS::NoValue` is not set, so it is not named.
+as `AWS::NoValue` is not set, so it is not named. Neither is one whose value asks for what Floci does
+anyway:
+
+| Property | Value | AWS documentation |
+|---|---|---|
+| `Domain` of `AWS::EC2::EIP` | `vpc` | [AWS::EC2::EIP](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-eip.html) |
+| `EndpointAccessMode` of `AWS::ApiGateway::DomainName` | `BASIC`, without the checks of `STRICT` | [Endpoint access mode](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies.html) |
+| `FailOnWarnings` of `AWS::ApiGateway::RestApi` | `false`, the default | [AWS::ApiGateway::RestApi](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigateway-restapi.html) |
+| `EnableECSManagedTags` of `AWS::ECS::Service` | `false` | [AWS::ECS::Service](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ecs-service.html) |
+| `StageKeys` of `AWS::ApiGateway::ApiKey` | stages that usage plans of the same template give the key, through `AWS::ApiGateway::UsagePlanKey` | [AWS::ApiGateway::ApiKey](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigateway-apikey.html), which calls `StageKeys` deprecated for usage plans |
 
 Set `floci.services.cloudformation.allow-ignored-properties` to `false`
 (`FLOCI_SERVICES_CLOUDFORMATION_ALLOW_IGNORED_PROPERTIES=false`) to fail such a resource instead,

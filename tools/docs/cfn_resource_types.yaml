@@ -211,6 +211,7 @@ notes:
   AWS::SSM::PatchBaseline: 'backed by SSM configuration, tags and patch-group bindings; OperatingSystem changes replace the baseline; DefaultBaseline only registers a default; does not execute patches on managed nodes'
   AWS::SSM::ResourceDataSync: 'owns SSM inventory delivery configuration with legacy or nested S3 destinations; destination changes require replacement; checks SSM admission status; does not collect guest inventory'
   AWS::S3::BucketPolicy: document stored on the bucket; S3 does not evaluate it
+  AWS::SNS::Subscription: '`Region` is the Region of the topic, and the stack''s own when it is left out'
   AWS::SQS::QueuePolicy: applies policies to queues; reconciles targets on update, restores policies on rollback, and detaches on delete
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back

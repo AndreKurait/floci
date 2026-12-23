@@ -5739,7 +5739,7 @@ public class CloudFormationService implements ResourceProvider {
                 (name, output, outputRegion, roleArn) ->
                         resolveStackOutput(accountId, name, output, outputRegion, roleArn, identity),
                 parameterTypes,
-                resourceValueResolver(resources), retainFailedResources);
+                resourceValueResolver(resources), retainFailedResources).withTemplateResources(resources);
     }
 
     /**

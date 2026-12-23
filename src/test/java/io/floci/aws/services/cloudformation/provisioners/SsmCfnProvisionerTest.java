@@ -141,6 +141,15 @@ class SsmCfnProvisionerTest {
     }
 
     @Test
+    void theDescriptionIsStoredOnACreateAndOnAnUpdate() {
+        provisioner.provision(parameter(null, null), props().put("Description", "first"), ctx());
+        provisioner.provision(parameter(NAME, null), props().put("Description", "second"), updateCtx());
+
+        verify(ssm).putParameter(NAME, "v", "String", "first", false, Map.of(), REGION);
+        verify(ssm).putParameter(NAME, "v", "String", "second", true, REGION);
+    }
+
+    @Test
     void aNameWithSurroundingSpacesIsRecordedAsTheNameSsmStores() {
         StackResource r = parameter(null, null);
 
