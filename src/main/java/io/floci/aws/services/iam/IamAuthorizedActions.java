@@ -809,7 +809,10 @@ public final class IamAuthorizedActions {
      * <p>With {@code always}, every request of the operation needs the action, whatever it sets, and the companion
      * names no source: a CloudWatch PromQL query needs {@code cloudwatch:ListMetrics} beside
      * {@code cloudwatch:GetMetricData}, as the user guide's PromQL permissions say ("To execute PromQL queries, you
-     * need both cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions").
+     * need both cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions"). It may name {@code types} too: a
+     * DynamoDB StartBulkPutItems, checked as {@code dynamodb:BulkPutItems} on its table, needs
+     * {@code dynamodb:StartBulkOperation} on the {@code bulk-operation} it makes, whose ID no request names, so a
+     * policy must grant it on {@code bulk-operation/*}.
      *
      * <p>A companion with {@code types}, the resource types the Service Reference gives its action, is checked on the
      * resources of those types the operation acts on, or else on the ones of them it creates
@@ -2986,8 +2989,10 @@ public final class IamAuthorizedActions {
                     continue;
                 }
                 if (always) {
+                    List<String> types = texts(companion.path("types"));
                     if (member != null || attribute != null || claim != null || key != null || carried != null
-                            || !anyResource && companion.has("keys")) {
+                            || !anyResource && companion.has("keys")
+                            || companion.has("types") && (anyResource || types.isEmpty())) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion every request needs that also names a source");
                     }
@@ -2997,7 +3002,7 @@ public final class IamAuthorizedActions {
                                     + operation.getKey(), companion.path("keys")))
                             : Companion.onEveryRequest(
                                     actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
-                                    List.of()));
+                                    types));
                     continue;
                 }
                 List<String> values = new ArrayList<>();

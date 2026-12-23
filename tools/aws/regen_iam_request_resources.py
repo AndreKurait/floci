@@ -4983,19 +4983,40 @@ def made_as_answered(operation: str, types: list[str], formats: dict[str, str],
     name = operation.split(":", 1)[1]
     if types or not models or not any(stem(member) == "tag" for member in member_shapes(models, name)):
         return []
-    found: set[str] = set()
+    found = {kind for kind in formats for shape, field in answered_arns(name, models)
+             if field == stem(kind) and related(shape, stem(kind))}
+    return [{"type": found.pop(), "fill": {}}] if len(found) == 1 else []
+
+
+def answered_arns(name: str, models: dict[str, dict]) -> set[tuple[str, str]]:
+    """Each ARN an operation answers in a structure of its response, as the stems of the structure's shape and of the
+    member holding it."""
+    found: set[tuple[str, str]] = set()
     for model in models.values():
         spec = model["operations"].get(name)
         if spec is None or "output" not in spec:
             continue
         for answered in model["shapes"][spec["output"]["shape"]].get("members", {}).values():
             shape = model["shapes"].get(answered["shape"], {})
-            if shape.get("type") != "structure":
-                continue
-            found |= {kind for kind in formats for field in shape.get("members", {})
-                      if re.search(r"Arn$", field) and stem(field) == stem(kind)
-                      and related(stem(answered["shape"]), stem(kind))}
-    return [{"type": found.pop(), "fill": {}}] if len(found) == 1 else []
+            if shape.get("type") == "structure":
+                found |= {(stem(answered["shape"]), stem(field)) for field in shape.get("members", {})
+                          if field.endswith("Arn")}
+    return found
+
+
+def made_for_companions(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
+                        needed: list[dict]) -> list[dict]:
+    """The resource an operation makes that an action it needs beside its own acts on (`needed`, its `companions` in
+    the authorized-actions table), when every request needs that action, its own action acts on no such type and its
+    response answers the ARN of the one it made, whose variables its service mints. DynamoDB's `StartBulkPutItems`,
+    checked as `dynamodb:BulkPutItems` on its table, needs `dynamodb:StartBulkOperation` on the `bulk-operation` it
+    answers."""
+    kinds = {kind for companion in needed if companion.get("always") for kind in companion.get("types", [])}
+    if not kinds - set(types):
+        return []
+    answered = {field for _, field in answered_arns(operation.split(":", 1)[1], models)}
+    return [{"type": kind, "fill": {}} for kind in sorted(kinds - set(types)) if kind in formats
+            and stem(kind) in answered]
 
 
 def minted_by_the_create(models: dict[str, dict] | None, operation: str) -> set[str]:
@@ -5543,6 +5564,18 @@ def query_list_members(operation: str, models: dict[str, dict], paths: set[str])
     return dict(sorted(result.items()))
 
 
+@functools.cache
+def _companions() -> dict[str, dict[str, list[dict]]]:
+    """The authorized-actions table's `companions`, read as it stands."""
+    return json.loads(AUTHORIZED_ACTIONS.read_text(encoding="utf-8")).get("companions", {})
+
+
+def companions_of(operation: str) -> list[dict]:
+    """The actions the authorized-actions table says the operation needs beside its own."""
+    namespace, name = operation.split(":", 1)
+    return _companions().get(namespace, {}).get(name, [])
+
+
 def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: dict[str, dict],
               known: dict[str, str] | IdPrefixes | None = None, forwarded: dict[str, dict] | None = None,
               routed: list[dict] | None = None) -> dict:
@@ -5707,6 +5740,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         operation, types, routed, formats, models, upstream["action"]) if routed is not None else makes_for(
         operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
         alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
+    makes = makes or made_for_companions(operation, types, formats, models, companions_of(operation))
     if makes:
         entry["makes"] = makes
     named = _named(resources) | _named(creates) | _named(makes)

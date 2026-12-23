@@ -20,14 +20,47 @@ resource-based policy.</p></div></div><p>Type: String</p></dd>
 EXPECTED = [{"operation": "CreateTable",
              "permissions": [{"action": "dynamodb:PutResourcePolicy", "member": "ResourcePolicy"}]}]
 
+BULK_PAGE = """
+<h2 id="BulkPutItems.Considerations.IAM">IAM permissions</h2>
+<p>Bulk put items requires the following IAM actions. A minimum policy must include all five.</p>
+<table><thead><tr><th>Action</th><th>Scope</th><th>Description</th></tr></thead>
+<tr><td tabindex="-1"><code class="code">dynamodb:StartBulkOperation</code></td>
+<td tabindex="-1"><code class="code">bulk-operation/*</code></td>
+<td tabindex="-1">Required to start a bulk put
+items operation.</td></tr>
+<tr><td tabindex="-1"><code class="code">dynamodb:BulkPutItems</code></td><td tabindex="-1">The target table</td>
+<td tabindex="-1">Required to write items.</td></tr></table>
+<p>In addition to the DynamoDB actions, the IAM principal that calls <code class="code">StartBulkPutItems</code>
+needs the Amazon S3 permissions in the example policy.</p>
+<h3 id="BulkPutItems.Considerations.IAM.Example">Example IAM policy</h3>
+<table><tr><td>dynamodb:ListTables</td></tr></table>
+"""
+
 
 def test_fetches_the_api_page_and_parses_the_member_note():
-    fetched = f.fetch_all({URL: PAGE}.__getitem__)
+    fetched = f.fetch_all({URL: PAGE, f.BULK_PAGE: BULK_PAGE}.__getitem__)
     document = f.build(fetched.__getitem__)
     assert document["required"] == EXPECTED
     assert not f.stale(document, fetched)
     fetched[URL] = PAGE.replace("PutResourcePolicy", "UpdateTable")
     assert f.stale(document, fetched)
+
+
+def test_reads_the_actions_bulk_put_items_needs_and_what_each_is_granted_on():
+    assert f.read_bulk(BULK_PAGE) == {"page": f.BULK_PAGE, "operation": "StartBulkPutItems", "actions": [
+        {"action": "dynamodb:StartBulkOperation", "scope": "bulk-operation/*",
+         "text": "Required to start a bulk put items operation."},
+        {"action": "dynamodb:BulkPutItems", "scope": "The target table", "text": "Required to write items."}]}
+
+
+@pytest.mark.parametrize("words, changed", [
+    ("requires the following IAM actions", "needs these IAM actions"),
+    ("the IAM principal that calls", "a caller of"),
+    ("dynamodb:BulkPutItems", "BulkPutItems"),
+    ("BulkPutItems.Considerations.IAM\"", "BulkPutItems.Considerations.Permissions\"")])
+def test_refuses_a_reworded_bulk_page(words, changed):
+    with pytest.raises(ValueError, match="layout changed"):
+        f.read_bulk(BULK_PAGE.replace(words, changed))
 
 
 def test_refuses_a_note_naming_another_operation_as_its_own():

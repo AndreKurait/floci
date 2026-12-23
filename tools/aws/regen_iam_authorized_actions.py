@@ -54,6 +54,16 @@ Two kinds of listed action do not count towards "exactly one":
   and modify budgets", adding "Creating a budget with tags also requires the 'budgets:TagResource'
   permission".
 
+Several actions, none of the operation's own name, still answer where the operation's name holds one of them as a word:
+the one it starts with (CloudFront's CreateDistributionWithTags is `cloudfront:CreateDistribution`), or else the one it
+ends with (DynamoDB's StartBulkPutItems is `dynamodb:BulkPutItems`). The others are what AWS checks beside it. The
+developer guide's page on bulk put items gives that operation's other, copied into
+tools/aws/sources/dynamodb-required-permissions.json by tools/aws/fetch_dynamodb_required_permissions.py:
+`dynamodb:StartBulkOperation` on `bulk-operation/*`, "Required to start a bulk put items operation" (`companions`).
+
+What is left is listed (`unmappedOperations`): each operation whose name is no action of its namespace that the
+reference authorizes as others and this file gives no answer for, so that one AWS adds shows.
+
 Where the reference gives an S3 operation no one answer, the S3 user guide's "Required permissions for
 Amazon S3 API operations" does, copied unchanged into tools/aws/sources/s3-required-actions.json by
 tools/aws/fetch_s3_required_actions.py (`s3_required`): an operation's one required action
@@ -380,7 +390,8 @@ TAGGING_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/tagging-api-permissions
 BY_RESOURCE_TYPE_SIDES = ("tag", "untag")
 # The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
-# The notes of the DynamoDB API reference naming the IAM actions a request member needs.
+# The notes of the DynamoDB API reference naming the IAM actions a request member needs, and the developer guide's table
+# of those bulk put items needs.
 DYNAMODB_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-required-permissions.json"
 STEPFUNCTIONS_VERSION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json"
 # The ACL permission the Amazon S3 POST Object page says a browser upload needs, and the access policy permissions
@@ -687,7 +698,7 @@ def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
     namespace, sorted.
 
     An operation whose own name is no action and that several authorize is the one its name starts
-    with as a word, when one does. An operation keeps its own name when the reference gives it no single answer: when it is listed
+    with as a word, when one does, or else the one it ends with. An operation keeps its own name when the reference gives it no single answer: when it is listed
     for several SDK clients, which the reference gives one action between them although AWS can
     authorize each client's call differently (S3's GetPublicAccessBlock is
     s3:GetBucketPublicAccessBlock, S3 Control's is the account's), or when its name is listed more
@@ -714,8 +725,12 @@ def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
                 prefixed = [(service, action) for service, action in authorized
                             if service == namespace and action != name and name.startswith(action)
                             and (name[len(action)].isupper() or name[len(action)].isdigit())]
-                if len(prefixed) == 1:
-                    authorized = prefixed
+                # Or the one its name ends with: DynamoDB's StartBulkPutItems is dynamodb:BulkPutItems.
+                ending = [(service, action) for service, action in authorized
+                          if service == namespace and action != name and name.endswith(action)
+                          and action[0].isupper()]
+                if len(prefixed or ending) == 1:
+                    authorized = prefixed or ending
             mapped = None
             if len(authorized) == 1 and len(_sdk_clients(namespace, operation)) <= 1:
                 service, action = authorized[0]
@@ -5515,6 +5530,38 @@ def request_members(namespace: str) -> dict[str, dict[str, str | None]]:
     return _members(namespace, "input")
 
 
+def bulk_companions(documents: list[dict], source: dict | None,
+                    renamed: dict[str, dict[str, str]] | None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a start of DynamoDB's bulk put items needs beside the one it is checked as (`renamed`), from the
+    developer guide's table of them (`source`, the `bulk` of `DYNAMODB_REQUIRED_PERMISSIONS`): each other one the
+    reference lists for the operation, on every request, on the resource it makes of the one type the reference gives
+    the action, which the table grants it on (`bulk-operation/*`). A listed action the table does not give, or gives
+    on something else, fails the generation: the guide and the reference no longer say one thing."""
+    bulk = (source or {}).get("bulk")
+    document = next((each for each in documents if each.get("Name") == "dynamodb"), {})
+    operation = next((each for each in document.get("Operations") or []
+                      if bulk and each.get("Name") == bulk["operation"]), None)
+    if operation is None:
+        return {}
+    own = ((renamed or {}).get("dynamodb") or {}).get(operation["Name"])
+    scopes = {row["action"]: row["scope"] for row in bulk["actions"]}
+    listed = [f"{service}:{action}" for service, action in _authorized_actions("dynamodb", operation)]
+    if own not in listed or not set(listed) <= set(scopes):
+        raise ValueError(f"{bulk['page']} gives {sorted(scopes)} for bulk put items, but the reference lists {listed} "
+                         f"for {operation['Name']}, which is checked as {own}")
+    needed = []
+    for action in listed:
+        if action == own:
+            continue
+        types = [resource["Name"] for resource
+                 in _listed_action(document, "dynamodb", action, bulk["page"]).get("Resources") or []]
+        if [f"{kind}/*" for kind in types] != [scopes[action]]:
+            raise ValueError(f"{bulk['page']} grants {action} on {scopes[action]}, not on every resource of the one "
+                             f"type the reference gives it, {types}")
+        needed.append({"action": action, "always": True, "types": types, "callerPolicyWhenChained": False})
+    return {"dynamodb": {operation["Name"]: needed}} if needed else {}
+
+
 def companions(documents: list[dict], page: dict | None,
                requests: dict[str, dict[str, set[str] | dict[str, str | None]]] | None = None,
                session_tags: dict | None = None, required: dict | None = None,
@@ -5526,7 +5573,8 @@ def companions(documents: list[dict], page: dict | None,
                apigateway_roles: dict | None = None,
                renamed: dict[str, dict[str, str]] | None = None,
                refusals: dict | None = None, data_api: dict | None = None,
-               overrides: dict | None = None, deed: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               overrides: dict | None = None, deed: dict | None = None,
+               bulk: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -5556,7 +5604,8 @@ def companions(documents: list[dict], page: dict | None,
     having (`refusals`, `INSTANCE_SCHEDULER_PERMISSIONS`, `refused_companions`). And the action an SES send request
     carrying a configuration override needs (`overrides`, `SES_OVERRIDE_PERMISSIONS`, `ses_override_companions`), and
     the one a request creating a replica identity with DEED needs (`deed`, `SES_DEED_PERMISSIONS`,
-    `ses_deed_companions`).
+    `ses_deed_companions`). And what starting DynamoDB's bulk put items needs (`bulk`,
+    `DYNAMODB_REQUIRED_PERMISSIONS`, `bulk_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true (`member_flag_companions`). Each request is read in
@@ -5580,7 +5629,8 @@ def companions(documents: list[dict], page: dict | None,
                                   *refused_companions(documents, refusals, models).items(),
                                   *rds_data_companions(documents, data_api, models).items(),
                                   *ses_override_companions(documents, overrides, models).items(),
-                                  *ses_deed_companions(documents, deed, None, models).items()]:
+                                  *ses_deed_companions(documents, deed, None, models).items(),
+                                  *bulk_companions(documents, bulk, renamed).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for reading in (documented_companions, member_flag_companions):
@@ -5975,7 +6025,7 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed,
         refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS),
         data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions(),
-        deed=load_ses_deed_permissions())
+        deed=load_ses_deed_permissions(), bulk=load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS))
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -6330,6 +6380,40 @@ def vendored_sections(documents: list[dict], page: dict | None, models: dict | N
     }
 
 
+def unmapped_operations(documents: list[dict], sections: dict) -> dict[str, dict[str, list[str]]]:
+    """The operations whose name is no action of their namespace, which the reference authorizes as other actions, and
+    for which none of `sections` (`authorizedActions`, `authorizedByMethod`, `authorizedByModel`, `versioned` and
+    `perEntry`) gives an answer, each with the actions the reference lists, sorted. Each stays checked as its own name,
+    which no least-privilege policy grants, unless the table of the resources requests name checks each of them as an
+    action of its own (KMS's ReEncrypt). An operation listed with no action, or with side permissions alone (a
+    console's, a tagging action or `iam:PassRole`), is left out: its own action is missing from the data. So is one
+    with an action of its name under another namespace, the one its requests are signed for (`opensearch` operations
+    are `es` actions)."""
+    consoles = console_namespaces(documents)
+    answered: dict[str, set[str]] = {}
+    for section in ("authorizedActions", "authorizedByMethod", "versioned", "perEntry"):
+        for namespace, operations in sections[section].items():
+            answered.setdefault(namespace, set()).update(operations)
+    for namespace, models in sections["authorizedByModel"].items():
+        answered.setdefault(namespace, set()).update(*models.values())
+    found: dict[str, dict[str, set[str]]] = {}
+    for document in documents:
+        namespace = document["Name"]
+        own = {action["Name"].lower() for action in document.get("Actions", [])}
+        for operation in document.get("Operations", []):
+            name = operation["Name"]
+            listed = _authorized_actions(namespace, operation)
+            telling = {action for service, action in listed
+                       if service not in consoles and (service, action) != ("iam", "PassRole")
+                       and (service != namespace or not TAGGING_ACTION_RE.match(action))}
+            if telling and name not in telling and name.lower() not in own \
+                    and name not in answered.get(namespace, set()):
+                found.setdefault(namespace, {}).setdefault(name, set()).update(
+                    f"{service}:{action}" for service, action in listed)
+    return {namespace: {name: sorted(listed) for name, listed in sorted(operations.items())}
+            for namespace, operations in sorted(found.items())}
+
+
 def build(documents: list[dict], provenance: str, routed: list[str],
           methods: dict[str, dict[str, list[str]]] | None = None, page: dict | None = None,
           models: dict | None = None, query: dict[str, list[str]] | None = None,
@@ -6351,7 +6435,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_tagging_field = post_object_tagging_field(post_object_permissions)
     post_tagging_header = post_object_tagging_header(post_object_permissions)
     grants = acl_grants(documents, post_object_permissions)
-    return {
+    document = {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
             "reference": provenance,
@@ -6421,6 +6505,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
         "scopeNamespaces": scope_namespaces(documents) if scopes is None else scopes,
     }
+    return {**document, "unmappedOperations": unmapped_operations(documents, document)}
 
 
 # The principal `aws:CalledVia` names a service by in a request it makes for its caller: `dynamodb.amazonaws.com`.
@@ -6713,6 +6798,13 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                 or not WITHOUT_PERMISSIONS_RE.fullmatch(sentence):
             problems.append(f"withoutPermissions {action} is not an action with botocore's sentence that it needs no "
                             f"permission")
+    for namespace, operations in (document.get("unmappedOperations") or {}).items():
+        for operation, listed in (operations.items() if isinstance(operations, dict) else []):
+            if not NAME_RE.match(operation) or not isinstance(listed, list) or not listed \
+                    or listed != sorted(set(listed)) or not all(ACTION_RE.match(str(action)) for action in listed) \
+                    or operation in document["authorizedActions"].get(namespace, {}):
+                problems.append(f"unmappedOperations {namespace}:{operation} is not an operation this file maps to no "
+                                f"action, with the actions the reference lists for it")
     for service, namespaces in (document.get("serviceGrants") or {}).items():
         if not SERVICE_PRINCIPAL_RE.match(service) or not isinstance(namespaces, dict) \
                 or not all(NAMESPACE_RE.match(namespace) and isinstance(actions, list) and actions
@@ -7157,6 +7249,12 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     fields = set(companion) - {"action", "carried", "callerPolicyWhenChained"}
     if fields == {"always"}:
         return companion["always"] is True and "carried" not in companion
+    # Or on a resource of `types` it makes: DynamoDB's StartBulkPutItems needs dynamodb:StartBulkOperation on a
+    # bulk-operation.
+    if fields == {"always", "types"}:
+        types = companion["types"]
+        return companion["always"] is True and "carried" not in companion and isinstance(types, list) \
+            and bool(types) and all(RESOURCE_TYPE_RE.match(str(kind)) for kind in types)
     if fields == {"always", "anyResource", "keys"}:
         return companion["always"] is True and _anywhere_holds(companion)
     # One checked on the resource a key of the namespace holds the ARN of, where the request names it (a Converse
@@ -7863,6 +7961,8 @@ def main(argv: list[str] | None = None) -> int:
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),
                     "scopeNamespaces": scopes}
+        sections["unmappedOperations"] = unmapped_operations(documents, {
+            **sections, "authorizedActions": upstream, "authorizedByMethod": upstream_by_method})
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")

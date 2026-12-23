@@ -1,11 +1,12 @@
 {
   "_source": {
     "pages": [
-      "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_CreateTable.html"
+      "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_CreateTable.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_required_permissions.py",
-    "retrieved": "2026-12-19",
-    "note": "The notes of each operation's request members naming the IAM actions the member needs, parsed into the action and the member."
+    "retrieved": "2026-12-23",
+    "note": "The notes of each operation's request members naming the IAM actions the member needs, parsed into the action and the member, and the developer guide's table of the IAM actions bulk put items requires, row by row, with the operation a caller starts one with."
   },
   "required": [
     {
@@ -17,5 +18,36 @@
         }
       ]
     }
-  ]
+  ],
+  "bulk": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
+    "operation": "StartBulkPutItems",
+    "actions": [
+      {
+        "action": "dynamodb:StartBulkOperation",
+        "scope": "bulk-operation/*",
+        "text": "Required to start a bulk put items operation. The start call also evaluates the target table's tags and resource-based policy."
+      },
+      {
+        "action": "dynamodb:BulkPutItems",
+        "scope": "The target table",
+        "text": "Required to write items to the target table during a bulk put items operation."
+      },
+      {
+        "action": "dynamodb:DescribeBulkOperation",
+        "scope": "The operation ARN",
+        "text": "Required to monitor an operation."
+      },
+      {
+        "action": "dynamodb:CancelBulkOperation",
+        "scope": "The operation ARN",
+        "text": "Required to cancel an operation."
+      },
+      {
+        "action": "dynamodb:ListBulkOperations",
+        "scope": "bulk-operation/*",
+        "text": "Required to list operations."
+      }
+    ]
+  }
 }
