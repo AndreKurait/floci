@@ -268,6 +268,7 @@ AWS::SSO::Instance	SsoInstanceCfnProvisioner
 AWS::Scheduler::Schedule	SchedulerScheduleCfnProvisioner
 AWS::Scheduler::ScheduleGroup	SchedulerScheduleGroupCfnProvisioner
 AWS::SecretsManager::ResourcePolicy	ResourcePolicyCfnProvisioner
+AWS::SecretsManager::RotationSchedule	SecretRotationScheduleCfnProvisioner
 AWS::SecretsManager::Secret	SecretsManagerCfnProvisioner
 AWS::SecretsManager::SecretTargetAttachment	SecretTargetAttachmentCfnProvisioner
 AWS::ServiceDiscovery::HttpNamespace	CloudMapCfnProvisioner

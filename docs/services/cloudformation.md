@@ -273,6 +273,22 @@ own layer. Every property requires replacement: the new statement is added, and 
 commits. `Ref` returns the version's ARN and a generated statement id, joined by `#`. An `OrganizationId` that resolves
 to an empty value, such as a `Ref` to an empty parameter, fails, as the layer would be shared with everyone.
 
+## Secret rotation schedules
+
+[`AWS::SecretsManager::RotationSchedule`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-secretsmanager-rotationschedule.html)
+turns the rotation of the secret `SecretId` names on, as `RotateSecret` does: with `RotationLambdaARN`, `RotationRules`
+and `RotateImmediatelyOnUpdate`, which is `true` where the template leaves it out. The rotation runs after the stack
+operation, whose result does not depend on it. `Ref` returns the secret's ARN.
+
+An update that changes a property sends the new settings and, unless `RotateImmediatelyOnUpdate` is `false`, rotates the
+secret again; a `RotationLambdaARN` or `RotationRules` the template no longer has stays. A failed update puts the
+settings back, but a rotation it started goes on. Another secret replaces the schedule. A delete turns the rotation
+off, except for a secret another service manages, whose rotation is that service's. A create fails with `AlreadyExists`
+where the secret rotates already, again except for a managed one.
+
+Floci creates no rotation function for `HostedRotationLambda`: the resource completes, a warning is logged and the
+secret does not rotate. `ExternalSecretRotationMetadata` and `ExternalSecretRotationRoleArn` are ignored.
+
 ## IAM role tags
 
 `AWS::IAM::Role` attaches the template's `Tags` to the role on creation and
@@ -363,7 +379,8 @@ CloudFormation acts on a stack's resources with the stack's
 one, with the permissions of the operation's caller, session policies and permissions boundary included, and so
 [needs permission for the services the template describes](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html).
 With IAM enforcement on, Floci checks this for the `AWS::IAM::*` types, `AWS::EKS::AccessEntry`, which says who may
-use a cluster, and the [resource policy types](#resource-policy-types). Each write of such a resource needs what the
+use a cluster, the [resource policy types](#resource-policy-types) and [rotation schedules](#secret-rotation-schedules).
+Each write of such a resource needs what the
 same request to its service needs, on the ARN of the role, user, group, policy, instance profile, OIDC provider,
 cluster, access entry, secret, queue, topic, stream or layer version and with the condition keys of the request
 (`iam:PermissionsBoundary`, `iam:PolicyARN`, `eks:policyArn`, `aws:RequestTag/<key>`):
@@ -383,6 +400,7 @@ cluster, access entry, secret, queue, topic, stream or layer version and with th
 | `AWS::IAM::ServiceLinkedRole` | `iam:CreateServiceLinkedRole` | `iam:UpdateRole` | `iam:DeleteServiceLinkedRole` |
 | `AWS::EKS::AccessEntry` | `eks:CreateAccessEntry`, with `iam:PassRole` for a node type's role, `eks:TagResource`, `eks:AssociateAccessPolicy` | `eks:UpdateAccessEntry`, `eks:AssociateAccessPolicy`, `eks:DisassociateAccessPolicy`, `eks:TagResource`, `eks:UntagResource` | `eks:DeleteAccessEntry` |
 | `AWS::SecretsManager::ResourcePolicy` | `secretsmanager:PutResourcePolicy` | the same | `secretsmanager:DeleteResourcePolicy` |
+| `AWS::SecretsManager::RotationSchedule` | `secretsmanager:RotateSecret`, `lambda:InvokeFunction` on the rotation function | the same | `secretsmanager:CancelRotateSecret` |
 | `AWS::SQS::QueueInlinePolicy` | `sqs:SetQueueAttributes` | the same | the same |
 | `AWS::SNS::TopicInlinePolicy` | `sns:SetTopicAttributes` | the same | the same |
 | `AWS::Kinesis::ResourcePolicy` | `kinesis:PutResourcePolicy` | the same | `kinesis:DeleteResourcePolicy` |
@@ -688,7 +706,7 @@ cross-resource references.
 | IAM Identity Center | `Instance` |
 | SSM | `Association` (Backing configuration, references, updates, rollback and deletion; State Manager runs it as one `CreateAssociation` makes, see [State Manager associations](ssm.md#state-manager-associations)), `Document` (JSON content, version selection, replacement and rollback; see SSM documents for unsupported properties), `Parameter`, `PatchBaseline` (backed by SSM configuration, tags and patch-group bindings; OperatingSystem changes replace the baseline; DefaultBaseline only registers a default; does not execute patches on managed nodes), `ResourceDataSync` (owns SSM inventory delivery configuration with legacy or nested S3 destinations; destination changes require replacement; checks SSM admission status; does not collect guest inventory) |
 | KMS | `Key` (created with `Description`, `KeyPolicy`, `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`; updated in place for `Description`, `KeyPolicy`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`, keeping tags added outside the stack; a template that drops `Description`, `Enabled` or `EnableKeyRotation` clears the description, enables the key and turns rotation off, a dropped `RotationPeriodInDays` goes back to 365 days, a dropped `KeyPolicy` restores the account default, and one the stack never declared keeps the value set outside it; a rotation change on a key that stays disabled fails, as AWS raises `DisabledException`; a change to `KeySpec`, `KeyUsage`, `Origin` or `MultiRegion` fails the update, as on AWS, and the stack rolls back; a key that leaves its stack is scheduled for deletion after `PendingWindowInDays`, 30 days without one), `Alias` |
-| Secrets Manager | `Secret`, `ResourcePolicy`, `SecretTargetAttachment` |
+| Secrets Manager | `Secret`, `ResourcePolicy`, `RotationSchedule`, `SecretTargetAttachment` |
 | ECR | `Repository` |
 | ECS | `Cluster`, `TaskDefinition`, `Service`, `CapacityProvider`, `ClusterCapacityProviderAssociations` |
 | EFS | `FileSystem` (metadata only, there is no NFS data plane), `MountTarget` (`SecurityGroups` update in place, every other property replaces), `AccessPoint` (`AccessPointTags` update in place, every other property replaces) |

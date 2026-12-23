@@ -1301,6 +1301,9 @@
   "AWS::SecretsManager::ResourcePolicy": [
     "SecretId"
   ],
+  "AWS::SecretsManager::RotationSchedule": [
+    "SecretId"
+  ],
   "AWS::SecretsManager::Secret": [
     "Name"
   ],

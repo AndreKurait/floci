@@ -161,6 +161,7 @@ import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3VectorsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleGroupCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SecretRotationScheduleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretTargetAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretsManagerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesCfnProvisioner;
@@ -759,6 +760,8 @@ final class CfnProvisionerFixture {
                         mock(SecretKeyAuthorizer.class), mock(CfnOperationCaller.class)));
                 discovered.add(new SecretTargetAttachmentCfnProvisioner(
                         secretsManagerService, rdsService, docDbService, objectMapper));
+                discovered.add(new SecretRotationScheduleCfnProvisioner(secretsManagerService,
+                        CfnResourceAccesses.unchecked()));
             }
             if (secretsManagerService != null && sqsService != null && snsService != null && logsService != null
                     && kinesisService != null) {

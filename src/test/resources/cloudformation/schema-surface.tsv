@@ -267,6 +267,7 @@ AWS::SSO::Instance	IdentityStoreId,InstanceArn,OwnerAccountId,Status	Name,Tags
 AWS::Scheduler::Schedule	Arn	Description,EndDate,FlexibleTimeWindow,GroupName,KmsKeyArn,Name,ScheduleExpression,ScheduleExpressionTimezone,StartDate,State,Target	iam:PassRole
 AWS::Scheduler::ScheduleGroup	Arn,CreationDate,LastModificationDate,State	Name,Tags
 AWS::SecretsManager::ResourcePolicy	Id	BlockPublicPolicy,ResourcePolicy,SecretId
+AWS::SecretsManager::RotationSchedule	Id	ExternalSecretRotationMetadata,ExternalSecretRotationRoleArn,HostedRotationLambda,RotateImmediatelyOnUpdate,RotationLambdaARN,RotationRules,SecretId
 AWS::SecretsManager::Secret	Id	Description,GenerateSecretString,KmsKeyId,Name,ReplicaRegions,SecretString,Tags,Type
 AWS::SecretsManager::SecretTargetAttachment	Id	SecretId,TargetId,TargetType
 AWS::ServiceDiscovery::HttpNamespace	Arn,Id	Description,Name,Tags
