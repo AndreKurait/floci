@@ -2070,7 +2070,7 @@ public class AslExecutor {
         if (integration.isSdkService("cloudformation")) {
             String action = integration.api();
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkCloudFormation(action, input, region);
+            return invokeAwsSdkCloudFormation(action, input, region, taskRoleArn);
         }
 
         // AWS SDK service integration: EC2 DescribeRegions
@@ -2185,16 +2185,17 @@ public class AslExecutor {
     /**
      * AWS SDK integration for CloudFormation (a Query-protocol service): flattens the task input to
      * Query parameters, dispatches to the CloudFormation handler, and converts the XML response back
-     * to the JSON shape the {@code aws-sdk:*} integration returns.
+     * to the JSON shape the {@code aws-sdk:*} integration returns. The request is one of {@code roleArn}, the role
+     * the task runs with.
      */
-    private JsonNode invokeAwsSdkCloudFormation(String camelAction, JsonNode input, String region) {
+    private JsonNode invokeAwsSdkCloudFormation(String camelAction, JsonNode input, String region, String roleArn) {
         String pascalAction = capitalizeFirst(camelAction);
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         flattenQueryParams(input, "", params);
 
         Response response;
         try {
-            response = cloudFormationHandler.handle(pascalAction, params, region);
+            response = cloudFormationHandler.handleAsRole(pascalAction, params, region, roleArn);
         } catch (AwsException e) {
             throw new FailStateException("CloudFormation." + e.getErrorCode(), e.getMessage());
         } catch (Exception e) {

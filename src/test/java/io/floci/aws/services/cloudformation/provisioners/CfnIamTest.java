@@ -1,0 +1,261 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.InlinePolicyChange;
+import io.floci.aws.services.iam.model.IamPolicy;
+import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.IamUser;
+import io.floci.aws.services.iam.model.PolicyVersion;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.invocation.Invocation;
+
+import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** What {@link CfnIam} asks for, and that nothing it refuses reaches IAM. */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class CfnIamTest {
+
+    private static final String ROLE_ID = "AROAEXAMPLE";
+    private static final String POLICY_ARN = "arn:aws:iam::123456789012:policy/team";
+    private static final String DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String OTHER_DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[{}]}";
+    private static final List<String> READS =
+            List.of("get", "list", "find", "canonical", "render", "requireNot");
+
+    private IamService iam;
+    private CfnResourceAccess access;
+    private CfnIam checked;
+    private IamRole role;
+
+    @BeforeEach
+    void enforce() {
+        iam = mock(IamService.class);
+        access = mock(CfnResourceAccess.class);
+        when(access.enforces()).thenReturn(true);
+        checked = new CfnIam(iam, access);
+        role = new IamRole();
+        role.setRoleId(ROLE_ID);
+        role.setRoleName("app");
+    }
+
+    /** Every method of the facade that writes, so one added later is tried too. */
+    private Stream<Method> writes() {
+        return Arrays.stream(CfnIam.class.getDeclaredMethods())
+                .filter(method -> !Modifier.isPrivate(method.getModifiers()) && !method.isSynthetic())
+                .filter(method -> READS.stream().noneMatch(method.getName()::startsWith));
+    }
+
+    @ParameterizedTest
+    @MethodSource("writes")
+    void aRefusedWriteNeverReachesIam(Method write) throws ReflectiveOperationException {
+        AwsException refusal = new AwsException("AccessDenied", "no", 403);
+        doThrow(refusal).when(access).requireIam(anyString(), anyMap());
+        IamRole linked = new IamRole();
+        linked.setRoleId(ROLE_ID);
+        linked.setServiceLinkedRole(true);
+        when(iam.getRole(anyString())).thenReturn(write.getName().contains("ServiceLinked") ? linked : role);
+        when(iam.getPolicy(anyString())).thenReturn(new IamPolicy());
+        heldForRemoval();
+
+        InvocationTargetException thrown =
+                assertThrows(InvocationTargetException.class, () -> write.invoke(checked, arguments(write)));
+
+        assertSame(refusal, thrown.getCause(), write.toString());
+        List<String> written = mockingDetails(iam).getInvocations().stream().map(Invocation::getMethod)
+                .map(Method::getName).filter(name -> READS.stream().noneMatch(name::startsWith)).toList();
+        assertEquals(List.of(), written, write.toString());
+    }
+
+    /** What an untag or a prune takes away has to be there, or there is nothing to ask for. */
+    private void heldForRemoval() {
+        role.setTags(Map.of("team", "a"));
+        IamUser user = new IamUser();
+        user.setTags(Map.of("team", "a"));
+        when(iam.getUser(anyString())).thenReturn(user);
+        PolicyVersion version = new PolicyVersion();
+        version.setVersionId("v1");
+        when(iam.listPolicyVersions(anyString())).thenReturn(List.of(version));
+    }
+
+    private static Object[] arguments(Method write) {
+        Object[] arguments = new Object[write.getParameterCount()];
+        Class<?>[] types = write.getParameterTypes();
+        for (int i = 0; i < types.length; i++) {
+            arguments[i] = types[i] == boolean.class ? false : types[i] == int.class ? 7200
+                    : types[i] == Map.class ? Map.of("team", "b") : types[i] == List.class ? List.of("team") : ROLE_ID;
+        }
+        if ("createPolicy".equals(write.getName())) {
+            // The ARN of a policy the stack has under the name already, which is then not created.
+            arguments[0] = null;
+        }
+        return arguments;
+    }
+
+    @Test
+    void aWriteThatChangesNothingIsNotMadeAndAsksForNothing() {
+        role.setDescription("app role");
+        role.setMaxSessionDuration(3600);
+        role.setAssumeRolePolicyDocument(DOCUMENT);
+        role.setTags(Map.of("team", "a"));
+        role.getAttachedPolicyArns().add(POLICY_ARN);
+        role.getInlinePolicies().put("inline", DOCUMENT);
+        when(iam.getRole("app")).thenReturn(role);
+        when(iam.renderAssumeRolePolicy(DOCUMENT)).thenReturn(DOCUMENT);
+
+        assertSame(role, checked.updateRole("app", "app role", 3600, ROLE_ID));
+        checked.updateAssumeRolePolicy("app", DOCUMENT, ROLE_ID);
+        checked.restoreAssumeRolePolicy("app", DOCUMENT, ROLE_ID);
+        checked.tagRole("app", Map.of("team", "a"));
+        checked.untagRole("app", List.of("gone"));
+        checked.attachRolePolicy("app", POLICY_ARN);
+        checked.putRolePolicy("app", "inline", DOCUMENT);
+        checked.restoreRolePolicy("app", "inline", DOCUMENT);
+        checked.putRolePolicyWithRollback("app", "inline", DOCUMENT).rollback().run();
+
+        verify(access, never()).requireIam(anyString(), anyMap());
+        assertTrue(mockingDetails(iam).getInvocations().stream().map(call -> call.getMethod().getName())
+                .allMatch(name -> READS.stream().anyMatch(name::startsWith)));
+    }
+
+    /** A role of the same name with another id is not the stack's, so nothing is taken for unchanged. */
+    @Test
+    void anotherRoleOfTheNameIsAskedForEvenWhereItLooksTheSame() {
+        role.setDescription("app role");
+        role.setMaxSessionDuration(3600);
+        role.setAssumeRolePolicyDocument(DOCUMENT);
+        when(iam.getRole("app")).thenReturn(role);
+        when(iam.renderAssumeRolePolicy(DOCUMENT)).thenReturn(DOCUMENT);
+
+        checked.updateRole("app", "app role", 3600, "AROAOTHER");
+        checked.updateAssumeRolePolicy("app", DOCUMENT, "AROAOTHER");
+
+        verify(access).requireIam(eq("iam:UpdateRole"), anyMap());
+        verify(access).requireIam(eq("iam:UpdateAssumeRolePolicy"), anyMap());
+        verify(iam).updateRole("app", "app role", 3600, "AROAOTHER");
+        verify(iam).updateAssumeRolePolicy("app", DOCUMENT, "AROAOTHER");
+    }
+
+    @Test
+    void anOwnedNameIsAnsweredWithoutTheCreatePermissionOnlyWhileItIsThere() {
+        when(iam.getRole("app")).thenReturn(role);
+
+        AwsException taken = assertThrows(AwsException.class,
+                () -> checked.createRole(true, "app", "/", DOCUMENT, null, 3600, Map.of(), null));
+        assertEquals("EntityAlreadyExists", taken.getErrorCode());
+        verify(access, never()).requireIam(anyString(), anyMap());
+
+        when(iam.getRole("app")).thenThrow(new AwsException("NoSuchEntity", "gone", 404));
+        checked.createRole(true, "app", "/", DOCUMENT, null, 3600, Map.of(), null);
+        verify(access).requireIam(eq("iam:CreateRole"), anyMap());
+    }
+
+    /** Someone else's role of the name is not told apart from none by an unauthorized create. */
+    @Test
+    void aNameTheStackDoesNotOwnIsAskedForFirst() {
+        when(iam.getRole("app")).thenReturn(role);
+        doThrow(new AwsException("AccessDenied", "no", 403)).when(access).requireIam(eq("iam:CreateRole"), anyMap());
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> checked.createRole(false, "app", "/", DOCUMENT, null, 3600, Map.of(), null));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+    }
+
+    @Test
+    void anUndoAsksForTheRequestItStandsFor() {
+        when(iam.getRole("app")).thenReturn(role);
+        Runnable undone = mock(Runnable.class);
+        when(iam.putRolePolicyWithRollback("app", "inline", DOCUMENT))
+                .thenReturn(new InlinePolicyChange(OTHER_DOCUMENT, undone));
+        when(iam.putRolePolicyWithRollback("app", "added", DOCUMENT)).thenReturn(new InlinePolicyChange(null, undone));
+        InlinePolicyChange changed = checked.putRolePolicyWithRollback("app", "inline", DOCUMENT);
+        InlinePolicyChange added = checked.putRolePolicyWithRollback("app", "added", DOCUMENT);
+
+        doThrow(new AwsException("AccessDenied", "no", 403)).when(access).requireIam(eq("iam:PutRolePolicy"),
+                eq(Map.of("RoleName", "app", "PolicyName", "inline", "PolicyDocument", OTHER_DOCUMENT)));
+        assertThrows(AwsException.class, changed.rollback()::run);
+        verify(undone, never()).run();
+
+        added.rollback().run();
+        verify(access).requireIam("iam:DeleteRolePolicy", Map.of("RoleName", "app", "PolicyName", "added"));
+        verify(undone).run();
+    }
+
+    /** A principal that is gone is reported as gone, which a delete takes for done, whatever the caller may do. */
+    @Test
+    void aGonePrincipalNeedsNoPermissionToTakeSomethingFrom() {
+        when(iam.getRole("app")).thenThrow(new AwsException("NoSuchEntity", "gone", 404));
+
+        for (Runnable removal : List.<Runnable>of(() -> checked.detachRolePolicy("app", POLICY_ARN),
+                () -> checked.deleteRolePolicy("app", "inline"))) {
+            assertEquals("NoSuchEntity", assertThrows(AwsException.class, removal::run).getErrorCode());
+        }
+
+        verify(access, never()).requireIam(anyString(), anyMap());
+    }
+
+    @Test
+    void withEnforcementOffEveryWriteGoesToIamAsItIs() {
+        when(access.enforces()).thenReturn(false);
+        role.getInlinePolicies().put("inline", DOCUMENT);
+
+        checked.putRolePolicy("app", "inline", DOCUMENT);
+        checked.tagRole("app", Map.of());
+        checked.createRole(true, "app", "/", DOCUMENT, null, 3600, Map.of(), null);
+
+        verify(iam).putRolePolicy("app", "inline", DOCUMENT);
+        verify(iam).tagRole("app", Map.of());
+        verify(iam).createRole("app", "/", DOCUMENT, null, 3600, Map.of(), null);
+        verify(iam, never()).getRole(any());
+    }
+
+    /** A provisioner that holds IAM itself writes unasked. */
+    @Test
+    void noOtherProvisionerHoldsIam() throws IOException {
+        Path provisioners = Path.of("src/main/java/io/floci/aws/services/cloudformation/provisioners");
+        try (Stream<Path> sources = Files.list(provisioners)) {
+            List<String> holders = sources.filter(source -> !source.endsWith("CfnIam.java"))
+                    .filter(source -> read(source).matches("(?s).*\\bIamService\\s+\\w+\\s*[;,)=].*"))
+                    .map(source -> source.getFileName().toString()).toList();
+            assertEquals(List.of(), holders);
+        }
+    }
+
+    private static String read(Path source) {
+        try {
+            return Files.readString(source);
+        } catch (IOException e) {
+            throw new AssertionError(source.toString(), e);
+        }
+    }
+}

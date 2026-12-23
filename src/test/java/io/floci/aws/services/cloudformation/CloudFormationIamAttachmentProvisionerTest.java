@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.CfnIam;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.IamManagedPolicyCfnProvisioner;
@@ -55,11 +56,12 @@ class CloudFormationIamAttachmentProvisionerTest {
         iamService = mock(IamService.class);
         IamInlinePolicyMock.configure(iamService);
         when(iamService.canonicalPolicyArn(anyString())).thenAnswer(returnsFirstArg());
+        CfnIam iam = CfnResourceAccesses.uncheckedIam(iamService);
         provisioner = CfnProvisionerFixture.builder()
                 .iam(iamService)
                 .objectMapper(mapper)
-                .provisioners(new IamRoleCfnProvisioner(iamService), new IamPolicyCfnProvisioner(iamService),
-                        new IamManagedPolicyCfnProvisioner(iamService))
+                .provisioners(new IamRoleCfnProvisioner(iam), new IamPolicyCfnProvisioner(iam),
+                        new IamManagedPolicyCfnProvisioner(iam))
                 .build();
     }
 

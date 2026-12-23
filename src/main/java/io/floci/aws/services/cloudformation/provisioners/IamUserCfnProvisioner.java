@@ -2,7 +2,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
@@ -36,11 +35,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     private static final String GROUPS_ATTR = "__FlociGroups";
     private static final String USER_ID_ATTR = "__FlociUserId";
 
-    private final IamService iamService;
+    private final CfnIam iam;
 
     @Inject
-    public IamUserCfnProvisioner(IamService iamService) {
-        this.iamService = iamService;
+    public IamUserCfnProvisioner(CfnIam iam) {
+        this.iam = iam;
     }
 
     private record InlinePolicyUndo(String name, InlinePolicyChange change) {}
@@ -78,14 +77,15 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         String priorUserId = null;
         String priorPermissionsBoundary = null;
         try {
-            user = iamService.createUser(resolvedUserName, resolvedPath, permissionsBoundary);
+            user = iam.createUser(ctx.reusesPriorEntity(resolvedUserName), resolvedUserName, resolvedPath,
+                    permissionsBoundary);
             createdUser = true;
             r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         } catch (AwsException e) {
             if (!ctx.reusesPriorEntity(resolvedUserName) || !"EntityAlreadyExists".equals(e.getErrorCode())) {
                 throw e;
             }
-            user = iamService.getUser(resolvedUserName);
+            user = iam.getUser(resolvedUserName);
             String existingUserId = r.getAttributes().get(USER_ID_ATTR);
             if (existingUserId == null || existingUserId.isBlank()
                     || !existingUserId.equals(user.getUserId())) {
@@ -96,8 +96,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             priorUserId = existingUserId;
             priorPermissionsBoundary = user.getPermissionsBoundaryArn();
             if (!resolvedPath.equals(user.getPath())) {
-                iamService.updateUser(resolvedUserName, null, resolvedPath, existingUserId);
-                user = iamService.getUser(resolvedUserName);
+                iam.updateUser(resolvedUserName, resolvedPath, existingUserId);
+                user = iam.getUser(resolvedUserName);
             }
         }
 
@@ -148,23 +148,23 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             // ID-verified like the path write, here and in the rollback restore.
             if (!createdUser && !Objects.equals(permissionsBoundary, boundaryToRestore)) {
                 if (permissionsBoundary != null) {
-                    iamService.putUserPermissionsBoundary(resolvedUserName, permissionsBoundary, userIdToRestore);
+                    iam.putUserPermissionsBoundary(resolvedUserName, permissionsBoundary, userIdToRestore);
                 } else {
-                    iamService.deleteUserPermissionsBoundary(resolvedUserName, userIdToRestore);
+                    iam.deleteUserPermissionsBoundary(resolvedUserName, userIdToRestore);
                 }
                 boundaryChangedByThisAttempt = true;
             }
 
             for (String groupName : groups) {
-                iamService.addUserToGroup(groupName, resolvedUserName);
+                iam.addUserToGroup(groupName, resolvedUserName);
                 if (!originalGroups.contains(groupName)) {
                     groupsAddedByThisAttempt.add(groupName);
                 }
             }
 
             for (String policyArn : managedPolicyArns) {
-                String canonicalArn = iamService.canonicalPolicyArn(policyArn);
-                iamService.attachUserPolicy(resolvedUserName, canonicalArn);
+                String canonicalArn = iam.canonicalPolicyArn(policyArn);
+                iam.attachUserPolicy(resolvedUserName, canonicalArn);
                 canonicalPolicyArns.add(canonicalArn);
                 if (!originalPolicyArns.contains(canonicalArn)) {
                     attachedByThisAttempt.add(canonicalArn);
@@ -194,34 +194,34 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 if (originalInlinePolicies.containsKey(stale)
                         && !originalInlinePolicies.get(stale).equals(desiredInlinePolicies.get(stale))) {
                     inlineChanges.add(new InlinePolicyUndo(stale,
-                            iamService.deleteUserPolicyWithRollback(resolvedUserName, stale)));
+                            iam.deleteUserPolicyWithRollback(resolvedUserName, stale)));
                 }
             }
             // Release replaced documents before writing, including policies that retain their names.
             for (Map.Entry<String, String> policy : desiredInlinePolicies.entrySet()) {
-                inlineChanges.add(new InlinePolicyUndo(policy.getKey(), iamService.putUserPolicyWithRollback(
+                inlineChanges.add(new InlinePolicyUndo(policy.getKey(), iam.putUserPolicyWithRollback(
                         resolvedUserName, policy.getKey(), policy.getValue())));
                 inlineWrittenByThisAttempt.add(policy.getKey());
             }
             for (String stale : previousManagedArns) {
                 if (!canonicalPolicyArns.contains(stale) && originalPolicyArns.contains(stale)) {
                     detachedByThisAttempt.put(stale,
-                            iamService.detachUserPolicyWithRollback(resolvedUserName, stale));
+                            iam.detachUserPolicyWithRollback(resolvedUserName, stale));
                 }
             }
             for (String stale : previousGroups) {
                 if (!groups.contains(stale) && originalGroups.contains(stale)) {
-                    iamService.removeUserFromGroup(stale, resolvedUserName);
+                    iam.removeUserFromGroup(stale, resolvedUserName);
                     groupsRemovedByThisAttempt.add(stale);
                 }
             }
             if (!tagUpdates.isEmpty() || !tagRemovals.isEmpty()) {
                 tagMutationStarted = true;
                 if (!tagUpdates.isEmpty()) {
-                    iamService.tagUser(resolvedUserName, tagUpdates);
+                    iam.tagUser(resolvedUserName, tagUpdates);
                 }
                 if (!tagRemovals.isEmpty()) {
-                    iamService.untagUser(resolvedUserName, tagRemovals);
+                    iam.untagUser(resolvedUserName, tagRemovals);
                 }
             }
         } catch (RuntimeException failure) {
@@ -233,13 +233,13 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 if (!introducedTagKeys.isEmpty()
                         && !CfnRollback.attemptIamCleanup(failure,
                         "remove newly applied tags from user " + resolvedUserName,
-                        () -> iamService.untagUser(resolvedUserName, introducedTagKeys))) {
+                        () -> iam.untagUser(resolvedUserName, introducedTagKeys))) {
                     cleanupSucceeded = false;
                 }
                 if (!originalTags.isEmpty()
                         && !CfnRollback.attemptIamCleanup(failure,
                         "restore prior tags on user " + resolvedUserName,
-                        () -> iamService.tagUser(resolvedUserName, originalTags))) {
+                        () -> iam.tagUser(resolvedUserName, originalTags))) {
                     cleanupSucceeded = false;
                 }
             }
@@ -247,7 +247,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             for (String groupName : groupsRemovedByThisAttempt) {
                 if (!CfnRollback.attemptIamCleanup(failure,
                         "re-add user " + resolvedUserName + " to group " + groupName,
-                        () -> iamService.addUserToGroup(groupName, resolvedUserName))) {
+                        () -> iam.addUserToGroup(groupName, resolvedUserName))) {
                     cleanupSucceeded = false;
                 }
             }
@@ -274,7 +274,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             for (String policyArn : rollbackArns) {
                 String cleanupDescription = "detach policy " + policyArn + " from user " + resolvedUserName;
                 if (!CfnRollback.attemptIamCleanup(failure, cleanupDescription,
-                        () -> iamService.detachUserPolicy(resolvedUserName, policyArn))) {
+                        () -> iam.detachUserPolicy(resolvedUserName, policyArn))) {
                     cleanupSucceeded = false;
                 }
             }
@@ -284,7 +284,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             for (String groupName : rollbackGroups) {
                 String cleanupDescription = "remove user " + resolvedUserName + " from group " + groupName;
                 if (!CfnRollback.attemptIamCleanup(failure, cleanupDescription,
-                        () -> iamService.removeUserFromGroup(groupName, resolvedUserName))) {
+                        () -> iam.removeUserFromGroup(groupName, resolvedUserName))) {
                     cleanupSucceeded = false;
                 }
             }
@@ -293,9 +293,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 if (!CfnRollback.attemptIamCleanup(failure,
                         "restore prior permissions boundary on user " + resolvedUserName, () -> {
                             if (boundaryToRestore == null) {
-                                iamService.deleteUserPermissionsBoundary(resolvedUserName, userIdToRestore);
+                                iam.deleteUserPermissionsBoundary(resolvedUserName, userIdToRestore);
                             } else {
-                                iamService.putUserPermissionsBoundary(resolvedUserName, boundaryToRestore, userIdToRestore);
+                                iam.putUserPermissionsBoundary(resolvedUserName, boundaryToRestore, userIdToRestore);
                             }
                         })) {
                     cleanupSucceeded = false;
@@ -304,14 +304,14 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
             if (pathToRestore != null) {
                 if (!CfnRollback.attemptIamCleanup(failure, "restore prior path on user " + resolvedUserName,
-                        () -> iamService.updateUser(resolvedUserName, null, pathToRestore, userIdToRestore))) {
+                        () -> iam.updateUser(resolvedUserName, pathToRestore, userIdToRestore))) {
                     cleanupSucceeded = false;
                 }
             }
 
             if (createdUser) {
                 if (!CfnRollback.attemptIamCleanup(failure, "delete user " + resolvedUserName,
-                        () -> iamService.deleteUser(resolvedUserName))) {
+                        () -> iam.deleteUser(resolvedUserName))) {
                     cleanupSucceeded = false;
                 }
                 if (cleanupSucceeded) {
@@ -335,7 +335,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     public void delete(String resourceType, String physicalId, String region) {
         IamUser user;
         try {
-            user = iamService.getUser(physicalId);
+            user = iam.getUser(physicalId);
         } catch (AwsException e) {
             if (!"NoSuchEntity".equals(e.getErrorCode())) {
                 throw e;
@@ -346,23 +346,23 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
         for (String policyArn : new ArrayList<>(user.getAttachedPolicyArns())) {
             CfnDeletes.safeDelete("attached policy " + policyArn + " on user", physicalId,
-                    () -> iamService.detachUserPolicy(physicalId, policyArn), "NoSuchEntity");
+                    () -> iam.detachUserPolicy(physicalId, policyArn), "NoSuchEntity");
         }
 
         for (String policyName : new ArrayList<>(user.getInlinePolicies().keySet())) {
             CfnDeletes.safeDelete("inline policy " + policyName + " on user", physicalId,
-                    () -> iamService.deleteUserPolicy(physicalId, policyName), "NoSuchEntity");
+                    () -> iam.deleteUserPolicy(physicalId, policyName), "NoSuchEntity");
         }
 
         for (String groupName : new ArrayList<>(user.getGroupNames())) {
             CfnDeletes.safeDelete("user " + physicalId + " membership in group " + groupName, physicalId,
-                    () -> iamService.removeUserFromGroup(groupName, physicalId), "NoSuchEntity");
+                    () -> iam.removeUserFromGroup(groupName, physicalId), "NoSuchEntity");
         }
 
         try {
-            for (AccessKey key : iamService.listAccessKeys(physicalId)) {
+            for (AccessKey key : iam.listAccessKeys(physicalId)) {
                 CfnDeletes.safeDelete("access key " + key.getAccessKeyId() + " on user", physicalId,
-                        () -> iamService.deleteAccessKey(physicalId, key.getAccessKeyId()), "NoSuchEntity");
+                        () -> iam.deleteAccessKey(physicalId, key.getAccessKeyId()), "NoSuchEntity");
             }
         } catch (AwsException e) {
             if (!"NoSuchEntity".equals(e.getErrorCode())) {
@@ -372,9 +372,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         }
 
         CfnDeletes.safeDelete("login profile on user", physicalId,
-                () -> iamService.deleteLoginProfile(physicalId), "NoSuchEntity");
+                () -> iam.deleteLoginProfile(physicalId), "NoSuchEntity");
 
         CfnDeletes.safeDelete("IAM user", physicalId,
-                () -> iamService.deleteUser(physicalId), "NoSuchEntity");
+                () -> iam.deleteUser(physicalId), "NoSuchEntity");
     }
 }

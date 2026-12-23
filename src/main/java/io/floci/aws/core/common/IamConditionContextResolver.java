@@ -1501,13 +1501,22 @@ public class IamConditionContextResolver {
     }
 
     private Map<String, List<String>> iamConditionContext(String action, ContainerRequestContext ctx) {
+        return iamConditions(action, () -> formParameters(ctx));
+    }
+
+    /**
+     * The {@code iam:} keys of a request to IAM with the Query parameters {@code parameters}, read only for an action
+     * that has any: from its members, as {@code iam:PolicyARN}, and from the role or user it names, found in the
+     * account the request is made in, as {@code iam:ResourceTag/<key>}. Null when it gives none.
+     */
+    private Map<String, List<String>> iamConditions(String action, Supplier<Map<String, String>> parameters) {
         Map<String, String> members = IamConditionKeys.members(action);
         Map<String, String> targets = IamConditionKeys.targets(action);
         Map<String, IamConditionKeys.MapKeyPart> mapKeyParts = IamConditionKeys.mapKeyParts(action);
         if (members.isEmpty() && targets.isEmpty() && mapKeyParts.isEmpty()) {
             return null;
         }
-        Map<String, String> form = formParameters(ctx);
+        Map<String, String> form = parameters.get();
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         members.forEach((key, member) -> {
             String value = form.get(member);
@@ -2474,7 +2483,11 @@ public class IamConditionContextResolver {
                         idArns(region, accountId)),
                 requestConditionSpelling(namespace));
         if (form) {
-            return conditions;
+            Map<String, List<String>> own = "iam".equals(namespace) ? iamConditions(action, request::form) : null;
+            if (own != null && conditions != null) {
+                own.putAll(conditions);
+            }
+            return own != null ? own : conditions;
         }
         // The Object Lock keys the filter reads from an object's creation's headers, and from a PutObjectRetention's
         // or PutObjectLegalHold's XML body (S3ObjectActions.retentionBodyConditions, legalHoldBodyConditions), are

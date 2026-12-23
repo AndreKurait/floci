@@ -34,17 +34,17 @@ final class IamManagedPolicyDeletes {
      * time, or, for a resource persisted before that metadata existed, the roles that currently
      * reference the policy ARN.
      */
-    static List<String> roleTargets(IamService iamService, StackResource resource) {
+    static List<String> roleTargets(CfnIam iam, StackResource resource) {
         String policyArn = resource.getPhysicalId();
         String targets = resource.getAttributes().get("ManagedPolicyRoleTargets");
         if (targets != null) {
             return principalTargets(resource, "ManagedPolicyRoleTargets", "ManagedPolicyRoleTargetIds",
-                    () -> iamService.listRoles("/"), IamRole::getRoleId, IamRole::getRoleName);
+                    () -> iam.listRoles("/"), IamRole::getRoleId, IamRole::getRoleName);
         }
         String ids = resource.getAttributes().get("ManagedPolicyRoleTargetIds");
         // Stacks persisted before target metadata was introduced still need to be deletable.
         // The policy is stack-owned, so discover only roles that currently reference this ARN.
-        List<IamRole> attachedRoles = iamService.listRoles("/");
+        List<IamRole> attachedRoles = iam.listRoles("/");
         targets = attachedRoles.stream()
                 .filter(role -> role.getAttachedPolicyArns().contains(policyArn))
                 .map(IamRole::getRoleName)
@@ -56,14 +56,14 @@ final class IamManagedPolicyDeletes {
                 IamRole::getRoleId, IamRole::getRoleName);
     }
 
-    static List<String> userTargets(IamService iamService, StackResource resource) {
+    static List<String> userTargets(CfnIam iam, StackResource resource) {
         return principalTargets(resource, "ManagedPolicyUserTargets", "ManagedPolicyUserTargetIds",
-                () -> iamService.listUsers("/"), IamUser::getUserId, IamUser::getUserName);
+                () -> iam.listUsers("/"), IamUser::getUserId, IamUser::getUserName);
     }
 
-    static List<String> groupTargets(IamService iamService, StackResource resource) {
+    static List<String> groupTargets(CfnIam iam, StackResource resource) {
         return principalTargets(resource, "ManagedPolicyGroupTargets", "ManagedPolicyGroupTargetIds",
-                () -> iamService.listGroups("/"), IamGroup::getGroupId, IamGroup::getGroupName);
+                () -> iam.listGroups("/"), IamGroup::getGroupId, IamGroup::getGroupName);
     }
 
     private static <T> List<String> principalTargets(StackResource resource, String namesKey, String idsKey,
@@ -86,22 +86,22 @@ final class IamManagedPolicyDeletes {
      * (NoSuchEntity) is tolerated, while a permission or service failure propagates so the stack
      * stays DELETE_FAILED.
      */
-    static void detachAndDeletePolicy(IamService iamService, StackResource resource) {
+    static void detachAndDeletePolicy(CfnIam iam, StackResource resource) {
         String policyArn = resource.getPhysicalId();
-        detachTargets(policyArn, roleTargets(iamService, resource), iamService::detachRolePolicy);
-        detachTargets(policyArn, userTargets(iamService, resource), iamService::detachUserPolicy);
-        detachTargets(policyArn, groupTargets(iamService, resource), iamService::detachGroupPolicy);
-        deletePolicyTolerating(iamService, policyArn);
+        detachTargets(policyArn, roleTargets(iam, resource), iam::detachRolePolicy);
+        detachTargets(policyArn, userTargets(iam, resource), iam::detachUserPolicy);
+        detachTargets(policyArn, groupTargets(iam, resource), iam::detachGroupPolicy);
+        deletePolicyTolerating(iam, policyArn);
     }
 
     /**
      * As {@link #detachAndDeletePolicy}, for a policy that an update replaced: CloudFormation's own
      * delete asks IAM for the policy's entities, too.
      */
-    static void detachFromAllAndDeletePolicy(IamService iamService, String policyArn) {
+    static void detachFromAllAndDeletePolicy(CfnIam iam, String policyArn) {
         IamService.PolicyEntities entities;
         try {
-            entities = iamService.listEntitiesForPolicy(policyArn);
+            entities = iam.listEntitiesForPolicy(policyArn);
         } catch (AwsException e) {
             if (!"NoSuchEntity".equals(e.getErrorCode())) {
                 throw e;
@@ -109,12 +109,12 @@ final class IamManagedPolicyDeletes {
             return;
         }
         detachTargets(policyArn, entities.roles().stream().map(IamRole::getRoleName).toList(),
-                iamService::detachRolePolicy);
+                iam::detachRolePolicy);
         detachTargets(policyArn, entities.users().stream().map(IamUser::getUserName).toList(),
-                iamService::detachUserPolicy);
+                iam::detachUserPolicy);
         detachTargets(policyArn, entities.groups().stream().map(IamGroup::getGroupName).toList(),
-                iamService::detachGroupPolicy);
-        deletePolicyTolerating(iamService, policyArn);
+                iam::detachGroupPolicy);
+        deletePolicyTolerating(iam, policyArn);
     }
 
     static <T> List<String> recordedTargets(String targets, String ids, List<T> attached,
@@ -166,10 +166,10 @@ final class IamManagedPolicyDeletes {
      * that still has one, so a delete that cleared nothing would leave a stack able to create and
      * update a policy it could never take down again.
      */
-    static void deletePolicyTolerating(IamService iamService, String policyArn) {
+    static void deletePolicyTolerating(CfnIam iam, String policyArn) {
         try {
-            iamService.clearNonDefaultPolicyVersions(policyArn);
-            iamService.deletePolicy(policyArn);
+            iam.clearNonDefaultPolicyVersions(policyArn);
+            iam.deletePolicy(policyArn);
         } catch (AwsException e) {
             if (!"NoSuchEntity".equals(e.getErrorCode())) {
                 throw e;

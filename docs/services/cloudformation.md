@@ -261,6 +261,43 @@ is provisioned (`ROLLBACK_COMPLETE` for a create, `UPDATE_ROLLBACK_COMPLETE` for
 whose list does not include a resource it creates or updates. A name ending in `::*` covers every type under it
 (`AWS::*`, `AWS::EC2::*`, `Custom::*`); a resource whose condition is false needs no naming.
 
+### Permissions for a stack's resources
+
+CloudFormation acts on a stack's resources with the stack's
+[service role](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-iam-servicerole.html) or, without
+one, with the permissions of the operation's caller, session policies and permissions boundary included, and so
+[needs permission for the services the template describes](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html).
+With IAM enforcement on, Floci checks this for the `AWS::IAM::*` types. Each write of such a resource needs what the
+same request to IAM needs, on the ARN of the role, user, group, policy or instance profile and with the condition
+keys of the request (`iam:PermissionsBoundary`, `iam:PolicyARN`, `aws:RequestTag/<key>`):
+
+| Type | Create | Update, for what it changes | Delete |
+|---|---|---|---|
+| `AWS::IAM::Role` | `iam:CreateRole`, `iam:TagRole`, `iam:AttachRolePolicy`, `iam:PutRolePolicy` | `iam:UpdateRole`, `iam:UpdateAssumeRolePolicy`, `iam:PutRolePermissionsBoundary`, `iam:DeleteRolePermissionsBoundary`, `iam:TagRole`, `iam:UntagRole`, `iam:AttachRolePolicy`, `iam:DetachRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` | `iam:DetachRolePolicy`, `iam:DeleteRolePolicy`, `iam:DeleteRole` |
+| `AWS::IAM::User` | `iam:CreateUser`, `iam:TagUser`, `iam:AddUserToGroup`, `iam:AttachUserPolicy`, `iam:PutUserPolicy` | `iam:UpdateUser`, `iam:PutUserPermissionsBoundary`, `iam:DeleteUserPermissionsBoundary`, `iam:TagUser`, `iam:UntagUser`, `iam:AddUserToGroup`, `iam:RemoveUserFromGroup`, `iam:AttachUserPolicy`, `iam:DetachUserPolicy`, `iam:PutUserPolicy`, `iam:DeleteUserPolicy` | `iam:RemoveUserFromGroup`, `iam:DetachUserPolicy`, `iam:DeleteUserPolicy`, `iam:DeleteAccessKey`, `iam:DeleteLoginProfile` (where there is one), `iam:DeleteUser` |
+| `AWS::IAM::Policy` | `iam:PutRolePolicy`, `iam:PutUserPolicy`, `iam:PutGroupPolicy` | the same and those for a delete | `iam:DeleteRolePolicy`, `iam:DeleteUserPolicy`, `iam:DeleteGroupPolicy` |
+| `AWS::IAM::ManagedPolicy` | `iam:CreatePolicy`, `iam:AttachRolePolicy`, `iam:AttachUserPolicy`, `iam:AttachGroupPolicy` | `iam:CreatePolicyVersion`, `iam:DeletePolicyVersion` (past five versions), the attach and detach actions; a rollback also `iam:SetDefaultPolicyVersion` | `iam:DetachRolePolicy`, `iam:DetachUserPolicy`, `iam:DetachGroupPolicy`, `iam:DeletePolicyVersion`, `iam:DeletePolicy` |
+| `AWS::IAM::InstanceProfile` | `iam:CreateInstanceProfile`, `iam:AddRoleToInstanceProfile` with `iam:PassRole` on the role | `iam:RemoveRoleFromInstanceProfile`, `iam:AddRoleToInstanceProfile` with `iam:PassRole` | `iam:RemoveRoleFromInstanceProfile`, `iam:DeleteInstanceProfile` |
+| `AWS::IAM::AccessKey` | `iam:CreateAccessKey`, `iam:UpdateAccessKey` (an inactive key) | `iam:UpdateAccessKey` | `iam:DeleteAccessKey` |
+| `AWS::IAM::ServiceLinkedRole` | `iam:CreateServiceLinkedRole` | `iam:UpdateRole` | `iam:DeleteServiceLinkedRole` |
+
+- A refusal fails the resource with `AccessDenied` and the reason IAM gives the direct request, and the stack rolls
+  back. A refused delete ends in `DELETE_FAILED`, with the resource kept.
+- An update needs permission for what it changes alone: a role whose template did not change needs none. A
+  replacement needs those of a create and a delete.
+- A rollback acts with the same permissions, so it also needs those that undo a change. A role that may put an inline
+  policy but not delete one can end in `UPDATE_ROLLBACK_FAILED`.
+- A request made with the caller's own permissions carries `aws:ViaAWSService` and `aws:CalledVia`
+  (`cloudformation.amazonaws.com`); one made as the service role does not.
+- `AWS::CloudFormation::StackSet` instances act as the [execution role of their account](#stack-output-references-fngetstackoutput).
+- A Cloud Control API create or delete acts as its `RoleArn`, or as its caller.
+
+Not checked yet: the actions of every other type, so `cloudformation:CreateStack` alone is still enough to create a
+queue through a stack; `iam:PassRole` for a role a template gives to another resource, such as a function; and the
+reads of IAM itself, such as whether a role the template names exists. The reads, passwords and code under
+[Stack Output References](#stack-output-references-fngetstackoutput) are checked whatever the type. With enforcement
+off nothing is checked.
+
 ## StackSets compatibility
 
 StackSets support both `SELF_MANAGED` and the Cloud Launchpad `SERVICE_MANAGED` workflow. `ActivateOrganizationsAccess` requires an Organizations management account with all features enabled and enables trusted access for `stacksets.cloudformation.amazonaws.com`. Service-managed organizational-unit deployment targets are resolved from the caller's actual Organizations state rather than converted into synthetic account IDs. Targeting an OU includes eligible accounts directly in that OU and in all descendant OUs, while excluding the organization management account, matching AWS StackSets targeting semantics. `DescribeStackSet` returns the stack set's ARN as `StackSetARN`, its `Tags` and, for a service-managed stack set, the root and OU ids its instances were created for as `OrganizationalUnitIds`.
@@ -1437,11 +1474,12 @@ does not require passing it again. Before submitting asynchronous execution, Flo
 captures the selected role or the API caller's identity and session restrictions.
 Nested stack execution inherits that identity.
 
-This authorization applies to stack-role selection and output reads. Individual
-resource provisioners do not yet evaluate every downstream AWS action against the
-execution role. It is not full CloudFormation service-role IAM enforcement.
+This authorization applies to stack-role selection and output reads. Of what the
+stack does with its resources, [only a part](#permissions-for-a-stacks-resources) is
+evaluated against the execution role. It is not full CloudFormation service-role IAM
+enforcement.
 
-The reads a template names and [managed passwords](#managed-passwords-under-iam-enforcement) are the exceptions, and
+The reads a template names and [managed passwords](#managed-passwords-under-iam-enforcement) are evaluated too, and
 so is the S3 object an `AWS::Lambda::LayerVersion` is published from or an `AWS::Lambda::Function` takes new
 code from, which needs what [`PublishLayerVersion`](lambda.md) and `CreateFunction` need, `kms:Decrypt` on the
 key of an encrypted object included. With IAM enforcement enabled, a dynamic reference
@@ -1459,19 +1497,23 @@ for a parameter of an SSM type, as for any parameter the read cannot fetch. The 
 
 An identity whose signature was not verified is checked in the same way, not refused. A read that names no
 identity at all is refused with "The request names no caller.", never made as the account's root. That
-includes an operation started with no access key and no execution role, such as the automatic deployment of
-a service-managed stack set. The default `test` key is read as the account's root, as request enforcement
+includes an operation started with no access key and no execution role. The default `test` key is read as the account's root, as request enforcement
 lets it through unchecked, under the account's service control policies. With enforcement off nothing is
 checked and the read is made as before.
 
-A stack set instance reads in its target account, as that account's `AWSCloudFormationStackSetExecutionRole`
-and not as the administrator who asked for the deployment. The role must exist in the target account and
+An instance of a stack set with self-managed permissions reads and is deployed in its target account, as that
+account's `AWSCloudFormationStackSetExecutionRole` and not as the administrator who asked for the deployment. The
+role must exist in the target account and
 trust the administrator account, and needs the grants above on the target account's resources. A deployment
 into an account without that role, or whose role does not trust the administrator, fails the instance where it
-reads, with `AccessDeniedException` (a parameter of an SSM type: the `ValidationError` above). The role name
-is not configurable: an `ExecutionRoleName` is accepted and not applied, and the default name is used for
-both permission models. An operation started with no access key, such as the automatic deployment of a
-service-managed stack set, reads as no one and is refused.
+reads, with `AccessDeniedException` (a parameter of an SSM type: the `ValidationError` above), or at its first
+`AWS::IAM::*` resource, with `AccessDenied`. The role name is not configurable: an `ExecutionRoleName` is accepted
+and not applied. An operation started with no access key reads as no one and is refused.
+
+With service-managed permissions an instance acts as the `stacksets-exec-*` role StackSets makes in each target
+account, which [has administrator permissions](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html)
+there, in an automatic deployment too. The service control policies of the account still apply. Floci does not list
+that role in IAM.
 
 Deleting an instance runs as the same role: a check made while its resources are removed is made against the
 role's grants, not the administrator's.

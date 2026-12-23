@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -53,7 +54,8 @@ class IamInstanceProfileCfnProvisionerTest {
     private static final String NEW_ROLE = "{\"InstanceProfileName\": \"web\", \"Roles\": [\"new-role\"]}";
 
     private final IamService iam = mock(IamService.class);
-    private final IamInstanceProfileCfnProvisioner provisioner = new IamInstanceProfileCfnProvisioner(iam);
+    private final IamInstanceProfileCfnProvisioner provisioner =
+            new IamInstanceProfileCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test

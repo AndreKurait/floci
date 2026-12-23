@@ -1222,6 +1222,8 @@ self-managed StackSet naming none among them, each passed to `cloudformation.ama
 it acts on or the one it makes: the stack a `createStack` makes, `stack/<StackName>/*`, the stack set a
 `createStackSet` makes or the change set a `createChangeSet` makes. The operation
 itself is checked with each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`. A schedule takes no tags.
+A stack operation naming no `RoleARN` acts with the task's role, which then also needs what
+[the stack's resources need](cloudformation.md#permissions-for-a-stacks-resources).
 
 An HTTP Task needs what the Developer Guide lists: "Your state machine execution role must have the following
 permissions for an HTTP Task to call an HTTPS API", generated from the guide's list and its example policy, in that

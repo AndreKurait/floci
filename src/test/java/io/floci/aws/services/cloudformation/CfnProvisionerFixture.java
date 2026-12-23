@@ -567,13 +567,13 @@ final class CfnProvisionerFixture {
                 discovered.add(new ObservabilityAdminTelemetryEnrichmentCfnProvisioner(observabilityAdminService));
             }
             if (iamService != null) {
-                discovered.add(new IamRoleCfnProvisioner(iamService));
-                discovered.add(new IamServiceLinkedRoleCfnProvisioner(iamService));
-                discovered.add(new IamUserCfnProvisioner(iamService));
-                discovered.add(new IamAccessKeyCfnProvisioner(iamService));
-                discovered.add(new IamInstanceProfileCfnProvisioner(iamService));
-                discovered.add(new IamPolicyCfnProvisioner(iamService));
-                discovered.add(new IamManagedPolicyCfnProvisioner(iamService));
+                discovered.add(new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamServiceLinkedRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamUserCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamAccessKeyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamInstanceProfileCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
             }
             if (eksService != null) {
                 discovered.add(new EksCfnProvisioner(eksService));

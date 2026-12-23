@@ -11,6 +11,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 
 @ApplicationScoped
@@ -36,8 +37,7 @@ public class CloudControlJsonHandler {
                     service.createResource(region, accountId, required(request, "TypeName"),
                             JsonNodes.asText(request.path("DesiredState"), null),
                             asRequested(request, region, accountId)));
-            case "DeleteResource" -> progressResponse(
-                    service.deleteResource(region, accountId, required(request, "TypeName"), required(request, "Identifier")));
+            case "DeleteResource" -> progressResponse(deleteResource(request, region, accountId));
             case "GetResourceRequestStatus" -> progressResponse(
                     service.requestStatus(accountId, requestToken(request)));
             default -> throw new AwsException("UnsupportedOperation",
@@ -45,7 +45,16 @@ public class CloudControlJsonHandler {
         };
     }
 
-    /** Who the resource is made as: the role the request names, else its caller. */
+    private CloudControlService.ProgressEvent deleteResource(JsonNode request, String region, String accountId) {
+        String typeName = required(request, "TypeName");
+        String identifier = required(request, "Identifier");
+        AtomicReference<CloudControlService.ProgressEvent> deleted = new AtomicReference<>();
+        asRequested(request, region, accountId)
+                .apply(() -> deleted.set(service.deleteResource(region, accountId, typeName, identifier))).run();
+        return deleted.get();
+    }
+
+    /** Who the resource is made or deleted as: the role the request names, else its caller. */
     private UnaryOperator<Runnable> asRequested(JsonNode request, String region, String accountId) {
         try {
             return operationCaller.asRequested(JsonNodes.asText(request.path("RoleArn"), null), accountId, region);

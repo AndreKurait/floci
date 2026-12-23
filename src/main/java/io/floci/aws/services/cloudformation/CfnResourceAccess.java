@@ -1,0 +1,99 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Whether the stack operation being run may make a request of another service for one of the stack's resources:
+ * decided for the stack's service role, or without one for the operation's caller with its session policies and
+ * permissions boundary, as "you must also have permission to use the underlying services that are described in your
+ * template" (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html). A rollback's and
+ * a delete's requests are decided the same way. An operation nobody is known for is refused. Nothing is checked with
+ * IAM enforcement off.
+ */
+@ApplicationScoped
+public class CfnResourceAccess {
+
+    private static final String CLOUDFORMATION = ServicePrincipals.of("cloudformation");
+
+    private final IamEnforcementFilter enforcement;
+    private final GetStackOutputRoleAuthorizer operationCallers;
+    private final RoleResourceAccessAuthorizer roleAccess;
+    private final RegionResolver regionResolver;
+
+    @Inject
+    public CfnResourceAccess(IamEnforcementFilter enforcement, GetStackOutputRoleAuthorizer operationCallers,
+                             RoleResourceAccessAuthorizer roleAccess, RegionResolver regionResolver) {
+        this.enforcement = enforcement;
+        this.operationCallers = operationCallers;
+        this.roleAccess = roleAccess;
+        this.regionResolver = regionResolver;
+    }
+
+    /** Whether anything is checked at all. */
+    public boolean enforces() {
+        return enforcement.enforces();
+    }
+
+    /**
+     * Requires what the IAM request {@code operation} with the Query parameters {@code form} needs when it is made
+     * directly: its action on the resource, a create's tagging action and {@code iam:PassRole} for a role it passes,
+     * with the condition keys the request and the resource give. IAM is called in its partition's global Region.
+     *
+     * @throws AwsException {@code AccessDenied} when it may not be made
+     */
+    public void requireIam(String operation, Map<String, String> form) {
+        if (!enforces()) {
+            return;
+        }
+        String partition = regionResolver.getPartition();
+        String region = AwsPartitions.find(partition).orElseThrow().implicitGlobalRegion();
+        SentRequest request = new SentRequest(null, form);
+        refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
+                decision(partition, region, request)));
+    }
+
+    private RoleResourceAccessAuthorizer.CheckDecision decision(String partition, String region, SentRequest request) {
+        Caller.Session caller = caller(partition);
+        boolean forwarded = operationCallers.forwardsCaller();
+        return (check, context) -> {
+            Map<String, List<String>> keys = forwarded
+                    ? IamEnforcementFilter.withForwardedCall(context, CLOUDFORMATION) : context;
+            return roleAccess.sessionRefusal(caller.policies(), caller.session(), check.action(), check.resource(),
+                    region, keys, request.body());
+        };
+    }
+
+    private Caller.Session caller(String partition) {
+        Optional<Caller.Session> known;
+        try {
+            known = operationCallers.reader(regionResolver.getAccountId(), partition);
+        } catch (AwsException e) {
+            throw denied(e.getMessage());
+        }
+        return known.filter(caller -> caller.policies() != null && caller.session() != null)
+                .orElseThrow(() -> denied("The request names no caller."));
+    }
+
+    private static void refuse(Optional<String> refusal) {
+        refusal.ifPresent(reason -> {
+            throw denied(reason);
+        });
+    }
+
+    private static AwsException denied(String reason) {
+        return new AwsException("AccessDenied", reason, 403);
+    }
+}

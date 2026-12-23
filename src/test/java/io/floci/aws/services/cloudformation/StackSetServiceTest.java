@@ -21,6 +21,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -39,9 +40,9 @@ class StackSetServiceTest {
     @BeforeEach
     void setUp() {
         CloudFormationService cfnService = mock(CloudFormationService.class);
-        when(cfnService.executeChangeSet(anyString(), anyString(), anyString(), anyString()))
+        when(cfnService.executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean()))
                 .thenReturn(CompletableFuture.completedFuture(null));
-        when(cfnService.deleteStack(anyString(), anyString(), anyString()))
+        when(cfnService.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         Stack created = new Stack();
         created.setStackName("StackSet-" + SET + "-" + ACCOUNT);

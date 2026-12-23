@@ -45,7 +45,7 @@ class CloudFormationServiceLinkedRoleProvisionerTest {
         dispatcher = CfnProvisionerFixture.builder()
                 .iam(iamService)
                 .objectMapper(mapper)
-                .provisioners(new IamServiceLinkedRoleCfnProvisioner(iamService))
+                .provisioners(new IamServiceLinkedRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)))
                 .build();
     }
 

@@ -1,0 +1,717 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.InlinePolicyChange;
+import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.IamGroup;
+import io.floci.aws.services.iam.model.IamPolicy;
+import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.IamUser;
+import io.floci.aws.services.iam.model.InstanceProfile;
+import io.floci.aws.services.iam.model.PolicyVersion;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+/**
+ * IAM as the provisioners of the {@code AWS::IAM::*} types use it: every write first asks whether the stack's service
+ * role, or the caller of the operation, may make the same request of IAM itself ({@link CfnResourceAccess}), the
+ * writes that undo a failed change among them. Those provisioners get IAM only through here, so none writes unasked.
+ *
+ * <p>With IAM enforcement on, a write that would leave IAM as it is is not made, and so needs no permission: an update
+ * asks for what it changes, not for all the template says. Reads are not asked for.
+ */
+@ApplicationScoped
+public class CfnIam {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final Runnable NOTHING_TO_UNDO = () -> {};
+
+    private final IamService iam;
+    private final CfnResourceAccess access;
+
+    @Inject
+    public CfnIam(IamService iam, CfnResourceAccess access) {
+        this.iam = iam;
+        this.access = access;
+    }
+
+    // Roles
+
+    /**
+     * Creates a role. {@code owned} says the stack made a role of this name before: while that one is there this
+     * answers as IAM does for a taken name, which an update takes for the role it goes on to change, and
+     * {@code iam:CreateRole} is not asked for, as nothing is created.
+     */
+    IamRole createRole(boolean owned, String roleName, String path, String trustPolicy, String description,
+                       int maxSessionDuration, Map<String, String> tags, String permissionsBoundary) {
+        if (owned && access.enforces() && held(() -> iam.getRole(roleName)).isPresent()) {
+            throw alreadyExists("Role with name " + roleName + " already exists.");
+        }
+        Map<String, String> form = form("RoleName", roleName, "Path", path, "AssumeRolePolicyDocument", trustPolicy,
+                "Description", description, "PermissionsBoundary", permissionsBoundary);
+        putTags(form, tags);
+        access.requireIam("iam:CreateRole", form);
+        return iam.createRole(roleName, path, trustPolicy, description, maxSessionDuration, tags, permissionsBoundary);
+    }
+
+    IamRole updateRole(String roleName, String description, int maxSessionDuration, String expectedRoleId) {
+        if (access.enforces()) {
+            IamRole role = iam.getRole(roleName);
+            if (role.getRoleId().equals(expectedRoleId)
+                    && (description == null || description.equals(Objects.requireNonNullElse(role.getDescription(), "")))
+                    && (maxSessionDuration <= 0 || maxSessionDuration == role.getMaxSessionDuration())) {
+                return role;
+            }
+        }
+        access.requireIam("iam:UpdateRole", form("RoleName", roleName, "Description", description));
+        return iam.updateRole(roleName, description, maxSessionDuration, expectedRoleId);
+    }
+
+    void updateAssumeRolePolicy(String roleName, String document, String expectedRoleId) {
+        if (access.enforces()) {
+            IamRole role = iam.getRole(roleName);
+            if (role.getRoleId().equals(expectedRoleId)
+                    && sameJson(document, iam.renderAssumeRolePolicy(role.getAssumeRolePolicyDocument()))) {
+                return;
+            }
+        }
+        requireTrustUpdate(roleName, document);
+        iam.updateAssumeRolePolicy(roleName, document, expectedRoleId);
+    }
+
+    void restoreAssumeRolePolicy(String roleName, String document, String expectedRoleId) {
+        if (access.enforces()) {
+            IamRole role = iam.getRole(roleName);
+            if (role.getRoleId().equals(expectedRoleId) && document.equals(role.getAssumeRolePolicyDocument())) {
+                return;
+            }
+        }
+        requireTrustUpdate(roleName, document);
+        iam.restoreAssumeRolePolicy(roleName, document, expectedRoleId);
+    }
+
+    private void requireTrustUpdate(String roleName, String document) {
+        access.requireIam("iam:UpdateAssumeRolePolicy", form("RoleName", roleName, "PolicyDocument", document));
+    }
+
+    void putRolePermissionsBoundary(String roleName, String policyArn, String expectedRoleId) {
+        access.requireIam("iam:PutRolePermissionsBoundary",
+                form("RoleName", roleName, "PermissionsBoundary", policyArn));
+        iam.putRolePermissionsBoundary(roleName, policyArn, expectedRoleId);
+    }
+
+    void deleteRolePermissionsBoundary(String roleName, String expectedRoleId) {
+        access.requireIam("iam:DeleteRolePermissionsBoundary", form("RoleName", roleName));
+        iam.deleteRolePermissionsBoundary(roleName, expectedRoleId);
+    }
+
+    void tagRole(String roleName, Map<String, String> tags) {
+        Map<String, String> changed = changedTags(tags, () -> iam.getRole(roleName).getTags());
+        if (access.enforces() && changed.isEmpty()) {
+            return;
+        }
+        Map<String, String> form = form("RoleName", roleName);
+        putTags(form, changed);
+        access.requireIam("iam:TagRole", form);
+        iam.tagRole(roleName, changed);
+    }
+
+    void untagRole(String roleName, List<String> keys) {
+        List<String> held = heldKeys(keys, () -> iam.getRole(roleName).getTags());
+        if (access.enforces() && held.isEmpty()) {
+            return;
+        }
+        Map<String, String> form = form("RoleName", roleName);
+        putTagKeys(form, held);
+        access.requireIam("iam:UntagRole", form);
+        iam.untagRole(roleName, held);
+    }
+
+    void attachRolePolicy(String roleName, String policyArn) {
+        if (holds(() -> iam.getRole(roleName), role -> role.getAttachedPolicyArns().contains(policyArn))) {
+            return;
+        }
+        requireAttach("Role", roleName, policyArn);
+        iam.attachRolePolicy(roleName, policyArn);
+    }
+
+    void detachRolePolicy(String roleName, String policyArn) {
+        requireDetach("Role", roleName, policyArn, () -> iam.getRole(roleName));
+        iam.detachRolePolicy(roleName, policyArn);
+    }
+
+    Runnable detachRolePolicyWithRollback(String roleName, String policyArn) {
+        requireDetach("Role", roleName, policyArn, () -> iam.getRole(roleName));
+        Runnable reattach = iam.detachRolePolicyWithRollback(roleName, policyArn);
+        return () -> {
+            requireAttach("Role", roleName, policyArn);
+            reattach.run();
+        };
+    }
+
+    void putRolePolicy(String roleName, String policyName, String document) {
+        if (holdsRolePolicy(roleName, policyName, document)) {
+            return;
+        }
+        requirePut("Role", roleName, policyName, document);
+        iam.putRolePolicy(roleName, policyName, document);
+    }
+
+    void restoreRolePolicy(String roleName, String policyName, String document) {
+        if (holdsRolePolicy(roleName, policyName, document)) {
+            return;
+        }
+        requirePut("Role", roleName, policyName, document);
+        iam.restoreRolePolicy(roleName, policyName, document);
+    }
+
+    InlinePolicyChange putRolePolicyWithRollback(String roleName, String policyName, String document) {
+        if (holdsRolePolicy(roleName, policyName, document)) {
+            return new InlinePolicyChange(document, NOTHING_TO_UNDO);
+        }
+        requirePut("Role", roleName, policyName, document);
+        return checkedUndo("Role", roleName, policyName,
+                iam.putRolePolicyWithRollback(roleName, policyName, document));
+    }
+
+    void deleteRolePolicy(String roleName, String policyName) {
+        requireDelete("Role", roleName, policyName, () -> iam.getRole(roleName));
+        iam.deleteRolePolicy(roleName, policyName);
+    }
+
+    InlinePolicyChange deleteRolePolicyWithRollback(String roleName, String policyName) {
+        requireDelete("Role", roleName, policyName, () -> iam.getRole(roleName));
+        return checkedUndo("Role", roleName, policyName, iam.deleteRolePolicyWithRollback(roleName, policyName));
+    }
+
+    private boolean holdsRolePolicy(String roleName, String policyName, String document) {
+        return holds(() -> iam.getRole(roleName), role -> document.equals(role.getInlinePolicies().get(policyName)));
+    }
+
+    void deleteRole(String roleName) {
+        access.requireIam("iam:DeleteRole", form("RoleName", roleName));
+        iam.deleteRole(roleName);
+    }
+
+    IamRole createServiceLinkedRole(String serviceName, String customSuffix, String description) {
+        access.requireIam("iam:CreateServiceLinkedRole",
+                form("AWSServiceName", serviceName, "CustomSuffix", customSuffix, "Description", description));
+        return iam.createServiceLinkedRole(serviceName, customSuffix, description);
+    }
+
+    void deleteServiceLinkedRoleIfPresent(String roleName) {
+        if (requireServiceLinkedDelete(roleName, null)) {
+            iam.deleteServiceLinkedRoleIfPresent(roleName);
+        }
+    }
+
+    void deleteServiceLinkedRoleIfPresent(String roleName, String expectedRoleId) {
+        if (requireServiceLinkedDelete(roleName, expectedRoleId)) {
+            iam.deleteServiceLinkedRoleIfPresent(roleName, expectedRoleId);
+        }
+    }
+
+    /** False where there is no such role to delete, which needs no permission. */
+    private boolean requireServiceLinkedDelete(String roleName, String expectedRoleId) {
+        if (access.enforces()) {
+            Optional<IamRole> role = held(() -> iam.getRole(roleName)).filter(IamRole::isServiceLinkedRole)
+                    .filter(found -> expectedRoleId == null || expectedRoleId.equals(found.getRoleId()));
+            if (role.isEmpty()) {
+                return false;
+            }
+            access.requireIam("iam:DeleteServiceLinkedRole", form("RoleName", roleName));
+        }
+        return true;
+    }
+
+    // Users
+
+    /** Creates a user; {@code owned} as in {@link #createRole}. */
+    IamUser createUser(boolean owned, String userName, String path, String permissionsBoundary) {
+        if (owned && access.enforces() && held(() -> iam.getUser(userName)).isPresent()) {
+            throw alreadyExists("User with name " + userName + " already exists.");
+        }
+        access.requireIam("iam:CreateUser",
+                form("UserName", userName, "Path", path, "PermissionsBoundary", permissionsBoundary));
+        return iam.createUser(userName, path, permissionsBoundary);
+    }
+
+    void updateUser(String userName, String newPath, String expectedUserId) {
+        access.requireIam("iam:UpdateUser", form("UserName", userName, "NewPath", newPath));
+        iam.updateUser(userName, null, newPath, expectedUserId);
+    }
+
+    void putUserPermissionsBoundary(String userName, String policyArn, String expectedUserId) {
+        access.requireIam("iam:PutUserPermissionsBoundary",
+                form("UserName", userName, "PermissionsBoundary", policyArn));
+        iam.putUserPermissionsBoundary(userName, policyArn, expectedUserId);
+    }
+
+    void deleteUserPermissionsBoundary(String userName, String expectedUserId) {
+        access.requireIam("iam:DeleteUserPermissionsBoundary", form("UserName", userName));
+        iam.deleteUserPermissionsBoundary(userName, expectedUserId);
+    }
+
+    void tagUser(String userName, Map<String, String> tags) {
+        Map<String, String> changed = changedTags(tags, () -> iam.getUser(userName).getTags());
+        if (access.enforces() && changed.isEmpty()) {
+            return;
+        }
+        Map<String, String> form = form("UserName", userName);
+        putTags(form, changed);
+        access.requireIam("iam:TagUser", form);
+        iam.tagUser(userName, changed);
+    }
+
+    void untagUser(String userName, List<String> keys) {
+        List<String> held = heldKeys(keys, () -> iam.getUser(userName).getTags());
+        if (access.enforces() && held.isEmpty()) {
+            return;
+        }
+        Map<String, String> form = form("UserName", userName);
+        putTagKeys(form, held);
+        access.requireIam("iam:UntagUser", form);
+        iam.untagUser(userName, held);
+    }
+
+    void addUserToGroup(String groupName, String userName) {
+        if (holds(() -> iam.getUser(userName), user -> user.getGroupNames().contains(groupName))) {
+            return;
+        }
+        access.requireIam("iam:AddUserToGroup", form("GroupName", groupName, "UserName", userName));
+        iam.addUserToGroup(groupName, userName);
+    }
+
+    void removeUserFromGroup(String groupName, String userName) {
+        requireHeld(() -> iam.getGroup(groupName));
+        access.requireIam("iam:RemoveUserFromGroup", form("GroupName", groupName, "UserName", userName));
+        iam.removeUserFromGroup(groupName, userName);
+    }
+
+    void attachUserPolicy(String userName, String policyArn) {
+        if (holds(() -> iam.getUser(userName), user -> user.getAttachedPolicyArns().contains(policyArn))) {
+            return;
+        }
+        requireAttach("User", userName, policyArn);
+        iam.attachUserPolicy(userName, policyArn);
+    }
+
+    void detachUserPolicy(String userName, String policyArn) {
+        requireDetach("User", userName, policyArn, () -> iam.getUser(userName));
+        iam.detachUserPolicy(userName, policyArn);
+    }
+
+    Runnable detachUserPolicyWithRollback(String userName, String policyArn) {
+        requireDetach("User", userName, policyArn, () -> iam.getUser(userName));
+        Runnable reattach = iam.detachUserPolicyWithRollback(userName, policyArn);
+        return () -> {
+            requireAttach("User", userName, policyArn);
+            reattach.run();
+        };
+    }
+
+    void putUserPolicy(String userName, String policyName, String document) {
+        if (holdsUserPolicy(userName, policyName, document)) {
+            return;
+        }
+        requirePut("User", userName, policyName, document);
+        iam.putUserPolicy(userName, policyName, document);
+    }
+
+    InlinePolicyChange putUserPolicyWithRollback(String userName, String policyName, String document) {
+        if (holdsUserPolicy(userName, policyName, document)) {
+            return new InlinePolicyChange(document, NOTHING_TO_UNDO);
+        }
+        requirePut("User", userName, policyName, document);
+        return checkedUndo("User", userName, policyName,
+                iam.putUserPolicyWithRollback(userName, policyName, document));
+    }
+
+    void deleteUserPolicy(String userName, String policyName) {
+        requireDelete("User", userName, policyName, () -> iam.getUser(userName));
+        iam.deleteUserPolicy(userName, policyName);
+    }
+
+    InlinePolicyChange deleteUserPolicyWithRollback(String userName, String policyName) {
+        requireDelete("User", userName, policyName, () -> iam.getUser(userName));
+        return checkedUndo("User", userName, policyName, iam.deleteUserPolicyWithRollback(userName, policyName));
+    }
+
+    private boolean holdsUserPolicy(String userName, String policyName, String document) {
+        return holds(() -> iam.getUser(userName), user -> document.equals(user.getInlinePolicies().get(policyName)));
+    }
+
+    /** A user without a login profile has none to delete, which needs no permission. */
+    void deleteLoginProfile(String userName) {
+        requireHeld(() -> iam.getLoginProfile(userName));
+        access.requireIam("iam:DeleteLoginProfile", form("UserName", userName));
+        iam.deleteLoginProfile(userName);
+    }
+
+    void deleteUser(String userName) {
+        access.requireIam("iam:DeleteUser", form("UserName", userName));
+        iam.deleteUser(userName);
+    }
+
+    AccessKey createAccessKey(String userName) {
+        access.requireIam("iam:CreateAccessKey", form("UserName", userName));
+        return iam.createAccessKey(userName);
+    }
+
+    void updateAccessKey(String userName, String accessKeyId, String status) {
+        if (holds(() -> iam.listAccessKeys(userName), keys -> keys.stream().anyMatch(key ->
+                accessKeyId.equals(key.getAccessKeyId()) && status.equals(key.getStatus())))) {
+            return;
+        }
+        access.requireIam("iam:UpdateAccessKey",
+                form("UserName", userName, "AccessKeyId", accessKeyId, "Status", status));
+        iam.updateAccessKey(userName, accessKeyId, status);
+    }
+
+    void deleteAccessKey(String userName, String accessKeyId) {
+        requireHeld(() -> iam.getUser(userName));
+        access.requireIam("iam:DeleteAccessKey", form("UserName", userName, "AccessKeyId", accessKeyId));
+        iam.deleteAccessKey(userName, accessKeyId);
+    }
+
+    // Groups
+
+    void attachGroupPolicy(String groupName, String policyArn) {
+        if (holds(() -> iam.getGroup(groupName), group -> group.getAttachedPolicyArns().contains(policyArn))) {
+            return;
+        }
+        requireAttach("Group", groupName, policyArn);
+        iam.attachGroupPolicy(groupName, policyArn);
+    }
+
+    void detachGroupPolicy(String groupName, String policyArn) {
+        requireDetach("Group", groupName, policyArn, () -> iam.getGroup(groupName));
+        iam.detachGroupPolicy(groupName, policyArn);
+    }
+
+    void putGroupPolicy(String groupName, String policyName, String document) {
+        if (holdsGroupPolicy(groupName, policyName, document)) {
+            return;
+        }
+        requirePut("Group", groupName, policyName, document);
+        iam.putGroupPolicy(groupName, policyName, document);
+    }
+
+    InlinePolicyChange putGroupPolicyWithRollback(String groupName, String policyName, String document) {
+        if (holdsGroupPolicy(groupName, policyName, document)) {
+            return new InlinePolicyChange(document, NOTHING_TO_UNDO);
+        }
+        requirePut("Group", groupName, policyName, document);
+        return checkedUndo("Group", groupName, policyName,
+                iam.putGroupPolicyWithRollback(groupName, policyName, document));
+    }
+
+    void deleteGroupPolicy(String groupName, String policyName) {
+        requireDelete("Group", groupName, policyName, () -> iam.getGroup(groupName));
+        iam.deleteGroupPolicy(groupName, policyName);
+    }
+
+    InlinePolicyChange deleteGroupPolicyWithRollback(String groupName, String policyName) {
+        requireDelete("Group", groupName, policyName, () -> iam.getGroup(groupName));
+        return checkedUndo("Group", groupName, policyName, iam.deleteGroupPolicyWithRollback(groupName, policyName));
+    }
+
+    private boolean holdsGroupPolicy(String groupName, String policyName, String document) {
+        return holds(() -> iam.getGroup(groupName),
+                group -> document.equals(group.getInlinePolicies().get(policyName)));
+    }
+
+    // Managed policies
+
+    /** Creates a policy; {@code ownedArn} is the one the stack made under this name, as in {@link #createRole}. */
+    IamPolicy createPolicy(String ownedArn, String policyName, String path, String description, String document) {
+        if (ownedArn != null && access.enforces() && held(() -> iam.getPolicy(ownedArn)).isPresent()) {
+            throw alreadyExists("A policy called " + policyName
+                    + " already exists. Duplicate names are not allowed.");
+        }
+        access.requireIam("iam:CreatePolicy", form("PolicyName", policyName, "Path", path,
+                "Description", description, "PolicyDocument", document));
+        return iam.createPolicy(policyName, path, description, document, Map.of());
+    }
+
+    /**
+     * Whether an update has to publish {@code document} as the policy's new default version, with the permission for it
+     * asked for here, before a version is deleted to make room. With enforcement on it does not where the default
+     * version holds the document already.
+     */
+    boolean needsPolicyVersion(String policyArn, String document) {
+        if (holds(() -> iam.getPolicy(policyArn), policy -> document.equals(policy.getDefaultDocument()))) {
+            return false;
+        }
+        requireVersion(policyArn, document, true);
+        return true;
+    }
+
+    PolicyVersion createPolicyVersion(String policyArn, String document, boolean setAsDefault) {
+        requireVersion(policyArn, document, setAsDefault);
+        return iam.createPolicyVersion(policyArn, document, setAsDefault);
+    }
+
+    PolicyVersion restorePolicyVersion(String policyArn, String document, boolean setAsDefault) {
+        requireVersion(policyArn, document, setAsDefault);
+        return iam.restorePolicyVersion(policyArn, document, setAsDefault);
+    }
+
+    private void requireVersion(String policyArn, String document, boolean setAsDefault) {
+        access.requireIam("iam:CreatePolicyVersion", form("PolicyArn", policyArn, "PolicyDocument", document,
+                "SetAsDefault", Boolean.toString(setAsDefault)));
+    }
+
+    void setDefaultPolicyVersion(String policyArn, String versionId) {
+        if (holds(() -> iam.getPolicy(policyArn), policy -> versionId.equals(policy.getDefaultVersionId()))) {
+            return;
+        }
+        access.requireIam("iam:SetDefaultPolicyVersion", form("PolicyArn", policyArn, "VersionId", versionId));
+        iam.setDefaultPolicyVersion(policyArn, versionId);
+    }
+
+    void deletePolicyVersion(String policyArn, String versionId) {
+        requireHeld(() -> iam.getPolicy(policyArn));
+        access.requireIam("iam:DeletePolicyVersion", form("PolicyArn", policyArn, "VersionId", versionId));
+        iam.deletePolicyVersion(policyArn, versionId);
+    }
+
+    void clearNonDefaultPolicyVersions(String policyArn) {
+        if (access.enforces()) {
+            for (PolicyVersion version : iam.listPolicyVersions(policyArn)) {
+                if (!version.isDefaultVersion()) {
+                    access.requireIam("iam:DeletePolicyVersion",
+                            form("PolicyArn", policyArn, "VersionId", version.getVersionId()));
+                }
+            }
+        }
+        iam.clearNonDefaultPolicyVersions(policyArn);
+    }
+
+    void deletePolicy(String policyArn) {
+        requireHeld(() -> iam.getPolicy(policyArn));
+        access.requireIam("iam:DeletePolicy", form("PolicyArn", policyArn));
+        iam.deletePolicy(policyArn);
+    }
+
+    // Instance profiles
+
+    /** Creates an instance profile; {@code owned} as in {@link #createRole}. */
+    InstanceProfile createInstanceProfile(boolean owned, String profileName, String path) {
+        if (owned && access.enforces() && held(() -> iam.getInstanceProfile(profileName)).isPresent()) {
+            throw alreadyExists("Instance Profile " + profileName + " already exists.");
+        }
+        access.requireIam("iam:CreateInstanceProfile", form("InstanceProfileName", profileName, "Path", path));
+        return iam.createInstanceProfile(profileName, path);
+    }
+
+    void deleteInstanceProfile(String profileName) {
+        access.requireIam("iam:DeleteInstanceProfile", form("InstanceProfileName", profileName));
+        iam.deleteInstanceProfile(profileName);
+    }
+
+    void addRoleToInstanceProfile(String profileName, String roleName) {
+        requireRoleForInstanceProfile(profileName, roleName);
+        iam.addRoleToInstanceProfile(profileName, roleName);
+    }
+
+    /** Asks for the permission to add the role alone, before another is removed to make room for it. */
+    void requireRoleForInstanceProfile(String profileName, String roleName) {
+        access.requireIam("iam:AddRoleToInstanceProfile",
+                form("InstanceProfileName", profileName, "RoleName", roleName));
+    }
+
+    void removeRoleFromInstanceProfile(String profileName, String roleName) {
+        requireHeld(() -> iam.getInstanceProfile(profileName));
+        access.requireIam("iam:RemoveRoleFromInstanceProfile",
+                form("InstanceProfileName", profileName, "RoleName", roleName));
+        iam.removeRoleFromInstanceProfile(profileName, roleName);
+    }
+
+    // Reads
+
+    IamRole getRole(String roleName) {
+        return iam.getRole(roleName);
+    }
+
+    List<IamRole> listRoles(String pathPrefix) {
+        return iam.listRoles(pathPrefix);
+    }
+
+    void requireNotHeldByAnInstanceProfile(String roleName) {
+        iam.requireNotHeldByAnInstanceProfile(roleName);
+    }
+
+    IamUser getUser(String userName) {
+        return iam.getUser(userName);
+    }
+
+    List<IamUser> listUsers(String pathPrefix) {
+        return iam.listUsers(pathPrefix);
+    }
+
+    List<AccessKey> listAccessKeys(String userName) {
+        return iam.listAccessKeys(userName);
+    }
+
+    Optional<String> findUserNameByAccessKeyId(String accessKeyId) {
+        return iam.findUserNameByAccessKeyId(accessKeyId);
+    }
+
+    IamGroup getGroup(String groupName) {
+        return iam.getGroup(groupName);
+    }
+
+    List<IamGroup> listGroups(String pathPrefix) {
+        return iam.listGroups(pathPrefix);
+    }
+
+    IamPolicy getPolicy(String policyArn) {
+        return iam.getPolicy(policyArn);
+    }
+
+    String canonicalPolicyArn(String policyArn) {
+        return iam.canonicalPolicyArn(policyArn);
+    }
+
+    List<PolicyVersion> listPolicyVersions(String policyArn) {
+        return iam.listPolicyVersions(policyArn);
+    }
+
+    IamService.PolicyEntities listEntitiesForPolicy(String policyArn) {
+        return iam.listEntitiesForPolicy(policyArn);
+    }
+
+    InstanceProfile getInstanceProfile(String profileName) {
+        return iam.getInstanceProfile(profileName);
+    }
+
+    // The checks of the requests users, groups and roles share
+
+    private void requireAttach(String kind, String principal, String policyArn) {
+        access.requireIam("iam:Attach" + kind + "Policy", form(kind + "Name", principal, "PolicyArn", policyArn));
+    }
+
+    private void requireDetach(String kind, String principal, String policyArn, Supplier<?> lookup) {
+        requireHeld(lookup);
+        access.requireIam("iam:Detach" + kind + "Policy", form(kind + "Name", principal, "PolicyArn", policyArn));
+    }
+
+    private void requirePut(String kind, String principal, String policyName, String document) {
+        access.requireIam("iam:Put" + kind + "Policy",
+                form(kind + "Name", principal, "PolicyName", policyName, "PolicyDocument", document));
+    }
+
+    private void requireDelete(String kind, String principal, String policyName, Supplier<?> lookup) {
+        requireHeld(lookup);
+        access.requireIam("iam:Delete" + kind + "Policy", form(kind + "Name", principal, "PolicyName", policyName));
+    }
+
+    /** {@code change} with an undo that asks for the request it stands for: a put of the earlier document, or a delete. */
+    private InlinePolicyChange checkedUndo(String kind, String principal, String policyName,
+                                           InlinePolicyChange change) {
+        String previous = change.previousDocument();
+        return new InlinePolicyChange(previous, () -> {
+            if (previous == null) {
+                access.requireIam("iam:Delete" + kind + "Policy",
+                        form(kind + "Name", principal, "PolicyName", policyName));
+            } else {
+                requirePut(kind, principal, policyName, previous);
+            }
+            change.rollback().run();
+        });
+    }
+
+    /**
+     * Has IAM answer {@code NoSuchEntity} for a principal or policy that is gone before the permission to take
+     * something from it is asked for: what is gone has no ARN to decide on, and its delete is done.
+     */
+    private void requireHeld(Supplier<?> lookup) {
+        if (access.enforces()) {
+            lookup.get();
+        }
+    }
+
+    /** Whether IAM holds already what a write would make it hold, asked with enforcement on alone. */
+    private <T> boolean holds(Supplier<T> lookup, Predicate<T> same) {
+        return access.enforces() && held(lookup).filter(same).isPresent();
+    }
+
+    private static <T> Optional<T> held(Supplier<T> lookup) {
+        try {
+            return Optional.ofNullable(lookup.get());
+        } catch (AwsException e) {
+            if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return Optional.empty();
+        }
+    }
+
+    private Map<String, String> changedTags(Map<String, String> tags, Supplier<Map<String, String>> current) {
+        if (!access.enforces()) {
+            return tags;
+        }
+        Map<String, String> changed = new LinkedHashMap<>(tags);
+        changed.entrySet().removeAll(current.get().entrySet());
+        return changed;
+    }
+
+    private List<String> heldKeys(List<String> keys, Supplier<Map<String, String>> current) {
+        if (!access.enforces()) {
+            return keys;
+        }
+        Map<String, String> tags = current.get();
+        return keys.stream().filter(key -> tags.keySet().stream().anyMatch(key::equalsIgnoreCase)).toList();
+    }
+
+    private static AwsException alreadyExists(String message) {
+        return new AwsException("EntityAlreadyExists", message, 409);
+    }
+
+    private static boolean sameJson(String one, String other) {
+        try {
+            return MAPPER.readTree(one).equals(MAPPER.readTree(other));
+        } catch (JacksonException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static Map<String, String> form(String... membersAndValues) {
+        Map<String, String> form = new LinkedHashMap<>();
+        for (int i = 0; i < membersAndValues.length; i += 2) {
+            if (membersAndValues[i + 1] != null) {
+                form.put(membersAndValues[i], membersAndValues[i + 1]);
+            }
+        }
+        return form;
+    }
+
+    private static void putTags(Map<String, String> form, Map<String, String> tags) {
+        int index = 1;
+        for (Map.Entry<String, String> tag : tags.entrySet()) {
+            form.put("Tags.member." + index + ".Key", tag.getKey());
+            form.put("Tags.member." + index + ".Value", tag.getValue());
+            index++;
+        }
+    }
+
+    private static void putTagKeys(Map<String, String> form, List<String> keys) {
+        for (int i = 0; i < keys.size(); i++) {
+            form.put("TagKeys.member." + (i + 1), keys.get(i));
+        }
+    }
+}

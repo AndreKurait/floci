@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -64,9 +65,9 @@ class IamAttachmentRollbackTest {
 
         AwsException actual = assertThrows(AwsException.class, () -> {
             if ("User".equals(kind)) {
-                new IamUserCfnProvisioner(iam).provision(resource, props, context);
+                new IamUserCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam)).provision(resource, props, context);
             } else {
-                new IamRoleCfnProvisioner(iam).provision(resource, props, context);
+                new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam)).provision(resource, props, context);
             }
         });
 

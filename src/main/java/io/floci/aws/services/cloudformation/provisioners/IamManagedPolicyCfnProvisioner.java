@@ -49,11 +49,11 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::IAM::ManagedPolicy";
 
-    private final IamService iamService;
+    private final CfnIam iam;
 
     @Inject
-    public IamManagedPolicyCfnProvisioner(IamService iamService) {
-        this.iamService = iamService;
+    public IamManagedPolicyCfnProvisioner(CfnIam iam) {
+        this.iam = iam;
     }
 
     @Override
@@ -77,9 +77,9 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         String existingArn = r.getPhysicalId();
 
         // Check every declared target before creating a policy or publishing a new version.
-        List<IamRole> declaredRoles = roleNames.stream().map(iamService::getRole).toList();
-        List<IamUser> declaredUsers = userNames.stream().map(iamService::getUser).toList();
-        List<IamGroup> declaredGroups = groupNames.stream().map(iamService::getGroup).toList();
+        List<IamRole> declaredRoles = roleNames.stream().map(iam::getRole).toList();
+        List<IamUser> declaredUsers = userNames.stream().map(iam::getUser).toList();
+        List<IamGroup> declaredGroups = groupNames.stream().map(iam::getGroup).toList();
         String roleTargetIds = targetIds(declaredRoles, IamRole::getRoleId);
         String userTargetIds = targetIds(declaredUsers, IamUser::getUserId);
         String groupTargetIds = targetIds(declaredGroups, IamGroup::getGroupId);
@@ -97,9 +97,11 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         String previousRoleTargetIds = r.getAttributes().get("ManagedPolicyRoleTargetIds");
         String previousUserTargetIds = r.getAttributes().get("ManagedPolicyUserTargetIds");
         String previousGroupTargetIds = r.getAttributes().get("ManagedPolicyGroupTargetIds");
+        boolean stackAlreadyOwnsPolicy = !change.replaces() && existingArn != null
+                && policyName(existingArn).equals(policyName);
         try {
-            policy = iamService.createPolicy(policyName, path == null ? "/" : path,
-                    ctx.resolveOptional(props, "Description"), document, Map.of());
+            policy = iam.createPolicy(stackAlreadyOwnsPolicy ? existingArn : null, policyName,
+                    path == null ? "/" : path, ctx.resolveOptional(props, "Description"), document);
             createdPolicy = true;
         } catch (AwsException e) {
             // Stack UPDATE with an unchanged policy name: the policy this stack provisioned on a
@@ -107,12 +109,10 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
             // updates the policy in place (a new default version) rather than replacing it. Only
             // adopt when the existing physical id is this exact policy: a collision with a policy
             // some other stack owns must still fail like AWS does.
-            boolean stackAlreadyOwnsPolicy = !change.replaces() && existingArn != null
-                    && policyName(existingArn).equals(policyName);
             if (!stackAlreadyOwnsPolicy || !"EntityAlreadyExists".equals(e.getErrorCode())) {
                 throw e;
             }
-            policy = iamService.getPolicy(existingArn);
+            policy = iam.getPolicy(existingArn);
             String policyId = r.getAttributes().get("PolicyId");
             // A missing PolicyId means this resource predates PolicyId tracking (an upgrade from an
             // older floci pass): its identity cannot be verified, and the ARN alone is not proof of
@@ -122,38 +122,40 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
             if (policyId == null || !policyId.equals(policy.getPolicyId())) {
                 throw e;
             }
-            priorEntities = iamService.listEntitiesForPolicy(existingArn);
+            priorEntities = iam.listEntitiesForPolicy(existingArn);
             previousDefaultVersionId = policy.getDefaultVersionId();
-            // IAM caps a managed policy at 5 versions; prune the oldest non-default ones the way
-            // CloudFormation does, so repeated stack updates never die on LimitExceeded.
-            List<PolicyVersion> versions = iamService.listPolicyVersions(existingArn).stream()
-                    .filter(v -> !v.isDefaultVersion())
-                    .sorted(Comparator.comparingInt(v -> Integer.parseInt(v.getVersionId().substring(1))))
-                    .toList();
-            for (int i = 0; i <= versions.size() - 4; i++) {
-                PolicyVersion pruned = versions.get(i);
-                // Captured before deletion so a later failure in this same update can recreate the
-                // content: the version id itself is gone for good (AWS never reissues one), but the
-                // document must survive a rollback that reports COMPLETE.
-                prunedVersionsForRollback.add(pruned);
-                iamService.deletePolicyVersion(existingArn, pruned.getVersionId());
+            if (iam.needsPolicyVersion(existingArn, document)) {
+                // IAM caps a managed policy at 5 versions; prune the oldest non-default ones the way
+                // CloudFormation does, so repeated stack updates never die on LimitExceeded.
+                List<PolicyVersion> versions = iam.listPolicyVersions(existingArn).stream()
+                        .filter(v -> !v.isDefaultVersion())
+                        .sorted(Comparator.comparingInt(v -> Integer.parseInt(v.getVersionId().substring(1))))
+                        .toList();
+                for (int i = 0; i <= versions.size() - 4; i++) {
+                    PolicyVersion pruned = versions.get(i);
+                    // Captured before deletion so a later failure in this same update can recreate the
+                    // content: the version id itself is gone for good (AWS never reissues one), but the
+                    // document must survive a rollback that reports COMPLETE.
+                    prunedVersionsForRollback.add(pruned);
+                    iam.deletePolicyVersion(existingArn, pruned.getVersionId());
+                }
+                createdVersionForRollback = iam.createPolicyVersion(existingArn, document, true);
             }
-            createdVersionForRollback = iamService.createPolicyVersion(existingArn, document, true);
             // Targets this stack attached on the previous pass but no longer listed in the
             // template are detached, matching CloudFormation's update semantics.
             List<PrincipalDetachAction> detachActions = List.of(
                     new PrincipalDetachAction(IamManagedPolicyDeletes.recordedTargets(
                             previousRoleTargets, previousRoleTargetIds, priorEntities.roles(),
                             IamRole::getRoleId, IamRole::getRoleName),
-                            roleNames, iamService::detachRolePolicy, changes.detachedRoles),
+                            roleNames, iam::detachRolePolicy, changes.detachedRoles),
                     new PrincipalDetachAction(IamManagedPolicyDeletes.recordedTargets(
                             previousUserTargets, previousUserTargetIds, priorEntities.users(),
                             IamUser::getUserId, IamUser::getUserName),
-                            userNames, iamService::detachUserPolicy, changes.detachedUsers),
+                            userNames, iam::detachUserPolicy, changes.detachedUsers),
                     new PrincipalDetachAction(IamManagedPolicyDeletes.recordedTargets(
                             previousGroupTargets, previousGroupTargetIds, priorEntities.groups(),
                             IamGroup::getGroupId, IamGroup::getGroupName),
-                            groupNames, iamService::detachGroupPolicy, changes.detachedGroups));
+                            groupNames, iam::detachGroupPolicy, changes.detachedGroups));
             for (PrincipalDetachAction action : detachActions) {
                 for (String previousName : action.previousNames()) {
                     if (action.desiredNames().contains(previousName)) {
@@ -210,19 +212,19 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                         .collect(Collectors.toSet());
         try {
             for (String roleName : roleNames) {
-                iamService.attachRolePolicy(roleName, policyArn);
+                iam.attachRolePolicy(roleName, policyArn);
                 if (!previouslyAttachedRoles.contains(roleName)) {
                     changes.attachedRoles.add(roleName);
                 }
             }
             for (String userName : userNames) {
-                iamService.attachUserPolicy(userName, policyArn);
+                iam.attachUserPolicy(userName, policyArn);
                 if (!previouslyAttachedUsers.contains(userName)) {
                     changes.attachedUsers.add(userName);
                 }
             }
             for (String groupName : groupNames) {
-                iamService.attachGroupPolicy(groupName, policyArn);
+                iam.attachGroupPolicy(groupName, policyArn);
                 if (!previouslyAttachedGroups.contains(groupName)) {
                     changes.attachedGroups.add(groupName);
                 }
@@ -257,35 +259,35 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                                         List<PolicyVersion> prunedVersionsForRollback) {
         boolean cleanupSucceeded = true;
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "group", changes.attachedGroups,
-                name -> iamService.detachGroupPolicy(name, policyArn), "detach");
+                name -> iam.detachGroupPolicy(name, policyArn), "detach");
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "user", changes.attachedUsers,
-                name -> iamService.detachUserPolicy(name, policyArn), "detach");
+                name -> iam.detachUserPolicy(name, policyArn), "detach");
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "role", changes.attachedRoles,
-                name -> iamService.detachRolePolicy(name, policyArn), "detach");
+                name -> iam.detachRolePolicy(name, policyArn), "detach");
         if (createdPolicy
                 && !CfnRollback.attemptIamCleanup(failure, "delete policy " + policyArn,
-                        () -> iamService.deletePolicy(policyArn))) {
+                        () -> iam.deletePolicy(policyArn))) {
             cleanupSucceeded = false;
         }
         // An adopted update may already have detached targets and replaced the default version.
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "group", changes.detachedGroups,
-                name -> iamService.attachGroupPolicy(name, policyArn), "reattach");
+                name -> iam.attachGroupPolicy(name, policyArn), "reattach");
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "user", changes.detachedUsers,
-                name -> iamService.attachUserPolicy(name, policyArn), "reattach");
+                name -> iam.attachUserPolicy(name, policyArn), "reattach");
         cleanupSucceeded &= attemptPrincipalCleanup(failure, policyArn, "role", changes.detachedRoles,
-                name -> iamService.attachRolePolicy(name, policyArn), "reattach");
+                name -> iam.attachRolePolicy(name, policyArn), "reattach");
         if (previousDefaultVersionId != null) {
             String restoredVersionId = previousDefaultVersionId;
             String restoreDescription = "restore default policy version " + restoredVersionId + " on " + policyArn;
             if (!CfnRollback.attemptIamCleanup(failure, restoreDescription,
-                    () -> iamService.setDefaultPolicyVersion(policyArn, restoredVersionId))) {
+                    () -> iam.setDefaultPolicyVersion(policyArn, restoredVersionId))) {
                 cleanupSucceeded = false;
             }
             if (createdVersionForRollback != null) {
                 String strayVersionId = createdVersionForRollback.getVersionId();
                 String pruneDescription = "delete stray policy version " + strayVersionId + " on " + policyArn;
                 if (!CfnRollback.attemptIamCleanup(failure, pruneDescription,
-                        () -> iamService.deletePolicyVersion(policyArn, strayVersionId))) {
+                        () -> iam.deletePolicyVersion(policyArn, strayVersionId))) {
                     cleanupSucceeded = false;
                 }
             }
@@ -298,7 +300,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                 String document = prunedVersion.getDocument();
                 String restoreContentDescription = "restore pruned policy version content on " + policyArn;
                 if (!CfnRollback.attemptIamCleanup(failure, restoreContentDescription,
-                        () -> iamService.restorePolicyVersion(policyArn, document, false))) {
+                        () -> iam.restorePolicyVersion(policyArn, document, false))) {
                     cleanupSucceeded = false;
                 }
             }
@@ -374,13 +376,13 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void delete(StackResource resource, String region) {
-        IamManagedPolicyDeletes.detachAndDeletePolicy(iamService, resource);
+        IamManagedPolicyDeletes.detachAndDeletePolicy(iam, resource);
     }
 
     /** Deletes a policy that an update replaced; the resource names the targets of the new one. */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        IamManagedPolicyDeletes.detachFromAllAndDeletePolicy(iamService, physicalId);
+        IamManagedPolicyDeletes.detachFromAllAndDeletePolicy(iam, physicalId);
     }
 
     @Override

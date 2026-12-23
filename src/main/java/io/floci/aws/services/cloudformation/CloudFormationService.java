@@ -800,23 +800,44 @@ public class CloudFormationService implements ResourceProvider {
                                      String templateBody, String templateUrl,
                                      Map<String, String> parameters, List<String> capabilities,
                                      Map<String, String> tags, String region, String accountId) {
-        return asStackSetInstance(accountId, region, () -> createChangeSet(stackName, changeSetName, changeSetType,
+        return createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl, parameters,
+                capabilities, tags, region, accountId, false);
+    }
+
+    /** As above, for an instance of a StackSet with service-managed permissions where {@code serviceManaged}. */
+    public ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
+                                     String templateBody, String templateUrl,
+                                     Map<String, String> parameters, List<String> capabilities,
+                                     Map<String, String> tags, String region, String accountId,
+                                     boolean serviceManaged) {
+        return asStackSetInstance(accountId, region, serviceManaged, () -> createChangeSet(stackName, changeSetName, changeSetType,
                 templateBody, templateUrl, parameters, capabilities, tags, region, accountId, false, false, null));
     }
 
     /**
      * Runs a StackSet instance's work as the instance, not as the administrator who asked for it: in the target account,
      * which holds the SSM parameters and secrets the instance reads, and as the target account's execution role
-     * ({@link GetStackOutputRoleAuthorizer#stackSetInstanceIdentity}), which decides those reads. The change set the
-     * instance executes captures that identity, so its dynamic references are read as the role too.
+     * ({@link GetStackOutputRoleAuthorizer#stackSetInstanceIdentity}), which decides those reads and what the instance
+     * may make there. The change set the instance executes captures that identity, so its dynamic references are read
+     * as the role too.
      */
-    private <T> T asStackSetInstance(String accountId, String region, Supplier<T> work) {
+    private <T> T asStackSetInstance(String accountId, String region, boolean serviceManaged, Supplier<T> work) {
         String partition = AwsRegions.partitionFor(region);
         ExecutionIdentity administrator = CloudFormationExecutionScope.checked()
                 .orElseGet(() -> stackOutputRoles.captureCaller(currentAccount(), partition));
         ExecutionIdentity instance = stackOutputRoles.stackSetInstanceIdentity(
-                accountId, partition, region, administrator);
+                accountId, partition, region, administrator, serviceManaged);
         return RequestScopes.callAs(accountId, region, () -> CloudFormationExecutionScope.call(instance, work));
+    }
+
+    /**
+     * Serves {@code request}, which a service makes as {@code roleArn} and not with a signed request of its own
+     * ({@link GetStackOutputRoleAuthorizer#serviceCaller}), as a request of that role: a stack operation it starts
+     * that has no service role runs with the role's permissions.
+     */
+    <T> T servedAsRole(String roleArn, String region, Supplier<T> request) {
+        return CloudFormationExecutionScope.call(
+                stackOutputRoles.serviceCaller(roleArn, AwsRegions.partitionFor(region)), request);
     }
 
     /** Who an operation on a stack is made for: the identity it runs as when it runs as one, else its request's caller. */
@@ -2779,7 +2800,13 @@ public class CloudFormationService implements ResourceProvider {
      * refuses one that is already executing or has already executed.
      */
     public Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId) {
-        return asStackSetInstance(accountId, region,
+        return executeChangeSet(stackName, changeSetName, region, accountId, false);
+    }
+
+    /** As above, for an instance of a StackSet with service-managed permissions where {@code serviceManaged}. */
+    public Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId,
+                                      boolean serviceManaged) {
+        return asStackSetInstance(accountId, region, serviceManaged,
                 () -> claimAndSubmitExecution(stackName, changeSetName, region, accountId, false, false, null));
     }
 
@@ -3026,7 +3053,12 @@ public class CloudFormationService implements ResourceProvider {
      * target account's execution role, not as the administrator who asked ({@link #asStackSetInstance}).
      */
     public Future<?> deleteStack(String stackName, String region, String accountId) {
-        return asStackSetInstance(accountId, region, () -> deleteStack(stackName, List.of(), region, accountId));
+        return deleteStack(stackName, region, accountId, false);
+    }
+
+    /** As above, for an instance of a StackSet with service-managed permissions where {@code serviceManaged}. */
+    public Future<?> deleteStack(String stackName, String region, String accountId, boolean serviceManaged) {
+        return asStackSetInstance(accountId, region, serviceManaged, () -> deleteStack(stackName, List.of(), region, accountId));
     }
 
     /**
@@ -3225,7 +3257,7 @@ public class CloudFormationService implements ResourceProvider {
             persistStack(stack);
             ExecutionIdentity identity = stackOutputRoles.executionIdentity(
                     stack.getRoleArn(), accountId, stack.getStackId(), AwsRegions.partitionFor(region),
-                    stackOutputRoles.captureCaller(accountId, AwsRegions.partitionFor(region)));
+                    operationCaller(accountId, region));
             return submitOperation(identity, () -> RequestScopes.runAs(accountId, region, () -> {
                 try {
                     publishStackStatus(stack, "UPDATE_ROLLBACK_IN_PROGRESS", USER_INITIATED);
@@ -3922,7 +3954,7 @@ public class CloudFormationService implements ResourceProvider {
         String partition = AwsRegions.partitionFor(region);
         return stackOutputRoles.executionIdentity(
                 changeSet.getRoleArn() != null ? changeSet.getRoleArn() : stack.getRoleArn(),
-                accountId, stack.getStackId(), partition, stackOutputRoles.captureCaller(accountId, partition));
+                accountId, stack.getStackId(), partition, operationCaller(accountId, region));
     }
 
     private record PreparedImport(JsonNode template, Map<String, String> parameters,

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -43,7 +44,8 @@ class IamManagedPolicyCfnProvisionerTest {
     private static final String ARN = "arn:aws:iam::000000000000:policy/app-policy";
 
     private final IamService iam = mock(IamService.class);
-    private final IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(iam);
+    private final IamManagedPolicyCfnProvisioner provisioner =
+            new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
 
     @Test
     void createPublishesTheArnAndAttachesRoles() throws Exception {

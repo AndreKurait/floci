@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -44,7 +45,7 @@ class IamUserCfnProvisionerTest {
     private static final String ACCOUNT_ID = "000000000000";
 
     private final IamService iam = mock(IamService.class);
-    private final IamUserCfnProvisioner provisioner = new IamUserCfnProvisioner(iam);
+    private final IamUserCfnProvisioner provisioner = new IamUserCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
@@ -383,7 +384,7 @@ class IamUserCfnProvisionerTest {
     @Test
     void policyRenameAndFailedReplacementPreserveQuotaAndUntrackedPolicies() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "seed", "{}");
-        IamUserCfnProvisioner realProvisioner = new IamUserCfnProvisioner(realIam);
+        IamUserCfnProvisioner realProvisioner = new IamUserCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         String policy = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\","
                 + "\"Resource\":\"*\",\"Sid\":\"" + "x".repeat(1_200) + "\"}]}";

@@ -29,11 +29,13 @@ import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
@@ -49,8 +51,12 @@ public class GetStackOutputRoleAuthorizer {
 
     private static final String DESCRIBE_STACKS = "cloudformation:DescribeStacks";
     private static final String SESSION_NAME = "GetStackOutput";
+    private static final String SERVICE_ROLE_SESSION = "AWSCloudFormation";
+    private static final String SERVICE_CALL_SESSION = "ServiceCall";
     /** The role a self-managed StackSet's instance deploys as in its target account unless the StackSet names another. */
     static final String STACK_SET_EXECUTION_ROLE = "AWSCloudFormationStackSetExecutionRole";
+    /** What the role a service-managed StackSet makes in each target account is named, before an id of its own. */
+    static final String SERVICE_MANAGED_EXECUTION_ROLE_PREFIX = "stacksets-exec-";
     private static final String ROOT_ALLOW =
             "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}}";
 
@@ -58,10 +64,12 @@ public class GetStackOutputRoleAuthorizer {
      * What the identity was made from. {@code NO_KEY}: the operation names no credential, so its caller is made up
      * as the account's root and is no one to read as. {@code LEGACY_KEY}: the credential is the default
      * {@code test} key, which request enforcement lets through unchecked as the account's root stand-in.
+     * {@code EXECUTION_ROLE}: a role CloudFormation assumes itself, the stack's service role or a StackSet instance's
+     * execution role, whose requests are no calls it forwards for the caller.
      * {@code NO_EXECUTION_ROLE}: a StackSet instance whose execution role is not in the target account or does not
      * trust the administrator, so there is no one to read as there.
      */
-    public enum Basis { RESOLVED, NO_KEY, LEGACY_KEY, NO_EXECUTION_ROLE }
+    public enum Basis { RESOLVED, NO_KEY, LEGACY_KEY, EXECUTION_ROLE, NO_EXECUTION_ROLE }
 
     /** An operation carries its principal and permission ceilings, never the request's credentials. */
     public record ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified, Basis basis) {
@@ -164,20 +172,49 @@ public class GetStackOutputRoleAuthorizer {
                             + " the administrator.", 400);
             case LEGACY_KEY -> Optional.of(new Caller.Session(
                     policies(new ExecutionIdentity(identity.caller(), CallerContext.accountRoot())), identity.caller()));
-            case RESOLVED -> Optional.of(new Caller.Session(policies(identity), identity.caller()));
+            case RESOLVED, EXECUTION_ROLE ->
+                    Optional.of(new Caller.Session(policies(identity), identity.caller()));
         };
     }
 
     /**
-     * The identity a StackSet instance in {@code accountId} reads as: the execution role CloudFormation assumes there,
-     * {@value #STACK_SET_EXECUTION_ROLE}, never the administrator's own caller, which holds no grant in the target
-     * account. Without IAM enforcement the administrator's identity stands, as nothing is checked. An administrator
-     * that names no credential stays unnamed (an automatic deployment reads as no one); a role that is not in the
-     * target account, or whose trust policy does not admit the administrator, is no one to read as either.
+     * Whether what CloudFormation asks a service for the operation being run is a call it forwards for the operation's
+     * caller, with the caller's own permissions ({@code aws:ViaAWSService} and {@code aws:CalledVia}), and not one of
+     * a role it assumed.
+     */
+    public boolean forwardsCaller() {
+        return CloudFormationExecutionScope.checked()
+                .map(identity -> identity.basis() != Basis.EXECUTION_ROLE).orElse(true);
+    }
+
+    /**
+     * The caller of a request a service makes as {@code roleArn} with no signed request of its own, as Step Functions
+     * makes a task's as the state machine's role. Null without IAM enforcement, which checks nobody.
+     */
+    ExecutionIdentity serviceCaller(String roleArn, String partition) {
+        return enforced() ? roleSession(roleArn, SERVICE_CALL_SESSION, partition) : null;
+    }
+
+    /**
+     * The identity a StackSet instance in {@code accountId} is deployed as: the execution role CloudFormation assumes
+     * there, never the administrator's own caller, which holds no grant in the target account. With self-managed
+     * permissions that is {@value #STACK_SET_EXECUTION_ROLE}; with service-managed ones the role StackSets makes in
+     * each target account, which has administrator permissions there whoever set the deployment off, so an automatic
+     * deployment too ("StackSets attaches the AdministratorAccess policy to this role",
+     * https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html). Without IAM enforcement
+     * the administrator's identity stands, as nothing is checked. A self-managed StackSet's administrator that names
+     * no credential stays unnamed; a role that is not in the target account, or whose trust policy does not admit the
+     * administrator, is no one to deploy as either.
      */
     public ExecutionIdentity stackSetInstanceIdentity(String accountId, String partition, String region,
-                                                      ExecutionIdentity administrator) {
-        if (!enforced() || administrator.basis() == Basis.NO_KEY) {
+                                                      ExecutionIdentity administrator, boolean serviceManaged) {
+        if (!enforced()) {
+            return administrator;
+        }
+        if (serviceManaged) {
+            return serviceManagedIdentity(accountId, partition, administrator);
+        }
+        if (administrator.basis() == Basis.NO_KEY) {
             return administrator;
         }
         String roleArn = stackSetExecutionRoleArn(accountId, partition);
@@ -187,6 +224,17 @@ public class GetStackOutputRoleAuthorizer {
                     Basis.NO_EXECUTION_ROLE);
         }
         return asRole(roleArn, accountId, partition, administrator);
+    }
+
+    /** The administrator StackSets acts as in {@code accountId}, bounded by the account's service control policies. */
+    private ExecutionIdentity serviceManagedIdentity(String accountId, String partition,
+                                                     ExecutionIdentity administrator) {
+        String id = UUID.nameUUIDFromBytes(accountId.getBytes(StandardCharsets.UTF_8)).toString().replace("-", "");
+        String roleArn = AwsArnUtils.Arn.global(partition, "iam", accountId,
+                IamResourceType.ROLE.prefix() + SERVICE_MANAGED_EXECUTION_ROLE_PREFIX + id).toString();
+        CallerContext policies = CallerContext.accountRoot().withScpLevels(iamService.effectiveScpLevels(accountId));
+        return new ExecutionIdentity(roleSession(roleArn, SERVICE_ROLE_SESSION, partition).caller(), policies,
+                administrator.signatureVerified(), Basis.EXECUTION_ROLE);
     }
 
     private static String stackSetExecutionRoleArn(String accountId, String partition) {
@@ -241,9 +289,10 @@ public class GetStackOutputRoleAuthorizer {
     }
 
     private ExecutionIdentity asRole(String roleArn, String accountId, String partition, ExecutionIdentity caller) {
-        ExecutionIdentity role = roleSession(roleArn, "AWSCloudFormation", partition);
+        ExecutionIdentity role = roleSession(roleArn, SERVICE_ROLE_SESSION, partition);
         CallerContext policies = role.policies().withScpLevels(iamService.effectiveScpLevels(accountId));
-        return new ExecutionIdentity(role.caller(), policies, caller != null && caller.signatureVerified());
+        return new ExecutionIdentity(role.caller(), policies, caller != null && caller.signatureVerified(),
+                Basis.EXECUTION_ROLE);
     }
 
     /** Returns the reader's account after evaluating the actual executing principal's AssumeRole. */

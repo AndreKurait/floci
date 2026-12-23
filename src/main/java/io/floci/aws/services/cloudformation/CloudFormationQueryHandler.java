@@ -90,6 +90,15 @@ public class CloudFormationQueryHandler {
         return new CloudFormationStoredResourceArns(cfnService, stackSetService);
     }
 
+    /**
+     * As {@link #handle}, for a request a state machine's task makes as {@code roleArn}, whose permissions the stack
+     * operation it starts has where the stack has no service role.
+     */
+    public Response handleAsRole(String action, MultivaluedMap<String, String> params, String region,
+                                 String roleArn) {
+        return cfnService.servedAsRole(roleArn, region, () -> handle(action, params, region));
+    }
+
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
         return switch (action) {
             case "DetectStackDrift", "DetectStackResourceDrift",

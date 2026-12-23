@@ -74,12 +74,14 @@ Cloud Control.
   request naming a role in `RoleArn`, "the Identity and Access Management (IAM) role for
   Cloud Control API to use when performing this resource operation", also needs
   `iam:PassRole` on that role for `cloudformation.amazonaws.com`; one naming no role
-  passes none. `CreateResource` then makes the resource as that role, or as its caller
-  without one, where Floci checks who a stack acts as: the
+  passes none. `CreateResource` then makes the resource, and `DeleteResource` deletes it,
+  as that role, or as its caller without one, where Floci checks who a stack acts as: the
+  [`AWS::IAM::*` types](cloudformation.md#permissions-for-a-stacks-resources), the
   [managed password](cloudformation.md#managed-passwords-under-iam-enforcement) of a
   database and [dynamic references](cloudformation.md#stack-output-references-fngetstackoutput).
   A role CloudFormation can't assume is an `InvalidCredentialsException`. A create that
-  Floci takes up again after a restart no longer has a caller, so both are refused there.
+  Floci takes up again after a restart no longer has a caller, so all of these are
+  refused there.
 
 ## Configuration
 

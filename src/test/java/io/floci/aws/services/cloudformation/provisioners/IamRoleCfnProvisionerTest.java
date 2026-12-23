@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -59,7 +60,7 @@ class IamRoleCfnProvisionerTest {
             + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
 
     private final IamService iam = mock(IamService.class);
-    private final IamRoleCfnProvisioner provisioner = new IamRoleCfnProvisioner(iam);
+    private final IamRoleCfnProvisioner provisioner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
@@ -161,7 +162,7 @@ class IamRoleCfnProvisionerTest {
     void rollbackDoesNotChangeAReplacementRoleWithTheSameName() {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy(
                 "test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         realProvisioner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         String originalId = realIam.getRole("app-role").getRoleId();
@@ -188,7 +189,7 @@ class IamRoleCfnProvisionerTest {
     @ValueSource(strings = {"AROASTALE", "arn:aws:iam::000000000000:role/deleted"})
     void failedAdoptionRestoresHistoricalTrustWithoutRebinding(String principal) {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         String roleId = realIam.getRole("app-role").getRoleId();
@@ -213,7 +214,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void stackRollbackRestoresDurationFromSerializedResource() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         Map<String, String> originalAttributes = new HashMap<>(r.getAttributes());
@@ -239,7 +240,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void updateChangesTheDescriptionAndEmptiesOneTheTemplateDropped() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
         String second = "{\"RoleName\":\"app-role\",\"Description\":\"second\"}";
@@ -258,7 +259,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void updateLeavesADescriptionTheStackNeverDeclared() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         String undescribed = "{\"RoleName\":\"app-role\"}";
         owner.provision(r, props(undescribed), ctx());
@@ -277,7 +278,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void failedUpdateRestoresThePriorDescription() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
         owner.provision(r, props(first), ctx());
@@ -294,7 +295,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void stackRollbackRestoresTheDescriptionUnlessTheSnapshotHasNone() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
         owner.provision(r, props(first), ctx());
@@ -314,7 +315,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void stackRollbackRejectsReplacementAndKeepsRecoverySnapshot() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
@@ -328,7 +329,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void successfulCommitDiscardsOnlyTheCompletedDurationSnapshot() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
@@ -342,7 +343,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void durationRestoreDoesNotClaimOtherPolicyChangesWereRolledBack() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
@@ -554,7 +555,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void failedPolicyRenameRestoresOriginalPoliciesWithinQuota() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         String policy = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\","
                 + "\"Resource\":\"*\",\"Sid\":\"" + "x".repeat(6_000) + "\"}]}";
@@ -797,7 +798,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void stackRollbackRestoresThePriorTags() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props(
                 "{\"RoleName\":\"app-role\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"prior\"}]}"), ctx());
