@@ -141,13 +141,24 @@ class Ec2ReplaceRouteIntegrationTest {
     }
 
     /**
-     * A target floci cannot model (VPC endpoint, carrier gateway, core network, ...)
-     * arrives as neither GatewayId nor NatGatewayId. Reporting success while quietly clearing the
-     * route would be worse than the UnsupportedOperation callers got before this action existed.
+     * An egress-only internet gateway is a target ReplaceRoute can't set here, and a VPC endpoint has to exist.
+     * Reporting success while quietly clearing the route would be worse than either error.
      */
     @Test
     @Order(5)
-    void replaceRouteWithNoSupportedTargetIsRejectedAndLeavesTheRouteAlone() {
+    void replaceRouteWithATargetItCannotSetIsRejectedAndLeavesTheRouteAlone() {
+        given()
+            .formParam("Action", "ReplaceRoute")
+            .formParam("RouteTableId", routeTableId)
+            .formParam("DestinationCidrBlock", DEFAULT_ROUTE)
+            .formParam("EgressOnlyInternetGatewayId", "eigw-0replace0route0test")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("UnsupportedOperation"));
+
         given()
             .formParam("Action", "ReplaceRoute")
             .formParam("RouteTableId", routeTableId)
@@ -158,7 +169,7 @@ class Ec2ReplaceRouteIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("UnsupportedOperation"));
+            .body("Response.Errors.Error.Code", equalTo("InvalidVpcEndpointId.NotFound"));
 
         given()
             .formParam("Action", "DescribeRouteTables")
