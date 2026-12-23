@@ -131,6 +131,22 @@ class CloudWatchConsolePutMetricDataIntegrationTest {
         assertStatistics(namespace, "Unweighted", timestamp, 7, 2, 3.5);
     }
 
+    /** Clients of this API repeat the request's namespace in each datum and name its storage resolution. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 60})
+    void aDatumMayRepeatTheNamespaceAndNameItsStorageResolution(int resolution) {
+        String namespace = namespace();
+        long timestamp = Instant.now().getEpochSecond();
+        put().body("""
+                {"Namespace":"%s","MetricData":[
+                  {"MetricName":"Tasks","Namespace":"%s","StorageResolution":%d,"Value":7,"Unit":"Count","Timestamp":%d.319}]}
+                """.formatted(namespace, namespace, resolution, timestamp))
+                .when().post("/")
+                .then().statusCode(200);
+
+        assertSum(namespace, "Tasks", timestamp, 7);
+    }
+
     @Test
     void unsupportedTopLevelShapeIsRejectedWithoutStoringTheValidDatum() {
         String namespace = namespace();
@@ -144,7 +160,8 @@ class CloudWatchConsolePutMetricDataIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"\"StorageResolution\":1", "\"Timestamps\":[1,2]", "\"OffsetTimestamps\":[1,2]"})
+    @ValueSource(strings = {"\"StorageResolution\":5", "\"StorageResolution\":\"1\"", "\"Namespace\":\"Another\"",
+            "\"Timestamps\":[1,2]", "\"OffsetTimestamps\":[1,2]"})
     void unsupportedDatumShapeRejectsTheEntireRequestBeforeAnyMetricIsStored(String unsupported) {
         String namespace = namespace();
         put().body("""
