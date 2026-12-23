@@ -1021,21 +1021,22 @@ Those checks see the keys S3 offers a request on the bucket, such as `aws:Resour
 owner's account, the bucket's tags and, for a read of an object, its tags as `s3:ExistingObjectTag/<key>`, so a policy
 matching on them decides as it would at S3.
 
-With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the Glue catalog is read as the external schema's role as
-well. The role has to be associated with the cluster and trust `redshift.amazonaws.com`, and its policies, its
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the Glue catalog is read and changed as the external schema's
+role as well. The role has to be associated with the cluster and trust `redshift.amazonaws.com`, and its policies, its
 permissions boundary, the account's service control policies and the catalog's resource policy have to allow each
-read on the catalog, the database and, where the operation names one, the table, with the names as Glue stores them,
+call on the catalog, the database and, where the operation names one, the table, with the names as Glue stores them,
 in lower case:
 
 | Statement | Permissions of the role |
 |---|---|
-| `CREATE EXTERNAL SCHEMA` | `glue:GetDatabase` |
+| `CREATE EXTERNAL SCHEMA` | `glue:GetDatabase`, and `glue:CreateDatabase` when `CREATE EXTERNAL DATABASE IF NOT EXISTS` creates the database |
+| `CREATE EXTERNAL TABLE` | `glue:CreateTable` |
 | A query on an external table | `glue:GetTable`, and `glue:GetPartitions` for a table with partition keys |
-| `ALTER TABLE ... ADD PARTITION` | `glue:GetTable` and `glue:GetPartitions` |
-| `DROP TABLE` | `glue:GetTable` |
+| `ALTER TABLE ... ADD PARTITION` | `glue:GetTable` and `glue:BatchCreatePartition` |
+| `DROP TABLE` | `glue:DeleteTable` |
 | `DROP SCHEMA` without `CASCADE` | `glue:GetTables` |
 
-A refusal fails the statement with SQLSTATE `42501` before Glue is read, so it does not tell whether what the
+A refusal fails the statement with SQLSTATE `42501` before Glue is asked, so it does not tell whether what the
 statement names exists. A query is checked every time, ahead of the cache. The `svv_external_*` views list only what
 the role may read when a statement refreshes them: no table without `glue:GetTables`, and no partition of a table
 without `glue:GetPartitions` on it. What they listed before a permission was removed stays until the next refresh.
@@ -1059,8 +1060,8 @@ external table is not followed, so a query on such a view is not checked until t
 
 Writes to external relations are rejected. AWS prohibits external UPDATE/DELETE but supports
 some external INSERT operations; external INSERT is an intentional Floci limitation here. Use
-schema-qualified external table names. IAM checks of the Glue changes external DDL makes, Lake Formation column and
-tag permissions, role chaining and `IAM_ROLE SESSION` are outside this implementation. Metadata is exposed through
+schema-qualified external table names. Lake Formation column and tag permissions, role chaining and
+`IAM_ROLE SESSION` are outside this implementation. Metadata is exposed through
 `svv_external_schemas`, `svv_external_tables`, `svv_external_columns` and `svv_external_partitions`.
 
 Schemas created without a matching Glue database retain the legacy Phase 1 path described above.
