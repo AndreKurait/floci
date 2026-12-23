@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -167,7 +168,17 @@ public class RedshiftServerlessRuntime {
      * port must stay reserved and the workgroup must stay on record, so the caller can retry.
      */
     public void stop(String accountId, String region, String workgroupName) {
-        stopBackend(accountId, backendId(region, workgroupName));
+        stopBackend(accountId, backendId(region, workgroupName), containerManager::stop);
+    }
+
+    /** As {@link #stop}, for a reset: see {@link RedshiftContainerManager#stopForReset}. */
+    public void stopForReset(String accountId, String region, String workgroupName) {
+        stopBackend(accountId, backendId(region, workgroupName), containerManager::stopForReset);
+    }
+
+    /** As {@link #stopAll(String)}, for every account. */
+    public void stopAll() {
+        AccountPurgeable.purgeEach(containerManager.accountIds(), this::stopAll);
     }
 
     /**
@@ -177,12 +188,12 @@ public class RedshiftServerlessRuntime {
     public void stopAll(String accountId) {
         AccountPurgeable.purgeEach(containerManager.clusterIdentifiers(accountId).stream()
                 .filter(id -> id.startsWith(RedshiftContainerManager.SERVERLESS_PREFIX)).toList(),
-                id -> stopBackend(accountId, id));
+                id -> stopBackend(accountId, id, containerManager::stop));
     }
 
-    private void stopBackend(String accountId, String backendId) {
+    private void stopBackend(String accountId, String backendId, BiConsumer<String, String> stopContainer) {
         proxyManager.stopProxy(relayKey(accountId, backendId));
-        containerManager.stop(accountId, backendId);
+        stopContainer.accept(accountId, backendId);
         proxyManager.forgetSpectrumRuntime(relayKey(accountId, backendId));
         credentialBroker.revokeCluster(accountId, backendId);
     }

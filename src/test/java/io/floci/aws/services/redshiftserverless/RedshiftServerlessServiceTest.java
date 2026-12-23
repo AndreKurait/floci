@@ -7,16 +7,21 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.lifecycle.EmulatorInfoController;
+import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Endpoint;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService.CopyRule;
 import io.floci.aws.services.redshiftserverless.model.ConfigParameter;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.PricePerformanceTarget;
 import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.testing.NamedVpcs;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -78,6 +83,7 @@ class RedshiftServerlessServiceTest {
     private RedshiftServerlessEndpoints endpoints;
     private RedshiftServerlessRuntime runtime;
     private int nextPort;
+    private StorageFactory storageFactory;
 
     @TempDir
     Path dumpDir;
@@ -85,7 +91,7 @@ class RedshiftServerlessServiceTest {
     @BeforeEach
     @SuppressWarnings({"unchecked", "rawtypes"})
     void setUp() {
-        StorageFactory storageFactory = mock(StorageFactory.class);
+        storageFactory = mock(StorageFactory.class);
         // A spy, not a plain in-memory backend: the in-memory store hands back the same object
         // reference a mutation already changed, so only an explicit write assertion can tell a
         // service that persists its change from one that merely mutated a shared instance. That
@@ -100,6 +106,12 @@ class RedshiftServerlessServiceTest {
         snapshotStore = spy(AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
         when(storageFactory.create(eq("redshiftserverless"), eq("redshiftserverless-snapshots.json"),
                 any(TypeReference.class))).thenReturn((AccountAwareStorageBackend) snapshotStore);
+        doAnswer(invocation -> {
+            store.clear();
+            workgroupStore.clear();
+            snapshotStore.clear();
+            return null;
+        }).when(storageFactory).clearAll();
 
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
@@ -828,7 +840,7 @@ class RedshiftServerlessServiceTest {
         create("clear-wg-ns");
         Workgroup created = createWorkgroup("clear-wg", "clear-wg-ns");
 
-        service.clear();
+        reset();
 
         assertTrue(service.listWorkgroups(REGION, null, null).items().isEmpty());
         verify(endpoints).release(created.getEndpoint());
@@ -1005,11 +1017,15 @@ class RedshiftServerlessServiceTest {
     void clearKeepsTheEndpointReservedWhenTheRuntimeCannotBeStopped() {
         create("hold-ns");
         Workgroup created = createWorkgroup("hold-wg", "hold-ns");
-        doThrow(new RuntimeException("listener still bound")).when(runtime).stop(ACCOUNT_ID, REGION, "hold-wg");
+        doThrow(new RuntimeException("listener still bound")).doNothing()
+                .when(runtime).stopForReset(ACCOUNT_ID, REGION, "hold-wg");
 
-        service.clear();
+        assertThrows(RuntimeException.class, this::reset);
 
         verify(endpoints, never()).release(created.getEndpoint());
+        assertTrue(service.findWorkgroup("hold-wg", REGION).isPresent(), "the next reset stops what is on record");
+        reset();
+        verify(endpoints).release(created.getEndpoint());
     }
 
     @Test
@@ -1096,11 +1112,14 @@ class RedshiftServerlessServiceTest {
     @Test
     void clearStopsEveryRuntime() {
         create("clr-ns");
-        createWorkgroup("clr-wg", "clr-ns");
+        Workgroup created = createWorkgroup("clr-wg", "clr-ns");
+        workgroupStore.putForAccount(OTHER_ACCOUNT_ID, REGION + "::clr-wg", new Workgroup(created));
 
-        service.clear();
+        reset();
 
-        verify(runtime).stop(ACCOUNT_ID, REGION, "clr-wg");
+        verify(runtime).stopForReset(ACCOUNT_ID, REGION, "clr-wg");
+        verify(runtime).stopForReset(OTHER_ACCOUNT_ID, REGION, "clr-wg");
+        verify(runtime).stopAll();
     }
 
     @Test
@@ -1274,19 +1293,54 @@ class RedshiftServerlessServiceTest {
     }
 
     @Test
-    void clearUnregistersAuditTargetEvenWhenRuntimeStopFails() {
+    void aResetUnregistersTheAuditTargetOnceTheRuntimeIsStopped() {
         RedshiftAuditLogPublisher publisher = mock(RedshiftAuditLogPublisher.class);
         service.auditPublisher = instanceOf(publisher);
         service.createNamespace("clear-err-ns", "admin", null, null, null, null, List.of("connectionlog"),
                 Map.of(), REGION);
         Workgroup created = createWorkgroup("clear-err-wg", "clear-err-ns");
-        doThrow(new RuntimeException("stop failed")).when(runtime).stop(ACCOUNT_ID, REGION, "clear-err-wg");
+        doThrow(new RuntimeException("stop failed")).doNothing()
+                .when(runtime).stopForReset(ACCOUNT_ID, REGION, "clear-err-wg");
 
-        service.clear();
+        assertThrows(RuntimeException.class, this::reset);
+        verify(publisher, never()).unregister(any(), any());
+        reset();
 
         verify(publisher).unregister(ACCOUNT_ID, "serverless_us-east-1_clear-err-wg");
-        verify(endpoints, never()).release(created.getEndpoint());
+        verify(endpoints).release(created.getEndpoint());
         assertTrue(service.listWorkgroups(REGION, null, null).items().isEmpty());
+    }
+
+    // Catches: a container or a dump copy made during the reset, which no record names once it is over.
+    @Test
+    void nothingIsStartedOrCopiedWhileAResetRuns() {
+        workgroupWithDump("busy");
+        create("free-ns");
+        String namespaceId = service.getNamespace("busy-ns", REGION).getNamespaceId();
+        Path dumps = dumpDir.resolve("redshift-serverless-dumps").resolve(ACCOUNT_ID);
+        service.copySnapshots(Instant.now(), List.of(copyRule(namespaceId, "us-west-1")));
+        assertTrue(Files.exists(dumps.resolve("us-west-1")));
+        clearInvocations(runtime);
+        doAnswer(invocation -> {
+            AwsException refused = assertThrows(AwsException.class, () -> createWorkgroup("free-wg", "free-ns"));
+            assertEquals("ServiceUnavailable", refused.getErrorCode());
+            assertEquals(503, refused.getHttpStatus());
+            service.copySnapshots(Instant.now(), List.of(copyRule(namespaceId, "us-west-2")));
+            assertFalse(Files.exists(dumps.resolve("us-west-2")));
+            return null;
+        }).when(storageFactory).clearAll();
+
+        reset();
+
+        verify(storageFactory).clearAll();
+        verify(runtime, never()).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        assertFalse(Files.exists(dumps));
+        create("free-ns");
+        assertEquals("127.0.0.1", createWorkgroup("free-wg", "free-ns").getRuntimeHost());
+    }
+
+    private static CopyRule copyRule(String namespaceId, String destination) {
+        return new CopyRule(ACCOUNT_ID, REGION, "busy-ns", namespaceId, destination, null, null, null);
     }
 
     // Catches: the closed account's database still running or its dumps still on disk, or another account's gone.
@@ -1424,6 +1478,16 @@ class RedshiftServerlessServiceTest {
         }
 
         assertTrue(Files.exists(dump));
+    }
+
+    /** Resets the state as the endpoint does, which wipes the storage before it has the service clear its own. */
+    private void reset() {
+        Instance<Resettable> resettables = mock();
+        when(resettables.iterator()).thenAnswer(invocation -> List.<Resettable>of(service).iterator());
+        Instance<ContainerTeardown> teardowns = mock();
+        when(teardowns.iterator()).thenAnswer(invocation -> List.<ContainerTeardown>of().iterator());
+        new EmulatorInfoController(null, null, storageFactory, resettables, teardowns, null, null,
+                (Instance<InfoContributor>) null).reset();
     }
 
     private Workgroup workgroupWithDump(String name) {

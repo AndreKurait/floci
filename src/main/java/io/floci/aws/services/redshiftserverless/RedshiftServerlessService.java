@@ -58,6 +58,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -136,6 +137,8 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     private final Map<String, String> rotationReservations = new ConcurrentHashMap<>();
     /** The accounts closed since the last reset, for which nothing is started or copied any more. */
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
+    /** Whether a reset runs, during which nothing is started or copied for any account. Guarded by the monitor. */
+    private boolean resetting;
     /** Looked up lazily: the endpoint service is built on this one. */
     @Inject
     Instance<RedshiftServerlessEndpointAccessService> endpointAccess;
@@ -220,6 +223,9 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      */
     private void startRuntime(String accountId, String region, Workgroup workgroup, Namespace namespace,
                               boolean adopt) {
+        if (resetting) {
+            throw new AwsException("ServiceUnavailable", "Floci's state is being reset. Try again.", 503);
+        }
         if (purgedAccounts.contains(accountId)) {
             throw new IllegalStateException("Workgroup " + workgroup.getWorkgroupName()
                     + " was not started because its account was closed.");
@@ -910,7 +916,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         for (CopyRule rule : rules) {
             boolean sameNamespace = findNamespaceForAccount(rule.accountId(), rule.namespaceName(), rule.sourceRegion())
                     .map(namespace -> Objects.equals(namespace.getNamespaceId(), rule.namespaceId())).orElse(false);
-            if (!sameNamespace || purgedAccounts.contains(rule.accountId())) {
+            if (!sameNamespace || resetting || purgedAccounts.contains(rule.accountId())) {
                 continue;
             }
             for (RedshiftServerlessSnapshot snapshot : snapshots.scanForAccount(rule.accountId(),
@@ -1866,29 +1872,32 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
                 .findFirst();
     }
 
+    /**
+     * Removes every account's workgroups while their records still name them. The monitor lets a create, a restore or
+     * a copy in progress end first. A workgroup whose runtime could not be stopped stays on record with its port and
+     * fails the reset, which can then run again.
+     */
+    @Override
+    public synchronized void beforeReset() {
+        resetting = true;
+        List<Runnable> all = new ArrayList<>(workgroupPurges(accountId -> true));
+        all.add(runtime::stopAll);
+        // One after the other on this thread, which holds the monitor.
+        AccountPurgeable.purgeEach(all, Runnable::run);
+    }
+
     @Override
     public void clear() {
-        for (AccountAwareStorageBackend.AccountEntry<Workgroup> entry : workgroups.scanAllAccountEntries(key -> true)) {
-            String region = regionOf(entry.key());
-            String workgroupName = entry.value().getWorkgroupName();
-            try {
-                stopRuntime(entry.accountId(), region, workgroupName);
-                endpoints.release(entry.value().getEndpoint());
-            } catch (RuntimeException e) {
-                // The workgroup record is about to be cleared, so drop its audit target even if shutdown failed.
-                unregisterAudit(entry.accountId(), region, workgroupName);
-                // The listener may still be bound, so the endpoint stays reserved rather than being
-                // handed to a later cluster or workgroup whose proxy could not bind it.
-                LOG.warnv(e, "Could not stop the runtime of workgroup {0} while clearing state; "
-                        + "its endpoint stays reserved", workgroupName);
-            }
-        }
         namespaces.clear();
         workgroups.clear();
         snapshots.clear();
-        // Reset empties the stores before it calls this, so no snapshot is left to name a dump.
         SnapshotDumpDirectories.deleteAllForReset(dumpRoot());
         purgedAccounts.clear();
+    }
+
+    @Override
+    public synchronized void afterReset() {
+        resetting = false;
     }
 
     /**
@@ -1899,20 +1908,34 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     @Override
     public synchronized void purgeAccount(String accountId) {
         purgedAccounts.add(accountId);
-        List<Runnable> owned = new ArrayList<>();
-        workgroups.scanAllAccountEntries(key -> true).stream()
-                .filter(entry -> accountId.equals(entry.accountId()))
-                .forEach(entry -> owned.add(() -> purge(entry)));
+        List<Runnable> owned = new ArrayList<>(workgroupPurges(accountId::equals));
         owned.add(() -> runtime.stopAll(accountId));
         owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(dumpRoot(), accountId));
         AccountPurgeable.purgeEach(owned, Runnable::run);
     }
 
-    private void purge(AccountAwareStorageBackend.AccountEntry<Workgroup> entry) {
-        stopRuntime(entry.accountId(), regionOf(entry.key()), entry.value().getWorkgroupName());
+    private List<Runnable> workgroupPurges(Predicate<String> ofAccount) {
+        return workgroups.scanAllAccountEntries(key -> true).stream()
+                .filter(entry -> ofAccount.test(entry.accountId()))
+                .<Runnable>map(entry -> () -> purge(entry.accountId(), entry.key())).toList();
+    }
+
+    private void purge(String accountId, String key) {
+        // Gone when the scan listed it twice, for its copy from before records named their account.
+        Workgroup workgroup = AccountAwareStorageBackend.readInAccount(workgroups, accountId, key).orElse(null);
+        if (workgroup == null) {
+            return;
+        }
+        String region = regionOf(key);
+        if (resetting) {
+            runtime.stopForReset(accountId, region, workgroup.getWorkgroupName());
+            unregisterAudit(accountId, region, workgroup.getWorkgroupName());
+        } else {
+            stopRuntime(accountId, region, workgroup.getWorkgroupName());
+        }
         // Off the record before its port is free, so that a purge that runs again frees no port that is taken anew.
-        workgroups.deleteForAccount(entry.accountId(), entry.key());
-        endpoints.release(entry.value().getEndpoint());
+        AccountAwareStorageBackend.deleteInRecordAccount(workgroups, accountId, key);
+        endpoints.release(workgroup.getEndpoint());
     }
 
     private static void requireSnapshotName(String snapshotName) {

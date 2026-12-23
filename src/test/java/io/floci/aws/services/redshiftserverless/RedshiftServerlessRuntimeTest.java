@@ -18,6 +18,7 @@ import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -191,6 +192,18 @@ class RedshiftServerlessRuntimeTest {
         assertTrue(broker.resolve(ACCOUNT, BACKEND_ID, "IAM:alice").isEmpty());
     }
 
+    @Test
+    void aResetClosesTheProxyBeforeItStopsOrGivesUpTheContainer() {
+        broker.issue(ACCOUNT, BACKEND_ID, "IAM:alice", List.of(), 900);
+
+        runtime.stopForReset(ACCOUNT, REGION, "my-wg");
+
+        InOrder order = inOrder(proxies, containers);
+        order.verify(proxies).stopProxy(RELAY_KEY);
+        order.verify(containers).stopForReset(ACCOUNT, BACKEND_ID);
+        assertTrue(broker.resolve(ACCOUNT, BACKEND_ID, "IAM:alice").isEmpty());
+    }
+
     // Catches: a purge that stops the account's provisioned clusters, or gives up on the rest after one failure.
     @Test
     void stopAllStopsTheAccountsWorkgroupBackendsAndNotItsClusters() {
@@ -204,6 +217,19 @@ class RedshiftServerlessRuntimeTest {
         verify(proxies).stopProxy(RELAY_KEY);
         verify(containers).stop(ACCOUNT, BACKEND_ID);
         verify(containers, never()).stop(ACCOUNT, "warehouse");
+    }
+
+    // Catches: a reset that leaves the backend of a failed create in an account other than the first.
+    @Test
+    void stopAllStopsTheWorkgroupBackendsOfEveryAccount() {
+        when(containers.accountIds()).thenReturn(new LinkedHashSet<>(List.of(ACCOUNT, "222222222222")));
+        when(containers.clusterIdentifiers(any())).thenReturn(Set.of(BACKEND_ID, "warehouse"));
+
+        runtime.stopAll();
+
+        verify(containers).stop(ACCOUNT, BACKEND_ID);
+        verify(containers).stop("222222222222", BACKEND_ID);
+        verify(containers, never()).stop(any(), eq("warehouse"));
     }
 
     @Test
