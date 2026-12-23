@@ -4132,6 +4132,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return routeTable;
     }
 
+    /**
+     * The filter names DescribeTransitGateways documents, with "tag-value", which the matcher has always honoured. A
+     * name outside this set is refused, because the matcher would otherwise have answered it for every gateway.
+     */
+    static final Set<String> DESCRIBE_TRANSIT_GATEWAYS_FILTER_NAMES = Set.of(
+            "options.amazon-side-asn", "options.association-default-route-table-id",
+            "options.auto-accept-shared-attachments", "options.default-route-table-association",
+            "options.default-route-table-propagation", "options.dns-support",
+            "options.propagation-default-route-table-id", "options.vpn-ecmp-support", "owner-id", "state",
+            "tag-key", "tag-value", "transit-gateway-id");
+
     public List<TransitGateway> describeTransitGateways(String region, List<String> transitGatewayIds,
                                                         Map<String, List<String>> filters) {
         return describeTransitGateways(region, transitGatewayIds, filterList(filters));
@@ -4139,6 +4150,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     List<TransitGateway> describeTransitGateways(String region, List<String> transitGatewayIds,
                                                  List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_TRANSIT_GATEWAYS_FILTER_NAMES);
         transitGatewayIds.forEach(Ec2Service::requireWellFormedTransitGatewayId);
         List<TransitGateway> all = visibleTransitGateways(region);
 
@@ -4765,12 +4777,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /**
+     * The filter names DescribeTransitGatewayVpcAttachments documents, with "tag-value", "vpc-owner-id",
+     * "resource-id" and "resource-type", which the matcher has always honoured. A name outside this set is refused,
+     * because the matcher would otherwise have answered it for every attachment.
+     */
+    static final Set<String> DESCRIBE_TRANSIT_GATEWAY_VPC_ATTACHMENTS_FILTER_NAMES = Set.of(
+            "resource-id", "resource-type", "state", "tag-key", "tag-value", "transit-gateway-attachment-id",
+            "transit-gateway-id", "vpc-id", "vpc-owner-id");
+
+    /**
+     * The filter names DescribeTransitGatewayAttachments documents, with "tag-key", "tag-value", "vpc-id" and
+     * "vpc-owner-id", which the matcher has always honoured. A name outside this set is refused, because the matcher
+     * would otherwise have answered it for every attachment.
+     */
+    static final Set<String> DESCRIBE_TRANSIT_GATEWAY_ATTACHMENTS_FILTER_NAMES = Set.of(
+            "association.state", "association.transit-gateway-route-table-id", "resource-id", "resource-owner-id",
+            "resource-type", "state", "tag-key", "tag-value", "transit-gateway-attachment-id", "transit-gateway-id",
+            "transit-gateway-owner-id", "vpc-id", "vpc-owner-id");
+
     public List<TransitGatewayVpcAttachment> describeTransitGatewayVpcAttachments(
             String region, List<String> attachmentIds, Map<String, List<String>> filters) {
         return describeTransitGatewayVpcAttachments(region, attachmentIds, filterList(filters));
     }
 
     List<TransitGatewayVpcAttachment> describeTransitGatewayVpcAttachments(
+            String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_TRANSIT_GATEWAY_VPC_ATTACHMENTS_FILTER_NAMES);
+        return matchingTransitGatewayVpcAttachments(region, attachmentIds, filters);
+    }
+
+    /** DescribeTransitGatewayAttachments: the same attachments, under the resource-agnostic call's filter names. */
+    List<TransitGatewayVpcAttachment> describeTransitGatewayAttachments(
+            String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_TRANSIT_GATEWAY_ATTACHMENTS_FILTER_NAMES);
+        return matchingTransitGatewayVpcAttachments(region, attachmentIds, filters);
+    }
+
+    private List<TransitGatewayVpcAttachment> matchingTransitGatewayVpcAttachments(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
         attachmentIds.forEach(Ec2Service::requireWellFormedAttachmentId);
         List<TransitGatewayVpcAttachment> all = transitGatewayVpcAttachments.scan(k -> true).stream()
@@ -5058,6 +5102,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /**
+     * The filter names DescribeTransitGatewayPeeringAttachments documents, with "tag-value", which the matcher has
+     * always honoured. A name outside this set is refused, because the matcher would otherwise have answered it for
+     * every attachment.
+     */
+    static final Set<String> DESCRIBE_TRANSIT_GATEWAY_PEERING_ATTACHMENTS_FILTER_NAMES = Set.of(
+            "local-owner-id", "remote-owner-id", "state", "tag-key", "tag-value", "transit-gateway-attachment-id",
+            "transit-gateway-id");
+
     public List<TransitGatewayPeeringAttachment> describeTransitGatewayPeeringAttachments(
             String region, List<String> attachmentIds, Map<String, List<String>> filters) {
         return describeTransitGatewayPeeringAttachments(region, attachmentIds, filterList(filters));
@@ -5065,6 +5118,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     List<TransitGatewayPeeringAttachment> describeTransitGatewayPeeringAttachments(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_TRANSIT_GATEWAY_PEERING_ATTACHMENTS_FILTER_NAMES);
         attachmentIds.forEach(Ec2Service::requireWellFormedAttachmentId);
         String account = callerAccountId();
         List<TransitGatewayPeeringAttachment> visible = allPeeringAttachments().stream()
@@ -5409,6 +5463,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /**
+     * The filter names DescribeTransitGatewayRouteTables documents, with "tag-value", which the matcher has always
+     * honoured. A name outside this set is refused, because the matcher would otherwise have answered it for every
+     * route table.
+     */
+    static final Set<String> DESCRIBE_TRANSIT_GATEWAY_ROUTE_TABLES_FILTER_NAMES = Set.of(
+            "default-association-route-table", "default-propagation-route-table", "state", "tag-key", "tag-value",
+            "transit-gateway-id", "transit-gateway-route-table-id");
+
     public List<TransitGatewayRouteTable> describeTransitGatewayRouteTables(
             String region, List<String> routeTableIds, Map<String, List<String>> filters) {
         return describeTransitGatewayRouteTables(region, routeTableIds, filterList(filters));
@@ -5416,6 +5479,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     List<TransitGatewayRouteTable> describeTransitGatewayRouteTables(
             String region, List<String> routeTableIds, List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_TRANSIT_GATEWAY_ROUTE_TABLES_FILTER_NAMES);
         routeTableIds.forEach(Ec2Service::requireWellFormedRouteTableId);
         List<TransitGatewayRouteTable> all = transitGatewayRouteTables.scan(k -> true).stream()
                 .filter(routeTable -> region.equals(routeTable.getRegion()))
@@ -24177,7 +24241,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         matchesValue(values, String.valueOf(routeTable.isDefaultAssociationRouteTable()));
                 case "default-propagation-route-table" ->
                         matchesValue(values, String.valueOf(routeTable.isDefaultPropagationRouteTable()));
-                default -> true;
+                // A name no case here answers matches no route table.
+                default -> false;
             };
         }
         if (resource instanceof TransitGatewayRouteTablePropagation propagation) {
@@ -24185,7 +24250,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "transit-gateway-attachment-id" -> matchesValue(values, propagation.getTransitGatewayAttachmentId());
                 case "resource-id" -> matchesValue(values, propagation.getResourceId());
                 case "resource-type" -> matchesValue(values, propagation.getResourceType());
-                default -> true;
+                default -> false;
             };
         }
         if (resource instanceof TransitGatewayAssociation association) {
@@ -24194,7 +24259,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         matchesValue(values, association.getTransitGatewayAttachmentId());
                 case "resource-id" -> matchesValue(values, association.getResourceId());
                 case "resource-type" -> matchesValue(values, association.getResourceType());
-                default -> true;
+                default -> false;
             };
         }
         if (resource instanceof TransitGatewayPeeringAttachment attachment) {
@@ -24207,19 +24272,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "local-owner-id" -> matchesValue(values, localSide(attachment, region).getOwnerId());
                 case "remote-owner-id" -> matchesValue(values, remoteSide(attachment, region).getOwnerId());
                 case "state" -> matchesValue(values, attachment.getState());
-                default -> true;
+                default -> false;
             };
         }
         if (resource instanceof TransitGatewayVpcAttachment attachment) {
             return switch (filterName) {
                 case "transit-gateway-attachment-id" -> matchesValue(values, attachment.getTransitGatewayAttachmentId());
                 case "transit-gateway-id" -> matchesValue(values, attachment.getTransitGatewayId());
+                case "transit-gateway-owner-id" -> matchesValue(values, attachment.getTransitGatewayOwnerId());
                 case "vpc-id" -> matchesValue(values, attachment.getVpcId());
-                case "vpc-owner-id" -> matchesValue(values, attachment.getVpcOwnerId());
+                case "vpc-owner-id", "resource-owner-id" -> matchesValue(values, attachment.getVpcOwnerId());
                 case "state" -> matchesValue(values, attachment.getState());
                 case "resource-id" -> matchesValue(values, attachment.getVpcId());
                 case "resource-type" -> matchesValue(values, Ec2ResourceType.VPC.typeName());
-                default -> true;
+                // An attachment with no association has no route table or association state to match.
+                case "association.transit-gateway-route-table-id" -> attachment.getAssociationRouteTableId() != null
+                        && matchesValue(values, attachment.getAssociationRouteTableId());
+                case "association.state" -> attachment.getAssociationRouteTableId() != null
+                        && matchesValue(values, attachment.getAssociationState());
+                default -> false;
             };
         }
         if (resource instanceof TransitGateway gateway) {
@@ -24235,7 +24306,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         matchesValue(values, gateway.getOptions().getPropagationDefaultRouteTableId());
                 case "options.dns-support" -> matchesValue(values, gateway.getOptions().getDnsSupport());
                 case "options.vpn-ecmp-support" -> matchesValue(values, gateway.getOptions().getVpnEcmpSupport());
-                default -> true;
+                case "options.auto-accept-shared-attachments" ->
+                        matchesValue(values, gateway.getOptions().getAutoAcceptSharedAttachments());
+                case "options.default-route-table-association" ->
+                        matchesValue(values, gateway.getOptions().getDefaultRouteTableAssociation());
+                case "options.default-route-table-propagation" ->
+                        matchesValue(values, gateway.getOptions().getDefaultRouteTablePropagation());
+                default -> false;
             };
         }
         if (resource instanceof SecurityGroup sg) {
