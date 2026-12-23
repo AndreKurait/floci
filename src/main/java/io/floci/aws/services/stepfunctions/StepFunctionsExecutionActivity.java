@@ -126,6 +126,12 @@ public class StepFunctionsExecutionActivity {
         subjects.clear();
     }
 
+    /** Forgets the executions and counts of the account. */
+    synchronized void purgeAccount(String accountId) {
+        open.keySet().removeIf(executionArn -> accountId.equals(AwsArnUtils.accountOrDefault(executionArn, null)));
+        subjects.keySet().removeIf(subject -> accountId.equals(subject.accountId()));
+    }
+
     /** Hands over what happened since the previous call and starts the next tick empty. */
     synchronized List<Drained> drain() {
         List<Drained> drained = new ArrayList<>();

@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -49,7 +50,7 @@ import java.util.function.Consumer;
  * dropped, and so are those beyond {@value #MAX_PENDING_EVENTS} waiting for one state machine's next delivery.
  */
 @ApplicationScoped
-public class ExecutionLogs implements Resettable, ShutdownHook {
+public class ExecutionLogs implements Resettable, ShutdownHook, AccountPurgeable {
 
     static final int MAX_PENDING_EVENTS = 100_000;
     /**
@@ -276,6 +277,12 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
     @Override
     public void clear() {
         buffer.clear();
+    }
+
+    /** Drops the account's events that wait for a delivery. */
+    @Override
+    public void purgeAccount(String accountId) {
+        buffer.discard(log -> accountId.equals(log.accountId()));
     }
 
     @Override

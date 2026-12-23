@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Timeout;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,7 +28,8 @@ class StepFunctionsActivityTaskTimingTest {
     private static final Duration LONG_POLL = Duration.ofSeconds(60);
     private static final Duration CLOSED_TOKEN_RETENTION = Duration.ofMinutes(5);
 
-    private final StepFunctionsTimeline sfn = new StepFunctionsTimeline();
+    private final StepFunctionsExecutionActivity activity = new StepFunctionsExecutionActivity();
+    private final StepFunctionsTimeline sfn = new StepFunctionsTimeline(activity);
 
     @AfterEach
     void stopWorkers() {
@@ -85,6 +87,31 @@ class StepFunctionsActivityTaskTimingTest {
 
         sfn.time().advance(ONE_NANO);
         assertEquals("InvalidToken", answerAgain(taskToken).getErrorCode());
+    }
+
+    // Catches: a closed account's execution that goes on or keeps its worker waiting, a task token that still reaches
+    // it, and a purge that ends another account's execution.
+    @Test
+    void aPurgeAbortsTheRunningExecutionsOfItsAccountAndForgetsTheirTasks() {
+        String activityArn = sfn.createActivity("purged");
+        String smArn = sfn.createStateMachine("activity-purged", activityTask(activityArn));
+        String execArn = sfn.startExecution(smArn, "{}");
+        String taskToken = sfn.getActivityTask(activityArn);
+        assertEquals("SUCCEEDED", endedWith(smArn, activityArn));
+
+        sfn.service().purgeAccount("222222222222");
+        assertEquals("RUNNING", sfn.describeExecution(execArn).path("status").asText());
+
+        sfn.service().purgeAccount(StepFunctionsTimeline.ACCOUNT);
+        assertEquals("ABORTED", sfn.awaitEnded(execArn).path("status").asText());
+        assertEquals("InvalidToken", answerAgain(taskToken).getErrorCode());
+        assertEquals(List.of(), activity.drain());
+    }
+
+    private String endedWith(String smArn, String activityArn) {
+        String execArn = sfn.startExecution(smArn, "{}");
+        sfn.sendTaskSuccess(sfn.getActivityTask(activityArn), "{}");
+        return sfn.awaitEnded(execArn).path("status").asText();
     }
 
     private JsonNode getActivityTask(String activityArn) {

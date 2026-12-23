@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
@@ -256,6 +257,21 @@ class ExecutionLogsTest {
         logs.deliver();
 
         assertEquals(List.of(), sink.puts);
+    }
+
+    // Catches: events of a closed account that are still delivered, and another account's that no longer are.
+    @Test
+    void aPurgeDropsTheEventsOfItsAccountThatWait() {
+        logs.of(execution("ALL", true, GROUP_ARN)).accept(event(1, "ExecutionStarted", TIME, null));
+
+        logs.purgeAccount("222222222222");
+        logs.deliver();
+        assertEquals(1, sink.puts.size());
+
+        logs.of(execution("ALL", true, GROUP_ARN)).accept(event(2, "ExecutionSucceeded", TIME, null));
+        logs.purgeAccount(AwsArnUtils.parse(MACHINE_ARN).accountId());
+        logs.deliver();
+        assertEquals(1, sink.puts.size());
     }
 
     private void record(Execution execution, HistoryEvent... events) {

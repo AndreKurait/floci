@@ -82,6 +82,11 @@ public class StepFunctionsTraces {
         running.clear();
     }
 
+    /** Forgets the traces of the account's executions that have not ended. */
+    void purgeAccount(String accountId) {
+        running.keySet().removeIf(executionArn -> accountId.equals(AwsArnUtils.accountOrDefault(executionArn, null)));
+    }
+
     private static boolean tracingEnabled(StateMachine stateMachine) {
         JsonNode tracing = stateMachine.getTracingConfiguration();
         return tracing != null && tracing.path("enabled").asBoolean(false);
