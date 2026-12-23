@@ -107,7 +107,15 @@ public class SsmChannelAuthentication {
         });
     }
 
+    /** A channel stays usable only while its account is open: one closed after it opened is refused at once. */
+    private void requireOpenAccount(Caller caller) {
+        if (iam.accountClosed(caller.account())) {
+            throw denied("The channel credential is no longer valid.");
+        }
+    }
+
     void authorize(Caller caller, String action) {
+        requireOpenAccount(caller);
         if (!"test".equals(caller.accessKey())
                 && !iam.resolveAccountId(caller.accessKey()).filter(caller.account()::equals).isPresent()) {
             throw denied("The channel credential is no longer valid.");
@@ -121,6 +129,7 @@ public class SsmChannelAuthentication {
 
     /** Authorizes an action whose AWS authorization model names a resource, such as a session. */
     void authorizeResource(Caller caller, String action, String resourceArn) {
+        requireOpenAccount(caller);
         if (!"test".equals(caller.accessKey())
                 && !iam.resolveAccountId(caller.accessKey()).filter(caller.account()::equals).isPresent()) {
             throw denied("The channel credential is no longer valid.");
@@ -135,6 +144,7 @@ public class SsmChannelAuthentication {
     }
 
     void authorizeNode(Caller caller, String instanceId) {
+        requireOpenAccount(caller);
         RequestScopes.runAs(caller.account(), caller.region(), () ->
                 iam.findEc2SessionInstanceId(caller.accessKey()).ifPresent(ownedInstance -> {
                     if (!ownedInstance.equals(instanceId)

@@ -149,6 +149,31 @@ class SsmChannelAuthenticationTest {
                 "aws", "192.0.2.1", true);
     }
 
+    @Test
+    void anOpenChannelOfAnAccountThatClosesIsRefusedEverywhereItIsAuthorized() {
+        String account = "111122223333";
+        SsmChannelAuthentication.Caller caller = new SsmChannelAuthentication.Caller(
+                account, "us-east-1", "session-key", "arn:aws:iam::" + account + ":user/session-owner",
+                "192.0.2.1", true);
+        when(iam.resolveAccountId("session-key")).thenReturn(Optional.of(account));
+        when(authorizer.authorizeUnscopedRequest(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyBoolean())).thenReturn(Decision.ALLOW);
+        assertDoesNotThrow(() -> authentication.authorize(caller, "OpenControlChannel"));
+        assertDoesNotThrow(() -> authentication.authorizeNode(caller, "i-0123456789abcdef0"));
+        clearInvocations(authorizer);
+
+        when(iam.accountClosed(account)).thenReturn(true);
+
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> authentication.authorize(caller, "OpenControlChannel")).getErrorCode());
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class, () -> authentication.authorizeResource(
+                caller, "OpenDataChannel", "arn:aws:ssm:us-east-1:" + account + ":session/owned-session"))
+                .getErrorCode());
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> authentication.authorizeNode(caller, "i-0123456789abcdef0")).getErrorCode());
+        verifyNoInteractions(authorizer);
+    }
+
     private SsmChannelAuthentication.Caller authenticatePresigned(URI uri, byte[] body) {
         Map<String, String> query = new TreeMap<>();
         for (String part : uri.getRawQuery().split("&")) {
