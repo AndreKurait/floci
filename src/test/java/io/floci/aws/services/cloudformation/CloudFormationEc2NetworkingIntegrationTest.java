@@ -262,6 +262,67 @@ class CloudFormationEc2NetworkingIntegrationTest {
         }
     }
 
+    private static final String OUTPOST_ARN = "arn:aws:outposts:us-east-1:000000000000:outpost/op-0123456789abcdef0";
+
+    /** A subnet that declares its DNS64, LNI and hostname settings and the Outpost it sits on. */
+    private static String subnetSettingsTemplate(String vpcId, String cidr, boolean dns64, int lniIndex,
+                                                 String hostnameType, String outpostArn) {
+        return """
+        {
+          "Resources": {
+            "Subnet": {"Type": "AWS::EC2::Subnet",
+                       "Properties": {"VpcId": "%1$s", "CidrBlock": "%6$s", "EnableDns64": %2$s,
+                                      "EnableLniAtDeviceIndex": %3$d, "OutpostArn": "%5$s",
+                                      "PrivateDnsNameOptionsOnLaunch": {"HostnameType": "%4$s",
+                                                                        "EnableResourceNameDnsARecord": %2$s}}}
+          },
+          "Outputs": {"SubnetId": {"Value": {"Ref": "Subnet"}}}
+        }
+        """.formatted(vpcId, dns64, lniIndex, hostnameType, outpostArn, cidr);
+    }
+
+    @Test
+    void aSubnetAppliesItsDnsLniAndOutpostSettingsAndChangesThemInPlaceButNotItsOutpost() {
+        String stack = "ec2-subnet-settings-" + UUID.randomUUID().toString().substring(0, 8);
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.58.0.0/16")), "<vpcId>", "</vpcId>");
+        try {
+            cloudFormation(stack, "CreateStack",
+                    subnetSettingsTemplate(vpcId, "10.58.0.0/24", true, 3, "resource-name", OUTPOST_ARN));
+            Map<String, String> created = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            String subnet = subnetXml(created.get("SubnetId"));
+            assertTrue(subnet.contains("<enableDns64>true</enableDns64>")
+                    && subnet.contains("<enableLniAtDeviceIndex>3</enableLniAtDeviceIndex>")
+                    && subnet.contains("<outpostArn>" + OUTPOST_ARN + "</outpostArn>")
+                    && subnet.contains("<hostnameType>resource-name</hostnameType>")
+                    && subnet.contains("<enableResourceNameDnsARecord>true</enableResourceNameDnsARecord>"), subnet);
+
+            cloudFormation(stack, "UpdateStack",
+                    subnetSettingsTemplate(vpcId, "10.58.0.0/24", false, 4, "ip-name", OUTPOST_ARN));
+
+            Map<String, String> changed = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertEquals(created.get("SubnetId"), changed.get("SubnetId"), "the settings change in place");
+            String updated = subnetXml(changed.get("SubnetId"));
+            assertTrue(updated.contains("<enableDns64>false</enableDns64>")
+                    && updated.contains("<enableLniAtDeviceIndex>4</enableLniAtDeviceIndex>")
+                    && updated.contains("<hostnameType>ip-name</hostnameType>")
+                    && updated.contains("<enableResourceNameDnsARecord>false</enableResourceNameDnsARecord>"), updated);
+
+            cloudFormation(stack, "UpdateStack", subnetSettingsTemplate(vpcId, "10.58.1.0/24", false, 4, "ip-name",
+                    OUTPOST_ARN.replace("0123456789abcdef0", "0fedcba9876543210")));
+
+            Map<String, String> moved = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertFalse(created.get("SubnetId").equals(moved.get("SubnetId")), "a new Outpost replaces the subnet");
+            assertTrue(subnetXml(moved.get("SubnetId")).contains("op-0fedcba9876543210"));
+        } finally {
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
+    }
+
     private static final String REMOVAL_STACK = "ec2-networking-removal-it";
 
     /** A subnet, a route table and an internet gateway that declare their Tags, plus a route table that never does. */

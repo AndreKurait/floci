@@ -1930,6 +1930,182 @@ class Ec2NetworkCfnProvisionerTest {
         verify(ec2, never()).modifySubnetAttribute(any(), any(), any(), any());
     }
 
+    private static final String OUTPOST_ARN = "arn:aws:outposts:us-east-1:000000000000:outpost/op-0123456789abcdef0";
+
+    private ObjectNode subnetWithSettings() {
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZone", "us-east-1a").put("EnableDns64", true).put("EnableLniAtDeviceIndex", 3);
+        props.putObject("PrivateDnsNameOptionsOnLaunch").put("HostnameType", "resource-name")
+                .put("EnableResourceNameDnsARecord", true).put("EnableResourceNameDnsAAAARecord", false);
+        return props;
+    }
+
+    @Test
+    void aSubnetAppliesTheDns64LniAndHostnameSettingsItDeclares() {
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", "us-east-1a", null)).thenReturn(subnet());
+
+        provisioner.provision(resource("AWS::EC2::Subnet", "Subnet"), subnetWithSettings(), ctx());
+
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableDns64", "true");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableLniAtDeviceIndex", "3");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "privateDnsHostnameTypeOnLaunch", "resource-name");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsARecordOnLaunch", "true");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsAAAARecordOnLaunch", "false");
+    }
+
+    @Test
+    void aSubnetRefusesAHostnameOptionThatIsNotABoolean() {
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24");
+        props.putObject("PrivateDnsNameOptionsOnLaunch").put("EnableResourceNameDnsARecord", "maybe");
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::EC2::Subnet", "Subnet"), props, ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aKeptSubnetTakesChangedSettingsInPlaceAndARollbackPutsTheOldOnesBack() {
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnet()));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, subnetWithSettings(), ctx(SUBNET_ID));
+
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableDns64", "true");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableLniAtDeviceIndex", "3");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "privateDnsHostnameTypeOnLaunch", "resource-name");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsARecordOnLaunch", "true");
+        // The subnet already held false for the AAAA record, so it is not touched again.
+        verify(ec2, never()).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsAAAARecordOnLaunch", "false");
+        assertFalse(provisioner.hasReplacementUpdate(r));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableDns64", "false");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableLniAtDeviceIndex", "");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "privateDnsHostnameTypeOnLaunch", "ip-name");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsARecordOnLaunch", "false");
+        assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
+    }
+
+    @Test
+    void aKeptSubnetAlreadyHoldingTheDeclaredSettingsIsNotModified() {
+        Subnet current = subnet();
+        current.setEnableDns64(true);
+        current.setEnableLniAtDeviceIndex(3);
+        current.setPrivateDnsHostnameTypeOnLaunch("resource-name");
+        current.setEnableResourceNameDnsARecordOnLaunch(true);
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, subnetWithSettings(), ctx(SUBNET_ID));
+
+        verify(ec2, never()).modifySubnetAttribute(any(), any(), any(), any());
+        assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
+    }
+
+    @Test
+    void droppingTheSettingsThePreviousTemplateDeclaredLeavesThemAsTheyAre() {
+        Subnet current = subnet();
+        current.setEnableDns64(true);
+        current.setEnableLniAtDeviceIndex(3);
+        current.setPrivateDnsHostnameTypeOnLaunch("resource-name");
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+
+        provisioner.provision(r, mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZone", "us-east-1a"), ctx(SUBNET_ID, subnetWithSettings()));
+
+        verify(ec2, never()).modifySubnetAttribute(any(), any(), any(), any());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aFailedSubnetAttributeAfterTheSettingsWereChangedPutsTheSettingsBack() {
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnet()));
+        doThrow(new AwsException("InvalidParameterValue", "nope", 400))
+                .when(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsARecordOnLaunch", "true");
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, subnetWithSettings(), ctx(SUBNET_ID)));
+
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableDns64", "false");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableLniAtDeviceIndex", "");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "privateDnsHostnameTypeOnLaunch", "ip-name");
+        assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
+    }
+
+    @Test
+    void aSubnetDeclaringIpv6NativeAndAnOutpostIsCreatedWithBoth() {
+        Subnet created = subnet();
+        when(ec2.createSubnet(REGION, VPC_ID, null, "us-east-1a", null, IPV6_BLOCK, true, OUTPOST_ARN, false))
+                .thenReturn(created);
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("AvailabilityZone", "us-east-1a")
+                .put("Ipv6CidrBlock", IPV6_BLOCK).put("Ipv6Native", true).put("OutpostArn", OUTPOST_ARN);
+        StackResource r = resource("AWS::EC2::Subnet", "Subnet");
+
+        provisioner.provision(r, props, ctx());
+
+        assertEquals(SUBNET_ID, r.getPhysicalId());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aSubnetWhoseIpv6NativeOrOutpostChangesIsReplaced() {
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnet()));
+        Subnet replacement = subnet();
+        replacement.setSubnetId("subnet-replacement");
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", "us-east-1a", null, null, true, null, false))
+                .thenReturn(replacement);
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZone", "us-east-1a").put("Ipv6Native", true);
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(SUBNET_ID));
+
+        assertEquals("subnet-replacement", r.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals(SUBNET_ID, provisioner.updateCleanupPhysicalId(r));
+    }
+
+    @Test
+    void aSubnetKeepsItsOutpostAndIpv6NativeWhenTheTemplateDeclaresThemAgain() {
+        Subnet current = subnet();
+        current.setIpv6Native(true);
+        current.setOutpostArn(OUTPOST_ARN);
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZone", "us-east-1a").put("Ipv6Native", true).put("OutpostArn", OUTPOST_ARN);
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(SUBNET_ID));
+
+        assertEquals(SUBNET_ID, r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any(), any(), anyBoolean(), any(), anyBoolean());
+    }
+
+    @Test
+    void droppingTheOutpostOfAKeptSubnetReplacesIt() {
+        Subnet current = subnet();
+        current.setOutpostArn(OUTPOST_ARN);
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        Subnet replacement = subnet();
+        replacement.setSubnetId("subnet-replacement");
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", "us-east-1a", null)).thenReturn(replacement);
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZone", "us-east-1a");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(SUBNET_ID));
+
+        assertEquals("subnet-replacement", r.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+    }
+
     @Test
     void requiredPropertiesAreValidatedBeforeAnyServiceCall() {
         record Case(String type, ObjectNode props, String expected) { }

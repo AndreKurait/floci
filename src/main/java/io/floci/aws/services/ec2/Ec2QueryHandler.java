@@ -4323,6 +4323,7 @@ public class Ec2QueryHandler {
         String ipv6CidrBlock = p.getFirst("Ipv6CidrBlock");
         List<Tag> tags = parseTagsForResource(p, Ec2ResourceType.SUBNET.typeName(), Set.of(Ec2ResourceType.SUBNET.typeName()));
         Subnet subnet = service.createSubnet(region, vpcId, cidrBlock, az, azId, ipv6CidrBlock,
+                Boolean.parseBoolean(p.getFirst("Ipv6Native")), p.getFirst("OutpostArn"),
                 Boolean.parseBoolean(p.getFirst("DryRun")));
         try {
             if (!tags.isEmpty()) {
@@ -4383,6 +4384,15 @@ public class Ec2QueryHandler {
         String hostnameType = p.getFirst("PrivateDnsHostnameTypeOnLaunch");
         if (hostnameType != null) {
             service.modifySubnetAttribute(region, subnetId, "privateDnsHostnameTypeOnLaunch", hostnameType);
+            return booleanResponse("ModifySubnetAttribute");
+        }
+        String lniIndex = p.getFirst("EnableLniAtDeviceIndex");
+        if (lniIndex != null) {
+            service.modifySubnetAttribute(region, subnetId, "enableLniAtDeviceIndex", lniIndex);
+            return booleanResponse("ModifySubnetAttribute");
+        }
+        if (Boolean.parseBoolean(p.getFirst("DisableLniAtDeviceIndex.Value"))) {
+            service.modifySubnetAttribute(region, subnetId, "enableLniAtDeviceIndex", "");
             return booleanResponse("ModifySubnetAttribute");
         }
         for (String attr : List.of(
@@ -7146,7 +7156,14 @@ public class Ec2QueryHandler {
                 .elem("assignIpv6AddressOnCreation", String.valueOf(s.isAssignIpv6AddressOnCreation()))
                 .elem("enableDns64", String.valueOf(s.isEnableDns64()))
                 .elem("mapCustomerOwnedIpOnLaunch", String.valueOf(s.isMapCustomerOwnedIpOnLaunch()))
-                .start("ipv6CidrBlockAssociationSet");
+                .elem("ipv6Native", String.valueOf(s.isIpv6Native()));
+        if (s.getOutpostArn() != null) {
+            xml.elem("outpostArn", s.getOutpostArn());
+        }
+        if (s.getEnableLniAtDeviceIndex() != null) {
+            xml.elem("enableLniAtDeviceIndex", String.valueOf(s.getEnableLniAtDeviceIndex()));
+        }
+        xml.start("ipv6CidrBlockAssociationSet");
         for (VpcIpv6CidrBlockAssociation assoc : s.getIpv6CidrBlockAssociationSet()) {
             xml.start("item").raw(subnetIpv6AssociationXml(assoc)).end("item");
         }

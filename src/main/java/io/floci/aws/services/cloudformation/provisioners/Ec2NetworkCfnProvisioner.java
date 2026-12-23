@@ -561,15 +561,20 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         Boolean enableDns64 = ctx.resolveOptionalBoolean(props, "EnableDns64");
         JsonNode dnsNames = props != null && props.hasNonNull("PrivateDnsNameOptionsOnLaunch")
                 ? ctx.engine().resolveNode(props.get("PrivateDnsNameOptionsOnLaunch")) : null;
+        Integer lniIndex = ctx.resolveOptionalInt(props, "EnableLniAtDeviceIndex");
+        boolean ipv6Native = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "Ipv6Native"));
+        String outpostArn = nonBlank(ctx.resolveOptionalWritten(props, "OutpostArn"));
         require(SUBNET, "VpcId", vpcId);
-        // VpcId, CidrBlock and zone selectors are createOnly: unchanged, the subnet is kept and
-        // only MapPublicIpOnLaunch is applied; changed, a new subnet replaces it.
+        // VpcId, CidrBlock, zone selectors, Ipv6Native and OutpostArn are createOnly: unchanged, the subnet is
+        // kept and only its in-place settings are applied; changed, a new subnet replaces it.
         Subnet existing = ctx.isUpdate() ? findSubnet(ctx.priorPhysicalId(), ctx.region()) : null;
         boolean sameSubnet = existing != null && Objects.equals(vpcId, existing.getVpcId())
                 // Both sides canonical: a subnet saved before canonicalization may still hold host bits.
                 && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
                 && (az == null || az.equals(existing.getAvailabilityZone()))
-                && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId());
+                && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId())
+                && ipv6Native == existing.isIpv6Native()
+                && Objects.equals(outpostArn, existing.getOutpostArn());
         boolean ipv6Dropped = sameSubnet && ipv6Cidr == null && !existing.getIpv6CidrBlockAssociationSet().isEmpty()
                 && ctx.droppedProperties(props).contains("Ipv6CidrBlock");
         boolean reuse = sameSubnet && !ipv6Dropped && (ipv6Cidr == null
@@ -583,6 +588,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     "Changing or removing the Ipv6CidrBlock of an existing subnet is not supported by Floci", 400);
         }
         Subnet subnet = reuse ? existing
+                : ipv6Native || outpostArn != null
+                ? ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId, ipv6Cidr, ipv6Native, outpostArn, false)
                 : ipv6Cidr == null ? ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId)
                 : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId, ipv6Cidr);
         r.setPhysicalId(subnet.getSubnetId());
@@ -613,6 +620,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             // Dropping these leaves the subnet as it is: no AWS page gives a value a drop returns to.
             setSubnetAttribute(r, subnet, reuse, ctx, "enableDns64", enableDns64 == null ? null : enableDns64.toString(),
                     String.valueOf(subnet.isEnableDns64()));
+            setSubnetAttribute(r, subnet, reuse, ctx, "enableLniAtDeviceIndex",
+                    lniIndex == null ? null : lniIndex.toString(), Objects.toString(subnet.getEnableLniAtDeviceIndex(), ""));
             if (dnsNames != null && dnsNames.isObject()) {
                 setSubnetAttribute(r, subnet, reuse, ctx, "privateDnsHostnameTypeOnLaunch",
                         ctx.resolveOptionalWritten(dnsNames, "HostnameType"), subnet.getPrivateDnsHostnameTypeOnLaunch());

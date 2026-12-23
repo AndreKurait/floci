@@ -13213,6 +13213,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public Subnet createSubnet(String region, String vpcId, String requestedCidrBlock, String availabilityZone,
                                String availabilityZoneId, String ipv6CidrBlock, boolean dryRun) {
+        return createSubnet(region, vpcId, requestedCidrBlock, availabilityZone, availabilityZoneId, ipv6CidrBlock,
+                false, null, dryRun);
+    }
+
+    /**
+     * {@code ipv6Native} and {@code outpostArn} are kept with the subnet and reported by DescribeSubnets, as
+     * CreateSubnet's Ipv6Native and OutpostArn; Floci models no Outposts, so the ARN is not looked up.
+     */
+    public Subnet createSubnet(String region, String vpcId, String requestedCidrBlock, String availabilityZone,
+                               String availabilityZoneId, String ipv6CidrBlock, boolean ipv6Native, String outpostArn,
+                               boolean dryRun) {
         requireNotDryRun(dryRun);
         // Canonical form, as AWS stores it; null (an IPv6-only subnet) stays null.
         String cidrBlock = canonicalizeIpv4Cidr(requestedCidrBlock);
@@ -13240,6 +13251,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         subnet.setAvailabilityZone(zoneName);
         subnet.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, zoneName));
         subnet.setAvailableIpAddressCount(availableSubnetAddresses(subnet, Set.of()));
+        subnet.setIpv6Native(ipv6Native);
+        subnet.setOutpostArn(outpostArn == null || outpostArn.isBlank() ? null : outpostArn);
         String ownerAccountId = callerAccountId();
         subnet.setOwnerId(ownerAccountId);
         subnet.setRegion(region);
@@ -13518,8 +13531,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     subnet.setEnableResourceNameDnsARecordOnLaunch(Boolean.parseBoolean(value));
             case "enableResourceNameDnsAAAARecordOnLaunch" ->
                     subnet.setEnableResourceNameDnsAAAARecordOnLaunch(Boolean.parseBoolean(value));
+            case "enableLniAtDeviceIndex" -> subnet.setEnableLniAtDeviceIndex(lniDeviceIndex(value));
         }
         subnets.put(key(region, subnetId), subnet);
+    }
+
+    /** A blank value turns local network interfaces off, as ModifySubnetAttribute's DisableLniAtDeviceIndex does. */
+    private static Integer lniDeviceIndex(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(value.trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value (" + value + ") for parameter EnableLniAtDeviceIndex is invalid. Expected: an integer.", 400);
+        }
     }
 
     // ─── Security Groups ───────────────────────────────────────────────────────

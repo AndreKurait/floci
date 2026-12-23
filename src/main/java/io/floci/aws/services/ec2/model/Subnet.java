@@ -26,6 +26,9 @@ public class Subnet {
     private String privateDnsHostnameTypeOnLaunch = "ip-name";
     private boolean enableResourceNameDnsARecordOnLaunch = false;
     private boolean enableResourceNameDnsAAAARecordOnLaunch = false;
+    private boolean ipv6Native = false;
+    private String outpostArn;
+    private Integer enableLniAtDeviceIndex;
     private String ownerId;
     private String region;
     private String subnetArn;
@@ -87,6 +90,15 @@ public class Subnet {
     public void setEnableResourceNameDnsARecordOnLaunch(boolean enableResourceNameDnsARecordOnLaunch) { this.enableResourceNameDnsARecordOnLaunch = enableResourceNameDnsARecordOnLaunch; }
     public boolean isEnableResourceNameDnsAAAARecordOnLaunch() { return enableResourceNameDnsAAAARecordOnLaunch; }
     public void setEnableResourceNameDnsAAAARecordOnLaunch(boolean enableResourceNameDnsAAAARecordOnLaunch) { this.enableResourceNameDnsAAAARecordOnLaunch = enableResourceNameDnsAAAARecordOnLaunch; }
+
+    public boolean isIpv6Native() { return ipv6Native; }
+    public void setIpv6Native(boolean ipv6Native) { this.ipv6Native = ipv6Native; }
+
+    public String getOutpostArn() { return outpostArn; }
+    public void setOutpostArn(String outpostArn) { this.outpostArn = outpostArn; }
+
+    public Integer getEnableLniAtDeviceIndex() { return enableLniAtDeviceIndex; }
+    public void setEnableLniAtDeviceIndex(Integer enableLniAtDeviceIndex) { this.enableLniAtDeviceIndex = enableLniAtDeviceIndex; }
 
     public String getOwnerId() { return ownerId; }
     public void setOwnerId(String ownerId) { this.ownerId = ownerId; }

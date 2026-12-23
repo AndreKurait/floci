@@ -335,7 +335,7 @@ class Ec2QueryHandlerTest {
         Ec2Service service = mock(Ec2Service.class);
         Subnet subnet = new Subnet();
         subnet.setSubnetId("subnet-test");
-        when(service.createSubnet("us-east-1", "vpc-test", "10.38.1.0/24", null, null, null, false))
+        when(service.createSubnet("us-east-1", "vpc-test", "10.38.1.0/24", null, null, null, false, null, false))
                 .thenReturn(subnet);
         MultivaluedMap<String, String> params = createSubnetParams("10.38.1.0/24");
         params.putSingle(prefix + ".1.ResourceType", "subnet");
@@ -640,7 +640,7 @@ class Ec2QueryHandlerTest {
         Ec2Service service = mock(Ec2Service.class);
         Subnet subnet = new Subnet();
         subnet.setSubnetId("subnet-test");
-        when(service.createSubnet("us-east-1", "vpc-test", "10.42.1.0/24", null, null, null, false))
+        when(service.createSubnet("us-east-1", "vpc-test", "10.42.1.0/24", null, null, null, false, null, false))
                 .thenReturn(subnet);
         IllegalStateException taggingFailure = new IllegalStateException("tag storage failed");
         doThrow(taggingFailure).when(service).createTags(eq("us-east-1"), eq(List.of("subnet-test")),

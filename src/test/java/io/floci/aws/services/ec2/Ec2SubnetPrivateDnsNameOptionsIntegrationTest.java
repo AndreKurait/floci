@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 
 /**
  * DescribeSubnets omitted privateDnsNameOptionsOnLaunch entirely and ModifySubnetAttribute
@@ -106,6 +107,57 @@ class Ec2SubnetPrivateDnsNameOptionsIntegrationTest {
         describe(subnetId)
             .body("DescribeSubnetsResponse.subnetSet.item.privateDnsNameOptionsOnLaunch.hostnameType",
                     equalTo("resource-name"));
+    }
+
+    @Test
+    void modifySubnetAttributeSetsAndClearsTheLniDeviceIndex() {
+        String subnetId = createSubnet();
+
+        modify("EnableLniAtDeviceIndex", "2", subnetId);
+        describe(subnetId)
+            .body("DescribeSubnetsResponse.subnetSet.item.enableLniAtDeviceIndex", equalTo("2"));
+
+        modify("DisableLniAtDeviceIndex.Value", "true", subnetId);
+        describe(subnetId)
+            .body(not(containsString("enableLniAtDeviceIndex")));
+    }
+
+    @Test
+    void aLniDeviceIndexThatIsNotAnIntegerIsRejectedAndLeavesTheStoredValueAlone() {
+        String subnetId = createSubnet();
+        modify("EnableLniAtDeviceIndex", "2", subnetId);
+
+        given()
+            .formParam("Action", "ModifySubnetAttribute")
+            .formParam("SubnetId", subnetId)
+            .formParam("EnableLniAtDeviceIndex", "first")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body(containsString("InvalidParameterValue"));
+
+        describe(subnetId)
+            .body("DescribeSubnetsResponse.subnetSet.item.enableLniAtDeviceIndex", equalTo("2"));
+    }
+
+    @Test
+    void createSubnetKeepsItsOutpostArnAndReportsItNotIpv6Native() {
+        String outpostArn = "arn:aws:outposts:us-east-1:000000000000:outpost/op-0123456789abcdef0";
+
+        given()
+            .formParam("Action", "CreateSubnet")
+            .formParam("VpcId", vpcId)
+            .formParam("CidrBlock", "10.91.2.0/24")
+            .formParam("OutpostArn", outpostArn)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("CreateSubnetResponse.subnet.outpostArn", equalTo(outpostArn))
+            .body("CreateSubnetResponse.subnet.ipv6Native", equalTo("false"));
     }
 
     private void modify(String param, String value, String subnetId) {
