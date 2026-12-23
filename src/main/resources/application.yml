@@ -653,6 +653,7 @@ floci:
       container-drain-timeout-seconds: 15      # FLOCI_SERVICES_LAMBDA_CONTAINER_DRAIN_TIMEOUT_SECONDS - shared shutdown budget for both Lambda pools
       # warm-pool-max-per-function:           # FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_PER_FUNCTION - idle containers kept per function (default max(4, cpus))
       warm-pool-max-total: 128                # FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_TOTAL - idle containers kept across all functions, LRU evicted beyond it; 0 = unbounded. Keep in step with the @WithDefault on EmulatorConfig.LambdaServiceConfig.warmPoolMaxTotal
+      # max-provisioned-environments:         # FLOCI_SERVICES_LAMBDA_MAX_PROVISIONED_ENVIRONMENTS - most environments started per function for provisioned concurrency, whatever number is configured; 0 = none, unset = all
       # pre-initialized-functions:            # FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS - functions whose environments start when they are deployed, ahead of their calls: NAME[:QUALIFIER][=COUNT], comma-separated, "*" for any part of a name
       region-concurrency-limit: 1000
       unreserved-concurrency-min: 100

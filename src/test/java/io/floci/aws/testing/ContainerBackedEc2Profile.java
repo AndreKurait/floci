@@ -35,6 +35,8 @@ import java.util.Map;
  *   {@code LambdaExternalLayerArnAcceptedIntegrationTest}, {@code LambdaHotReloadAllowListIntegrationTest},
  *   {@code CloudFormationLambdaHotReloadIntegrationTest} and {@code LambdaAsyncReactiveSyncIntegrationTest}
  *   each rely on one of them.</li>
+ *   <li>{@code floci.services.lambda.max-provisioned-environments=0} starts no environment for provisioned
+ *   concurrency. {@code CloudFormationProvisionedEnvironmentLimitIntegrationTest} relies on it.</li>
  *   <li>{@code floci.services.sqs.endpoint-strategy=aws} gives queue URLs the AWS form.
  *   {@code SqsAwsEndpointStrategyIntegrationTest} relies on it.</li>
  * </ul>
@@ -43,8 +45,8 @@ import java.util.Map;
  * settings only a launch of a GPU instance type or a type change to or from one, which no other
  * class makes, the extra
  * origin only a request that sends that {@code Origin}, the Lambda settings only the code a function
- * is created or updated with, and the endpoint strategy only SQS queue URLs, and no other class here
- * makes such a request.
+ * is created or updated with and its provisioned concurrency, and the endpoint strategy only SQS queue
+ * URLs, and no other class here makes such a request.
  *
  * <p>A class joins if every setting here is either one it relies on or one that never reaches its
  * requests, and if any setting it adds never reaches the requests of a class already here.
@@ -60,6 +62,7 @@ public class ContainerBackedEc2Profile implements QuarkusTestProfile {
     @Override
     public Map<String, String> getConfigOverrides() {
         Map<String, String> overrides = new HashMap<>(Map.of(
+                "floci.services.lambda.max-provisioned-environments", "0",
                 "floci.services.ec2.mock", "false",
                 "floci.services.ec2.gpu.enabled", "true",
                 "floci.security.extra-cors-allowed-origins", EXTRA_CORS_ORIGIN,
