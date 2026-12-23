@@ -1746,6 +1746,11 @@ with Lambda's `PutResourcePolicy`, which Floci serves to CloudFormation only (se
 included, and a rollback puts that policy back. The document is checked as Lambda checks it, with
 Lambda's error codes and messages.
 
+An `AWS::Lambda::Permission` whose `SourceArn`, `SourceAccount`, `PrincipalOrgID`,
+`FunctionUrlAuthType`, `EventSourceToken` or `InvokedViaFunctionUrl` is written but resolves to an
+empty value, such as a `Ref` to an empty parameter, fails, so a grant is never saved without the
+condition the template asks for. `AWS::NoValue` leaves the property out.
+
 Deviations from AWS:
 
 - Floci runs no [pre-deployment validation](#pre-deployment-validation), so a create or update over
