@@ -260,12 +260,12 @@ class VpcReachabilityTest {
     }
 
     @Test
-    void aTransitGatewayReachesWhenItCarriesBothWaysForTheWholeSubnet() {
+    void aTransitGatewayReachesWhenItCarriesBothWaysForTheWholeSubnet() throws Exception {
         String gateway = gateway(REGION);
         attach(REGION, gateway, vpcA, subnetA1);
         attach(REGION, gateway, vpcB, subnetB1);
         transitRoute(REGION, tableA1, "10.62.0.0/16", gateway);
-        when(routers.carriesBothWays(eq(gateway), eq(side(REGION, vpcA)), anyLong(), eq(side(REGION, vpcB)),
+        when(idleRouters().carriesBothWays(eq(gateway), eq(side(REGION, vpcA)), anyLong(), eq(side(REGION, vpcB)),
                 anyLong())).thenReturn(true);
         assertFalse(reaches("10.61.1.5", subnetB1), "no route back");
 
@@ -273,13 +273,13 @@ class VpcReachabilityTest {
         assertTrue(reaches("10.61.1.5", subnetB1));
 
         // Its tables send the end of the resource's subnet elsewhere.
-        when(routers.carriesBothWays(eq(gateway), any(), anyLong(), any(), eq(address("10.62.1.255"))))
+        when(idleRouters().carriesBothWays(eq(gateway), any(), anyLong(), any(), eq(address("10.62.1.255"))))
                 .thenReturn(false);
         assertFalse(reaches("10.61.1.5", subnetB1));
     }
 
     @Test
-    void twoTransitGatewaysReachOverTheirPeeringAlone() {
+    void twoTransitGatewaysReachOverTheirPeeringAlone() throws Exception {
         String vpcC = service.createVpc(PEER_REGION, "10.63.0.0/16", false).getVpcId();
         String subnetC = subnet(PEER_REGION, vpcC, "10.63.1.0/24");
         String tableC = table(PEER_REGION, vpcC, subnetC);
@@ -289,7 +289,7 @@ class VpcReachabilityTest {
         attach(PEER_REGION, far, vpcC, subnetC);
         transitRoute(REGION, tableA1, "10.63.0.0/16", near);
         transitRoute(PEER_REGION, tableC, "10.61.0.0/16", far);
-        when(routers.carriesBothWaysOverPeering(anyString(), any(), anyLong(), anyString(), anyString(), any(),
+        when(idleRouters().carriesBothWaysOverPeering(anyString(), any(), anyLong(), anyString(), anyString(), any(),
                 anyLong())).thenReturn(true);
         VpcResource.Place target = new VpcResource.Place(new VpcNetworkOwner(ACCOUNT, PEER_REGION, vpcC),
                 List.of(subnetC));
@@ -304,7 +304,7 @@ class VpcReachabilityTest {
         verify(routers).carriesBothWaysOverPeering(near, side(REGION, vpcA), address("10.61.1.5"), attachment, far,
                 side(PEER_REGION, vpcC), address("10.63.1.0"));
 
-        when(routers.carriesBothWaysOverPeering(anyString(), any(), anyLong(), anyString(), anyString(), any(),
+        when(idleRouters().carriesBothWaysOverPeering(anyString(), any(), anyLong(), anyString(), anyString(), any(),
                 anyLong())).thenReturn(false);
         assertFalse(reachability.reachesBothWays(ip("10.61.1.5"), owner(vpcA), target));
     }
@@ -316,6 +316,15 @@ class VpcReachabilityTest {
         reachability.onStart(new StartupEvent());
 
         verify(networks).enabled();
+    }
+
+    /**
+     * The routers to stub, once the updates queued so far have run. An update calls them on a thread of its own, and
+     * Mockito would stub that call when it comes between the one to stub and its answer.
+     */
+    private TransitGatewayRouters idleRouters() throws Exception {
+        service.awaitRouterUpdates();
+        return routers;
     }
 
     private boolean reaches(String peer, String... subnetIds) {
