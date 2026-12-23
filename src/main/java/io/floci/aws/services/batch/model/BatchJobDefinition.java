@@ -22,6 +22,11 @@ public class BatchJobDefinition {
     private Map<String, String> parameters = new HashMap<>();
     private BatchRetryStrategy retryStrategy;
     private BatchTimeout timeout;
+    private Map<String, Object> ecsProperties;
+    private Map<String, Object> eksProperties;
+    private Map<String, Object> consumableResourceProperties;
+    private Integer schedulingPriority;
+    private Boolean propagateTags;
     private List<String> platformCapabilities = List.of();
     private volatile Map<String, String> tags = new HashMap<>();
     private long createdAt;
@@ -106,6 +111,46 @@ public class BatchJobDefinition {
 
     public void setTimeout(BatchTimeout timeout) {
         this.timeout = timeout;
+    }
+
+    public Map<String, Object> getEcsProperties() {
+        return ecsProperties;
+    }
+
+    public void setEcsProperties(Map<String, Object> ecsProperties) {
+        this.ecsProperties = ecsProperties;
+    }
+
+    public Map<String, Object> getEksProperties() {
+        return eksProperties;
+    }
+
+    public void setEksProperties(Map<String, Object> eksProperties) {
+        this.eksProperties = eksProperties;
+    }
+
+    public Map<String, Object> getConsumableResourceProperties() {
+        return consumableResourceProperties;
+    }
+
+    public void setConsumableResourceProperties(Map<String, Object> consumableResourceProperties) {
+        this.consumableResourceProperties = consumableResourceProperties;
+    }
+
+    public Integer getSchedulingPriority() {
+        return schedulingPriority;
+    }
+
+    public void setSchedulingPriority(Integer schedulingPriority) {
+        this.schedulingPriority = schedulingPriority;
+    }
+
+    public Boolean getPropagateTags() {
+        return propagateTags;
+    }
+
+    public void setPropagateTags(Boolean propagateTags) {
+        this.propagateTags = propagateTags;
     }
 
     public List<String> getPlatformCapabilities() {

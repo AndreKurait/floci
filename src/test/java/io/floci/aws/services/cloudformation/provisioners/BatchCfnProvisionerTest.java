@@ -387,6 +387,195 @@ class BatchCfnProvisionerTest {
         assertEquals("def", req.getValue().path("jobDefinitionName").asString());
     }
 
+    // ── job definition settings ──────────────────────────────────────────────
+
+    private static final String CONSUMABLE_ARN =
+            "arn:aws:batch:us-east-1:000000000000:consumable-resource/licenses";
+
+    private ObjectNode ecsDefinitionProps() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("JobDefinitionName", "def");
+        props.put("Type", "container");
+        props.put("SchedulingPriority", 5);
+        props.put("PropagateTags", true);
+        ObjectNode task = props.putObject("EcsProperties").putArray("TaskProperties").addObject();
+        task.put("ExecutionRoleArn", "arn:aws:iam::000000000000:role/exec");
+        task.put("EnableExecuteCommand", true);
+        ObjectNode container = task.putArray("Containers").addObject();
+        container.put("Name", "main").put("Image", "busybox");
+        container.putObject("LogConfiguration").put("LogDriver", "awslogs")
+                .putObject("Options").put("awslogs-group", "jobs");
+        ObjectNode consumable = props.putObject("ConsumableResourceProperties")
+                .putArray("ConsumableResourceList").addObject();
+        consumable.put("ConsumableResource", CONSUMABLE_ARN).put("Quantity", 2);
+        return props;
+    }
+
+    private JsonNode registeredRequest() {
+        ArgumentCaptor<JsonNode> req = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).registerJobDefinition(req.capture(), anyString());
+        return req.getValue();
+    }
+
+    private void assertEcsDefinitionSettings(JsonNode request) {
+        assertFalse(request.has("containerProperties"), "an ECS definition has no container of its own");
+        JsonNode task = request.path("ecsProperties").path("taskProperties").get(0);
+        assertEquals("arn:aws:iam::000000000000:role/exec", task.path("executionRoleArn").asString());
+        assertTrue(task.path("enableExecuteCommand").asBoolean());
+        JsonNode container = task.path("containers").get(0);
+        assertEquals("busybox", container.path("image").asString());
+        assertEquals("awslogs", container.path("logConfiguration").path("logDriver").asString());
+        assertEquals("jobs", container.path("logConfiguration").path("options").path("awslogs-group").asString(),
+                "the keys of a log options map are the template's own");
+        JsonNode resource = request.path("consumableResourceProperties").path("consumableResourceList").get(0);
+        assertEquals(CONSUMABLE_ARN, resource.path("consumableResource").asString());
+        assertEquals(2, resource.path("quantity").asInt());
+        assertEquals(5, request.path("schedulingPriority").asInt());
+        assertTrue(request.path("propagateTags").asBoolean());
+    }
+
+    @Test
+    void jobDefinitionCreateCarriesItsEcsPropertiesConsumableResourcesPriorityAndTagPropagation() {
+        when(batch.registerJobDefinition(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("jobDefinitionArn", JD_ARN).put("revision", 1));
+
+        provisioner.provision(resource("AWS::Batch::JobDefinition", "Definition"), ecsDefinitionProps(), ctx());
+
+        assertEcsDefinitionSettings(registeredRequest());
+    }
+
+    @Test
+    void updatingAJobDefinitionCarriesTheSameSettingsIntoTheNewRevision() {
+        when(batch.registerJobDefinition(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("jobDefinitionArn", JD_ARN + "-r2"));
+        StackResource r = resource("AWS::Batch::JobDefinition", "Definition");
+        r.getAttributes().put("JobDefinitionName", "def");
+
+        provisioner.provision(r, ecsDefinitionProps(), updateCtx(JD_ARN));
+
+        assertEcsDefinitionSettings(registeredRequest());
+    }
+
+    @Test
+    void jobDefinitionSendsNoneOfTheSettingsTheTemplateDoesNotDeclare() {
+        when(batch.registerJobDefinition(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("jobDefinitionArn", JD_ARN).put("revision", 1));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("JobDefinitionName", "def");
+        props.put("Type", "container");
+        props.putObject("ContainerProperties").put("Image", "busybox");
+
+        provisioner.provision(resource("AWS::Batch::JobDefinition", "Definition"), props, ctx());
+
+        JsonNode request = registeredRequest();
+        for (String member : new String[] {"ecsProperties", "eksProperties", "nodeProperties",
+                "consumableResourceProperties", "schedulingPriority", "propagateTags"}) {
+            assertFalse(request.has(member), member + " was not declared");
+        }
+    }
+
+    @Test
+    void jobDefinitionCarriesItsEksPropertiesWithTheNamesOfLabelsAndLimitsIntact() {
+        when(batch.registerJobDefinition(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("jobDefinitionArn", JD_ARN).put("revision", 1));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("JobDefinitionName", "def");
+        props.put("Type", "container");
+        ObjectNode pod = props.putObject("EksProperties").putObject("PodProperties");
+        pod.put("DnsPolicy", "ClusterFirst");
+        pod.putObject("Metadata").putObject("Labels").put("App", "etl");
+        ObjectNode container = pod.putArray("Containers").addObject();
+        container.put("Image", "busybox");
+        ObjectNode resources = container.putObject("Resources");
+        resources.putObject("Limits").put("nvidia.com/gpu", "1");
+        resources.putObject("Requests").put("cpu", "1");
+
+        provisioner.provision(resource("AWS::Batch::JobDefinition", "Definition"), props, ctx());
+
+        JsonNode eksPod = registeredRequest().path("eksProperties").path("podProperties");
+        assertEquals("ClusterFirst", eksPod.path("dnsPolicy").asString());
+        assertEquals("etl", eksPod.path("metadata").path("labels").path("App").asString());
+        JsonNode eksResources = eksPod.path("containers").get(0).path("resources");
+        assertEquals("1", eksResources.path("limits").path("nvidia.com/gpu").asString());
+        assertEquals("1", eksResources.path("requests").path("cpu").asString());
+    }
+
+    @Test
+    void jobDefinitionCarriesItsNodePropertiesInTheShapeTheServiceReads() {
+        when(batch.registerJobDefinition(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("jobDefinitionArn", JD_ARN).put("revision", 1));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("JobDefinitionName", "def");
+        props.put("Type", "multinode");
+        ObjectNode nodes = props.putObject("NodeProperties");
+        nodes.put("NumNodes", 2).put("MainNode", 0);
+        ObjectNode range = nodes.putArray("NodeRangeProperties").addObject();
+        range.put("TargetNodes", "0:1");
+        range.putObject("Container").put("Image", "busybox").putArray("Command").add("echo");
+
+        provisioner.provision(resource("AWS::Batch::JobDefinition", "Definition"), props, ctx());
+
+        JsonNode request = registeredRequest();
+        assertFalse(request.has("containerProperties"));
+        JsonNode sent = request.path("nodeProperties");
+        assertEquals(2, sent.path("numNodes").asInt());
+        assertEquals(0, sent.path("mainNode").asInt());
+        JsonNode sentRange = sent.path("nodeRangeProperties").get(0);
+        assertEquals("0:1", sentRange.path("targetNodes").asString());
+        assertEquals("busybox", sentRange.path("container").path("image").asString());
+        assertEquals("echo", sentRange.path("container").path("command").get(0).asString());
+    }
+
+    private StackResource updatedDefinitionResource(boolean skipDeregister, boolean declared) {
+        when(batch.registerJobDefinition(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("jobDefinitionArn", JD_ARN + "-r2"));
+        StackResource r = resource("AWS::Batch::JobDefinition", "Definition");
+        r.getAttributes().put("JobDefinitionName", "def");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("JobDefinitionName", "def");
+        props.put("Type", "container");
+        props.putObject("ContainerProperties").put("Image", "busybox");
+        if (declared) {
+            props.putObject("ResourceRetentionPolicy").put("SkipDeregisterOnUpdate", skipDeregister);
+        }
+        provisioner.provision(r, props, updateCtx(JD_ARN));
+        return r;
+    }
+
+    @Test
+    void aTemplateThatDoesNotSkipDeregisterOnUpdateDeregistersThePriorRevisionOnceTheUpdateCommits() {
+        StackResource r = updatedDefinitionResource(false, true);
+
+        assertTrue(provisioner.hasReplacementUpdate(r), "the prior revision is owed a deregister");
+        assertEquals(JD_ARN, provisioner.updateCleanupPhysicalId(r));
+        verify(batch, never()).teardownJobDefinition(any());
+
+        provisioner.completeUpdate(r);
+
+        verify(batch).teardownJobDefinition(JD_ARN);
+        verify(batch, never()).teardownJobDefinition(JD_ARN + "-r2");
+    }
+
+    @Test
+    void aTemplateThatSkipsDeregisterOnUpdateKeepsThePriorRevision() {
+        StackResource r = updatedDefinitionResource(true, true);
+
+        assertFalse(provisioner.hasReplacementUpdate(r), "the prior revision stays active");
+        provisioner.completeUpdate(r);
+        verify(batch, never()).teardownJobDefinition(any());
+    }
+
+    @Test
+    void rollingBackAnUpdateThatWouldHaveDeregisteredTheOldRevisionDeletesTheNewOneAndKeepsTheOld() {
+        StackResource r = updatedDefinitionResource(false, true);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(batch).teardownJobDefinition(JD_ARN + "-r2");
+        verify(batch, never()).teardownJobDefinition(JD_ARN);
+        assertEquals(JD_ARN, r.getPhysicalId(), "the resource names the prior revision again");
+    }
+
     // ── required properties ──────────────────────────────────────────────────
 
     @Test

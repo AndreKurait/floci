@@ -372,7 +372,14 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             req.set("containerProperties",
                     containerProperties(ctx.engine().resolveNode(props.get("ContainerProperties"))));
         }
-        // NodeProperties (multinode job definitions) is not translated here yet.
+        if (props != null && props.hasNonNull("NodeProperties")) {
+            req.set("nodeProperties", nodeProperties(ctx.engine().resolveNode(props.get("NodeProperties"))));
+        }
+        putResolvedStructure(req, "ecsProperties", props, "EcsProperties", ctx);
+        putResolvedStructure(req, "eksProperties", props, "EksProperties", ctx);
+        putResolvedStructure(req, "consumableResourceProperties", props, "ConsumableResourceProperties", ctx);
+        putResolvedScalar(req, "schedulingPriority", props, "SchedulingPriority", ctx);
+        putResolvedScalar(req, "propagateTags", props, "PropagateTags", ctx);
         putStringMapFromObject(req, "parameters", props, "Parameters", ctx);
         if (props != null && props.has("RetryStrategy")) {
             req.set("retryStrategy", retryStrategy(ctx.engine().resolveNode(props.get("RetryStrategy"))));
@@ -395,12 +402,14 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("JobDefinitionArn", arn);
         r.getAttributes().put("JobDefinitionName", name);
 
-        if (sameDefinition) {
+        if (sameDefinition && !deregistersPriorRevision(props, ctx)) {
             // A revision bump is not a replacement. The registry schema's primaryIdentifier for
             // this type is JobDefinitionName, not the ARN, and the prior revision stays ACTIVE on
             // AWS: registering revision 2 does not retire revision 1, which a job may still name.
             // Recording it as displaced would have the cleanup deregister a live revision. Only a
-            // changed name replaces the entity, which is the branch below.
+            // changed name replaces the entity, which is the branch below, and so does a template
+            // that sets ResourceRetentionPolicy.SkipDeregisterOnUpdate to false: it asks for the
+            // prior revision to be deregistered once the update commits.
             //
             // Rolling one back is still possible, and is the snapshot's job: deregister the
             // revision this update registered and name the prior one again.
@@ -411,6 +420,19 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /**
+     * Whether the template asks, with {@code ResourceRetentionPolicy.SkipDeregisterOnUpdate: false},
+     * for the prior revision to be deregistered after a new one is created. A template that says
+     * nothing, or says true, keeps the prior revision.
+     */
+    private boolean deregistersPriorRevision(JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull("ResourceRetentionPolicy")) {
+            return false;
+        }
+        JsonNode skip = ctx.engine().resolveNode(props.get("ResourceRetentionPolicy")).path("SkipDeregisterOnUpdate");
+        return !skip.isMissingNode() && !skip.isNull() && !JsonNodes.asBoolean(skip, true);
     }
 
     /** The schema's required properties fail the resource with the repo's ValidationError wording. */
@@ -556,6 +578,27 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /** A multinode job definition's node ranges, each with the container its nodes run. */
+    private ObjectNode nodeProperties(JsonNode resolved) {
+        ObjectNode nodes = JsonNodeFactory.instance.objectNode();
+        if (resolved == null || !resolved.isObject()) {
+            return nodes;
+        }
+        copyIfPresent(nodes, "numNodes", resolved, "NumNodes");
+        copyIfPresent(nodes, "mainNode", resolved, "MainNode");
+        if (resolved.get("NodeRangeProperties") instanceof ArrayNode ranges) {
+            ArrayNode out = nodes.putArray("nodeRangeProperties");
+            for (JsonNode item : ranges) {
+                ObjectNode range = out.addObject();
+                copyIfPresent(range, "targetNodes", item, "TargetNodes");
+                if (item.hasNonNull("Container")) {
+                    range.set("container", containerProperties(item.get("Container")));
+                }
+            }
+        }
+        return nodes;
+    }
+
     private ObjectNode containerProperties(JsonNode resolved) {
         ObjectNode container = JsonNodeFactory.instance.objectNode();
         if (resolved == null || !resolved.isObject()) {
@@ -639,6 +682,30 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode resolved = ctx.engine().resolveNode(props.get(source));
         if (resolved != null && resolved.isObject()) {
+            req.set(target, resolved);
+        }
+    }
+
+    /** A nested template structure, resolved and sent under the API's member names, when the template declares it. */
+    private void putResolvedStructure(ObjectNode req, String target, JsonNode props, String source,
+                                      ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull(source)) {
+            return;
+        }
+        JsonNode resolved = ctx.engine().resolveNode(props.get(source));
+        if (resolved != null && resolved.isObject()) {
+            req.set(target, BatchCfnKeys.camelCased(resolved));
+        }
+    }
+
+    /** A number or flag, resolved and sent as the template gave it, for the service to read. */
+    private void putResolvedScalar(ObjectNode req, String target, JsonNode props, String source,
+                                   ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull(source)) {
+            return;
+        }
+        JsonNode resolved = ctx.engine().resolveNode(props.get(source));
+        if (resolved != null && resolved.isValueNode() && !resolved.isNull()) {
             req.set(target, resolved);
         }
     }

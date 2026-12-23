@@ -998,6 +998,13 @@ public class BatchService {
         def.setJobDefinitionArn(arn(region, BatchResourceType.JOB_DEFINITION.resource(name + ":" + revision)));
         def.setStatus("ACTIVE");
         def.setType(type);
+        boolean ecs = request.hasNonNull("ecsProperties");
+        boolean eks = request.hasNonNull("eksProperties");
+        if ((ecs || eks) && (ecs && eks || request.hasNonNull("containerProperties")
+                || request.hasNonNull("nodeProperties"))) {
+            throw client("ecsProperties and eksProperties can't be combined with each other, "
+                    + "containerProperties or nodeProperties");
+        }
         if ("multinode".equals(type)) {
             if (request.hasNonNull("containerProperties")) {
                 throw client("containerProperties is not supported for multinode job definitions; use nodeProperties");
@@ -1005,6 +1012,10 @@ public class BatchService {
             BatchNodeProperties nodeProperties = tree(request.path("nodeProperties"), BatchNodeProperties.class);
             validateNodeProperties(nodeProperties);
             def.setNodeProperties(nodeProperties);
+        } else if (ecs) {
+            def.setEcsProperties(BatchJobDefinitionSettings.ecsProperties(request.get("ecsProperties")));
+        } else if (eks) {
+            def.setEksProperties(BatchJobDefinitionSettings.eksProperties(request.get("eksProperties")));
         } else {
             BatchContainerProperties container = tree(request.path("containerProperties"), BatchContainerProperties.class);
             if (container == null) {
@@ -1018,6 +1029,12 @@ public class BatchService {
         validateRetryStrategy(def.getRetryStrategy());
         def.setTimeout(tree(request.path("timeout"), BatchTimeout.class));
         validateTimeout(def.getTimeout());
+        if (request.hasNonNull("consumableResourceProperties")) {
+            def.setConsumableResourceProperties(BatchJobDefinitionSettings
+                    .consumableResourceProperties(request.get("consumableResourceProperties")));
+        }
+        def.setSchedulingPriority(BatchJobDefinitionSettings.schedulingPriority(request.get("schedulingPriority")));
+        def.setPropagateTags(BatchJobDefinitionSettings.propagateTags(request.get("propagateTags")));
         def.setPlatformCapabilities(stringList(request.path("platformCapabilities")));
         def.setTags(stringMap(request.path("tags")));
         validateTags(def.getTags());
@@ -2447,6 +2464,22 @@ public class BatchService {
         }
         if (def.getNodeProperties() != null) {
             detail.set("nodeProperties", objectMapper.valueToTree(def.getNodeProperties()));
+        }
+        if (def.getEcsProperties() != null) {
+            detail.set("ecsProperties", objectMapper.valueToTree(def.getEcsProperties()));
+        }
+        if (def.getEksProperties() != null) {
+            detail.set("eksProperties", objectMapper.valueToTree(def.getEksProperties()));
+        }
+        if (def.getConsumableResourceProperties() != null) {
+            detail.set("consumableResourceProperties",
+                    objectMapper.valueToTree(def.getConsumableResourceProperties()));
+        }
+        if (def.getSchedulingPriority() != null) {
+            detail.put("schedulingPriority", def.getSchedulingPriority());
+        }
+        if (def.getPropagateTags() != null) {
+            detail.put("propagateTags", def.getPropagateTags());
         }
         if (def.getParameters() != null && !def.getParameters().isEmpty()) {
             detail.set("parameters", objectMapper.valueToTree(def.getParameters()));

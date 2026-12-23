@@ -11,13 +11,6 @@ AWS::Batch::ComputeEnvironment	EksConfiguration	accepted and ignored
 AWS::Batch::ComputeEnvironment	ReplaceComputeEnvironment	accepted and ignored
 AWS::Batch::ComputeEnvironment	UnmanagedvCpus	accepted and ignored
 AWS::Batch::ComputeEnvironment	UpdatePolicy	accepted and ignored
-AWS::Batch::JobDefinition	ConsumableResourceProperties	accepted and ignored
-AWS::Batch::JobDefinition	EcsProperties	accepted and ignored
-AWS::Batch::JobDefinition	EksProperties	accepted and ignored
-AWS::Batch::JobDefinition	NodeProperties	accepted and ignored
-AWS::Batch::JobDefinition	PropagateTags	accepted and ignored
-AWS::Batch::JobDefinition	ResourceRetentionPolicy	accepted and ignored
-AWS::Batch::JobDefinition	SchedulingPriority	accepted and ignored
 AWS::BedrockAgentCore::Memory	IndexedKeys	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Memory	MemoryStrategies	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Memory	NamespaceKeys	accepted and not stored, a warning is logged
