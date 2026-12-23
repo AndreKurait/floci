@@ -4455,6 +4455,7 @@ public class S3Service implements Resettable, ResourceProvider {
         snapshot.put("loggingConfiguration", bucket.getLoggingConfiguration());
         snapshot.set("websiteConfiguration", objectMapper.valueToTree(bucket.getWebsiteConfiguration()));
         snapshot.put("accelerateStatus", bucket.getAccelerateStatus());
+        snapshot.set("metricsConfigurations", objectMapper.valueToTree(bucket.getMetricsConfigurations()));
         snapshot.set("tags", objectMapper.valueToTree(bucket.getTags()));
         snapshot.set("notificationConfiguration", objectMapper.valueToTree(bucket.getNotificationConfiguration()));
         snapshot.put("objectLockEnabled", bucket.isObjectLockEnabled());
@@ -4522,6 +4523,11 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         if (snapshot.has("accelerateStatus")) {
             bucket.setAccelerateStatus(snapshotText(snapshot, "accelerateStatus"));
+        }
+        if (snapshot.has("metricsConfigurations")) {
+            JsonNode metrics = snapshot.get("metricsConfigurations");
+            bucket.setMetricsConfigurations(metrics.isNull() ? null : objectMapper.convertValue(metrics,
+                    new TypeReference<LinkedHashMap<String, String>>() {}));
         }
         bucket.setTags(tags);
         bucket.setNotificationConfiguration(notifications);
@@ -5824,6 +5830,16 @@ public class S3Service implements Resettable, ResourceProvider {
             bucketStore.put(bucketName, bucket);
         }
         LOG.debugv("Put metrics configuration {0} on bucket: {1}", id, bucketName);
+    }
+
+    /**
+     * Stores the configuration a {@code PutBucketMetricsConfiguration} body carries, parsed and
+     * validated as the API does, and returns its id.
+     */
+    public String putBucketMetricsConfiguration(String bucketName, String body) {
+        S3MetricsConfiguration configuration = S3MetricsConfiguration.parse(body);
+        putBucketMetricsConfiguration(bucketName, configuration.id(), configuration.innerXml());
+        return configuration.id();
     }
 
     public String getBucketMetricsConfiguration(String bucketName, String id) {

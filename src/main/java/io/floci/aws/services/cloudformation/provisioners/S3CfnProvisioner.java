@@ -24,6 +24,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,10 +58,14 @@ import java.util.regex.Pattern;
  * ownership controls it depends on. A public value goes through Block Public Access, which refuses the write when it
  * blocks public ACLs.
  *
+ * <p>{@code MetricsConfigurations} are stored for GetBucketMetricsConfiguration and
+ * ListBucketMetricsConfigurations to answer, and no metrics are published from them. An update removes the
+ * ones the previous template declared by an id the new one drops.
+ *
  * <p><b>Silently dropped</b>, each of which has a service method waiting for it:
- * {@code ReplicationConfiguration}, and the four numbered configuration
+ * {@code ReplicationConfiguration}, and the three numbered configuration
  * lists ({@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations},
- * {@code InventoryConfigurations}, {@code MetricsConfigurations}). Declaring one of these still
+ * {@code InventoryConfigurations}). Declaring one of these still
  * reports CREATE_COMPLETE for a bucket that does not carry it.
  *
  * <p>{@code WebsiteURL} is reported whether or not website hosting is configured. That is not a
@@ -174,6 +179,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             String ownershipControlsXml = ownershipControlsXml(props, ctx);
             String cannedAcl = accessControlCanned(props, ctx, ownershipControlsXml);
             String loggingXml = bucketLoggingXml(bucketName, props, ctx);
+            Map<String, String> metricsConfigurations = bucketMetricsConfigurations(props, ctx);
             boolean objectLockEnabledOnCreate = objectLockEnabled(props, ctx);
             if (ctx.reusesPriorEntity(bucketName)) {
                 r.getAttributes().put(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR,
@@ -221,6 +227,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             applyBucketWebsiteConfiguration(bucketName, props, ctx);
             applyBucketAccelerateConfiguration(bucketName, props, ctx);
             applyBucketLoggingConfiguration(bucketName, loggingXml, ctx);
+            applyBucketMetricsConfigurations(bucketName, metricsConfigurations, ctx);
         } catch (RuntimeException failure) {
             unwind(r, bucketName, unwind, ctx, failure);
             throw failure;
@@ -558,6 +565,83 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         s3Service.putBucketAccelerateConfiguration(bucketName, new XmlBuilder()
                 .start("AccelerateConfiguration", AwsNamespaces.S3).elem("Status", status)
                 .end("AccelerateConfiguration").build());
+    }
+
+    /**
+     * The request metrics configurations the template declares, by id, each as the body a
+     * {@code PutBucketMetricsConfiguration} request takes. {@code Prefix}, {@code AccessPointArn} and
+     * {@code TagFilters} make the filter: a lone predicate stands alone and two or more are an {@code And}.
+     */
+    private Map<String, String> bucketMetricsConfigurations(JsonNode props, ProvisionContext ctx) {
+        Map<String, String> bodies = new LinkedHashMap<>();
+        JsonNode node = declared(props, "MetricsConfigurations");
+        JsonNode list = node == null ? null : ctx.engine().resolveNodeOmittingNoValue(node);
+        if (list == null || list.isMissingNode() || list.isNull()) {
+            return bodies;
+        }
+        String path = "#/MetricsConfigurations";
+        if (!list.isArray()) {
+            throw typeMismatch(path, "JSONArray", list);
+        }
+        for (int index = 0; index < list.size(); index++) {
+            String entryPath = path + "/" + index;
+            JsonNode entry = requireOnly(requireObject(list.get(index), entryPath), entryPath,
+                    "AccessPointArn", "Id", "Prefix", "TagFilters");
+            String id = required(entry, "Id", entryPath);
+            String accessPointArn = declared(entry, "AccessPointArn") == null
+                    ? null : required(entry, "AccessPointArn", entryPath);
+            String prefix = declared(entry, "Prefix") == null ? null : required(entry, "Prefix", entryPath);
+            JsonNode tagFilters = declaredArray(entry, "TagFilters", entryPath);
+            int predicates = (isSet(accessPointArn) ? 1 : 0) + (isSet(prefix) ? 1 : 0)
+                    + (tagFilters == null ? 0 : tagFilters.size());
+            XmlBuilder xml = new XmlBuilder().start("MetricsConfiguration", AwsNamespaces.S3).elem("Id", id);
+            if (predicates > 0) {
+                xml.start("Filter");
+                if (predicates > 1) {
+                    xml.start("And");
+                }
+                if (isSet(prefix)) {
+                    xml.elem("Prefix", prefix);
+                }
+                for (int tagIndex = 0; tagFilters != null && tagIndex < tagFilters.size(); tagIndex++) {
+                    String tagPath = entryPath + "/TagFilters/" + tagIndex;
+                    JsonNode tag = requireOnly(requireObject(tagFilters.get(tagIndex), tagPath), tagPath,
+                            "Key", "Value");
+                    xml.start("Tag").elem("Key", required(tag, "Key", tagPath))
+                            .elem("Value", required(tag, "Value", tagPath)).end("Tag");
+                }
+                if (isSet(accessPointArn)) {
+                    xml.elem("AccessPointArn", accessPointArn);
+                }
+                if (predicates > 1) {
+                    xml.end("And");
+                }
+                xml.end("Filter");
+            }
+            bodies.put(id, xml.end("MetricsConfiguration").build());
+        }
+        return bodies;
+    }
+
+    /**
+     * Stores the declared configurations and, on an update, removes the ones the previous template
+     * declared by an id this one no longer lists. A configuration put on the bucket outside the stack is
+     * left alone.
+     */
+    private void applyBucketMetricsConfigurations(String bucketName, Map<String, String> bodies,
+                                                  ProvisionContext ctx) {
+        if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("MetricsConfigurations")) {
+            JsonNode prior = ctx.priorEngine()
+                    .resolveNodeOmittingNoValue(ctx.priorProperties().get("MetricsConfigurations"));
+            for (int index = 0; prior != null && prior.isArray() && index < prior.size(); index++) {
+                String id = JsonNodes.asText(prior.get(index).path("Id"));
+                if (isSet(id) && !bodies.containsKey(id)) {
+                    CfnDeletes.safeDelete("metrics configuration", id,
+                            () -> s3Service.deleteBucketMetricsConfiguration(bucketName, id), "NoSuchConfiguration");
+                }
+            }
+        }
+        bodies.values().forEach(body -> s3Service.putBucketMetricsConfiguration(bucketName, body));
     }
 
     private void applyBucketLoggingConfiguration(String bucketName, String loggingXml, ProvisionContext ctx) {

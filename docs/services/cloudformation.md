@@ -524,13 +524,13 @@ must not pass over a resource it never got.
 ## Properties Floci does not apply
 
 A supported resource type can accept a property and not apply it, where AWS would: an
-`AWS::S3::Bucket`'s `MetricsConfigurations`, an `AWS::Lambda::Function`'s `RuntimeManagementConfig`. The stack
+`AWS::S3::Bucket`'s `InventoryConfigurations`, an `AWS::Lambda::Function`'s `RuntimeManagementConfig`. The stack
 still reaches `CREATE_COMPLETE`, so each resource that sets one is logged at `WARN` and carries a
 resource status reason naming them, which `DescribeStackEvents` returns on its `CREATE_COMPLETE` or
 `UPDATE_COMPLETE` event:
 
 ```
-Floci does not apply these properties of AWS::S3::Bucket: MetricsConfigurations. They were accepted and have no effect.
+Floci does not apply these properties of AWS::S3::Bucket: InventoryConfigurations. They were accepted and have no effect.
 ```
 
 The properties are the ones listed in `src/main/resources/cloudformation/writable-property-gaps.tsv`
@@ -1196,6 +1196,15 @@ select a simple prefix or a date-partitioned prefix.
 Updates apply in place. Removing a previously declared configuration disables logging.
 If the template has never declared the property, an update preserves settings applied
 directly through S3. A failed stack update restores the previous logging configuration.
+
+## S3 request metrics configurations
+
+`AWS::S3::Bucket.MetricsConfigurations` is stored as the request metrics configurations that S3
+`GetBucketMetricsConfiguration` and `ListBucketMetricsConfigurations` return. `Prefix`, `AccessPointArn`
+and `TagFilters` make the filter: one of them stands alone and two or more are an `And`. Floci publishes
+no metrics from them. An update removes a configuration the previous template declared by an id the
+new one drops, and leaves one put directly through S3 alone. A failed stack update restores the
+previous configurations.
 
 ## S3 ownership controls
 

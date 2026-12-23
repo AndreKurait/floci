@@ -32,12 +32,12 @@ class CloudFormationIgnoredPropertiesIntegrationTest {
 
         createStack(stack, template(stack, """
                 "LoggingConfiguration": {"LogFilePrefix": "logs/"},
-                "MetricsConfigurations": [{"Id": "counts"}],
+                "InventoryConfigurations": [{"Id": "weekly"}],
                 "AccessControl": {"Fn::If": ["Never", "Private", {"Ref": "AWS::NoValue"}]}
                 """));
         CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", CFN_AUTH);
         assertEquals("Floci does not apply these properties of AWS::S3::Bucket: AbacStatus, "
-                + "MetricsConfigurations. They were accepted and have no effect.", reason(stack, "Bucket", "CREATE_COMPLETE"));
+                + "InventoryConfigurations. They were accepted and have no effect.", reason(stack, "Bucket", "CREATE_COMPLETE"));
         try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true),
                 "000000000000", Region.US_EAST_1)) {
             assertEquals(stack, s3.getBucketLogging(request -> request.bucket(stack)).loggingEnabled().targetBucket());
