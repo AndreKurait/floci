@@ -24,6 +24,7 @@ import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
+import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
 import io.floci.aws.services.mwaa.proxy.AirflowRestResponse;
@@ -104,7 +105,28 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     /** The states of an environment whose containers the startup restore brings back. */
     private static final Set<EnvironmentStatus> RESTORED_STATUSES = Set.of(EnvironmentStatus.CREATING,
-            EnvironmentStatus.AVAILABLE, EnvironmentStatus.MAINTENANCE, EnvironmentStatus.UNAVAILABLE);
+            EnvironmentStatus.AVAILABLE, EnvironmentStatus.MAINTENANCE, EnvironmentStatus.UNAVAILABLE,
+            EnvironmentStatus.UPDATING, EnvironmentStatus.CREATING_SNAPSHOT, EnvironmentStatus.ROLLING_BACK,
+            EnvironmentStatus.UPDATE_FAILED);
+
+    /** The states of an environment whose containers were started and are not ready yet. */
+    private static final Set<EnvironmentStatus> STARTING_STATUSES = Set.of(EnvironmentStatus.CREATING,
+            EnvironmentStatus.MAINTENANCE, EnvironmentStatus.UPDATING, EnvironmentStatus.ROLLING_BACK);
+
+    /** The states no update is taken in: one is in progress already, or the environment is going away. */
+    private static final Set<EnvironmentStatus> UPDATE_REFUSED_STATUSES = Set.of(EnvironmentStatus.UPDATING,
+            EnvironmentStatus.CREATING_SNAPSHOT, EnvironmentStatus.ROLLING_BACK, EnvironmentStatus.DELETING);
+    /** The states an update can replace the containers in. */
+    private static final Set<EnvironmentStatus> UPDATABLE_STATUSES = Set.of(EnvironmentStatus.AVAILABLE,
+            EnvironmentStatus.UPDATE_FAILED, EnvironmentStatus.UNAVAILABLE);
+
+    /** The errors the user guide's troubleshooting names for an update that fails. */
+    private static final String COMPONENT_FAILURE = "AIRFLOW_COMPONENT_FAILURE";
+    private static final String INCORRECT_CONFIGURATION = "INCORRECT_CONFIGURATION";
+    /** {@code ErrorMessage}'s length in the service model. */
+    private static final int MAX_ERROR_MESSAGE_LENGTH = 1024;
+    /** How long Amazon MWAA's own images wait for a container to be healthy (entrypoint.py's max_timeout). */
+    private static final Duration UPDATE_START_TIMEOUT = Duration.ofSeconds(1100);
 
     private final StorageBackend<String, Environment> storage;
     /** The secrets each environment's metadata database was set up with, for its restart. */
@@ -115,12 +137,16 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private final MwaaProxyManager proxyManager;
     private final PortAllocator portAllocator;
     private final S3Service s3Service;
+    private final MwaaLogShipper logShipper;
+    private final MwaaEventPublisher events;
     /** Runs DAG-sync reinstalls, which can take minutes, off the poller that syncs every environment. */
     private final Executor requirementsInstaller;
     private final Clock clock;
 
     private final ScheduledExecutorService readinessPoller = Executors.newSingleThreadScheduledExecutor();
     private final ScheduledExecutorService dagSyncPoller = Executors.newSingleThreadScheduledExecutor();
+    /** Apart from the DAG sync, whose interval is the user's to set and whose S3 reads can be slow. */
+    private final ScheduledExecutorService roleSessionPoller = Executors.newSingleThreadScheduledExecutor();
 
     /** CreateCliToken tokens and the instant each one expires, per environment. In-memory only. */
     private final Map<String, Map<String, Instant>> cliTokensByEnvironment = new ConcurrentHashMap<>();
@@ -144,7 +170,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
      * Environments the startup restore is bringing back, by account and storage key: the readiness poller leaves them
      * alone, and DeleteEnvironment leaves their removal to the restore.
      */
-    private final Set<String> restoringEnvironments = ConcurrentHashMap.newKeySet();
+    private final Map<String, RestoringEnvironment> restoringEnvironments = new ConcurrentHashMap<>();
 
     /** Orders the restore's reads and writes of an environment with DeleteEnvironment's. */
     private final StripedLocks storedEnvironmentLocks = new StripedLocks(256);
@@ -156,8 +182,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     @Inject
     public MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                        MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
-                       PortAllocator portAllocator, S3Service s3Service) {
+                       PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
+                       MwaaEventPublisher events) {
         this(storageFactory, config, regionResolver, environmentManager, proxyManager, portAllocator, s3Service,
+                logShipper, events,
                 Executors.newFixedThreadPool(REQUIREMENTS_INSTALL_THREADS, runnable -> {
                     Thread thread = new Thread(runnable, "mwaa-requirements-install");
                     thread.setDaemon(true);
@@ -168,8 +196,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                 MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
-                PortAllocator portAllocator, S3Service s3Service, Executor requirementsInstaller,
-                Clock clock) {
+                PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
+                MwaaEventPublisher events, Executor requirementsInstaller, Clock clock) {
         this.storage = storageFactory.create("mwaa", "mwaa-environments.json",
                 new TypeReference<Map<String, Environment>>() {
                 });
@@ -182,6 +210,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         this.proxyManager = proxyManager;
         this.portAllocator = portAllocator;
         this.s3Service = s3Service;
+        this.logShipper = logShipper;
+        this.events = events;
         this.requirementsInstaller = requirementsInstaller;
         this.clock = clock;
     }
@@ -191,6 +221,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (!config.services().mwaa().mock()) {
             startReadinessPoller();
             startDagSyncPoller();
+            startRoleSessionPoller();
         }
     }
 
@@ -232,6 +263,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     public void shutdown() {
         readinessPoller.shutdownNow();
         dagSyncPoller.shutdownNow();
+        roleSessionPoller.shutdownNow();
         if (requirementsInstaller instanceof ExecutorService installer) {
             installer.shutdownNow();
         }
@@ -383,28 +415,35 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 return null;
             }
             environment.setAccountId(stored.accountId());
+            Optional<EnvironmentRuntime> kept = runtimeStorage.getForAccount(stored.accountId(), key)
+                    .filter(runtime -> Objects.equals(runtime.getEnvironmentCreatedAt(), environment.getCreatedAt()));
+            // Floci stopped during an update, or before it had gone back from one: it goes back now.
+            boolean rollsBack = !deleting && updateUnfinished(environment)
+                    && kept.map(EnvironmentRuntime::getUpdatingFrom).isPresent();
             RestoringEnvironment restoring = new RestoringEnvironment(stored.accountId(), key, stored.region(),
                     environment, status == EnvironmentStatus.CREATING,
-                    unreclaimed.contains(restoringKey(stored.accountId(), key)));
-            restoringEnvironments.add(restoring.lockKey());
+                    unreclaimed.contains(restoringKey(stored.accountId(), key)),
+                    rollsBack ? UpdateStep.ROLL_BACK : UpdateStep.NONE);
+            restoringEnvironments.put(restoring.lockKey(), restoring);
             // One still DELETING was deleted during a restore Floci did not live to finish, or during its shutdown:
             // the delete stands.
             if (!deleting) {
-                runtimeStorage.getForAccount(stored.accountId(), key)
-                        .filter(runtime -> Objects.equals(runtime.getEnvironmentCreatedAt(),
-                                environment.getCreatedAt()))
-                        .ifPresent(runtime -> {
-                            environment.setDbPassword(runtime.getDbPassword());
-                            environment.setFernetKey(runtime.getFernetKey());
-                            environment.setAirflowAdminPassword(runtime.getAirflowAdminPassword());
-                        });
+                kept.ifPresent(runtime -> {
+                    environment.setDbPassword(runtime.getDbPassword());
+                    environment.setFernetKey(runtime.getFernetKey());
+                    environment.setAirflowAdminPassword(runtime.getAirflowAdminPassword());
+                    environment.setUpdatingFrom(rollsBack ? runtime.getUpdatingFrom() : null);
+                    environment.setDatabaseSnapshot(runtime.getDatabaseSnapshot());
+                });
                 int proxyPort = recordedProxyPort(environment);
                 if (proxyPort > 0) {
                     // Held from now on, so an environment created during the restore does not take it.
                     portAllocator.markReserved(proxyPort);
                 }
                 environment.setProxyPort(proxyPort);
-                if (!restoring.creating()) {
+                if (rollsBack) {
+                    goBack(environment, COMPONENT_FAILURE, "Floci stopped before the update was over");
+                } else if (!restoring.creating()) {
                     environment.setStatus(EnvironmentStatus.MAINTENANCE);
                 }
                 // Its first DAG sync once it is back compares the DAG volume with S3, as for a new environment.
@@ -445,11 +484,17 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             finishDelete(restoring);
             return;
         }
+        if (restoring.step() == UpdateStep.APPLY) {
+            proxyManager.stopProxy(environmentIdentity(environment));
+        }
         try {
             startContainers(restoring);
         } catch (MwaaEnvironmentManager.ShuttingDownException e) {
             throw e;
         } catch (RuntimeException e) {
+            if (rolledBack(restoring, e)) {
+                return;
+            }
             failRestore(restoring);
             throw e;
         }
@@ -461,7 +506,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 try {
                     startRestoredProxy(environment);
                     // Its restore ends here: from now on the poller reports it AVAILABLE, and a delete removes it.
-                    restoringEnvironments.remove(restoring.lockKey());
+                    noLongerRestoring(restoring);
                     putEnvironment(environment);
                     return;
                 } catch (RuntimeException e) {
@@ -470,6 +515,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             }
         }
         if (proxyFailure != null) {
+            if (rolledBack(restoring, proxyFailure)) {
+                return;
+            }
             failRestore(restoring);
             throw proxyFailure;
         }
@@ -485,6 +533,35 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     /**
+     * Goes back from an update that could not start its containers, and starts them with the settings before it. False
+     * for a start that applies no update, and for an environment deleted meanwhile.
+     */
+    private boolean rolledBack(RestoringEnvironment restoring, RuntimeException failure) {
+        if (restoring.step() != UpdateStep.APPLY || environmentManager.isShuttingDown()) {
+            return false;
+        }
+        Environment environment = restoring.environment();
+        RestoringEnvironment goingBack = new RestoringEnvironment(restoring.accountId(), restoring.key(),
+                restoring.region(), environment, false, false, UpdateStep.ROLL_BACK);
+        synchronized (storedEnvironmentLock(restoring.accountId(), restoring.key())) {
+            EnvironmentStatus stored = storedStatus(restoring);
+            if (stored == null || stored == EnvironmentStatus.DELETING) {
+                return false;
+            }
+            LOG.warnv(failure, "The update of MWAA environment {0} failed; rolling it back", environment.getName());
+            goBack(environment, failure instanceof AwsException ? INCORRECT_CONFIGURATION : COMPONENT_FAILURE,
+                    failure.getMessage());
+            restoringEnvironments.put(goingBack.lockKey(), goingBack);
+        }
+        try {
+            restoreEnvironment(goingBack);
+        } finally {
+            endRestore(goingBack);
+        }
+        return true;
+    }
+
+    /**
      * Takes over the environment's running containers, or starts new ones on the volumes and with the secrets it kept,
      * as CreateEnvironment starts them: the startup script runs and requirements.txt is installed before Airflow.
      */
@@ -495,7 +572,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             // address EC2 may hand out.
             environmentManager.reclaimVpcAddress(environment);
         }
-        if (environmentManager.adoptRunningEnvironment(environment)) {
+        // An update replaces what runs, and so does going back from one.
+        if (restoring.step() == UpdateStep.NONE && environmentManager.adoptRunningEnvironment(environment)) {
             keepSecrets(restoring);
             return;
         }
@@ -518,9 +596,15 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             requirementsEtagByEnvironment.remove(environmentIdentity(environment));
         }
         byte[] requirementsContent = requirements != null ? requirements.getData() : null;
-        byte[] pluginsContent = restoring.creating() ? fetchPlugins(environment) : fetchPluginsIfPresent(environment);
+        byte[] pluginsContent = restoring.creating() || restoring.step() == UpdateStep.APPLY
+                ? fetchPlugins(environment) : fetchPluginsIfPresent(environment);
+        if (restoring.step() == UpdateStep.APPLY
+                && !environment.getAirflowVersion().equals(environment.getUpdatingFrom().getAirflowVersion())) {
+            changeVersion(restoring);
+        }
         environmentManager.restartEnvironment(environment, environment.getAirflowVersion(), startupScriptContent,
                 requirementsContent, pluginsContent);
+        environment.setUpdateStartedAt(restoring.step() == UpdateStep.NONE ? null : clock.instant());
     }
 
     /** Keeps the secrets the restore found or gave the environment, while its record is still the one it restores. */
@@ -578,9 +662,13 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         synchronized (storedEnvironmentLock(restoring.accountId(), restoring.key())) {
             storedNow = storedStatus(restoring);
             if (storedNow != null && storedNow != EnvironmentStatus.DELETING) {
-                restoringEnvironments.remove(restoring.lockKey());
+                noLongerRestoring(restoring);
                 environment.setStatus(restoring.creating()
                         ? EnvironmentStatus.CREATE_FAILED : EnvironmentStatus.UNAVAILABLE);
+                if (restoring.step() == UpdateStep.ROLL_BACK) {
+                    // What it goes back to is kept, for the next start to try again.
+                    environment.getLastUpdate().setStatus("FAILED");
+                }
                 putEnvironment(environment);
                 if (restoring.creating()) {
                     environmentManager.stopEnvironment(environment);
@@ -598,7 +686,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         Environment environment = restoring.environment();
         removeRuntime(environment);
         synchronized (storedEnvironmentLock(restoring.accountId(), restoring.key())) {
-            restoringEnvironments.remove(restoring.lockKey());
+            noLongerRestoring(restoring);
             if (storedStatus(restoring) == EnvironmentStatus.DELETING) {
                 deleteEnvironment(environment);
             }
@@ -612,8 +700,13 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
      */
     private void endRestore(RestoringEnvironment restoring) {
         synchronized (storedEnvironmentLock(restoring.accountId(), restoring.key())) {
-            restoringEnvironments.remove(restoring.lockKey());
+            noLongerRestoring(restoring);
         }
+    }
+
+    /** Takes the environment out of the ones being started, unless a later start of it has taken this one's place. */
+    private void noLongerRestoring(RestoringEnvironment restoring) {
+        restoringEnvironments.computeIfPresent(restoring.lockKey(), (key, held) -> held == restoring ? null : held);
     }
 
     /** The stored environment's status, or null when it is gone or another environment was created under its name. */
@@ -644,12 +737,15 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private record StoredEnvironment(String accountId, String region, String name) {
     }
 
+    /** What a start of the environment's containers is for: no update, applying one, or going back from one. */
+    private enum UpdateStep { NONE, APPLY, ROLL_BACK }
+
     /**
      * An environment the restore brings back, with the account, storage key and Region it is stored under, whether it
      * was still being created, and whether the VPC address its kept container holds could not be re-claimed at startup.
      */
     private record RestoringEnvironment(String accountId, String key, String region, Environment environment,
-                                        boolean creating, boolean unreclaimed) {
+                                        boolean creating, boolean unreclaimed, UpdateStep step) {
         String lockKey() {
             return restoringKey(accountId, key);
         }
@@ -702,6 +798,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         serverCounts.setOn(environment);
         environment.setWeeklyMaintenanceWindowStart(request.getWeeklyMaintenanceWindowStart());
         environment.setTags(request.getTags() != null ? new HashMap<>(request.getTags()) : new HashMap<>());
+
+        logShipper.configure(environment, null);
+        environment.announceStatus();
 
         if (config.services().mwaa().mock()) {
             environment.setStatus(EnvironmentStatus.AVAILABLE);
@@ -768,8 +867,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             putEnvironment(environment);
             return;
         }
-        RestoringEnvironment starting = new RestoringEnvironment(accountId, key, region, environment, true, false);
-        restoringEnvironments.add(starting.lockKey());
+        RestoringEnvironment starting = new RestoringEnvironment(accountId, key, region, environment, true, false,
+                UpdateStep.NONE);
+        restoringEnvironments.put(starting.lockKey(), starting);
         webTokensByEnvironment.put(environmentIdentity(environment), new ConcurrentHashMap<>());
         putRuntime(environment);
         putEnvironment(environment);
@@ -873,43 +973,120 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 .collect(Collectors.toList());
     }
 
+    /**
+     * Changes the settings the request names. A change to what the containers start with (the Airflow version, its
+     * options, or one of the files read from S3) answers at once and replaces them in the background: the environment
+     * is {@code UPDATING} until Airflow runs with it, or goes back to the settings before and is
+     * {@code UPDATE_FAILED}. Any other change is in place when this returns.
+     */
     public Environment updateEnvironment(String name, UpdateEnvironmentRequest request) {
-        // The environment's stored lock, which its tag writes, delete and readiness check take too, and the
-        // environment read again under it: one a delete has removed is not put back, and a tag write in flight is
-        // not overwritten by a store of the same instance.
-        synchronized (storedEnvironmentLock(regionResolver.getAccountId(),
-                environmentKey(regionResolver.getRegion(), name))) {
-            return updateEnvironmentLocked(name, request);
+        getEnvironment(name);
+        String accountId = regionResolver.getAccountId();
+        String key = environmentKey(regionResolver.getRegion(), name);
+        RestoringEnvironment updating;
+        Environment environment;
+        synchronized (storedEnvironmentLock(accountId, key)) {
+            environment = getEnvironment(name);
+            Environment before = new Environment();
+            before.copySettingsFrom(environment);
+            EnvironmentStatus status = environment.getStatus();
+            if (UPDATE_REFUSED_STATUSES.contains(status)) {
+                throw updateRefused(environment);
+            }
+            Environment changed = new Environment();
+            changed.copySettingsFrom(environment);
+            applySettings(changed, request);
+            boolean replaces = !config.services().mwaa().mock()
+                    && (status == EnvironmentStatus.UNAVAILABLE || !startsAlike(before, changed));
+            if (replaces && (!UPDATABLE_STATUSES.contains(status)
+                    || restoringEnvironments.containsKey(restoringKey(accountId, key)))) {
+                throw updateRefused(environment);
+            }
+            environment.copySettingsFrom(changed);
+            if (request.getLoggingConfiguration() != null) {
+                logShipper.configure(environment, before.getLoggingConfiguration());
+            }
+            String strategy = request.getWorkerReplacementStrategy() != null
+                    ? request.getWorkerReplacementStrategy() : "FORCED";
+            environment.setLastUpdate(new Environment.LastUpdate(replaces ? "PENDING" : "SUCCESS", clock.instant(),
+                    strategy));
+            if (!replaces) {
+                if (status == EnvironmentStatus.UPDATE_FAILED) {
+                    environment.setStatus(EnvironmentStatus.AVAILABLE);
+                }
+                putEnvironment(environment);
+                return environment;
+            }
+            updating = new RestoringEnvironment(accountId, key, regionResolver.getRegion(), environment, false, false,
+                    UpdateStep.APPLY);
+            restoringEnvironments.put(updating.lockKey(), updating);
+            environment.setUpdatingFrom(before);
+            environment.setStatus(EnvironmentStatus.UPDATING);
+            dagSyncState.remove(environmentIdentity(environment));
+            putRuntime(environment);
+            putEnvironment(environment);
+        }
+        runInBackground(updating);
+        return environment;
+    }
+
+    private static AwsException updateRefused(Environment environment) {
+        return new AwsException("ValidationException", "Environment " + environment.getName() + " is in "
+                + environment.getStatus() + " status and cannot be updated.", 400);
+    }
+
+    /** Whether containers started with either settings run the same Airflow, options, log level, role and files. */
+    private static boolean startsAlike(Environment left, Environment right) {
+        return Objects.equals(left.getAirflowVersion(), right.getAirflowVersion())
+                && optionsOf(left).equals(optionsOf(right))
+                && MwaaLogShipper.wantsDebug(left) == MwaaLogShipper.wantsDebug(right)
+                && Objects.equals(left.getExecutionRoleArn(), right.getExecutionRoleArn())
+                && file(left, left.getRequirementsS3Path(), left.getRequirementsS3ObjectVersion())
+                        .equals(file(right, right.getRequirementsS3Path(), right.getRequirementsS3ObjectVersion()))
+                && file(left, left.getStartupScriptS3Path(), left.getStartupScriptS3ObjectVersion())
+                        .equals(file(right, right.getStartupScriptS3Path(), right.getStartupScriptS3ObjectVersion()))
+                && file(left, left.getPluginsS3Path(), left.getPluginsS3ObjectVersion())
+                        .equals(file(right, right.getPluginsS3Path(), right.getPluginsS3ObjectVersion()));
+    }
+
+    private static Map<String, String> optionsOf(Environment environment) {
+        return environment.getAirflowConfigurationOptions() != null
+                ? environment.getAirflowConfigurationOptions() : Map.of();
+    }
+
+    /** What names a file of the environment in S3; nothing for one it does not have. */
+    private static List<String> file(Environment environment, String path, String version) {
+        return path == null ? List.of()
+                : List.of(String.valueOf(environment.getSourceBucketArn()), path, String.valueOf(version));
+    }
+
+    /**
+     * Whether Amazon MWAA updates an environment from one version to the other: within a major version in either
+     * direction, and between Airflow 2 and 3 only by way of 2.11 (user guide, "Changing the Apache Airflow version").
+     */
+    private static void checkVersionChange(String from, String to) {
+        boolean fromAirflow3 = MwaaEnvironmentManager.isAirflow3(from);
+        if (fromAirflow3 == MwaaEnvironmentManager.isAirflow3(to)) {
+            return;
+        }
+        if (!(fromAirflow3 ? to : from).startsWith("2.11.")) {
+            throw new AwsException("ValidationException",
+                    "Airflow version " + from + " does not support updates to version " + to, 400);
         }
     }
 
-    private Environment updateEnvironmentLocked(String name, UpdateEnvironmentRequest request) {
-        Environment environment = getEnvironment(name);
-
-        if (request.getAirflowVersion() != null && !request.getAirflowVersion().equals(environment.getAirflowVersion())) {
-            throw new AwsException("ValidationException",
-                    "Updating AirflowVersion is not supported; it would require recreating the "
-                            + "environment's Airflow container. Delete and recreate the environment instead.", 400);
+    /** Checks the request against the settings {@code environment} holds, and sets what it names on it. */
+    private void applySettings(Environment environment, UpdateEnvironmentRequest request) {
+        if (request.getAirflowVersion() != null
+                && !request.getAirflowVersion().equals(environment.getAirflowVersion())) {
+            String version = resolveAirflowVersion(request.getAirflowVersion());
+            checkVersionChange(environment.getAirflowVersion(), version);
+            environment.setAirflowVersion(version);
         }
         if (request.getAirflowConfigurationOptions() != null) {
-            throw new AwsException("ValidationException",
-                    "Updating AirflowConfigurationOptions is not supported; it would require "
-                            + "recreating the environment's Airflow container.", 400);
+            environment.setAirflowConfigurationOptions(new HashMap<>(request.getAirflowConfigurationOptions()));
         }
-        if (request.getRequirementsS3Path() != null
-                && !request.getRequirementsS3Path().equals(environment.getRequirementsS3Path())) {
-            throw new AwsException("ValidationException",
-                    "Changing RequirementsS3Path via UpdateEnvironment is not supported; requirements "
-                            + "are re-installed automatically on the next DAG-sync pass when the file's "
-                            + "content changes at its existing path.", 400);
-        }
-        if (request.getStartupScriptS3Path() != null
-                && !request.getStartupScriptS3Path().equals(environment.getStartupScriptS3Path())) {
-            throw new AwsException("ValidationException",
-                    "Updating StartupScriptS3Path is not supported; it only runs once, at container "
-                            + "creation, so it would require recreating the environment's Airflow "
-                            + "container. Delete and recreate the environment instead.", 400);
-        }
+        refuseUnsupportedOptions(environment.getAirflowVersion(), environment.getAirflowConfigurationOptions());
 
         String environmentClass = request.getEnvironmentClass() != null
                 ? request.getEnvironmentClass() : environment.getEnvironmentClass();
@@ -945,8 +1122,20 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (request.getPluginsS3ObjectVersion() != null) {
             environment.setPluginsS3ObjectVersion(request.getPluginsS3ObjectVersion());
         }
+        if (request.getRequirementsS3Path() != null) {
+            if (!request.getRequirementsS3Path().equals(environment.getRequirementsS3Path())) {
+                environment.setRequirementsS3ObjectVersion(null);
+            }
+            environment.setRequirementsS3Path(request.getRequirementsS3Path());
+        }
         if (request.getRequirementsS3ObjectVersion() != null) {
             environment.setRequirementsS3ObjectVersion(request.getRequirementsS3ObjectVersion());
+        }
+        if (request.getStartupScriptS3Path() != null) {
+            if (!request.getStartupScriptS3Path().equals(environment.getStartupScriptS3Path())) {
+                environment.setStartupScriptS3ObjectVersion(null);
+            }
+            environment.setStartupScriptS3Path(request.getStartupScriptS3Path());
         }
         if (request.getStartupScriptS3ObjectVersion() != null) {
             environment.setStartupScriptS3ObjectVersion(request.getStartupScriptS3ObjectVersion());
@@ -979,10 +1168,98 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (request.getWeeklyMaintenanceWindowStart() != null) {
             environment.setWeeklyMaintenanceWindowStart(request.getWeeklyMaintenanceWindowStart());
         }
+    }
 
-        environment.setLastUpdate(new Environment.LastUpdate("SUCCESS", Instant.now()));
+    /** Starts the environment's containers again off the caller's thread. */
+    private void runInBackground(RestoringEnvironment restoring) {
+        CompletableFuture.runAsync(() -> runRestore(restoring), Thread::startVirtualThread).exceptionally(failure -> {
+            LOG.errorv(failure, "Could not start MWAA environment {0} again", restoring.environment().getName());
+            return null;
+        });
+    }
+
+    /**
+     * Copies the metadata database for a failed update to go back to, then takes it down to an older version's schema.
+     * A newer version brings the schema up itself as it starts.
+     */
+    private void changeVersion(RestoringEnvironment updating) {
+        Environment environment = updating.environment();
+        String from = environment.getUpdatingFrom().getAirflowVersion();
+        String to = environment.getAirflowVersion();
+        environmentManager.pullAirflowImage(to);
+        // One that could not go back from the update before has no database running, and that one's copy to put back.
+        environmentManager.ensureDatabase(environment);
+        keepSecrets(updating);
+        showUpdateStatus(updating, EnvironmentStatus.CREATING_SNAPSHOT);
+        environmentManager.snapshotDatabase(environment, databaseSnapshotOf(environment));
+        showUpdateStatus(updating, EnvironmentStatus.UPDATING);
+        if (Arrays.compare(versionNumbers(to), versionNumbers(from)) < 0) {
+            environmentManager.downgradeDatabase(environment, from, to);
+        }
+    }
+
+    /** The name of the copy the last update makes: each update has its own, so none goes back to an earlier one's. */
+    private static String databaseSnapshotOf(Environment environment) {
+        return MwaaEnvironmentManager.SNAPSHOT_PREFIX + environment.getLastUpdate().getCreatedAt().toEpochMilli();
+    }
+
+    private void showUpdateStatus(RestoringEnvironment updating, EnvironmentStatus status) {
+        synchronized (storedEnvironmentLock(updating.accountId(), updating.key())) {
+            EnvironmentStatus stored = storedStatus(updating);
+            if (stored != null && stored != EnvironmentStatus.DELETING) {
+                updating.environment().setStatus(status);
+                putEnvironment(updating.environment());
+            }
+        }
+    }
+
+    /** Puts back the settings from before a failed update, for the containers to start with again. */
+    private void goBack(Environment environment, String errorCode, String message) {
+        LoggingConfiguration attempted = environment.getLoggingConfiguration();
+        environment.copySettingsFrom(environment.getUpdatingFrom());
+        if (attempted != environment.getLoggingConfiguration()) {
+            logShipper.configure(environment, attempted);
+        }
+        if (environment.getLastUpdate().getError() == null) {
+            environment.getLastUpdate().setError(new Environment.UpdateError(errorCode, errorMessage(message)));
+        }
+        if (environment.getDatabaseSnapshot() == null) {
+            environment.setDatabaseSnapshot(databaseSnapshotOf(environment));
+        }
+        putRuntime(environment);
+        environment.setStatus(EnvironmentStatus.ROLLING_BACK);
+        dagSyncState.remove(environmentIdentity(environment));
         putEnvironment(environment);
-        return environment;
+    }
+
+    /** The message on one line, as long as the API lets it be. */
+    private static String errorMessage(String message) {
+        String line = message == null ? "" : message.replaceAll("\\s+", " ").strip();
+        return line.isEmpty() ? "The environment could not be updated"
+                : line.substring(0, Math.min(line.length(), MAX_ERROR_MESSAGE_LENGTH));
+    }
+
+    /** Rolls back an update whose containers started and then exited, or never became healthy. */
+    private void rollBackStartedUpdate(Environment environment, String reason) {
+        String accountId = environmentAccount(environment);
+        String key = environmentKey(environmentRegion(environment), environment.getName());
+        RestoringEnvironment restoring = new RestoringEnvironment(accountId, key, environmentRegion(environment),
+                environment, false, false, UpdateStep.ROLL_BACK);
+        synchronized (storedEnvironmentLock(accountId, key)) {
+            if (storedStatus(restoring) != EnvironmentStatus.UPDATING || environmentManager.isShuttingDown()) {
+                return;
+            }
+            restoringEnvironments.put(restoring.lockKey(), restoring);
+            goBack(environment, COMPONENT_FAILURE, reason);
+        }
+        LOG.warnv("The update of MWAA environment {0} failed; rolling it back: {1}", environment.getName(), reason);
+        proxyManager.stopProxy(environmentIdentity(environment));
+        runInBackground(restoring);
+    }
+
+    private static boolean isUp(Environment environment) {
+        return environment.getStatus() == EnvironmentStatus.AVAILABLE
+                || environment.getStatus() == EnvironmentStatus.UPDATE_FAILED;
     }
 
     public Environment deleteEnvironment(String name) {
@@ -991,11 +1268,11 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String key = environmentKey(regionResolver.getRegion(), name);
         synchronized (storedEnvironmentLock(accountId, key)) {
             environment.setStatus(EnvironmentStatus.DELETING);
-            if (restoringEnvironments.contains(restoringKey(accountId, key))) {
+            putEnvironment(environment);
+            if (restoringEnvironments.containsKey(restoringKey(accountId, key))) {
                 // The startup restore is starting its containers, and finishes the delete once that start is through.
                 // Until then the environment reads DELETING, as AWS reports one being deleted, and its name stays
                 // taken.
-                putEnvironment(environment);
                 LOG.infov("Deleting MWAA environment {0} once its restore is through", name);
                 return environment;
             }
@@ -1021,6 +1298,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         dagSyncState.remove(environmentIdentity);
         requirementsEtagByEnvironment.remove(environmentIdentity);
         bootstrapInstallsToCheck.remove(environmentIdentity);
+        logShipper.forget(environment);
     }
 
     public Map<String, Object> createWebLoginToken(String name, String iamIdentity) {
@@ -1133,7 +1411,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             throw new AwsException("ResourceNotFoundException", "Environment " + name
                     + " has no Airflow webserver: MWAA runs in mock mode", 404);
         }
-        if (environment.getStatus() != EnvironmentStatus.AVAILABLE) {
+        if (!isUp(environment)) {
             throw new AwsException("ResourceNotFoundException", "Environment " + name
                     + " is not available: its status is " + environment.getStatus(), 404);
         }
@@ -1355,18 +1633,19 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     // without waiting on the scheduled executor.
     void checkReadiness(Environment environment) {
         EnvironmentStatus status = environment.getStatus();
-        if (restoringEnvironments.contains(restoringKey(environment))) {
+        if (restoringEnvironments.containsKey(restoringKey(environment))) {
             return;
         }
-        if (status == EnvironmentStatus.AVAILABLE) {
+        if (isUp(environment)) {
             restartIfContainerExited(environment);
             return;
         }
-        if (status != EnvironmentStatus.CREATING && status != EnvironmentStatus.MAINTENANCE) {
+        if (!STARTING_STATUSES.contains(status)) {
             return;
         }
         boolean ready = environmentManager.isReady(environment);
         boolean exited = !ready && environmentManager.hasAnyContainerExited(environment);
+        boolean overdue = !ready && !exited && startOverdue(environment, status);
 
         // isReady()/hasAnyContainerExited() are blocking Docker/HTTP calls, long enough for a
         // concurrent DeleteEnvironment (which sets DELETING on this same Environment instance
@@ -1379,7 +1658,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             if (!isStoredAs(environment) || environment.getStatus() != status) {
                 return;
             }
-            storeReadiness(environment, status, ready, exited);
+            storeReadiness(environment, status, ready, exited, overdue);
         }
     }
 
@@ -1389,12 +1668,15 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 environment.getName()).orElse(null) == environment;
     }
 
-    private void storeReadiness(Environment environment, EnvironmentStatus status, boolean ready, boolean exited) {
+    private void storeReadiness(Environment environment, EnvironmentStatus status, boolean ready, boolean exited,
+                                boolean overdue) {
         if (ready) {
-            LOG.infov("MWAA environment {0} is now AVAILABLE", environment.getName());
-            environment.setStatus(EnvironmentStatus.AVAILABLE);
-            putEnvironment(environment);
-        } else if (exited) {
+            becomeReady(environment, status);
+        } else if ((exited || overdue) && status == EnvironmentStatus.UPDATING) {
+            rollBackStartedUpdate(environment, exited
+                    ? "The Airflow or Postgres container exited before it was healthy"
+                    : "Airflow was not healthy in time");
+        } else if (exited || overdue) {
             // docker start returns as soon as a container's entrypoint launches, so its Postgres or
             // Airflow container dying partway through never surfaces here on its own; without this
             // check the environment would poll dead containers and report CREATING forever instead
@@ -1402,11 +1684,81 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             // restart is UNAVAILABLE, as AWS reports an environment that did not return to its state.
             EnvironmentStatus failed = status == EnvironmentStatus.CREATING
                     ? EnvironmentStatus.CREATE_FAILED : EnvironmentStatus.UNAVAILABLE;
-            LOG.errorv("MWAA environment {0}''s Postgres or Airflow container exited before "
+            LOG.errorv("MWAA environment {0}''s Postgres or Airflow container exited, or took too long, before "
                     + "becoming ready; marking {1}", environment.getName(), failed);
+            if (status == EnvironmentStatus.ROLLING_BACK) {
+                environment.getLastUpdate().setStatus("FAILED");
+            }
             environment.setStatus(failed);
             putEnvironment(environment);
         }
+    }
+
+    /**
+     * Ends the start of an environment Airflow answers for, and the update it was for. The update's old settings and
+     * database copy go while the environment still refuses another one, which would otherwise lose its own.
+     */
+    private void becomeReady(Environment environment, EnvironmentStatus starting) {
+        Object lock = storedEnvironmentLock(environmentAccount(environment),
+                environmentKey(environmentRegion(environment), environment.getName()));
+        boolean updated;
+        synchronized (lock) {
+            if (environment.getStatus() != starting) {
+                return;
+            }
+            updated = environment.getUpdatingFrom() != null || updatePending(environment);
+            if (updated) {
+                environment.setUpdatingFrom(null);
+                environment.setDatabaseSnapshot(null);
+                putRuntime(environment);
+            }
+        }
+        if (updated) {
+            try {
+                environmentManager.dropSnapshots(environment);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not remove the database copy of MWAA environment {0}; the next version change does",
+                        environment.getName());
+            }
+        }
+        synchronized (lock) {
+            // Deleted while the copy was removed.
+            if (environment.getStatus() != starting) {
+                return;
+            }
+            // The error outlasts the rollback: Floci may stop before recording the outcome, and an environment whose
+            // last update failed still is UPDATE_FAILED when its containers come back later.
+            boolean rolledBack = starting == EnvironmentStatus.ROLLING_BACK || environment.getLastUpdate() != null
+                    && environment.getLastUpdate().getError() != null;
+            if (updated) {
+                environment.getLastUpdate().setStatus(rolledBack ? "FAILED" : "SUCCESS");
+            }
+            environment.setStatus(rolledBack ? EnvironmentStatus.UPDATE_FAILED : EnvironmentStatus.AVAILABLE);
+            putEnvironment(environment);
+        }
+        LOG.infov("MWAA environment {0} is now {1}", environment.getName(), environment.getStatus());
+    }
+
+    private static boolean updatePending(Environment environment) {
+        return environment.getLastUpdate() != null && "PENDING".equals(environment.getLastUpdate().getStatus());
+    }
+
+    /**
+     * Whether the environment was stored as being updated or going back. The old settings are stored first, so there
+     * can be some for an update that Floci stopped before recording, and that changed nothing.
+     */
+    private static boolean updateUnfinished(Environment environment) {
+        return updatePending(environment) || environment.getLastUpdate() != null
+                && "FAILED".equals(environment.getLastUpdate().getStatus())
+                && (environment.getStatus() == EnvironmentStatus.UNAVAILABLE
+                        || environment.getStatus() == EnvironmentStatus.ROLLING_BACK);
+    }
+
+    /** Whether an update's containers, or those of going back from one, have had the time AWS gives them to start. */
+    private boolean startOverdue(Environment environment, EnvironmentStatus status) {
+        return (status == EnvironmentStatus.UPDATING || status == EnvironmentStatus.ROLLING_BACK)
+                && environment.getUpdateStartedAt() != null
+                && clock.instant().isAfter(environment.getUpdateStartedAt().plus(UPDATE_START_TIMEOUT));
     }
 
     /**
@@ -1425,7 +1777,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             // Deleted, or recreated under its name, while Docker was asked.
             boolean current = getStoredEnvironment(stored.accountId(), stored.region(), stored.name())
                     .filter(found -> Objects.equals(found.getCreatedAt(), environment.getCreatedAt()))
-                    .filter(found -> found.getStatus() == EnvironmentStatus.AVAILABLE)
+                    .filter(MwaaService::isUp)
                     .isPresent();
             restoring = current ? prepareRestore(stored, Set.of()) : null;
         }
@@ -1452,13 +1804,44 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         }, intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
     }
 
+    private void startRoleSessionPoller() {
+        long intervalSeconds = Math.max(1, environmentManager.executionRoleRenewalSeconds());
+        roleSessionPoller.scheduleAtFixedRate(() -> {
+            try {
+                renewExecutionRoleSessions();
+            } catch (Exception e) {
+                LOG.warn("MWAA execution role session renewal failed", e);
+            }
+        }, intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Hands each environment with containers its role's session again once that has rotated. That includes one still
+     * starting, whose startup script or package install can outlast a short session. One that fails is tried again at
+     * the next pass, before the session it has ends.
+     */
+    void renewExecutionRoleSessions() {
+        for (Environment environment : allEnvironments()) {
+            if (!isUp(environment) && !STARTING_STATUSES.contains(environment.getStatus())
+                    && environment.getStatus() != EnvironmentStatus.CREATING_SNAPSHOT) {
+                continue;
+            }
+            try {
+                environmentManager.renewExecutionRoleSession(environment);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not renew the execution role''s session of MWAA environment {0}",
+                        environment.getName());
+            }
+        }
+    }
+
     /**
      * One pass of the DAG-sync poller over every account's available environments, each synced as
      * the account that owns it, in its region, so its DAGs and requirements come from that account's S3.
      */
     void syncDagsOfAvailableEnvironments() {
         for (Environment environment : allEnvironments()) {
-            if (environment.getStatus() != EnvironmentStatus.AVAILABLE) {
+            if (!isUp(environment)) {
                 continue;
             }
             try {
@@ -1507,7 +1890,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                     environmentKey(environmentRegion(environment), environment.getName()))) {
                 // Its containers are being replaced since this pass began: what it copied may go with them, so the
                 // first pass once they are back compares everything again.
-                if (restoringEnvironments.contains(restoringKey(environment))) {
+                if (restoringEnvironments.containsKey(restoringKey(environment))) {
                     return;
                 }
                 dagSyncState.put(environmentIdentity, previous);
@@ -1597,7 +1980,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             synchronized (storedEnvironmentLock(environmentAccount(environment),
                     environmentKey(environmentRegion(environment), environment.getName()))) {
                 // A container that replaced this one during the install has none of its packages.
-                if (environment.getStatus() == EnvironmentStatus.AVAILABLE
+                if (isUp(environment)
                         && Objects.equals(containerId, environment.getAirflowContainerId())) {
                     requirementsEtagByEnvironment.put(environmentIdentity, requirements.getETag());
                 }
@@ -1710,6 +2093,20 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         } else {
             storage.put(key, environment);
         }
+        sendStatusChanges(environment);
+    }
+
+    /** Sends EventBridge the statuses the stored environment went through, one caller at a time to keep their order. */
+    private void sendStatusChanges(Environment environment) {
+        synchronized (environment) {
+            for (EnvironmentStatus status : environment.takeStatusChanges()) {
+                sendStatus(environment, status);
+            }
+        }
+    }
+
+    private void sendStatus(Environment environment, EnvironmentStatus status) {
+        events.statusChanged(environment, status, environmentAccount(environment), environmentRegion(environment));
     }
 
     private void deleteEnvironment(Environment environment) {
@@ -1721,6 +2118,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             storage.delete(key);
         }
         runtimeStorage.deleteForAccount(accountId, key);
+        sendStatus(environment, EnvironmentStatus.DELETED);
     }
 
     private void putRuntime(Environment environment) {

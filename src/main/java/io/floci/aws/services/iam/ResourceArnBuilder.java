@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsQueryServiceResolver;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -673,13 +674,16 @@ public class ResourceArnBuilder {
         return Map.copyOf(merged);
     }
 
-    /** The registered reader of the namespace's path labels; null when there is none. */
+    /**
+     * The registered reader of the namespace's path labels; null when there is none, a reader naming no namespace
+     * serving none.
+     */
     private RequestPathLabels requestPathLabels(String namespace) {
         if (requestPathLabels == null || requestPathLabels.isUnsatisfied()) {
             return null;
         }
         for (RequestPathLabels read : requestPathLabels) {
-            if (read.namespace().equals(namespace)) {
+            if (namespace != null && namespace.equals(read.namespace())) {
                 return read;
             }
         }
@@ -815,13 +819,16 @@ public class ResourceArnBuilder {
         return stored != null && stored.ownedByCaller(action, arn, accountId);
     }
 
-    /** The registered finder of the namespace's stored ARNs; null when there is none. */
+    /**
+     * The registered finder of the namespace's stored ARNs; null when there is none, a finder naming no namespace
+     * serving none.
+     */
     public StoredResourceArns storedResourceArns(String namespace) {
         if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
             return null;
         }
         for (StoredResourceArns stored : storedResourceArns) {
-            if (Objects.equals(stored.namespace(), namespace)) {
+            if (namespace != null && namespace.equals(stored.namespace())) {
                 return stored;
             }
         }
@@ -2939,6 +2946,9 @@ public class ResourceArnBuilder {
         Object cached = ctx.getProperty("floci.bufferedJsonBody");
         if (cached instanceof JsonNode node) {
             return node;
+        }
+        if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
+            return null;
         }
         InputStream in = ctx.getEntityStream();
         if (in == null) {

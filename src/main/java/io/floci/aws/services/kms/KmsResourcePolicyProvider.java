@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /** Supplies owner-scoped key policies and grants without changing request or storage state. */
 @ApplicationScoped
@@ -190,15 +191,16 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
      */
     @Override
     public List<String> grantees(String resourceArn, String action, Map<String, List<String>> context,
-                                 JsonNode request) {
+                                 Supplier<JsonNode> request) {
         if (action == null || !action.regionMatches(true, 0, NAMESPACE, 0, NAMESPACE.length())) {
             return List.of();
         }
+        JsonNode body = request == null ? null : request.get();
         if (RETIRE_GRANT.equalsIgnoreCase(action)) {
-            return retiredGrant(resourceArn, context, request).map(KmsGrantAuthorization::retirers).orElse(List.of());
+            return retiredGrant(resourceArn, context, body).map(KmsGrantAuthorization::retirers).orElse(List.of());
         }
         return service.findKeyGrants(resourceArn).stream()
-                .filter(grant -> KmsGrantAuthorization.allows(grant, action, context, request))
+                .filter(grant -> KmsGrantAuthorization.allows(grant, action, context, body))
                 .map(KmsGrant::getGranteePrincipal)
                 .toList();
     }

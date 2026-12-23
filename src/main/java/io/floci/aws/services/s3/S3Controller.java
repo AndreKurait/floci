@@ -131,6 +131,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -317,8 +319,7 @@ public class S3Controller {
             }
             String akid = config.services().iam().enforcementEnabled()
                     ? accountResolver.extractAccessKeyId(authHeader) : accountResolver.extractS3AccessKeyId(authHeader);
-            String region = requestContext.getRegion() != null
-                    ? requestContext.getRegion() : regionResolver.getDefaultRegion();
+            String region = RegionResolver.regionOrDefault(requestContext.getRegion(), regionResolver.getDefaultRegion());
             Map<String, String> query = S3CloudTrailEvents.recordedQueryParameters(queryParameters);
             cloudTrailService.emitS3DataEvent(CloudTrailService.S3EventInput.builder()
                     .region(region)
@@ -1160,8 +1161,9 @@ public class S3Controller {
             }
 
             if (uploadId != null && partNumber != null) {
-                s3Service.authorizeMultipartWrite(copySource != null && !copySource.isEmpty() ? "UploadPartCopy"
-                        : "UploadPart", bucket, key, uploadId, authorization, this::uploadKeys);
+                String partOperation = copySource != null && !copySource.isEmpty() ? "UploadPartCopy" : "UploadPart";
+                s3Service.authorizeMultipartWrite(partOperation, bucket, key, uploadId, authorization,
+                        conditionContextResolver::uploadKeysReading);
                 int parsedPartNumber = PartRange.parseUploadPartNumber(partNumber);
                 if (copySource != null && !copySource.isEmpty()) {
                     return handleUploadPartCopy(copySource, bucket, key, uploadId, parsedPartNumber,
@@ -2060,7 +2062,7 @@ public class S3Controller {
 
             if (uploadId != null) {
                 s3Service.authorizeMultipartWrite("CompleteMultipartUpload", bucket, key, uploadId, authorization,
-                        this::uploadKeys);
+                        conditionContextResolver::uploadKeysReading);
                 String completed = key;
                 authorizeKmsKeys(httpHeaders, uriInfo, "s3:CompleteMultipartUpload",
                         () -> s3Service.uploadKmsKey(bucket, completed, uploadId), null);
@@ -2214,16 +2216,6 @@ public class S3Controller {
     }
 
     /**
-     * The encryption keys of a part or a completion, {@code conditions}, which carry what their upload recorded, read
-     * as the request condition key table reads {@code s3:PutObject}'s in {@code account}, the upload's initiator's,
-     * and {@code region}, its bucket's ({@link IamConditionContextResolver#withFoundResourceArns(String, Map, String,
-     * String)}).
-     */
-    private Map<String, List<String>> uploadKeys(Map<String, List<String>> conditions, String account, String region) {
-        return conditionContextResolver.withFoundResourceArns("s3:PutObject", conditions, account, region);
-    }
-
-    /**
      * The action the IAM table gives the header of {@code operation} that bypasses governance-mode retention
      * ({@code x-amz-bypass-governance-retention}), which the S3 API reference says needs its own permission.
      */
@@ -2265,9 +2257,23 @@ public class S3Controller {
                 s3Service.authorizeObjectCreationSetting(bucket, key, action, authorization, conditions);
             }
         }
-        for (RequestTagChecks.TaggingCheck check : tags.map(RequestTagChecks::tagging).orElse(List.of())) {
-            for (Map<String, List<String>> context : check.contexts()) {
-                // The tagging action is offered its tag keys alone, as the enforcement filter offers them.
+        authorizeTaggingChecks(bucket, key, tags.map(RequestTagChecks::tagging).orElse(List.of()), authorization,
+                (action, context) -> context, (action, context) -> { });
+    }
+
+    /**
+     * Authorizes each tagging action a creation needs for each set of tags: {@code identity} first, where the caller's
+     * identity policies are checked here, then the bucket's policy. The tagging action is offered its tag keys alone, as
+     * the enforcement filter offers them, plus what {@code offered} adds to each context.
+     */
+    private void authorizeTaggingChecks(String bucket, String key, List<RequestTagChecks.TaggingCheck> checks,
+                                        S3Service.RequestAuthorization authorization,
+                                        BiFunction<String, Map<String, List<String>>, Map<String, List<String>>> offered,
+                                        BiConsumer<String, Map<String, List<String>>> identity) {
+        for (RequestTagChecks.TaggingCheck check : checks) {
+            for (Map<String, List<String>> tagContext : check.contexts()) {
+                Map<String, List<String>> context = offered.apply(check.action(), tagContext);
+                identity.accept(check.action(), context);
                 s3Service.authorizeObjectCreationSetting(bucket, key, check.action(),
                         authorization.withoutRequestKeys(), context);
             }
@@ -3311,7 +3317,18 @@ public class S3Controller {
     // --- Object Tagging ---
 
     private Response handlePutObjectTagging(String bucket, String key, String versionId, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        Map<String, String> tags = parseTaggingXml(new String(body, StandardCharsets.UTF_8));
+        return withVersionId(Response.ok(), s3Service.putObjectTagging(bucket, key, versionId, tags)).build();
+    }
+
+    private static Map<String, String> parseTaggingXml(String xml) {
+        // The S3 API reference for PutObjectTagging and POST Object gives the document as Tagging holding a TagSet of
+        // Tags, and an object at most 10 tags; a document that does not parse whole, or lacks that shape, is MalformedXML.
+        XmlParser.XmlElement root = XmlParser.parseDocumentElementTree(xml);
+        if (root == null || !"Tagging".equals(root.name()) || root.child("TagSet") == null) {
+            throw new AwsException("MalformedXML",
+                    "The XML you provided was not well-formed or did not validate against our published schema", 400);
+        }
         // S3's model requires a tag's Value, so a tag lacking one fails its schema; <Value/> is an empty value.
         if (XmlParser.extractGroups(xml, "Tag").stream().anyMatch(tag -> !tag.containsKey("Value"))) {
             throw new AwsException("MalformedXML",
@@ -3319,8 +3336,38 @@ public class S3Controller {
         }
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
-        Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
-        return withVersionId(Response.ok(), s3Service.putObjectTagging(bucket, key, versionId, tags)).build();
+        return UrlEncodedTags.requireWithinLimit(XmlTags.parse(xml, "Tag", "Key", "Value"));
+    }
+
+    /**
+     * Authorizes the tags a POST upload sets as a PutObject's x-amz-tagging header is ({@link #authorizeObjectCreation}):
+     * the upload's own action, which the form credential's policies were offered the keys of the tags for with the
+     * rest of its checks, by the bucket's policy too, and the tagging action the tag-on-create table gives them, by both.
+     * {@code conditions} are the upload's own with those keys, and {@code signing} how the form is signed, whose keys
+     * the tagging action takes as the upload's own check has them.
+     */
+    private void authorizePostTags(String bucket, String key, RequestTagChecks checks, String formCredential,
+                                   String region, String sessionToken, RequestSigning signing,
+                                   Map<String, List<String>> conditions) {
+        boolean signed = formCredential != null;
+        S3Service.RequestAuthorization authorization = fromHere(signed
+                ? new S3Service.RequestAuthorization(true, SigV4CredentialScope.accessKeyId(formCredential).orElse(""),
+                        sessionToken)
+                : S3Service.RequestAuthorization.unsigned());
+        String resource = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
+        if (!checks.own().isEmpty()) {
+            s3Service.authorizeObjectWrite(bucket, key, null, IamAuthorizedActions.postObjectFields(), authorization,
+                    conditions);
+        }
+        authorizeTaggingChecks(bucket, key, checks.tagging(), authorization,
+                (action, context) -> signing == null ? context
+                        : IamConditionContextResolver.withSigningKeys(context, signing, List.of(action)),
+                (action, context) -> {
+                    if (signed) {
+                        iamEnforcementFilter.authorizePostObjectTagging(formCredential, action, resource, region,
+                                context);
+                    }
+                });
     }
 
     private Response handleGetObjectTagging(String bucket, String key, String versionId) {
@@ -4706,27 +4753,40 @@ public class S3Controller {
         String credential = lcFields.get("x-amz-credential");
         rejectUnknownPostRegion(credential);
         rejectClosedPostAccount(credential);
+        String formCredential = credential == null || credential.isEmpty() ? null : AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
         // The form's KMS key is read as the header of the operation its fields are is (postObjectFields: PutObject),
         // where S3 reads it: in the bucket's Region and the account of the form's credential, the caller's, read as a
         // request of that account, as KMS reads a caller's own keys, the AWS managed key under alias/aws/s3 included.
         // A form naming none is read in the request's.
         String formAccount = credential == null || credential.isEmpty() ? requestContext.getAccountId()
-                : iamEnforcementFilter.credentialAccountId(AccountResolver.SIGV4_SCHEME + " Credential=" + credential);
+                : iamEnforcementFilter.credentialAccountId(formCredential);
         String bucketRegion = s3Service.findBucketRegion(bucket).orElse(null);
         Map<String, List<String>> requestConditions = new HashMap<>(requestContext.asAccount(formAccount,
                 () -> conditionContextResolver.withFoundResourceArns(IamAuthorizedActions.postObjectFields(),
                         S3ObjectActions.encryptionConditions(encryption, kmsKeyId), null, bucketRegion)));
+        RequestSigning formSigning = null;
         if (credential != null && !credential.isEmpty()) {
             // A form naming a credential is decided as its principal below, so it is a presigned POST to a policy,
             // signed in the form: "presigned POSTs use POST authentication", its date in its x-amz-date field. That
             // holds whatever else the form leaves out, or leaving a field out would pass a policy's Deny of POST.
-            requestConditions = IamConditionContextResolver.withSigningKeys(requestConditions,
-                    RequestSigning.postForm(AccountResolver.SIGV4_SCHEME, lcFields.get("x-amz-date"),
-                            clock.instant()), IamAuthorizedActions.postObject());
+            formSigning = RequestSigning.postForm(AccountResolver.SIGV4_SCHEME, lcFields.get("x-amz-date"),
+                    clock.instant());
+            requestConditions = IamConditionContextResolver.withSigningKeys(requestConditions, formSigning,
+                    IamAuthorizedActions.postObject());
             // Only a form S3 reads as signed names its signature version.
             requestConditions.remove(S3SignatureConditions.SIGNATURE_VERSION);
         }
         requestConditions.putAll(S3SignatureConditions.post(lcFields));
+        String taggingXml = lcFields.get(IamAuthorizedActions.postObjectTaggingField());
+        Map<String, String> formTags = taggingXml == null || taggingXml.isBlank()
+                ? null : parseTaggingXml(taggingXml);
+        // The form's tags are one set, so one reading of them: every check of the upload is offered its tag keys, as a
+        // PutObject's own checks are.
+        Optional<RequestTagChecks> formChecks = formTags == null || formTags.isEmpty() ? Optional.empty()
+                : RequestTagChecks.ofTagSet(IamAuthorizedActions.postObjectFields(),
+                        IamAuthorizedActions.postObjectTaggingHeader(), formTags);
+        requestConditions = withRequestTags(requestConditions,
+                formChecks.map(RequestTagChecks::own).orElse(List.of())).getFirst();
         boolean signedForm = isSignedPost(lcFields);
         String formPolicy = lcFields.get("policy");
         boolean hasPolicy = formPolicy != null && !formPolicy.isEmpty();
@@ -4740,7 +4800,7 @@ public class S3Controller {
         String formRegion = credential == null || credential.isEmpty() ? null
                 : regionResolver.resolveRegionFromPresignedCredential(credential);
         if (credential != null && !credential.isEmpty()) {
-            iamEnforcementFilter.authorizePostObject(AccountResolver.SIGV4_SCHEME + " Credential=" + credential,
+            iamEnforcementFilter.authorizePostObject(formCredential,
                     S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key), formRegion,
                     requestConditions);
         }
@@ -4756,7 +4816,6 @@ public class S3Controller {
             } else if (s3Service.checksAccess()) {
                 // IAM has decided the form's credential above, unless it names no key and scope IAM can read, which
                 // IAM leaves undecided and which is refused as under enforce-auth, or a key IAM does not hold.
-                String formCredential = AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
                 Optional<String> formKey = SigV4CredentialScope.accessKeyId(formCredential);
                 if (formKey.isEmpty() || SigV4CredentialScope.serviceName(formCredential).isEmpty()) {
                     throw new AwsException("AccessDenied", "Access Denied", 403);
@@ -4797,7 +4856,6 @@ public class S3Controller {
         // (IamEnforcementFilter#authorizeForwarded), with the Region and partition the credential names, as a request
         // signed for them runs in. A refusal is recorded as the POST's own are.
         if (credential != null && !credential.isEmpty()) {
-            String formCredential = AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
             Supplier<S3Service.NamedKmsKey> formKey = () -> creationKmsKey(bucket, key, lcFields::get, null);
             try {
                 inRegion(formRegion, () -> authorizeKmsKeys(formCredential, IamAuthorizedActions.postObjectFields(),
@@ -4809,6 +4867,11 @@ public class S3Controller {
                 }
                 throw e;
             }
+        }
+
+        if (formChecks.isPresent()) {
+            authorizePostTags(bucket, key, formChecks.get(), formCredential, formRegion,
+                    lcFields.get("x-amz-security-token"), formSigning, requestConditions);
         }
 
         String previousAccessKey = requestContext.getAccessKeyId();
@@ -4834,6 +4897,7 @@ public class S3Controller {
                     .withSseCustomerAlgorithm(lcFields.get("x-amz-server-side-encryption-customer-algorithm"))
                     .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
                     .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5"))
+                    .withTagging(formTags)
                     .withWebsiteRedirectLocation(S3Service.validatedWebsiteRedirectLocation(
                             lcFields.get("x-amz-website-redirect-location"))));
         } finally {
@@ -5028,7 +5092,7 @@ public class S3Controller {
             return;
         }
         String akid = accountResolver.extractPresignedAccessKeyId(credential);
-        String accountId = AccountResolver.isAccountId(akid) ? akid : iamService.resolveAccountId(akid).orElse(null);
+        String accountId = AccountResolver.isAccountId(akid) ? akid : iamService.requestAccountOf(akid).orElse(null);
         if (closedAccountLookup.get().isClosed(accountId)) {
             throw IamEnforcementFilter.unrecognizedClientException("s3");
         }

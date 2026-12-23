@@ -56,7 +56,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -75,6 +74,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private static final List<String> CONDITION_FIELDS = List.of("path-pattern", "host-header", "http-header",
             "http-request-method", "query-string", "source-ip");
     private static final Logger LOG = Logger.getLogger(ElbV2Service.class);
+    private static final String ONE_CERTIFICATE_REQUIRED = "You must provide exactly one certificate.";
     private static final String DEFAULT_SSL_POLICY = "ELBSecurityPolicy-2016-08";
     private static final String DEFAULT_GRPC_MATCHER = "12";
     private static final Pattern GRPC_MATCHER = Pattern.compile("[0-9]{1,2}(?:-[0-9]{1,2})?(?:,[0-9]{1,2}(?:-[0-9]{1,2})?)*");
@@ -1011,6 +1011,15 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     LoadBalancer getLoadBalancer(String region, String arn) {
         return loadBalancers.getOrDefault(region, Map.of()).get(arn);
+    }
+
+    /**
+     * Whether the load balancer is a Network Load Balancer with nodes in its VPC, which serve its TLS listeners. It is
+     * read in the account its ARN names, whichever account the calling thread acts as.
+     */
+    boolean hasNetworkNodes(String region, String arn) {
+        LoadBalancer lb = getLoadBalancerForListener(region, arn, arn);
+        return addresses != null && lb != null && "network".equals(lb.getType()) && addresses.inVpc(lb);
     }
 
     /**
@@ -2007,7 +2016,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             dataPlane.recompileRules(listenerArn, () -> getListenerRules(region, listenerArn));
         }
         Listener modified = requireListener(region, listenerArn);
-        if (port != null || protocol != null) {
+        if (port != null || protocol != null || (certificates != null && "TLS".equalsIgnoreCase(modified.getProtocol()))) {
             serveNodes(region, modified.getLoadBalancerArn(), Set.of());
         }
         return modified;
@@ -2529,7 +2538,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private static void requireOneDefaultCertificate(List<String> certificates) {
         if (certificates != null && certificates.size() > 1) {
             throw new AwsException("ValidationError",
-                    "You must provide exactly one certificate.", 400);
+                    ONE_CERTIFICATE_REQUIRED, 400);
         }
     }
 
@@ -2726,6 +2735,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     private void requirePublishedCertificates(String region, String protocol, List<String> certificateArns) {
+        if (servesCertificates(protocol) && (certificateArns == null || certificateArns.isEmpty())) {
+            throw new AwsException("InvalidConfigurationRequest", "HTTPS".equalsIgnoreCase(protocol)
+                    ? "An HTTPS listener requires a default certificate." : ONE_CERTIFICATE_REQUIRED, 400);
+        }
         if (certificateResolver != null && certificateArns != null && servesCertificates(protocol)) {
             for (String arn : certificateArns) {
                 if (arn != null && AwsArnUtils.isArn(arn) && "acm".equals(AwsArnUtils.parse(arn).service())
@@ -2733,10 +2746,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     throw new AwsException("CertificateNotFound", "The specified certificate is not available for use.", 400);
                 }
             }
-        }
-        if ("HTTPS".equalsIgnoreCase(protocol) && (certificateArns == null || certificateArns.isEmpty())) {
-            throw new AwsException("InvalidConfigurationRequest",
-                    "An HTTPS listener requires a default certificate.", 400);
         }
     }
 
@@ -2774,10 +2783,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private void requireListenerCertificates(String region, String protocol, List<String> certificateArns) {
         requireCertificates(region, protocol, certificateArns);
-        if ("HTTPS".equalsIgnoreCase(protocol) && (certificateArns == null || certificateArns.isEmpty())) {
-            throw new AwsException("InvalidConfigurationRequest",
-                    "An HTTPS listener requires a default certificate.", 400);
-        }
         requirePublishedCertificates(region, protocol, certificateArns);
     }
 

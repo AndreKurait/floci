@@ -1,7 +1,6 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AccessDeniedMessages;
@@ -148,7 +147,7 @@ class S3ReplicationRole {
         if (object.getTags() != null
                 && S3ControlTagConditionKeys.takes(action, S3ControlTagConditionKeys.EXISTING_OBJECT_TAG)) {
             object.getTags().forEach((key, value) ->
-                    conditions.put(IamConditionContextResolver.EXISTING_OBJECT_TAG_PREFIX + key, List.of(value)));
+                    conditions.put(S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_PREFIX + key, List.of(value)));
         }
         return refusal(roleArn, action, source, objectArn(source, object.getKey()), conditions);
     }

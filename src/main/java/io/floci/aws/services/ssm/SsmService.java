@@ -98,10 +98,16 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             Set.of("Name", "Type", "KeyId", "Path", "Tier", "DataType");
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
     private static final String DEFAULT_SSM_KEY_ID = KmsResourceType.ALIAS.resource("aws/ssm");
-    private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
+    // The SSM model sets no length on Value. The limits are 4 KB Standard and 8 KB Advanced, see
+    // https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html
+    // The unit is characters: the AWS error messages say "4096 characters" and "8192 characters", as a
+    // maintainer confirmed, so a multibyte value is counted by code points, not UTF-8 bytes.
+    private static final int STANDARD_TIER_MAX_VALUE_CHARS = 4096;
+    private static final int ADVANCED_TIER_MAX_VALUE_CHARS = 8192;
     private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
             "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
             "ipv4-address", "ipv6-address", "url", "json", "jsonc");
+    private static final String DEFAULT_PARAMETER_TIER_SETTING = "/ssm/parameter-store/default-parameter-tier";
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
     private static final long ALLOWED_PATTERN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(1);
@@ -139,7 +145,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      */
     private static final Map<String, String> SERVICE_SETTING_DEFAULTS = Map.of(
             "/ssm/documents/console/public-sharing-permission", "Enable",
-            "/ssm/parameter-store/default-parameter-tier", "Standard",
+            DEFAULT_PARAMETER_TIER_SETTING, "Standard",
             "/ssm/parameter-store/high-throughput-enabled", "false",
             "/ssm/managed-instance/activation-tier", "standard",
             "/ssm/managed-instance/default-ec2-instance-management-role", "$None"
@@ -344,19 +350,21 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         name = withoutSurroundingSpaces(name);
         rejectInvalidName(name);
         return writeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern, tier, policies,
-                dataType, lastModifiedUser, region);
+                dataType, lastModifiedUser, region, true);
     }
 
     /**
      * Overwrites a parameter under the name it is stored with, without the name trimming and validation
      * {@code PutParameter} applies, so a CloudFormation rollback can restore a parameter stored before those checks.
+     * That includes the tier value limit: a rollback puts back the value the parameter held, even one stored before
+     * the limit was enforced, because refusing it would leave the stack unable to finish rolling back.
      * Returns the new version.
      */
     public long restoreParameter(String name, String value, String type, String description, String keyId,
                                  String allowedPattern, String tier, List<JsonNode> policies, String dataType,
                                  String region) {
         return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, tier, policies,
-                dataType, null, region);
+                dataType, null, region, false);
     }
 
     /** The policies in {@code PutParameter}'s {@code Policies} text, or null when the request has none. */
@@ -381,7 +389,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private long writeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                                 String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
-                                String region) {
+                                String region, boolean enforceValueLimit) {
         if (overwrite && tags != null && !tags.isEmpty()) {
             throw new AwsException("ValidationException",
                     "Invalid request: tags and overwrite can't be used together. To create a "
@@ -426,7 +434,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         // Same monitor as the other synchronized SSM writers: the version read and the write are one step.
         synchronized (this) {
             stored = storeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern,
-                    tier, policies, dataType, lastModifiedUser, region);
+                    tier, policies, dataType, lastModifiedUser, region, enforceValueLimit);
         }
         // A new parameter starts at version 1, an overwrite never does.
         eventPublisher.parameterChanged(stored.getVersion() == 1 ? "Create" : "Update", stored, region);
@@ -436,7 +444,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private Parameter storeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                                 String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
-                                String region) {
+                                String region, boolean enforceValueLimit) {
         String storageKey = regionKey(region, name);
         Parameter existing = parameterStore.get(storageKey).orElse(null);
 
@@ -469,15 +477,28 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         } else {
             parameter.setPolicies(policies.isEmpty() ? null : List.copyOf(policies));
         }
+        if (tier == null) {
+            // UpdateServiceSetting stores any text, so only a tier name counts as the account's default.
+            String accountDefault = getServiceSetting(DEFAULT_PARAMETER_TIER_SETTING, region).getSettingValue();
+            // An overwrite keeps its stored tier, except that Intelligent-Tiering upgrades a Standard parameter
+            // that needs it.
+            if (PARAMETER_TIERS.contains(accountDefault)
+                    && (existing == null || "Intelligent-Tiering".equals(accountDefault))) {
+                tier = accountDefault;
+            }
+        }
         if ("Intelligent-Tiering".equals(tier)) {
             boolean advanced = (existing != null && "Advanced".equals(tierOf(existing)))
                     || parameter.getPolicies() != null
-                    || value.getBytes(StandardCharsets.UTF_8).length > STANDARD_TIER_MAX_VALUE_BYTES;
+                    || characterCount(value) > STANDARD_TIER_MAX_VALUE_CHARS;
             tier = advanced ? "Advanced" : "Standard";
         }
         // AWS never moves an Advanced parameter back to Standard behind an overwrite that omits the tier
         // or asks for Intelligent-Tiering.
         parameter.setTier(tier != null ? tier : existing != null ? tierOf(existing) : "Standard");
+        if (enforceValueLimit) {
+            rejectValueOverTierLimit(parameter.getTier(), value);
+        }
         parameter.setArn(parameterArn(name, region));
         parameter.setEncryptedValue(encryptedValueOf(parameter, region));
         parameter.setLastModifiedDate(Instant.now());
@@ -1035,6 +1056,25 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     /** The account the current request acts in; parameter storage is partitioned by it. */
     String accountId() {
         return regionResolver.getAccountId();
+    }
+
+    private static int characterCount(String value) {
+        return value.codePointCount(0, value.length());
+    }
+
+    private static void rejectValueOverTierLimit(String tier, String value) {
+        boolean advanced = "Advanced".equals(tier);
+        int limit = advanced ? ADVANCED_TIER_MAX_VALUE_CHARS : STANDARD_TIER_MAX_VALUE_CHARS;
+        if (characterCount(value) > limit) {
+            throw new AwsException("ValidationException", advanced
+                    ? "The specified parameter value is too large. Advanced-tier parameters support a maximum"
+                            + " parameter value of " + limit + " characters."
+                    : "Standard tier parameters support a maximum parameter value of " + limit
+                            + " characters. To create a larger parameter value, upgrade the parameter to use"
+                            + " the advanced-parameter tier. For more information, see"
+                            + " https://docs.aws.amazon.com/systems-manager/latest/userguide/"
+                            + "parameter-store-advanced-parameters.html", 400);
+        }
     }
 
     /** Parameters stored before Floci kept a tier are Standard, as AWS defaults them. */

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -126,7 +127,7 @@ public class LambdaPackageAccess {
         Map<String, List<String>> call = IamEnforcementFilter.withForwardedCall(
                 conditions.existingObjectTags(action, object, versionId), LAMBDA);
         if (GET_OBJECT_VERSION.equals(action)) {
-            call.put(IamConditionContextResolver.VERSION_ID, List.of(versionId));
+            call.putAll(S3ObjectActions.versionConditions(action, versionId));
         }
         switch (caller) {
             case Caller.Signer signer -> {

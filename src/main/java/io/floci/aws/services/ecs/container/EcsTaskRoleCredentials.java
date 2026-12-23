@@ -87,6 +87,21 @@ public class EcsTaskRoleCredentials {
      */
     public synchronized Optional<String> issue(String workloadArn, String roleArn, String accountId,
                                                String sessionName, String sessionPolicy, Instant now) {
+        return issue(workloadArn, roleArn, accountId, sessionName, sessionPolicy, false, now);
+    }
+
+    /**
+     * As {@link #issue(String, String, String, String, Instant)}, for a workload whose containers can run on while
+     * Floci restarts: the session it had from the previous process is still its current one.
+     */
+    public synchronized Optional<String> issueAcrossRestarts(String workloadArn, String roleArn, String accountId,
+                                                             String sessionName, Instant now) {
+        takeOver(workloadArn, accountId);
+        return issue(workloadArn, roleArn, accountId, sessionName, null, true, now);
+    }
+
+    private Optional<String> issue(String workloadArn, String roleArn, String accountId, String sessionName,
+                                   String sessionPolicy, boolean outlivesFloci, Instant now) {
         Issued current = workloadArn == null ? null : byWorkloadArn.get(workloadArn);
         if (current != null && (!current.session.getRoleArn().equals(roleArn)
                 || !current.session.getOriginAccountId().equals(accountId)
@@ -113,8 +128,7 @@ public class EcsTaskRoleCredentials {
                 }
                 return false;
             });
-            long rotationWindow = Math.min(ROTATE_WITHIN_SECONDS, ttlSeconds / 10);
-            if (current.session.getExpiration().isAfter(now.plusSeconds(rotationWindow))) {
+            if (current.session.getExpiration().isAfter(now.plusSeconds(rotationWindowSeconds()))) {
                 return Optional.of(current.path);
             }
         }
@@ -123,6 +137,7 @@ public class EcsTaskRoleCredentials {
                 "ASIA" + random(UPPER_ALPHANUMERIC, 16), randomBase64(30), randomBase64(48),
                 roleArn, now.plusSeconds(ttlSeconds), sessionPolicy, accountId);
         session.setEcsTaskArn(workloadArn);
+        session.setWorkloadOutlivesFloci(outlivesFloci);
         session.setRoleSessionName(sessionName);
         if (role.get().getRoleId() != null) {
             session.setAssumedRoleId(role.get().getRoleId() + ":" + sessionName);
@@ -144,6 +159,11 @@ public class EcsTaskRoleCredentials {
         return Optional.of(path);
     }
 
+    /** How long before a session ends the next one is minted, which a workload handed its sessions must ask within. */
+    public long rotationWindowSeconds() {
+        return Math.min(ROTATE_WITHIN_SECONDS, ttlSeconds / 10);
+    }
+
     /**
      * Resolves the active session addressed by its relative URI path, for the endpoint handler. A renewal keeps the
      * session policy the session was issued under.
@@ -155,7 +175,7 @@ public class EcsTaskRoleCredentials {
         }
         return issue(issued.session.getEcsTaskArn(), issued.session.getRoleArn(),
                 issued.session.getOriginAccountId(), issued.session.getRoleSessionName(),
-                issued.session.getSessionPolicyDocument(), now)
+                issued.session.getSessionPolicyDocument(), issued.session.isWorkloadOutlivesFloci(), now)
                 .map(renewedPath -> byPath.get(renewedPath).session);
     }
 
@@ -168,6 +188,29 @@ public class EcsTaskRoleCredentials {
         if (issued != null) {
             revoke(issued);
         }
+    }
+
+    /** {@link #revoke(String)} for a workload of {@link #issueAcrossRestarts}, a previous process's sessions included. */
+    public synchronized void revokeAcrossRestarts(String workloadArn, String accountId) {
+        takeOver(workloadArn, accountId);
+        revoke(workloadArn);
+    }
+
+    /** Holds the workload's stored sessions as its own, when this process has issued it none. */
+    private void takeOver(String workloadArn, String accountId) {
+        if (workloadArn == null || accountId == null || byWorkloadArn.containsKey(workloadArn)) {
+            return;
+        }
+        List<SessionCredential> stored = iamService.containerWorkloadSessions(accountId, workloadArn);
+        if (stored.isEmpty()) {
+            return;
+        }
+        SessionCredential session = stored.getLast();
+        String roleId = session.getAssumedRoleId() == null ? null : session.getAssumedRoleId().split(":", 2)[0];
+        Issued issued = new Issued(session, "/v2/credentials/" + UUID.randomUUID(), roleId,
+                new ArrayList<>(stored.subList(0, stored.size() - 1)));
+        byPath.put(issued.path, issued);
+        byWorkloadArn.put(workloadArn, issued);
     }
 
     private void revoke(Issued issued) {
