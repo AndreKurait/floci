@@ -153,6 +153,9 @@ public class LambdaLayerPolicyService {
             if (!statements.removeIf(statement -> Objects.equals(statementId, statement.get("Sid")))) {
                 throw new AwsException("ResourceNotFoundException", NO_POLICY, 404);
             }
+            // "Event Functions that already use the layer version can continue to use it": record who has it while
+            // the policy still shares it with them.
+            layerService.keepForHolders(version);
             version.setPolicy(statements);
             version.setPolicyRevisionId(UUID.randomUUID().toString());
             save(version);

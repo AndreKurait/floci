@@ -36,9 +36,20 @@ public class LambdaLayerVersion {
     private List<Map<String, Object>> policy;
     /** The policy's revision, new on each change of it; null for a version no permission was ever added to. */
     private String policyRevisionId;
+    /**
+     * The accounts whose functions keep running with this version although its policy no longer shares it with them,
+     * because the owner took the permission back or deleted the version while a function of the account had it. The
+     * record is what lets such a function mount the layer when it starts: a function that only holds the ARN, as one
+     * created with an unresolved external layer ARN does, is not on it. An account leaves it with its last function
+     * that has the version.
+     */
+    private List<String> keptForAccounts;
 
     public LambdaLayerVersion() {
     }
+
+    public List<String> getKeptForAccounts() { return keptForAccounts; }
+    public void setKeptForAccounts(List<String> keptForAccounts) { this.keptForAccounts = keptForAccounts; }
 
     public List<Map<String, Object>> getPolicy() { return policy; }
     public void setPolicy(List<Map<String, Object>> policy) { this.policy = policy; }

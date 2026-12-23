@@ -907,9 +907,12 @@ real AWS - an unresolvable one is rejected with `InvalidParameterValueException:
 region. IAM checks use that same layer-version ARN; another
 account's ARN cannot select a same-named layer in the caller's account.
 
-A deleted layer version can no longer be read, listed or attached. As on AWS, the functions and published versions
-that have it keep its content, until the last of them is deleted or gets other layers. A layer's version number is never
-used again, also when all of its versions are deleted.
+A deleted layer version can no longer be read, listed or attached, by its owner or by an account it was shared with.
+As on AWS, the functions and published versions that have it, in any account, keep its content, until the last of
+them is deleted or gets other layers. A layer's version number is never used again, also when all of its versions are
+deleted. When Organizations permanently closes the owner's account, its layers' content and records and the numbers of
+its deleted versions go; when it closes an account whose functions have another account's layer, they let go of it, so
+a deleted version that only they had goes with them.
 
 An ARN naming another account or another partition is answered on the live service by the layer's
 resource policy: an AWS-managed public layer resolves, and everything else is
@@ -959,6 +962,18 @@ layer shared with a caller is only read: `DeleteLayerVersion`, `AddLayerVersionP
 `GetLayerVersionPolicy` and `RemoveLayerVersionPermission` act on the caller's own layer versions alone.
 With IAM enforcement on, the caller's own policies are asked for `lambda:GetLayerVersion` as well, so a
 grant in the layer's policy alone does not let a caller whose own policies do not allow it use the layer.
+
+A function of another account that has a layer version keeps running with it when the owner deletes the version or
+removes the permission, as the developer guide says: "any Event Function that already references the deleted layer
+version continues to run with that layer content" ([Deleting a layer
+version](https://docs.aws.amazon.com/lambda/latest/dg/creating-deleting-layers.html)), and "Event Functions that
+already use the layer version can continue to use it" ([Controlling access to Lambda
+layers](https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html)). Floci records, with the layer version,
+the accounts that had a function with it and that its policy shared it with at that moment, and mounts the version for
+those accounts only. A function that merely holds the ARN, as one made with `accept-external-layer-arns` does, is not
+given a layer that was never shared with its account. An account is dropped from the record with its last function
+that has the version, and a deleted version goes with the last function of any account that has it. Nothing new can
+attach the version: the deletion hides it from every request, and a removed permission refuses new attachments.
 
 **Layers under IAM enforcement:** `CreateFunction` and `UpdateFunctionConfiguration` are also
 checked as `lambda:GetLayerVersion` on each layer version their `Layers` give, as the developer
