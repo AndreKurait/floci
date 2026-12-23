@@ -781,6 +781,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // 3. Copy layer contents into /opt (layers are merged in order)
         if (fn.getLayers() != null && !fn.getLayers().isEmpty()) {
             for (String layerArn : fn.getLayers()) {
+                if (AwsManagedLayers.find(layerArn).isPresent()) {
+                    // Floci has no content of a layer AWS publishes: its extension needs none, or the relay below serves it.
+                    continue;
+                }
                 LambdaLayerVersion layer = layerService.resolveLayerByArnForAccount(
                         layerArn, lambdaAccountId, lambdaRegion);
                 if (provisioned && (layer == null || layer.getCodeLocalPath() == null
