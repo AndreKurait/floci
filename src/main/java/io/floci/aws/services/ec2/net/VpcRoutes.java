@@ -527,14 +527,21 @@ public final class VpcRoutes {
                 // The device to router $1 named $2, from the address the namespace reaches it at, set as $src: its own on
                 // the network the router is on, as a blackhole of the last run may still cover the router's address.
                 .append("tunnel() {\n")
-                .append("  src=$(ip -4 route show match \"$1\" proto kernel | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'")
-                .append(" | head -n 1)\n")
+                .append("  link=$(ip -4 route show match \"$1\" proto kernel")
+                .append(" | sed -n 's/.* dev \\([^ ]*\\) .*src \\([0-9.]*\\).*/\\1 \\2/p' | head -n 1)\n")
+                .append("  src=${link#* }\n")
                 .append("  [ -n \"$src\" ] || src=$(ip -4 route get \"$1\"")
                 .append(" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')\n")
                 .append("  [ -n \"$src\" ] || return 1\n")
                 .append("  case \"$(ip -d link show \"$2\" 2>/dev/null)\" in\n")
                 .append("    *\"remote $1 local $src \"*) ;;\n")
-                .append("    *) ip link del \"$2\" 2>/dev/null; ip link add \"$2\" type ipip local \"$src\" remote \"$1\"")
+                // The kernel sizes the device by its route to the router, and as for an MTU of 1500 where such a
+                // blackhole hides that: so by the link, less the outer IP header.
+                .append("    *) mtu=\n")
+                .append("      [ -z \"$link\" ] || mtu=$(ip link show dev \"${link% *}\"")
+                .append(" | sed -n 's/.* mtu \\([0-9]*\\) .*/\\1/p')\n")
+                .append("      ip link del \"$2\" 2>/dev/null\n")
+                .append("      ip link add \"$2\" ${mtu:+mtu $((mtu - 20))} type ipip local \"$src\" remote \"$1\"")
                 .append(" || return 1 ;;\n")
                 .append("  esac\n")
                 .append("  ip addr replace \"$src/32\" dev \"$2\" && ip link set \"$2\" up && tunnels=\"$tunnels $2 \"\n")

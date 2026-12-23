@@ -504,13 +504,17 @@ class Ec2InstanceRoutesTest {
                   return 0
                 }
                 tunnel() {
-                  src=$(ip -4 route show match "$1" proto kernel | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p' | head -n 1)
+                  link=$(ip -4 route show match "$1" proto kernel | sed -n 's/.* dev \\([^ ]*\\) .*src \\([0-9.]*\\).*/\
+                \\1 \\2/p' | head -n 1)
+                  src=${link#* }
                   [ -n "$src" ] || src=$(ip -4 route get "$1" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')
                   [ -n "$src" ] || return 1
                   case "$(ip -d link show "$2" 2>/dev/null)" in
                     *"remote $1 local $src "*) ;;
-                    *) ip link del "$2" 2>/dev/null; ip link add "$2" type ipip local "$src" remote "$1" || return \
-                1 ;;
+                    *) mtu=
+                      [ -z "$link" ] || mtu=$(ip link show dev "${link% *}" | sed -n 's/.* mtu \\([0-9]*\\) .*/\\1/p')
+                      ip link del "$2" 2>/dev/null
+                      ip link add "$2" ${mtu:+mtu $((mtu - 20))} type ipip local "$src" remote "$1" || return 1 ;;
                   esac
                   ip addr replace "$src/32" dev "$2" && ip link set "$2" up && tunnels="$tunnels $2 "
                 }
