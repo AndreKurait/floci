@@ -1538,7 +1538,7 @@ public class IamQueryHandler {
         iamService.updateRole(getParam(params, "RoleName"),
                 getParam(params, "Description"),
                 getIntParam(params, "MaxSessionDuration", 0));
-        return Response.ok(AwsQueryResponse.envelopeNoResult("UpdateRole", AwsNamespaces.IAM)).build();
+        return Response.ok(AwsQueryResponse.envelopeEmptyResult("UpdateRole", AwsNamespaces.IAM)).build();
     }
 
     /**
@@ -1747,7 +1747,7 @@ public class IamQueryHandler {
             }
         }
         iamService.putAccountProperties(properties);
-        return Response.ok(AwsQueryResponse.envelopeNoResult("PutAccountProperties",
+        return Response.ok(AwsQueryResponse.envelopeEmptyResult("PutAccountProperties",
                 AwsNamespaces.IAM)).build();
     }
 
