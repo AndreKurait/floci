@@ -357,24 +357,28 @@ class LambdaEventSourceMappingCfnProvisionerTest {
     /** A registry an update does not name stays, so the one the template dropped is named as an empty structure. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "true | none | {'SchemaRegistryConfig':{}}",
-        "true | {'ConsumerGroupId':'g'} | {'ConsumerGroupId':'g','SchemaRegistryConfig':{}}",
-        "true | {'SchemaRegistryConfig':{'EventRecordFormat':'JSON'}} "
+        "AmazonManagedKafkaEventSourceConfig | true | none | {'SchemaRegistryConfig':{}}",
+        "AmazonManagedKafkaEventSourceConfig | true | {'ConsumerGroupId':'g'} "
+                + "| {'ConsumerGroupId':'g','SchemaRegistryConfig':{}}",
+        "AmazonManagedKafkaEventSourceConfig | true | {'SchemaRegistryConfig':{'EventRecordFormat':'JSON'}} "
                 + "| {'SchemaRegistryConfig':{'EventRecordFormat':'JSON'}}",
-        "false | {'ConsumerGroupId':'g'} | {'ConsumerGroupId':'g'}",
-        "false | none | null",
+        "AmazonManagedKafkaEventSourceConfig | false | {'ConsumerGroupId':'g'} | {'ConsumerGroupId':'g'}",
+        "AmazonManagedKafkaEventSourceConfig | false | none | null",
+        "SelfManagedKafkaEventSourceConfig | true | none | {'SchemaRegistryConfig':{}}",
+        "SelfManagedKafkaEventSourceConfig | false | {'ConsumptionMode':'Queue'} | {'ConsumptionMode':'Queue'}",
     })
-    void aSchemaRegistryTheUpdateDropsIsEmptied(boolean declaredBefore, String given, String expected) {
+    void aSchemaRegistryTheUpdateDropsIsEmptied(String property, boolean declaredBefore, String given,
+                                                String expected) {
         ObjectNode props = mapper.createObjectNode();
         props.put("FunctionName", "my-function");
         if (!"none".equals(given)) {
-            props.set("AmazonManagedKafkaEventSourceConfig", mapper.readTree(given.replace('\'', '"')));
+            props.set(property, mapper.readTree(given.replace('\'', '"')));
         }
         ProvisionContext context = ctx(true, "existing-esm-uuid");
-        when(context.previouslyDeclared("AmazonManagedKafkaEventSourceConfig")).thenReturn(declaredBefore);
+        when(context.previouslyDeclared(property)).thenReturn(declaredBefore);
 
         assertEquals(mapper.readValue(expected.replace('\'', '"'), Map.class),
-                provisionAndCaptureUpdateRequest(props, context).get("AmazonManagedKafkaEventSourceConfig"));
+                provisionAndCaptureUpdateRequest(props, context).get(property));
     }
 
     /** An empty structure is how UpdateEventSourceMapping is asked to remove one. */

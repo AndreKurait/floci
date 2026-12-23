@@ -2222,6 +2222,15 @@ of a cluster, or of a VPC connection, as `EventSourceArn`, one topic in `Topics`
   `SchemaValidationConfigs`, and no `AccessConfigs` for AWS Glue. Floci never reads from the
   registry, and does not check that the execution role may.
 
+### SelfManagedKafkaEventSourceConfig (self-managed Apache Kafka only)
+
+A mapping with a `SelfManagedEventSource` has the settings above under this name, and a
+`ConsumptionMode` that cannot change after the mapping is created. In
+[`Queue` mode](https://docs.aws.amazon.com/lambda/latest/dg/polling-kafka-queue.html)
+`StartingPosition`, `StartingPositionTimestamp`, `MaximumBatchingWindowInSeconds` and a
+`MaximumRetryAttempts` of `-1` are rejected, and `MaximumRetryAttempts` is `0` when none is given.
+The responses hold a `ConsumptionMode` only when one was given; it is `Stream` otherwise.
+
 ### MetricsConfig
 
 `CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
@@ -2418,7 +2427,7 @@ of `{}` or with an empty `Filters` array clears any existing filters.
     CloudFormation `AWS::Lambda::EventSourceMapping` resources forward
     `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `TumblingWindowInSeconds`,
     `ScalingConfig`, `ProvisionedPollerConfig`, `LoggingConfig`, `MetricsConfig`, `KmsKeyArn`,
-    `AmazonManagedKafkaEventSourceConfig` and `DestinationConfig`, so a stack-created mapping behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
+    `AmazonManagedKafkaEventSourceConfig`, `SelfManagedKafkaEventSourceConfig` and `DestinationConfig`, so a stack-created mapping behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
     forward only the queue or stream, `BatchSize` and `Enabled`, so any other
     event property, `FilterCriteria` included, is dropped.
 

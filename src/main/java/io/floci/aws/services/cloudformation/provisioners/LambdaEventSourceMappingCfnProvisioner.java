@@ -36,6 +36,9 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
     // Structures an update leaves as they are for a null, and removes for an empty one.
     private static final List<String> EMPTIED_STRUCTURES = List.of("ProvisionedPollerConfig", "LoggingConfig");
 
+    private static final List<String> KAFKA_CONFIGS =
+            List.of("AmazonManagedKafkaEventSourceConfig", "SelfManagedKafkaEventSourceConfig");
+
     private final LambdaService lambdaService;
     private final CfnOperationCaller operationCaller;
 
@@ -91,7 +94,8 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         }
 
         for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig",
-                "ProvisionedPollerConfig", "LoggingConfig", "AmazonManagedKafkaEventSourceConfig")) {
+                "ProvisionedPollerConfig", "LoggingConfig", "AmazonManagedKafkaEventSourceConfig",
+                "SelfManagedKafkaEventSourceConfig")) {
             if (props != null && props.has(name)) {
                 JsonNode resolved = ctx.engine().resolveNode(props.get(name));
                 if (resolved == null || resolved.isNull() || (resolved.isString() && resolved.stringValue(null).isEmpty())) {
@@ -178,8 +182,10 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
                 req.putIfAbsent(name, Map.of());
             }
         }
-        if (ctx.previouslyDeclared("AmazonManagedKafkaEventSourceConfig")) {
-            emptyDroppedSchemaRegistry(req, "AmazonManagedKafkaEventSourceConfig");
+        for (String name : KAFKA_CONFIGS) {
+            if (ctx.previouslyDeclared(name)) {
+                emptyDroppedSchemaRegistry(req, name);
+            }
         }
         if (ctx.previouslyDeclared("BatchSize")) {
             // A null batch size keeps the current one, so a dropped one is set back to the default of the
@@ -248,7 +254,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
 
     /**
      * Asks for the schema registry the template no longer gives to be removed. An update leaves a registry it does not
-     * name as it is, and cannot change the consumer group, the other member, which stays when it is dropped.
+     * name as it is, and cannot change the consumer group or consumption mode, which stay when they are dropped.
      */
     private static void emptyDroppedSchemaRegistry(Map<String, Object> req, String name) {
         Map<Object, Object> config = new HashMap<>();

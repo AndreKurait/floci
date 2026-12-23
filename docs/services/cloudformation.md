@@ -1804,8 +1804,9 @@ An `AWS::Lambda::EventSourceMapping`'s dropped `BatchSize` goes back to the defa
 queue, 100 for the others), its dropped `Enabled` enables the mapping, its dropped `ParallelizationFactor`
 goes back to 1 and its dropped `TumblingWindowInSeconds` to 0. Its dropped `ProvisionedPollerConfig` ends
 provisioned mode, its dropped `LoggingConfig` is removed and its dropped `KmsKeyArn` leaves its
-`FilterCriteria` without a key. A dropped `AmazonManagedKafkaEventSourceConfig`, or its dropped
-`SchemaRegistryConfig`, removes the schema registry; the consumer group stays, as Lambda cannot change it. The
+`FilterCriteria` without a key. A dropped `AmazonManagedKafkaEventSourceConfig` or
+`SelfManagedKafkaEventSourceConfig`, or its dropped `SchemaRegistryConfig`, removes the schema registry; the consumer
+group and the consumption mode stay, as Lambda cannot change them. The
 brokers of a self-managed Kafka cluster may be given as `KafkaBootstrapServers`, the template's name for them, or as
 the API's `KAFKA_BOOTSTRAP_SERVERS`. An `AWS::Lambda::Url`'s dropped `InvokeMode` goes back to `BUFFERED`.
 An update that drops a `PrefixList`'s `AddressFamily` or `PrefixListName`, or a `Route`'s or

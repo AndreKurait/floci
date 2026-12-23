@@ -80,7 +80,7 @@ class CloudFormationUnpolledEventSourceMappingIntegrationTest {
     void aStackMapsASelfManagedKafkaClusterByTheTemplatesNameForItsBrokers() {
         String source = """
                 "SelfManagedEventSource": {"Endpoints": {"KafkaBootstrapServers": ["broker-1.example.com:9092"]}},
-                "Topics": ["orders"], "StartingPosition": "LATEST"
+                "Topics": ["orders"], "SelfManagedKafkaEventSourceConfig": {"ConsumptionMode": "Queue"}
                 """;
         create(source);
         assertEquals(List.of("broker-1.example.com:9092"),
@@ -88,6 +88,8 @@ class CloudFormationUnpolledEventSourceMappingIntegrationTest {
 
         update(source + ", \"BatchSize\": 50", "UPDATE_COMPLETE");
         assertEquals(50, mapping().getInt("BatchSize"));
+        assertEquals("Queue", mapping().getString("SelfManagedKafkaEventSourceConfig.ConsumptionMode"));
+        assertEquals(0, mapping().getInt("MaximumRetryAttempts"));
     }
 
     private void create(String properties) {

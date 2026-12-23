@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +27,7 @@ class KafkaEventSourceSettingsTest {
     private static final String MSK = "arn:aws:kafka:us-east-1:000000000000:cluster/c/abcd1234-5678";
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String MANAGED = "AmazonManagedKafkaEventSourceConfig";
+    private static final String SELF_MANAGED = "SelfManagedKafkaEventSourceConfig";
     private static final String GLUE = "arn:aws:glue:us-east-1:000000000000:registry/r";
     private static final String SECRET = "arn:aws:secretsmanager:us-east-1:000000000000:secret:s";
     private static final String MALFORMED_URI = "Malformed SchemaRegistryURI provided. Please provide a valid URI or "
@@ -149,12 +151,66 @@ class KafkaEventSourceSettingsTest {
                 created("{'SchemaRegistryConfig':{}}"), null));
     }
 
-    @Test
-    void anotherSourceHasNoSettingsOfAnMskCluster() {
-        String message = MANAGED + " is only supported for Amazon MSK event source mappings";
+    // ─────────── Self-managed clusters ───────────
 
-        assertRefused(message, () -> KafkaEventSourceSettings.created(request("{}"), QUEUE));
-        assertRefused(message, () -> KafkaEventSourceSettings.created(request("{}"), null));
+    @Test
+    void aSelfManagedClusterHasTheSameSettingsAndAConsumptionMode() {
+        EventSourceMapping mapping = selfManaged("{'ConsumerGroupId':'g','ConsumptionMode':'Queue',"
+                + "'SchemaRegistryConfig':" + CONFLUENT + "}");
+        assertEquals("Queue", mapping.getKafkaConfig().getConsumptionMode());
+        assertEquals(read(CONFLUENT), mapping.getKafkaConfig().getSchemaRegistryConfig());
+
+        KafkaEventSourceConfig updated = updated(mapping, "{'ConsumptionMode':'Queue','SchemaRegistryConfig':{}}");
+        assertEquals(Arrays.asList("g", "Queue", null), Arrays.asList(updated.getConsumerGroupId(),
+                updated.getConsumptionMode(), updated.getSchemaRegistryConfig()));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{'ConsumptionMode':'Queue'} | Stream",
+        "{'ConsumptionMode':'Stream'} | Queue",
+        "null | Queue",
+    })
+    void theConsumptionModeCannotChange(String created, String other) {
+        EventSourceMapping mapping = selfManaged(created);
+
+        assertRefused("ConsumptionMode cannot be changed after the event source mapping is created",
+                () -> updated(mapping, "{'ConsumptionMode':'" + other + "'}"));
+    }
+
+    @Test
+    void aMappingWithoutAConsumptionModeIsInTheDefaultOne() {
+        assertDoesNotThrow(() -> updated(selfManaged("null"), "{'ConsumptionMode':'Stream'}"));
+        assertThrows(AwsException.class, () -> selfManaged("{'ConsumptionMode':'Batch'}"));
+    }
+
+    @Test
+    void queueModeHasNoStartingPositionBatchingWindowOrEndlessRetries() {
+        KafkaEventSourceConfig queue = new KafkaEventSourceConfig(null, null, "Queue");
+        KafkaEventSourceConfig stream = new KafkaEventSourceConfig(null, null, "Stream");
+
+        for (String member : List.of("StartingPosition", "StartingPositionTimestamp",
+                "MaximumBatchingWindowInSeconds")) {
+            assertRefused(member + " is not supported when ConsumptionMode is Queue",
+                    () -> KafkaEventSourceSettings.requireSupportedInMode(Map.of(member, 1), queue));
+            assertDoesNotThrow(() -> KafkaEventSourceSettings.requireSupportedInMode(Map.of(member, 1), stream));
+        }
+        assertRefused("MaximumRetryAttempts cannot be -1 when ConsumptionMode is Queue",
+                () -> KafkaEventSourceSettings.retryAttempts(-1, queue));
+        assertEquals(Arrays.asList(0, 5, null, -1), Arrays.asList(
+                KafkaEventSourceSettings.retryAttempts(null, queue), KafkaEventSourceSettings.retryAttempts(5, queue),
+                KafkaEventSourceSettings.retryAttempts(null, stream), KafkaEventSourceSettings.retryAttempts(-1, null)));
+    }
+
+    @Test
+    void theSettingsOfOneKindOfSourceAreRefusedForAnother() {
+        String managed = MANAGED + " is only supported for Amazon MSK event source mappings";
+        String selfManaged = SELF_MANAGED + " is only supported for self-managed Apache Kafka event source mappings";
+
+        assertRefused(managed, () -> KafkaEventSourceSettings.created(request(MANAGED, "{}"), QUEUE));
+        assertRefused(managed, () -> KafkaEventSourceSettings.created(request(MANAGED, "{}"), null));
+        assertRefused(selfManaged, () -> KafkaEventSourceSettings.created(request(SELF_MANAGED, "{}"), QUEUE));
+        assertRefused(selfManaged, () -> KafkaEventSourceSettings.created(request(SELF_MANAGED, "{}"), MSK));
     }
 
     // ─────────── Helpers ───────────
@@ -167,20 +223,28 @@ class KafkaEventSourceSettingsTest {
         return mapping;
     }
 
+    private static EventSourceMapping selfManaged(String config) {
+        EventSourceMapping mapping = new EventSourceMapping();
+        mapping.setUuid("mapping-1");
+        mapping.setKafkaConfig(KafkaEventSourceSettings.created(request(SELF_MANAGED, config), null));
+        return mapping;
+    }
+
     private static KafkaEventSourceConfig created(String config) {
-        return KafkaEventSourceSettings.created(request(config), MSK);
+        return KafkaEventSourceSettings.created(request(MANAGED, config), MSK);
     }
 
     private static KafkaEventSourceConfig updated(EventSourceMapping mapping, String config) {
-        return KafkaEventSourceSettings.updated(request(config), mapping);
+        String member = mapping.getEventSourceArn() == null ? SELF_MANAGED : MANAGED;
+        return KafkaEventSourceSettings.updated(request(member, config), mapping);
     }
 
     private static Map<String, Object> registry(String registry) {
         return created("{'SchemaRegistryConfig':" + registry + "}").getSchemaRegistryConfig();
     }
 
-    private static Map<String, Object> request(String config) {
-        return read("{'" + MANAGED + "':" + config + "}");
+    private static Map<String, Object> request(String member, String config) {
+        return read("{'" + member + "':" + config + "}");
     }
 
     /** JSON with single quotes. */

@@ -33,9 +33,19 @@ final class KafkaEventSourceSettings {
     private static final List<String> ACCESS_TYPES = List.of("BASIC_AUTH", "CLIENT_CERTIFICATE_TLS_AUTH",
             "SERVER_ROOT_CA_CERTIFICATE", "OAUTHBEARER_AUTH");
 
+    private static final List<String> CONSUMPTION_MODES = List.of("Stream", "Queue");
+    private static final List<String> NOT_IN_QUEUE_MODE = List.of("StartingPosition", "StartingPositionTimestamp",
+            "MaximumBatchingWindowInSeconds");
+
     private static final String MANAGED = "AmazonManagedKafkaEventSourceConfig";
+    private static final String SELF_MANAGED = "SelfManagedKafkaEventSourceConfig";
 
     private KafkaEventSourceSettings() {
+    }
+
+    /** The member that holds the Kafka settings of a mapping: a self-managed cluster has no event source ARN. */
+    static String member(String eventSourceArn) {
+        return eventSourceArn == null ? SELF_MANAGED : MANAGED;
     }
 
     /** The Kafka settings a create request gives a mapping, or {@code null} for none. */
@@ -45,13 +55,13 @@ final class KafkaEventSourceSettings {
             return null;
         }
         return new KafkaEventSourceConfig(requested.getConsumerGroupId(),
-                registryOrNone(requested.getSchemaRegistryConfig()));
+                registryOrNone(requested.getSchemaRegistryConfig()), requested.getConsumptionMode());
     }
 
     /**
      * The Kafka settings {@code mapping} has after an update request. The request replaces the schema registry as a
-     * whole, or removes it with an empty {@code SchemaRegistryConfig}; the consumer group it may only repeat, as "you
-     * cannot update this value".
+     * whole, or removes it with an empty {@code SchemaRegistryConfig}; the consumer group ("you cannot update this
+     * value") and the consumption mode ("You cannot change ConsumptionMode") it may only repeat.
      */
     static KafkaEventSourceConfig updated(Map<String, Object> request, EventSourceMapping mapping) {
         KafkaEventSourceConfig current = mapping.getKafkaConfig();
@@ -64,12 +74,44 @@ final class KafkaEventSourceSettings {
             throw EventSourceMappingSettings.invalid("ConsumerGroupId cannot be updated after the event source "
                     + "mapping is created");
         }
+        String mode = requested.getConsumptionMode();
+        if (mode != null && inQueueMode(requested) != inQueueMode(current)) {
+            throw EventSourceMappingSettings.invalid("ConsumptionMode cannot be changed after the event source mapping "
+                    + "is created");
+        }
         Map<String, Object> registry = requested.getSchemaRegistryConfig();
         if (registry == null) {
             return current;
         }
-        return new KafkaEventSourceConfig(current == null ? null : current.getConsumerGroupId(),
-                registryOrNone(registry));
+        return current == null ? new KafkaEventSourceConfig(null, registryOrNone(registry), null)
+                : new KafkaEventSourceConfig(current.getConsumerGroupId(), registryOrNone(registry),
+                        current.getConsumptionMode());
+    }
+
+    private static boolean inQueueMode(KafkaEventSourceConfig config) {
+        return config != null && "Queue".equals(config.getConsumptionMode());
+    }
+
+    /**
+     * The retries of a mapping with {@code config}, for which the request gives {@code requested}. In Queue mode "the
+     * value -1 (infinite retries) is not supported and the default is 0 (no retries)".
+     */
+    static Integer retryAttempts(Integer requested, KafkaEventSourceConfig config) {
+        if (!inQueueMode(config)) {
+            return requested;
+        }
+        if (requested != null && requested == -1) {
+            throw EventSourceMappingSettings.invalid("MaximumRetryAttempts cannot be -1 when ConsumptionMode is Queue");
+        }
+        return requested == null ? 0 : requested;
+    }
+
+    static void requireSupportedInMode(Map<String, Object> request, KafkaEventSourceConfig config) {
+        for (String member : NOT_IN_QUEUE_MODE) {
+            if (inQueueMode(config) && request.get(member) != null) {
+                throw EventSourceMappingSettings.invalid(member + " is not supported when ConsumptionMode is Queue");
+            }
+        }
     }
 
     /** The consumer group of a Kafka mapping: the one it was created with, or its own, which is named after it. */
@@ -91,20 +133,30 @@ final class KafkaEventSourceSettings {
 
     /** What the request says of its Kafka settings; an empty {@code SchemaRegistryConfig} is an empty map. */
     private static KafkaEventSourceConfig requested(Map<String, Object> request, String eventSourceArn) {
-        Map<String, Object> config = LambdaService.structureMember(request, MANAGED);
-        if (config == null) {
-            return null;
-        }
-        if (!AwsArnUtils.isArnFor(eventSourceArn, "kafka")) {
+        if (request.get(MANAGED) != null && !AwsArnUtils.isArnFor(eventSourceArn, "kafka")) {
             throw EventSourceMappingSettings.invalid(MANAGED + " is only supported for Amazon MSK event source "
                     + "mappings");
         }
-        String path = "amazonManagedKafkaEventSourceConfig";
-        String group = EventSourceMappingSettings.text(config, "ConsumerGroupId", MANAGED + ".ConsumerGroupId");
+        if (request.get(SELF_MANAGED) != null && eventSourceArn != null) {
+            throw EventSourceMappingSettings.invalid(SELF_MANAGED + " is only supported for self-managed Apache Kafka "
+                    + "event source mappings");
+        }
+        String member = member(eventSourceArn);
+        Map<String, Object> config = LambdaService.structureMember(request, member);
+        if (config == null) {
+            return null;
+        }
+        String path = Character.toLowerCase(member.charAt(0)) + member.substring(1);
+        String group = EventSourceMappingSettings.text(config, "ConsumerGroupId", member + ".ConsumerGroupId");
         LambdaService.validateNonEmpty(group, path + ".consumerGroupId", false);
         LambdaService.validateMaxLength(group, path + ".consumerGroupId", MAX_CONSUMER_GROUP_ID_LENGTH);
         LambdaService.validatePattern(group, path + ".consumerGroupId", CONSUMER_GROUP_ID);
-        return new KafkaEventSourceConfig(group, schemaRegistry(config, path + ".schemaRegistryConfig"));
+        String mode = null;
+        if (SELF_MANAGED.equals(member)) {
+            mode = EventSourceMappingSettings.text(config, "ConsumptionMode", member + ".ConsumptionMode");
+            LambdaService.validateEnum(mode, path + ".consumptionMode", CONSUMPTION_MODES);
+        }
+        return new KafkaEventSourceConfig(group, schemaRegistry(config, path + ".schemaRegistryConfig"), mode);
     }
 
     private static Map<String, Object> registryOrNone(Map<String, Object> registry) {

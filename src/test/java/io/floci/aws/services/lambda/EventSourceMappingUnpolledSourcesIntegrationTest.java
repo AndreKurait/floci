@@ -34,6 +34,9 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
     private static final String REGION = "eu-west-2";
     private static final String MAPPINGS = "/2015-03-31/event-source-mappings";
     private static final String MSK = "arn:aws:kafka:" + REGION + ":" + ACCOUNT + ":cluster/orders/abcd1234-5678-2";
+    private static final String SELF_MANAGED = """
+            "SelfManagedEventSource": {"Endpoints": {"KAFKA_BOOTSTRAP_SERVERS": ["broker-1.example.com:9092"]}},
+            "Topics": ["orders"]""";
     private static final String REGISTRY = """
             {"SchemaRegistryURI": "https://registry.example.com:8081", "EventRecordFormat": "JSON",
              "SchemaValidationConfigs": [{"Attribute": "VALUE"}]}""";
@@ -114,6 +117,49 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
         create("\"EventSourceArn\": \"" + MSK.replace(":cluster/", ":topic/") + "\", \"Topics\": [\"orders\"]")
             .statusCode(400)
             .body("message", containsString("event sources are supported"));
+    }
+
+    // ─────────── Self-managed Apache Kafka ───────────
+
+    @Test
+    void aSelfManagedClusterIsMappedInQueueMode() {
+        String uuid = create(SELF_MANAGED + """
+                , "SelfManagedKafkaEventSourceConfig": {"ConsumptionMode": "Queue"}""")
+            .statusCode(202)
+            .body("SelfManagedKafkaEventSourceConfig.ConsumptionMode", equalTo("Queue"))
+            .body("MaximumRetryAttempts", equalTo(0))
+            .extract().path("UUID");
+
+        update(uuid, "{\"MaximumBatchingWindowInSeconds\": 5}")
+            .statusCode(400)
+            .body("message", equalTo("MaximumBatchingWindowInSeconds is not supported when ConsumptionMode is Queue"));
+        update(uuid, "{\"SelfManagedKafkaEventSourceConfig\": {\"ConsumptionMode\": \"Stream\"}}")
+            .statusCode(400);
+        update(uuid, "{\"MaximumRetryAttempts\": 3}").statusCode(202);
+        read(uuid)
+            .body("SelfManagedKafkaEventSourceConfig.ConsumptionMode", equalTo("Queue"))
+            .body("SelfManagedKafkaEventSourceConfig.ConsumerGroupId", equalTo(uuid))
+            .body("MaximumRetryAttempts", equalTo(3));
+
+        create(SELF_MANAGED + """
+                , "StartingPosition": "LATEST", "SelfManagedKafkaEventSourceConfig": {"ConsumptionMode": "Queue"}""")
+            .statusCode(400)
+            .body("message", equalTo("StartingPosition is not supported when ConsumptionMode is Queue"));
+    }
+
+    @Test
+    void aSelfManagedClusterIsMappedWithItsConsumerGroupAndSchemaRegistry() {
+        create(SELF_MANAGED + """
+                , "StartingPosition": "LATEST", "ProvisionedPollerConfig": {"MinimumPollers": 1},
+                "SelfManagedKafkaEventSourceConfig": {"ConsumerGroupId": "orders-group", "SchemaRegistryConfig": %s}
+                """.formatted(REGISTRY))
+            .statusCode(202)
+            .body("SelfManagedKafkaEventSourceConfig.ConsumerGroupId", equalTo("orders-group"))
+            .body("SelfManagedKafkaEventSourceConfig.SchemaRegistryConfig.SchemaValidationConfigs.Attribute",
+                    contains("VALUE"))
+            .body("SelfManagedKafkaEventSourceConfig", not(hasKey("ConsumptionMode")))
+            .body("$", not(hasKey("AmazonManagedKafkaEventSourceConfig")));
+        create(SELF_MANAGED + ", \"AmazonManagedKafkaEventSourceConfig\": {}").statusCode(400);
     }
 
     // ─────────── Helpers ───────────

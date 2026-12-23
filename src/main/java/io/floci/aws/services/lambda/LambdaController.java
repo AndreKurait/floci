@@ -619,12 +619,15 @@ public class LambdaController {
         if (esm.getSystemLogLevel() != null) {
             node.putObject("LoggingConfig").put("SystemLogLevel", esm.getSystemLogLevel());
         }
-        if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "kafka")) {
-            ObjectNode kafka = node.putObject("AmazonManagedKafkaEventSourceConfig");
+        if (EventSourceMappingSettings.isKafkaSource(esm.getEventSourceArn())) {
+            ObjectNode kafka = node.putObject(KafkaEventSourceSettings.member(esm.getEventSourceArn()));
             kafka.put("ConsumerGroupId", KafkaEventSourceSettings.consumerGroupId(esm));
             KafkaEventSourceConfig config = esm.getKafkaConfig();
             if (config != null && config.getSchemaRegistryConfig() != null) {
                 kafka.set("SchemaRegistryConfig", objectMapper.valueToTree(config.getSchemaRegistryConfig()));
+            }
+            if (config != null && config.getConsumptionMode() != null) {
+                kafka.put("ConsumptionMode", config.getConsumptionMode());
             }
         }
         if (esm.getKmsKeyArn() != null) {

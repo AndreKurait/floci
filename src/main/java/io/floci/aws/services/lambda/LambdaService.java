@@ -2446,12 +2446,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String systemLogLevel = EventSourceMappingSettings.systemLogLevel(request, eventSourceArn);
         KafkaEventSourceConfig kafkaConfig = KafkaEventSourceSettings.created(request, eventSourceArn);
         KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisionedPollers);
+        KafkaEventSourceSettings.requireSupportedInMode(request, kafkaConfig);
 
         Boolean bisectBatchOnFunctionError = request.get("BisectBatchOnFunctionError") instanceof Boolean b
                 ? b
                 : null;
 
-        Integer maximumRetryAttempts = parseMaximumRetryAttempts(request);
+        Integer maximumRetryAttempts =
+                KafkaEventSourceSettings.retryAttempts(parseMaximumRetryAttempts(request), kafkaConfig);
         Integer maximumRecordAgeInSeconds = parseMaximumRecordAgeInSeconds(request);
         Integer parallelizationFactor = parseParallelizationFactor(request, eventSourceArn);
         Integer tumblingWindowInSeconds = parseTumblingWindow(request, eventSourceArn);
@@ -3171,6 +3173,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         KafkaEventSourceConfig kafkaConfig = KafkaEventSourceSettings.updated(request, esm);
         KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisioned);
+        KafkaEventSourceSettings.requireSupportedInMode(request, kafkaConfig);
         changes.add(m -> m.setKafkaConfig(kafkaConfig));
         if (request.containsKey("MetricsConfig")) {
             MetricsConfig metricsConfig = parseMetricsConfig(request);
@@ -3183,7 +3186,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         if (request.containsKey("MaximumRetryAttempts")) {
-            Integer maximumRetryAttempts = parseMaximumRetryAttempts(request);
+            Integer maximumRetryAttempts =
+                    KafkaEventSourceSettings.retryAttempts(parseMaximumRetryAttempts(request), kafkaConfig);
             changes.add(m -> m.setMaximumRetryAttempts(maximumRetryAttempts));
         }
         if (request.containsKey("MaximumRecordAgeInSeconds")) {
@@ -3985,6 +3989,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         structureMember(request, "ProvisionedPollerConfig");
         structureMember(request, "LoggingConfig");
         structureMember(request, "AmazonManagedKafkaEventSourceConfig");
+        structureMember(request, "SelfManagedKafkaEventSourceConfig");
         Map<String, Object> destinationConfig = structureMember(request, "DestinationConfig");
         if (destinationConfig != null) {
             structureValue(destinationConfig.get("OnFailure"), "DestinationConfig.OnFailure");
