@@ -542,4 +542,37 @@ class FirehoseIntegrationTest {
             .statusCode(200)
             .body("DeliveryStreamDescription.DeliveryStreamARN", equalTo(expectedArn));
     }
+
+    @Test
+    @Order(18)
+    void createDeliveryStreamWithAKinesisSourceThatNamesNoRoleIsRefused() {
+        String streamName = "kinesis-source-without-role";
+
+        given()
+            .contentType("application/x-amz-json-1.1")
+            .header("X-Amz-Target", "Firehose_20150804.CreateDeliveryStream")
+            .body("""
+                {
+                  "DeliveryStreamName": "%s",
+                  "DeliveryStreamType": "KinesisStreamAsSource",
+                  "KinesisStreamSourceConfiguration": { "KinesisStreamARN": "%s" }
+                }
+                """.formatted(streamName, KINESIS_STREAM_ARN))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", containsString("kinesisStreamSourceConfiguration.roleARN"));
+
+        given()
+            .contentType("application/x-amz-json-1.1")
+            .header("X-Amz-Target", "Firehose_20150804.DescribeDeliveryStream")
+            .body("{ \"DeliveryStreamName\": \"" + streamName + "\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
+    }
 }

@@ -1081,6 +1081,36 @@ class FirehoseServiceTest {
         assertEquals("hello\n", delivered("sink").text());
     }
 
+    /**
+     * A delivery stream reads its source as the source's role: when the role may not read the source stream the poll
+     * reads nothing, not even the stream's key, so no record is buffered and the iterator stays where it was, and once
+     * the role may the same records are delivered.
+     */
+    @Test
+    void aSourceRoleThatMayNotReadTheStreamReadsNothingUntilItMay() {
+        FirehoseDeliveryAccess access = mock(FirehoseDeliveryAccess.class);
+        firehoseService = newService(0, access);
+        String role = "arn:aws:iam::000000000000:role/firehose";
+        String sourceArn = "arn:aws:kinesis:us-east-1:000000000000:stream/src-stream";
+        doThrow(new IllegalStateException("refused")).when(access)
+                .requireSourceRead(any(DeliveryStreamDescription.class), eq(role), eq(sourceArn));
+        createSourcedDeliveryStream("sourced-stream", "src-stream");
+        kinesisService.putRecord("src-stream", "hello".getBytes(StandardCharsets.UTF_8), "pk", "us-east-1");
+
+        firehoseService.pollKinesisSources();
+        firehoseService.flush("sourced-stream");
+
+        verify(access).requireSourceRead(any(DeliveryStreamDescription.class), eq(role), eq(sourceArn));
+        verify(access, never()).requireSourceKey(anyString(), anyString());
+        verifyNothingDelivered();
+
+        reset(access);
+        firehoseService.pollKinesisSources();
+        firehoseService.flush("sourced-stream");
+
+        assertEquals("hello\n", delivered("sink").text());
+    }
+
     @Test
     void kinesisSourceRecordsAreDeliveredExactlyOnce() {
         createSourcedDeliveryStream("sourced-stream", "src-stream");

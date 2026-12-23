@@ -59,17 +59,34 @@ and AWS requires a destination. With enforcement off, no role is checked and suc
 `floci-firehose-results`.
 
 Not changed yet under enforcement, as follow-ups: an SSE-KMS destination's `kms:GenerateDataKey` is not checked as the
-destination's role; a Kinesis data stream source is read without checking the role's `kinesis:GetRecords`; and the
-writes to non-S3 destinations (OpenSearch, an HTTP endpoint, Redshift's `COPY` itself) are not checked as a role.
+destination's role; and the writes to non-S3 destinations (OpenSearch, an HTTP endpoint, Redshift's `COPY` itself)
+are not checked as a role.
 
 ### Reading a Kinesis stream source
 
-A delivery stream whose source is a Kinesis data stream with a customer managed KMS key reads it as the source's
-`RoleARN`: each poll asks whether that role may use the stream's key for `kms:Decrypt`, on the role's own policies and
-the key's policy, as it does for any other consumer of an [encrypted stream](kinesis.md#the-streams-kms-key). A refused
+With [IAM enforcement](iam.md) on, a delivery stream whose source is a Kinesis data stream reads it as the source's
+`RoleARN`, as on AWS. The role must trust `firehose.amazonaws.com` with the same trust policy conditions as an S3
+destination's role, and its identity policies, permissions boundary and the account's SCPs must allow
+`kinesis:DescribeStream`, `kinesis:GetShardIterator` and `kinesis:GetRecords` on the stream, the actions of the
+Kinesis-source role policy in [Controlling access with Amazon Data
+Firehose](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html) that a poll performs. That policy
+also lists `kinesis:ListShards`, which Floci does not ask for because a poll never lists the stream's shards. A source
+with no role is refused. A stream of another account is refused too, whatever the role allows: it would also need the stream's resource policy to
+allow the role, and Floci does not evaluate a Kinesis stream's resource policy (see [Kinesis](kinesis.md)). A refused
 poll reads nothing and does not move the stream position, so the records wait in the stream and the next poll tries
-again. A key KMS cannot use (disabled, or pending deletion) refuses the poll with IAM enforcement off as well. A source
-whose stream has no customer managed key asks nothing of KMS.
+again. With enforcement off the role is not checked.
+
+CreateDeliveryStream checks a Kinesis source only for what the API model states: `KinesisStreamARN` and `RoleARN` are
+both required, with the model's length and ARN pattern. It does not check at create that the stream exists or that the
+role may read it, so a delivery stream can be created before the role's policies are; the role is checked when the
+stream is read.
+
+A source stream with a customer managed KMS key is also read as that role on the key: each poll asks whether the role
+may use the stream's key for `kms:Decrypt`, on the role's own policies and the key's policy, as it does for any other
+consumer of an [encrypted stream](kinesis.md#the-streams-kms-key). A refused poll reads nothing and does not move the
+stream position, so the records wait in the stream and the next poll tries again. A key KMS cannot use (disabled, or
+pending deletion) refuses the poll with IAM enforcement off as well. A source whose stream has no customer managed key
+asks nothing of KMS.
 
 The Firehose pages name no KMS permission for the source role: the Kinesis-source role policy in [Controlling access
 with Amazon Data Firehose](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html) lists only

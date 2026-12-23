@@ -26,14 +26,21 @@ import java.util.Optional;
  * "Grant Firehose access to an Amazon S3 destination" conditions it; and the role's policies, its permissions boundary,
  * the account's service control policies and the bucket's policy have to allow {@code s3:PutObject} on the object.
  * floci-duck, which converts a batch in Floci's staging bucket, gets a session that reaches only that batch's staging
- * objects. A delivery stream that reads a Kinesis stream reads it as the source's role, which has to be allowed to use
- * the stream's KMS key when the stream is encrypted. With IAM enforcement off nothing but a key KMS cannot use is
- * checked.
+ * objects. A delivery stream that reads a Kinesis stream reads it as the source's role, which has to trust Firehose as
+ * the destination's role does, be allowed the Kinesis actions the developer guide's source-role policy lists, and be
+ * allowed to use the stream's KMS key when the stream is encrypted. With IAM enforcement off nothing but a key KMS
+ * cannot use is checked.
  */
 @ApplicationScoped
 public class FirehoseDeliveryAccess {
 
     static final String SERVICE = "firehose";
+    /**
+     * The Kinesis actions a poll of a source stream performs: the ones of the Firehose developer guide's source-role
+     * policy for a Kinesis data stream that Floci's poll calls, which does not list the stream's shards.
+     */
+    static final List<String> SOURCE_ACTIONS = List.of("kinesis:DescribeStream", "kinesis:GetShardIterator",
+            "kinesis:GetRecords");
     /** How long the session floci-duck converts one batch with lives at most. */
     static final Duration STAGING_SESSION_LIFETIME = Duration.ofMinutes(15);
 
@@ -74,6 +81,31 @@ public class FirehoseDeliveryAccess {
             throw new IllegalStateException("Firehose cannot write s3://" + bucket + "/" + key + ": the role "
                     + roleArn + " does not let " + ServicePrincipals.of(SERVICE) + " perform s3:PutObject on "
                     + objectArn);
+        }
+    }
+
+    /**
+     * Refuses a read of the Kinesis stream {@code streamArn} for {@code stream} that {@code roleArn}, the role of its
+     * source, may not make: Firehose assumes the role, so its trust policy has to allow {@code firehose.amazonaws.com}
+     * for this stream as it does for an S3 destination's role, and the role's policies, its permissions boundary, the
+     * account's service control policies and, for another account's stream, the stream's resource policy have to allow
+     * each of {@link #SOURCE_ACTIONS} on the stream. A delivery stream with no role is refused.
+     *
+     * @throws IllegalStateException naming the stream, the role and the action, so nothing is read and the next poll
+     *                               tries again, as it does for a source stream that does not exist
+     */
+    public void requireSourceRead(DeliveryStreamDescription stream, String roleArn, String streamArn) {
+        if (!enforcement.enforces()) {
+            return;
+        }
+        String account = stream.getAccountId();
+        for (String action : SOURCE_ACTIONS) {
+            Decision decision = roles.authorizeWithResourceKeys(SERVICE, roleArn == null ? "" : roleArn, action,
+                    streamArn, stream.getDeliveryStreamARN(), account, Map.of("sts:ExternalId", List.of(account)));
+            if (decision != Decision.ALLOW) {
+                throw new IllegalStateException("Firehose cannot read " + streamArn + ": the role " + roleArn
+                        + " does not let " + ServicePrincipals.of(SERVICE) + " perform " + action + " on it");
+            }
         }
     }
 

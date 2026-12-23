@@ -1246,7 +1246,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             }
             try {
                 AwsArnUtils.Arn ownerArn = AwsArnUtils.parse(stream.getDeliveryStreamARN());
-                pollKinesisSource(scopedKey(ownerArn.accountId(), ownerArn.region(), stream.getDeliveryStreamName()),
+                pollKinesisSource(stream,
+                        scopedKey(ownerArn.accountId(), ownerArn.region(), stream.getDeliveryStreamName()),
                         ownerArn.accountId(), stream.getDeliveryStreamName(), source);
             } catch (Exception e) {
                 // A source stream that was deleted (or was never created) is the caller's
@@ -1257,8 +1258,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    private void pollKinesisSource(String streamKey, String accountId, String deliveryStreamName,
-                                   KinesisStreamSource source) {
+    private void pollKinesisSource(DeliveryStreamDescription stream, String streamKey, String accountId,
+                                   String deliveryStreamName, KinesisStreamSource source) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(source.getKinesisStreamArn());
         String sourceName = arn.resource().startsWith(KinesisResourceType.STREAM.prefix())
                 ? arn.resource().substring(KinesisResourceType.STREAM.prefix().length())
@@ -1267,8 +1268,11 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 ? regionResolver.getDefaultRegion() : arn.region();
         String sourceAccountId = arn.accountId() == null || arn.accountId().isBlank()
                 ? accountId : arn.accountId();
+        // Firehose reads the stream as the source's role, which has to be allowed to, before anything of it is read.
+        deliveryAccess.requireSourceRead(stream, source.getRoleArn(), new AwsArnUtils.Arn(arn.partition(), "kinesis",
+                region, sourceAccountId, KinesisResourceType.STREAM.prefix() + sourceName).toString());
         KinesisStream sourceStream = kinesisService.describeStreamForAccount(sourceAccountId, sourceName, region);
-        // Firehose reads the stream as the source's role, which an encrypted stream's key has to allow.
+        // An encrypted stream's key has to allow the role as well.
         deliveryAccess.requireSourceKey(source.getRoleArn(), sourceStream.getStreamArn());
         for (KinesisShard shard : sourceStream.getShards()) {
             // Where to read from: the pending position if a flush still owes these

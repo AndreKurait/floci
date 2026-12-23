@@ -29,7 +29,8 @@ import static org.mockito.Mockito.when;
 /**
  * Under IAM enforcement Firehose writes to a customer's bucket as the destination's role, which has to trust
  * {@code firehose.amazonaws.com} for the stream and be allowed {@code s3:PutObject} on the object, and floci-duck
- * converts a batch with a session reaching only that batch's staging objects.
+ * converts a batch with a session reaching only that batch's staging objects. It reads a Kinesis stream as the
+ * source's role, which has to be allowed the Kinesis read actions and the stream's key.
  */
 class FirehoseDeliveryAccessTest {
 
@@ -102,6 +103,58 @@ class FirehoseDeliveryAccessTest {
         verify(roles, never()).authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyString(), any());
         assertNull(access.stagingSession(stream, "floci-firehose-staging", "s/a.ndjson", "s/a.parquet"));
+    }
+
+    @Test
+    void aSourceStreamIsReadAsTheRolesAsFirehoseAssumesItForEachActionThePollPerforms() {
+        when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), any()))
+                .thenReturn(Decision.ALLOW);
+
+        assertDoesNotThrow(() -> access.requireSourceRead(stream, SOURCE_ROLE, SOURCE_STREAM));
+
+        for (String action : List.of("kinesis:DescribeStream", "kinesis:GetShardIterator", "kinesis:GetRecords")) {
+            verify(roles).authorizeWithResourceKeys("firehose", SOURCE_ROLE, action, SOURCE_STREAM, STREAM, ACCOUNT,
+                    Map.of("sts:ExternalId", List.of(ACCOUNT)));
+        }
+        verify(roles, never()).authorizeWithResourceKeys(anyString(), anyString(), eq("kinesis:ListShards"),
+                anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void aSourceRoleThatMayNotPerformOneOfTheActionsRefusesTheReadNamingStreamRoleAndAction() {
+        when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), any()))
+                .thenReturn(Decision.ALLOW);
+        when(roles.authorizeWithResourceKeys(eq("firehose"), eq(SOURCE_ROLE), eq("kinesis:GetRecords"),
+                eq(SOURCE_STREAM), anyString(), anyString(), any()))
+                .thenReturn(Decision.DENY);
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> access.requireSourceRead(stream, SOURCE_ROLE, SOURCE_STREAM));
+
+        assertTrue(refused.getMessage().contains(SOURCE_STREAM), refused.getMessage());
+        assertTrue(refused.getMessage().contains(SOURCE_ROLE), refused.getMessage());
+        assertTrue(refused.getMessage().contains("kinesis:GetRecords"), refused.getMessage());
+    }
+
+    @Test
+    void aSourceWithNoRoleIsRefusedRatherThanReadUnchecked() {
+        when(roles.authorizeWithResourceKeys(eq("firehose"), eq(""), anyString(), anyString(), anyString(),
+                anyString(), any()))
+                .thenReturn(Decision.DENY);
+
+        assertThrows(IllegalStateException.class, () -> access.requireSourceRead(stream, null, SOURCE_STREAM));
+    }
+
+    @Test
+    void withEnforcementOffASourceStreamsRoleIsNotChecked() {
+        when(enforcement.enforces()).thenReturn(false);
+
+        assertDoesNotThrow(() -> access.requireSourceRead(stream, null, SOURCE_STREAM));
+
+        verify(roles, never()).authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), any());
     }
 
     @Test

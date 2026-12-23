@@ -91,6 +91,9 @@ public class FirehoseJsonHandler {
                 KinesisStreamSource source = request.has("KinesisStreamSourceConfiguration")
                         ? mapper.treeToValue(request.get("KinesisStreamSourceConfiguration"), KinesisStreamSource.class)
                         : null;
+                if (source != null) {
+                    KinesisSourceValidator.validateConfiguration(source);
+                }
                 String arn = httpEndpoint != null
                         ? firehoseService.createHttpEndpointDeliveryStream(
                                 region, name, httpEndpoint, tags, deliveryStreamType, source)
