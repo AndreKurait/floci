@@ -3103,9 +3103,9 @@ public class EcrService implements ResourceProvider, Resettable {
     private void requireRegistry() {
         if (!registryManager.tryEnsureStarted()) {
             throw new AwsException("ServerException",
-                    "The ECR backing registry is unavailable because no Docker daemon is reachable "
-                            + "from Floci. Repository metadata operations are supported; image push, "
-                            + "pull and image queries require Docker.", 500);
+                    "The ECR backing registry is unavailable: " + registryManager.unavailableReason()
+                            + ". Repository metadata operations are supported; image push, "
+                            + "pull and image queries require the registry.", 500);
         }
     }
 

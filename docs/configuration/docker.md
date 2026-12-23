@@ -165,6 +165,8 @@ floci:
 
 Environment variable: `FLOCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS`
 
+On a host without internet access, load the images Floci starts before the first launch. Floci names most of its own images by a tag and a digest, such as `registry:2@sha256:…`. It does not pull such an image when the Docker daemon has one with this digest under any repository name, as after a pull from a mirror. `docker load` keeps an image's tag but drops its digest. When no registry can be reached, Floci then uses the local image of the tag and logs a warning, because it cannot tell whether it is the same version.
+
 To see how close Floci is to those limits, it logs a line every `pool-gauge-interval-seconds` (60 by default) while a pool is in use, and nothing while both are idle. Each pool reports its leased, available and pending connections against its limit and its open streams by kind and by the service whose container each one follows, followed by the number of docker-java stream threads:
 
 ```

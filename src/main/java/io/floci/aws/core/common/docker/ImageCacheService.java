@@ -8,12 +8,14 @@ import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AuthConfig;
+import com.github.dockerjava.api.model.Image;
 import com.github.dockerjava.api.model.PullResponseItem;
 import io.floci.aws.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -47,6 +49,7 @@ public class ImageCacheService implements ImageProvider {
             DOCKER_HUB_HOSTS.stream().map(host -> host + "/"), Stream.of("library/")).toList();
     private static final Pattern IMAGE_ID = Pattern.compile("sha256:[0-9a-f]{64}");
     private static final String DIGEST_STATUS = "Digest: ";
+    private static final String PULL_TIMED_OUT = "Timed out pulling image ";
 
     private final DockerClient dockerClient;
     private final List<EmulatorConfig.DockerConfig.RegistryCredential> registryCredentials;
@@ -115,7 +118,7 @@ public class ImageCacheService implements ImageProvider {
                 return resolvedImage;
             }
             resolvedImage = resolvedImageReference(imageUri,
-                    pull(imageKey, explicitPlatform ? requestedPlatform : null, null).image());
+                    pullOrUseTag(imageKey, explicitPlatform ? requestedPlatform : null).image());
             resolvedImages.put(imageKey, resolvedImage);
             return resolvedImage;
         }
@@ -200,6 +203,35 @@ public class ImageCacheService implements ImageProvider {
         return resolvedImageReference(imageId, image);
     }
 
+    /**
+     * Pulls an image one of Floci's own containers runs. Where no registry can be reached, an image named by a tag and
+     * its digest is the local one of that tag: {@code docker load} keeps an image's tags and drops its digests, so it
+     * may well be the same, which nothing local can show.
+     */
+    private LocalImage pullOrUseTag(ImageKey imageKey, String platform) {
+        try {
+            return pull(imageKey, platform, null);
+        } catch (RuntimeException failure) {
+            String tagged = tagOfDigestReference(imageKey.imageUri());
+            InspectImageResponse local = tagged == null || !registryUnreachable(failure)
+                    || Thread.currentThread().isInterrupted() ? null
+                    : cachedImage(new ImageKey(tagged, imageKey.platform()));
+            if (local == null) {
+                throw failure;
+            }
+            LOG.warnv("Could not pull image {0} ({1}). Using the local image {2} ({3}), which may be another version.",
+                    imageKey.imageUri(), failure.getMessage(), tagged, local.getId());
+            return new LocalImage(local, null);
+        }
+    }
+
+    /** {@code name:tag} of a {@code name:tag@digest} reference, null for any other. */
+    private static String tagOfDigestReference(String imageUri) {
+        int at = imageUri.indexOf('@');
+        String name = at < 0 ? "" : imageUri.substring(0, at);
+        return name.lastIndexOf(':') > name.lastIndexOf('/') ? name : null;
+    }
+
     private LocalImage pullOrUseCached(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials) {
         try {
             return pull(imageKey, platform, credentials);
@@ -249,7 +281,7 @@ public class ImageCacheService implements ImageProvider {
                 lastAttempt.set(callback);
                 if (!pullImage.<PullImageResultCallback>exec(callback)
                         .awaitCompletion(pullTimeoutSeconds, TimeUnit.SECONDS)) {
-                    throw new DockerClientException("Timed out pulling image " + imageUri + " after "
+                    throw new DockerClientException(PULL_TIMED_OUT + imageUri + " after "
                             + pullTimeoutSeconds + " seconds");
                 }
             });
@@ -351,6 +383,12 @@ public class ImageCacheService implements ImageProvider {
         }
     }
 
+    /** Whether no registry answered, rather than one that refused the pull or does not have the image. */
+    private static boolean registryUnreachable(RuntimeException failure) {
+        return isTransientPullFailure(failure) || failure instanceof DockerClientException && failure.getMessage() != null
+                && failure.getMessage().startsWith(PULL_TIMED_OUT);
+    }
+
     private static boolean isTransientPullFailure(RuntimeException e) {
         if (e instanceof InternalServerErrorException) {
             return true;
@@ -371,8 +409,37 @@ public class ImageCacheService implements ImageProvider {
         try {
             return dockerClient.inspectImageCmd(imageUri).exec();
         } catch (NotFoundException _) {
+            return imageWithDigest(imageUri);
+        }
+    }
+
+    /**
+     * The local image whose digest the reference names, whichever repository it was pulled from, such as a mirror. The
+     * daemon finds a digest only together with the repository it came from, but the digest alone names the content, so
+     * this is the image a pull would give. Null for a private registry, where each repository has permissions and
+     * content of its own: an image missing from one there is not hidden by the same image in another.
+     */
+    private InspectImageResponse imageWithDigest(String imageUri) {
+        int at = imageUri.indexOf('@');
+        if (at < 0 || privateRegistry(extractRegistryHost(imageUri))) {
             return null;
         }
+        String digest = imageUri.substring(at);
+        for (Image image : dockerClient.listImagesCmd().exec()) {
+            String[] names = image.getRepoDigests();
+            Optional<String> name = names == null ? Optional.empty()
+                    : Arrays.stream(names).filter(candidate -> candidate.endsWith(digest)).findFirst();
+            if (name.isPresent()) {
+                LOG.debugv("Image {0} is present locally as {1}", imageUri, name.get());
+                return inspectLocalImage(image.getId());
+            }
+        }
+        return null;
+    }
+
+    /** ECR's, and one with a port or on this host, as the one behind Floci's ECR is. */
+    private static boolean privateRegistry(String host) {
+        return host.contains(":") || host.equals("localhost") || host.contains(".dkr.ecr.");
     }
 
     private String validResolvedImage(ImageKey imageKey) {

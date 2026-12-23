@@ -1810,8 +1810,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             script.append("true");
         }
 
-        String image = (initImage != null && !initImage.isBlank()) ? initImage : EmulatorConfig.EfsSharingConfig.DEFAULT_INIT_IMAGE;
-        imageProvider.ensureImageExists(image);
+        String image = imageProvider.ensureImageExists((initImage != null && !initImage.isBlank())
+                ? initImage : EmulatorConfig.EfsSharingConfig.DEFAULT_INIT_IMAGE);
 
         HostConfig hostConfig = HostConfig.newHostConfig().withMounts(mounts);
         CreateContainerCmd command = dockerClient.createContainerCmd(image)
@@ -1831,13 +1831,13 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * Unlike shared-volume initialisation, failure propagates and every launch checks the root.
      */
     public void ensureBindDirectory(String hostPath, String image, String imageDataPath) {
-        imageProvider.ensureImageExists(image);
+        String imageId = imageProvider.ensureImageExists(image);
         String mount = "/floci-bind-directory";
         String script = "ownership=$(stat -c '%u:%g' \"$1\") && "
                 + "chown \"$ownership\" \"$2\" && chmod u+rwx \"$2\"";
         HostConfig hostConfig = HostConfig.newHostConfig()
                 .withBinds(new Bind(hostPath, new Volume(mount)));
-        CreateContainerCmd command = dockerClient.createContainerCmd(image)
+        CreateContainerCmd command = dockerClient.createContainerCmd(imageId)
                 .withHostConfig(hostConfig)
                 .withUser("0")
                 .withEntrypoint("sh")

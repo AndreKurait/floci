@@ -601,9 +601,11 @@ class EcrServiceTest {
     void dataPlaneOperationsFailWithServerExceptionWhenRegistryIsUnavailable() {
         service.createRepository(REPO, null, null, null, null, null, null, REGION);
         when(registryManager.tryEnsureStarted()).thenReturn(false);
+        when(registryManager.unavailableReason()).thenReturn("Could not pull image registry:2");
 
-        assertEquals("ServerException",
-                assertThrows(AwsException.class, () -> service.listImages(REPO, null, REGION, null, null)).getErrorCode());
+        AwsException failure = assertThrows(AwsException.class, () -> service.listImages(REPO, null, REGION, null, null));
+        assertEquals("ServerException", failure.getErrorCode());
+        assertTrue(failure.getMessage().contains("unavailable: Could not pull image registry:2."), failure.getMessage());
         assertEquals("ServerException",
                 assertThrows(AwsException.class,
                         () -> service.describeImages(REPO, null, null, REGION)).getErrorCode());

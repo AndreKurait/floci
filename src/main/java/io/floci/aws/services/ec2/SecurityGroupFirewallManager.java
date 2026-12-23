@@ -2866,11 +2866,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
      *     reported as timed out, and its container removed
      */
     public ContainerExec.Result runInNamespace(String containerId, String script, int timeoutSeconds) {
-        ensureHelperImage();
-        // The image registry base and a pull when it is missing apply here as they do to the long-lived helpers.
-        String image = lifecycleManager.resolveImageForLaunch(
-                containerBuilder.resolveImage(config.network().securityGroupEnforcement().helperImage()),
-                ImagePullPolicy.PREFER_CACHED, null).imageId();
+        String image = networkHelperImage();
         HostConfig hostConfig = HostConfig.newHostConfig()
                 .withNetworkMode("container:" + containerId)
                 .withCapAdd(Capability.NET_ADMIN);
@@ -2945,12 +2941,15 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     }
 
     /**
-     * The network helper image ({@code iproute2}, {@code nftables}), built first when it is Floci's local one, for
-     * another container that works on network namespaces, as a VPC peering router does.
+     * The id of the network helper image ({@code iproute2}, {@code nftables}), built first when it is Floci's local
+     * one, for another container that works on network namespaces, as a VPC peering router does.
      */
     public String networkHelperImage() {
         ensureHelperImage();
-        return config.network().securityGroupEnforcement().helperImage();
+        // The image registry base and a pull when it is missing apply here as they do to the long-lived helpers.
+        return lifecycleManager.resolveImageForLaunch(
+                containerBuilder.resolveImage(config.network().securityGroupEnforcement().helperImage()),
+                ImagePullPolicy.PREFER_CACHED, null).imageId();
     }
 
     /** The address on any attached Docker network that {@code pick} gives, the first one set. */

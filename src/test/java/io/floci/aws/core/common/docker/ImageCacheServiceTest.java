@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InfoCmd;
 import com.github.dockerjava.api.command.InspectImageCmd;
 import com.github.dockerjava.api.command.InspectImageResponse;
+import com.github.dockerjava.api.command.ListImagesCmd;
 import com.github.dockerjava.api.command.PullImageCmd;
 import com.github.dockerjava.api.command.PullImageResultCallback;
 import com.github.dockerjava.api.exception.DockerClientException;
@@ -12,12 +13,15 @@ import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.UnauthorizedException;
 import com.github.dockerjava.api.model.AuthConfig;
+import com.github.dockerjava.api.model.Image;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.PullResponseItem;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -30,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.logging.LogRecord;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,6 +61,8 @@ class ImageCacheServiceTest {
     private static final String REGISTRY_REPO = "registry.example:5000/app";
     private static final String REGISTRY_IMAGE = REGISTRY_REPO + ":latest";
     private static final String LOCAL_IMAGE = "app-local:latest";
+    private static final String PINNED_DIGEST = "sha256:" + "a3".repeat(32);
+    private static final String PINNED_IMAGE = "registry:2@" + PINNED_DIGEST;
 
     @Test
     void suppliedCredentialReachesRegistryEvenWhenImageWasAlreadyResolved() {
@@ -866,6 +873,7 @@ class ImageCacheServiceTest {
         final AtomicInteger pulls = new AtomicInteger();
         final List<String> pullPlatforms = new ArrayList<>();
         final List<AuthConfig> pullCredentials = new ArrayList<>();
+        boolean offline;
 
         FakeDaemon() {
             when(client.inspectImageCmd(anyString())).thenAnswer(invocation -> {
@@ -879,6 +887,12 @@ class ImageCacheServiceTest {
                     return image;
                 });
                 return inspect;
+            });
+            when(client.listImagesCmd()).thenAnswer(invocation -> {
+                List<Image> images = local.values().stream().distinct().map(FakeDaemon::listed).toList();
+                ListImagesCmd list = mock(ListImagesCmd.class);
+                when(list.exec()).thenReturn(images);
+                return list;
             });
             when(client.pullImageCmd(anyString())).thenAnswer(invocation -> {
                 String reference = invocation.getArgument(0);
@@ -895,6 +909,10 @@ class ImageCacheServiceTest {
                     pulls.incrementAndGet();
                     if (hangingPulls.contains(reference)) {
                         return mock(PullImageResultCallback.class);
+                    }
+                    if (offline) {
+                        throw new InternalServerErrorException("Status 500: {\"message\":\"Get \\\"https://registry-1"
+                                + ".docker.io/v2/\\\": dial tcp 192.0.2.1:443: connect: network is unreachable\"}");
                     }
                     InspectImageResponse image = registry.get(reference);
                     if (image == null) {
@@ -913,10 +931,87 @@ class ImageCacheServiceTest {
             });
         }
 
+        private static Image listed(InspectImageResponse image) {
+            Image listed = mock(Image.class);
+            when(listed.getId()).thenReturn(image.getId());
+            when(listed.getRepoDigests()).thenReturn(image.getRepoDigests() == null ? null
+                    : image.getRepoDigests().toArray(String[]::new));
+            return listed;
+        }
+
         void store(String tag, InspectImageResponse image) {
             local.put(tag, image);
             local.put(image.getId(), image);
         }
+    }
+
+    @Test
+    void anImageNamedByItsDigestIsTheLocalOneWhateverRepositoryItWasPulledFrom() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("busybox:1", image("sha256:other"));
+        daemon.store("registry:2", image("sha256:mirrored", "public.ecr.aws/docker/library/registry@" + PINNED_DIGEST));
+        ImageCacheService service = newService(daemon.client);
+
+        assertFalse(service.needsPull(PINNED_IMAGE));
+        assertEquals("sha256:mirrored", service.ensureImageExists(PINNED_IMAGE));
+        assertEquals("sha256:mirrored",
+                service.resolveForLaunch(PINNED_IMAGE, ImagePullPolicy.PREFER_CACHED, null).imageId());
+        assertEquals(0, daemon.pulls.get());
+    }
+
+    @Test
+    void anImageMissingFromAnEcrRepositoryIsNotTakenFromAnother() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store(REGISTRY_IMAGE, image("sha256:pushed", REGISTRY_REPO + "@" + PINNED_DIGEST));
+        ImageCacheService service = newService(daemon.client);
+
+        for (String repository : List.of("registry.example:5000/missing", "111122223333.dkr.ecr.us-east-1.amazonaws.com/missing")) {
+            String missing = repository + "@" + PINNED_DIGEST;
+            assertThrows(NotFoundException.class, () -> service.ensureImageExists(missing));
+            assertThrows(NotFoundException.class,
+                    () -> service.resolveForLaunch(missing, ImagePullPolicy.PREFER_CACHED, null));
+        }
+    }
+
+    @Test
+    void anImageWithTheDigestButAnotherPlatformIsPulled() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("registry:2", image("sha256:arm64", "mirror.example/registry@" + PINNED_DIGEST).withArch("arm64"));
+        daemon.registry.put(PINNED_IMAGE, image("sha256:amd64"));
+
+        assertEquals("sha256:amd64", newService(daemon.client).ensureImageExists(PINNED_IMAGE));
+    }
+
+    /** {@code docker load} keeps an image's tag and drops its digest, so this is what an offline host has. */
+    @Test
+    void withoutARegistryAnImageNamedByTagAndDigestIsTheLocalOneOfItsTag() throws Exception {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("registry:2", image("sha256:loaded"));
+        daemon.offline = true;
+        ImageCacheService service = newService(daemon.client);
+
+        List<LogRecord> records = LogCapture.capture(ImageCacheService.class, () -> {
+            assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
+            assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
+        });
+
+        assertEquals(ImageCacheService.MAX_PULL_ATTEMPTS, daemon.pulls.get(), "the second start pulls nothing");
+        List<String> warnings = records.stream().map(record -> new MessageFormat(record.getMessage())
+                .format(record.getParameters())).filter(message -> message.contains("another version")).toList();
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains(PINNED_IMAGE) && warnings.getFirst().contains("registry:2 (sha256:loaded)")
+                && warnings.getFirst().contains("network is unreachable"), warnings.getFirst());
+        InternalServerErrorException failure = assertThrows(InternalServerErrorException.class,
+                () -> service.ensureImageExists("registry@" + PINNED_DIGEST), "nothing local is named by a digest alone");
+        assertTrue(failure.getMessage().contains("network is unreachable"), failure.getMessage());
+    }
+
+    @Test
+    void anImageTheRegistryDoesNotHaveIsNotReplacedByTheLocalTag() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("registry:2", image("sha256:loaded"));
+
+        assertThrows(NotFoundException.class, () -> newService(daemon.client).ensureImageExists(PINNED_IMAGE));
     }
 
     @Test
