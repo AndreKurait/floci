@@ -2206,9 +2206,11 @@ authorizer's type does not have fails the template. As in SAM, `ReauthorizeEvery
 authorizer. `AddDefaultAuthorizerToCorsPreflight: false` and `AddApiKeyRequiredToCorsPreflight: false` leave `OPTIONS`
 operations without the default authorizer and API key.
 
-`Auth.ResourcePolicy` supports `AwsAccountWhitelist`, `AwsAccountBlacklist`, and
-`CustomStatements`. Account lists become `Allow` or `Deny` statements in
-`x-amazon-apigateway-policy`, scoped to the declared stage, paths, and methods.
+[`Auth.ResourcePolicy`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-api-resourcepolicystatement.html)
+supports all its lists and `CustomStatements`. Account lists become `Allow` or `Deny` statements in
+`x-amazon-apigateway-policy`, scoped to the declared stage, paths, and methods. The IP, VPC and VPC endpoint lists
+allow everyone and deny a call from a source that a `...Blacklist` names or a `...Whitelist` does not. No call reaches
+an API through a VPC endpoint in Floci, so `SourceVpcWhitelist` refuses every call and `SourceVpcBlacklist` none.
 Account and stage references remain intrinsic values until CloudFormation resolves them.
 `ANY` methods and path parameters become policy wildcards. Existing inline policy
 statements are preserved, including explicit denials; custom statements are appended
@@ -2221,7 +2223,7 @@ with an API key for the stage: with `PER_API` one named `<api-logical-id>UsagePl
 named `ServerlessUsagePlan` for all APIs that say so. When several of these set the same property, the last one in the
 template applies. `<api-logical-id>.UsagePlan`, `.ApiKey` and `.UsagePlanKey` refer to these resources.
 
-Other resource-policy selectors, including IP and VPC lists, and external definitions are rejected. A resource-policy
+Other resource-policy properties and external definitions are rejected. A resource-policy
 merge also rejects a whole `DefinitionBody` or inline policy supplied as an intrinsic
 function, because generated sibling statements would otherwise be discarded during
 CloudFormation resolution. Intrinsics inside account lists and statements are preserved. A parameter that holds a
