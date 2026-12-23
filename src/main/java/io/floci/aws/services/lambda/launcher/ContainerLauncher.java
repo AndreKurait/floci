@@ -9,7 +9,6 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.AdditionalDockerNetworks;
@@ -27,6 +26,7 @@ import io.floci.aws.core.common.docker.DockerFlags;
 import io.floci.aws.core.common.docker.DockerPlatforms;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.StreamingDocker;
+import io.floci.aws.services.appconfig.AppConfigAgent;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -556,7 +556,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         Closeable logHandle = null;
         ContainerExitWatcher exitWatcher = null;
         boolean registeredForExitEvents = false;
-        AppConfigAgentRelay.Relay agentRelay = null;
+        String agentRelay = null;
         // Hoisted alongside containerId, for the same reason: the resolved volume name (if any)
         // must be visible in the catch block below to release its in-flight reference on any
         // failure path.
@@ -851,8 +851,9 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             }
         }
         // The AppConfig agent is an extension AWS starts before the function's init, which may already read from it.
-        agentRelay = startAppConfigAgent(fn, containerId, vpcNetwork, lambdaAccountId, lambdaRegion,
-                roleCredentials.map(SessionCreds::accessKeyId).orElse(null), useEmbeddedDns);
+        agentRelay = startAppConfigAgent(fn, containerId, vpcNetwork, runtimeApiServer, hostAddress,
+                new AppConfigAgent.Scope(lambdaAccountId, lambdaRegion, fn.getFunctionArn(),
+                        roleCredentials.map(SessionCreds::accessKeyId).orElse(null)));
         // Initialization may make authenticated calls while invocation admission waits on the probe.
         LambdaContainerReadiness.await(dockerClient, containerId,
                 config.services().lambda().containerReadinessCommand(),
@@ -906,7 +907,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             }
             runtimeApiServer.quiesce();
             if (agentRelay != null) {
-                // The relay lives in the failed container's namespace and serves its token: neither may outlive it.
+                // The relay lives in the failed container's namespace and must not outlive it.
                 appConfigAgentRelay.stop(agentRelay);
             }
             if (registeredForExitEvents) {
@@ -1692,25 +1693,17 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     @Inject
     AppConfigAgentRelay appConfigAgentRelay;
 
-    private AppConfigAgentRelay.Relay startAppConfigAgent(LambdaFunction fn, String containerId,
-                                                          LambdaVpcNetworkManager.Attachment vpcNetwork,
-                                                          String accountId, String region, String accessKeyId,
-                                                          boolean useEmbeddedDns) {
+    private String startAppConfigAgent(LambdaFunction fn, String containerId,
+                                       LambdaVpcNetworkManager.Attachment vpcNetwork, RuntimeApiServer runtimeApi,
+                                       String runtimeHost, AppConfigAgent.Scope function) {
         if (appConfigAgentRelay == null || fn.getLayers() == null || fn.getLayers().stream().noneMatch(layer ->
                 AwsManagedLayers.find(layer).filter(match -> match.kind() == AwsManagedLayers.Kind.APPCONFIG_AGENT)
                         .isPresent())) {
             return null;
         }
         Map<String, String> environment = fn.getEnvironment() == null ? Map.of() : fn.getEnvironment();
-        // A protected namespace lets nothing but the Runtime API out to Floci's own address. The agent runs beside the
-        // function and reaches AppConfig as it does: by its AWS name, over the VPC's routes and endpoints.
-        String endpoint = vpcNetwork != null
-                && WorkloadEndpointEnvironment.reachesAwsByName(config, true, vpcNetwork.resolver() != null)
-                ? (config.tls().enabled() ? "https://" : "http://") + AwsEndpoints.host("appconfigdata", region)
-                : awsEnv.flociEndpointWithTls(useEmbeddedDns);
-        return appConfigAgentRelay.start(containerId, vpcNetwork != null ? vpcNetwork.helperId() : containerId,
-                accountId, region, fn.getFunctionArn(), accessKeyId, endpoint,
-                environment.get("AWS_APPCONFIG_EXTENSION_HTTP_PORT"));
+        return appConfigAgentRelay.start(function, containerId, vpcNetwork != null ? vpcNetwork.helperId() : containerId,
+                runtimeApi, runtimeHost, environment.get("AWS_APPCONFIG_EXTENSION_HTTP_PORT"));
     }
 
     /**

@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.runtime;
 
 import io.floci.aws.core.common.docker.ConnectionAdmission;
+import io.floci.aws.services.appconfig.AppConfigAgent;
 import io.floci.aws.services.lambda.model.ExtensionEvent;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.PendingInvocation;
@@ -10,6 +11,7 @@ import io.netty.handler.codec.http.HttpHeaders;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
@@ -89,6 +91,9 @@ public class RuntimeApiServer {
     private static final String RESPONSE_PATH = "/" + RUNTIME_API_VERSION + "/runtime/invocation/:requestId/response";
     private static final String ERROR_PATH = "/" + RUNTIME_API_VERSION + "/runtime/invocation/:requestId/error";
     private static final String INIT_ERROR_PATH = "/" + RUNTIME_API_VERSION + "/runtime/init/error";
+
+    private static final String APPCONFIG_AGENT_PATH =
+            "/applications/:application/environments/:environment/configurations/:profile";
 
     private static final String RESPONSE_MODE_HEADER = "Lambda-Runtime-Function-Response-Mode";
     private static final String FUNCTION_ERROR_TYPE_TRAILER = "Lambda-Runtime-Function-Error-Type";
@@ -293,6 +298,8 @@ public class RuntimeApiServer {
     private volatile String handler = "";
     private volatile String accountId = DEFAULT_ACCOUNT_ID;
 
+    private volatile Handler<RoutingContext> appConfigAgent = ctx -> ctx.fail(404);
+
     /** A server on loopback, as in tests. */
     RuntimeApiServer(Vertx vertx, int port) {
         this(vertx, port, "127.0.0.1");
@@ -351,6 +358,17 @@ public class RuntimeApiServer {
         this.functionVersion = functionVersion != null ? functionVersion : "$LATEST";
         this.handler = handler != null ? handler : "";
         this.accountId = accountId != null && !accountId.isBlank() ? accountId : DEFAULT_ACCOUNT_ID;
+    }
+
+    /** Answers the requests this environment makes to the AWS AppConfig agent, which its relay brings here. */
+    public void serveAppConfigAgent(AppConfigAgent agent, AppConfigAgent.Scope scope) {
+        appConfigAgent = ctx -> vertx.executeBlocking(() -> agent.get(scope, ctx.pathParam("application"),
+                ctx.pathParam("environment"), ctx.pathParam("profile"), ctx.queryParam("flag"),
+                ctx.request().getHeader("Accept")), false).onFailure(ctx::fail).onSuccess(answer -> {
+                    HttpServerResponse response = ctx.response().setStatusCode(answer.status());
+                    answer.headers().forEach(response::putHeader);
+                    response.end(Buffer.buffer(answer.body()));
+                });
     }
 
     public int getPort() {
@@ -692,6 +710,8 @@ public class RuntimeApiServer {
             }
             // else: parked — notifyExtensionsOfInvoke()/stop() will dispatch this ctx later.
         });
+
+        router.get(APPCONFIG_AGENT_PATH).handler(ctx -> appConfigAgent.handle(ctx));
 
         // POST /extension/init/error, /extension/exit/error — an extension reports it can't
         // continue. Floci doesn't restart the execution environment on this (unlike real AWS);

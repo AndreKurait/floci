@@ -7,9 +7,7 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -19,14 +17,11 @@ import software.amazon.awssdk.services.appconfig.AppConfigClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
-import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.emptyString;
-import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Under IAM enforcement the AppConfig agent reads as the function's execution role session: a read needs
@@ -40,7 +35,7 @@ class AppConfigAgentEnforcementIntegrationTest {
     private static final String REGION = "us-east-1";
 
     @Inject
-    AppConfigAgentRegistry registry;
+    AppConfigAgent agent;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -48,7 +43,6 @@ class AppConfigAgentEnforcementIntegrationTest {
     @TestHTTPResource("/")
     URI baseUri;
 
-    private final List<String> tokens = new ArrayList<>();
     private String account;
     private String name;
     private String application;
@@ -83,71 +77,60 @@ class AppConfigAgentEnforcementIntegrationTest {
         return profile;
     }
 
-    @AfterEach
-    void forgetTheFunctions() {
-        tokens.forEach(registry::unregister);
-    }
-
     @Test
     void aSessionAllowedBothActionsOnTheConfigurationReadsIt() {
-        String token = agentFor(policy(configuration(settings), "appconfig:StartConfigurationSession",
+        AppConfigAgent.Scope function = functionWith(policy(configuration(settings), "appconfig:StartConfigurationSession",
                 "appconfig:GetLatestConfiguration"));
 
-        get(token, "settings").statusCode(200).body("limit", equalTo(7));
+        assertReads(function, "settings", "{\"limit\":7}");
     }
 
     @Test
     void aSessionAllowedOnlyToGetTheLatestConfigurationIsRefusedWithNothingRead() {
-        String token = agentFor(policy(configuration(settings), "appconfig:GetLatestConfiguration"));
+        AppConfigAgent.Scope function = functionWith(policy(configuration(settings), "appconfig:GetLatestConfiguration"));
 
-        get(token, "settings").statusCode(403).body(emptyString());
+        assertRefused(function, "settings");
     }
 
     @Test
     void aSessionAllowedOnlyOnAnotherProfileIsRefused() {
-        String token = agentFor(policy(configuration(other), "appconfig:StartConfigurationSession",
+        AppConfigAgent.Scope function = functionWith(policy(configuration(other), "appconfig:StartConfigurationSession",
                 "appconfig:GetLatestConfiguration"));
 
-        get(token, "settings").statusCode(403).body(emptyString());
-        get(token, "other").statusCode(200).body("limit", equalTo(9));
+        assertRefused(function, "settings");
+        assertReads(function, "other", "{\"limit\":9}");
     }
 
     @Test
     void aSessionWhosePolicyIsRemovedIsRefused() {
         String roleName = "agent-" + UUID.randomUUID().toString().substring(0, 8);
-        String token = agentFor(roleName, policy(configuration(settings), "appconfig:StartConfigurationSession",
+        AppConfigAgent.Scope function = functionWith(roleName, policy(configuration(settings), "appconfig:StartConfigurationSession",
                 "appconfig:GetLatestConfiguration"));
-        get(token, "settings").statusCode(200);
+        assertReads(function, "settings", "{\"limit\":7}");
 
         EnforcementFixtures.query(baseUri.getPort(), EnforcementFixtures.auth(account, "iam"), "DeleteRolePolicy",
                 "RoleName", roleName, "PolicyName", "p").statusCode(200);
 
-        get(token, "settings").statusCode(403).body(emptyString());
+        assertRefused(function, "settings");
     }
 
     @Test
     void aSessionWhoseRoleIsDeletedIsRefused() {
         String roleName = "agent-" + UUID.randomUUID().toString().substring(0, 8);
-        String token = agentFor(roleName, policy(configuration(settings), "appconfig:StartConfigurationSession",
+        AppConfigAgent.Scope function = functionWith(roleName, policy(configuration(settings), "appconfig:StartConfigurationSession",
                 "appconfig:GetLatestConfiguration"));
-        get(token, "settings").statusCode(200);
+        assertReads(function, "settings", "{\"limit\":7}");
 
         EnforcementFixtures.removeRole(baseUri.getPort(), EnforcementFixtures.auth(account, "iam"), roleName);
 
-        get(token, "settings").statusCode(403).body(emptyString());
+        assertRefused(function, "settings");
     }
 
     @Test
     void aFunctionWithNoExecutionRoleSessionIsRefusedBeforeAnyRead() {
-        String token = register(null);
+        AppConfigAgent.Scope function = function(null);
 
-        get(token, "settings").statusCode(403).body(emptyString());
-    }
-
-    @Test
-    void aTokenThatServesNoFunctionIsNotFound() {
-        given().when().get("/_floci/appconfig-agent/" + "0".repeat(32) + "/applications/" + name
-                + "/environments/prod/configurations/settings").then().statusCode(404);
+        assertRefused(function, "settings");
     }
 
     private String configuration(String profile) {
@@ -161,25 +144,28 @@ class AppConfigAgentEnforcementIntegrationTest {
                 .formatted(String.join("\",\"", actions), resource);
     }
 
-    private String agentFor(String policy) {
-        return agentFor("agent-" + UUID.randomUUID().toString().substring(0, 8), policy);
+    private AppConfigAgent.Scope functionWith(String policy) {
+        return functionWith("agent-" + UUID.randomUUID().toString().substring(0, 8), policy);
     }
 
-    /** The token of a function whose execution role {@code roleName} holds {@code policy}, in a session of it. */
-    private String agentFor(String roleName, String policy) {
+    /** A function whose execution role {@code roleName} holds {@code policy}, in a session of it. */
+    private AppConfigAgent.Scope functionWith(String roleName, String policy) {
         String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), account, "/", roleName, policy);
-        return register(EnforcementFixtures.assumeRole(baseUri.getPort(), account, roleArn).accessKeyId());
+        return function(EnforcementFixtures.assumeRole(baseUri.getPort(), account, roleArn).accessKeyId());
     }
 
-    private String register(String accessKeyId) {
-        String token = registry.register(account, REGION,
-                "arn:aws:lambda:" + REGION + ":" + account + ":function:reader", accessKeyId);
-        tokens.add(token);
-        return token;
+    private AppConfigAgent.Scope function(String accessKeyId) {
+        return new AppConfigAgent.Scope(account, REGION, "arn:aws:lambda:" + REGION + ":" + account + ":function:reader",
+                accessKeyId);
     }
 
-    private ValidatableResponse get(String token, String profile) {
-        return given().when().get("/_floci/appconfig-agent/" + token + "/applications/" + name
-                + "/environments/prod/configurations/" + profile).then();
+    private void assertReads(AppConfigAgent.Scope function, String profile, String expected) {
+        AppConfigAgent.Answer answer = agent.get(function, name, "prod", profile, List.of(), null);
+        assertEquals("200 " + expected, answer.status() + " " + new String(answer.body(), StandardCharsets.UTF_8));
+    }
+
+    private void assertRefused(AppConfigAgent.Scope function, String profile) {
+        AppConfigAgent.Answer answer = agent.get(function, name, "prod", profile, List.of(), null);
+        assertEquals("403 ", answer.status() + " " + new String(answer.body(), StandardCharsets.UTF_8));
     }
 }
