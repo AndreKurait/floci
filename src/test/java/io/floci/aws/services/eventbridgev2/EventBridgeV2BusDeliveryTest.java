@@ -759,7 +759,7 @@ class EventBridgeV2BusDeliveryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(request, REGION);
+        List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(request, REGION, UNCHECKED);
         settle();
         return results;
     }
@@ -771,7 +771,7 @@ class EventBridgeV2BusDeliveryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT, UNCHECKED);
         settle();
     }
 
@@ -780,7 +780,7 @@ class EventBridgeV2BusDeliveryTest {
         request.put("EventBusArn", bus);
         request.putObject("SchemaRegistryConfiguration").put("RegistryUri", "arn:aws:glue:us-east-1:000000000000:registry/r");
         request.putArray("Entries").add(RawEntries.of(new byte[] {1}, "application/avro"));
-        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT, UNCHECKED);
         settle();
     }
 

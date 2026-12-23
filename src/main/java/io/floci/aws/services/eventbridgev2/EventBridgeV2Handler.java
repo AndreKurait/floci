@@ -87,9 +87,10 @@ public class EventBridgeV2Handler {
             case "GetResourcePolicy" -> handleGetResourcePolicy(request, region);
             case "ListResourcePolicies" -> handleListResourcePolicies(request, region);
             case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
-            case "PutEvents" -> putEventsResponse(service.putEvents(request, region));
+            case "PutEvents" -> putEventsResponse(service.putEvents(request, region,
+                    busKeys.by(Caller.signer(authorization))));
             case "PutRawEvents" -> putEventsResponse(service.putRawEvents(request, region,
-                    openFormats.reader(region, authorization)));
+                    openFormats.reader(region, authorization), busKeys.by(Caller.signer(authorization))));
             default -> throw new AwsException("UnsupportedOperation",
                     "Operation " + operation + " is not supported.", 400);
         };

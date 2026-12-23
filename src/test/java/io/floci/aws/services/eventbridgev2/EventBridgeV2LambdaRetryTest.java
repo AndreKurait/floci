@@ -1124,7 +1124,7 @@ class EventBridgeV2LambdaRetryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        return service.putEvents(request, REGION);
+        return service.putEvents(request, REGION, UNCHECKED);
     }
 
     private static ObjectNode badEntry() {

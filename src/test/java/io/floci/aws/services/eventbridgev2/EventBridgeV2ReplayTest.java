@@ -164,7 +164,7 @@ class EventBridgeV2ReplayTest {
         request.put("EventBusArn", bus);
         request.putArray("Entries").add(RawEntries.of("{\"n\":1.50}".getBytes(StandardCharsets.UTF_8),
                 "application/json"));
-        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT, UNCHECKED);
 
         subscribe("replayer", pit(HORIZON));
 
@@ -968,7 +968,7 @@ class EventBridgeV2ReplayTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        service.putEvents(request, REGION);
+        service.putEvents(request, REGION, UNCHECKED);
     }
 
     private static ObjectNode entry(String marker) {

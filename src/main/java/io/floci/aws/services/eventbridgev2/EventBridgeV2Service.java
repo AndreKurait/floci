@@ -1038,7 +1038,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
      * bus whose filters it matches. An entry without {@code Detail}, or with one that is not a JSON object, is
      * refused on its own.
      */
-    public List<PutEventsResult> putEvents(JsonNode request, String region) {
+    public List<PutEventsResult> putEvents(JsonNode request, String region, EventBusV2KeyAuthorizer.Checks checks) {
         JsonNode entries = request.path("Entries");
         for (JsonNode entry : entries) {
             if (entry.isObject() && entry.hasNonNull("Time") && !entry.get("Time").isNumber()) {
@@ -1048,6 +1048,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         EventBridgeV2RequestShapes.check("PutEvents", request);
         String eventBusArn = text(request, "EventBusArn");
         checkOwnBus(eventBusArn, region);
+        publishCheck(eventBusArn, region, checks);
         List<Instant> times = new ArrayList<>();
         for (JsonNode entry : entries) {
             times.add(AwsJsonTimestamp.epochSeconds(entry, "Time", "InvalidInputException"));
@@ -1074,10 +1075,12 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
     }
 
     /** Publishes each entry's JSON or bytes as an event of its own shape. An invalid entry is refused on its own. */
-    public List<PutEventsResult> putRawEvents(JsonNode request, String region, RawEvents.OpenFormat openFormat) {
+    public List<PutEventsResult> putRawEvents(JsonNode request, String region, RawEvents.OpenFormat openFormat,
+                                              EventBusV2KeyAuthorizer.Checks checks) {
         EventBridgeV2RequestShapes.check("PutRawEvents", request);
         String eventBusArn = text(request, "EventBusArn");
         checkOwnBus(eventBusArn, region);
+        publishCheck(eventBusArn, region, checks);
         JsonNode entries = request.path("Entries");
         long rawSize = 0;
         for (JsonNode entry : entries) {
@@ -1184,6 +1187,11 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         String eventGroupId = supplied.hasNonNull("EventGroupId")
                 ? JsonNodes.asText(supplied.get("EventGroupId")) : deduplicationId;
         return new EventIds(eventGroupId, deduplicationId);
+    }
+
+    /** Checks the caller's KMS permission on the key of the bus a publish goes to, before any entry is accepted. */
+    private void publishCheck(String eventBusArn, String region, EventBusV2KeyAuthorizer.Checks checks) {
+        findEventBus(eventBusArn, region).ifPresent(bus -> checks.publish(bus.getKmsKeyIdentifier(), bus.getArn()));
     }
 
     private void checkOwnBus(String eventBusArn, String region) {

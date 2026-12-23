@@ -51,6 +51,9 @@ public class EventBusV2KeyAuthorizer {
         /** Checks {@code keyIdentifier} for the caller of CreateEventBus that is about to store {@code busArn}. */
         void create(String keyIdentifier, String busArn);
 
+        /** Checks {@code keyIdentifier} for the caller of PutEvents or PutRawEvents to the bus {@code busArn}. */
+        void publish(String keyIdentifier, String busArn);
+
         /**
          * Checks the caller of UpdateEventBus on the bus {@code busArn}, whose key {@code currentKey} the request sets
          * to {@code newKey}; an empty {@code newKey} removes the key, which decrypts with {@code currentKey}.
@@ -76,6 +79,14 @@ public class EventBusV2KeyAuthorizer {
             @Override
             public void update(String currentKey, String newKey, String busArn) {
                 requireUpdate(caller, currentKey, newKey, busArn);
+            }
+
+            @Override
+            public void publish(String keyIdentifier, String busArn) {
+                if (keyIdentifier == null || keyIdentifier.isEmpty()) {
+                    return;
+                }
+                require(caller, DECRYPT, keyIdentifier, busArn);
             }
         };
     }

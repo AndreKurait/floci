@@ -12,6 +12,10 @@ public final class EventBusV2TestChecks {
         @Override
         public void update(String currentKey, String newKey, String busArn) {
         }
+
+        @Override
+        public void publish(String keyIdentifier, String busArn) {
+        }
     };
 
     private EventBusV2TestChecks() {

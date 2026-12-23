@@ -1217,7 +1217,7 @@ class EventBridgeV2QueueRetryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT, UNCHECKED);
     }
 
     private static ObjectNode rawBytes(int length) {
@@ -1412,7 +1412,7 @@ class EventBridgeV2QueueRetryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        return service.putEvents(request, REGION);
+        return service.putEvents(request, REGION, UNCHECKED);
     }
 
     private static ObjectNode entry(String marker, String extraDetail) {

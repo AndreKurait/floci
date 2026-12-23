@@ -70,6 +70,8 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
   because the bus is gone, and a bus whose properties change or whose key was changed outside the stack, which it puts
   back. A stack that drops the key checks `kms:Decrypt` on the current key, and a bus whose properties and key are
   unchanged is neither written nor checked.
+  `PutEvents` and `PutRawEvents` check `kms:Decrypt` on the key of the bus they publish to, before any entry is
+  accepted, and a refusal fails the whole request with `AccessDeniedException`.
   An empty value is accepted. The state of the key is not checked.
 - `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set. The bus
   keeps every event it accepts for that many days, for subscribers that start in the past. See

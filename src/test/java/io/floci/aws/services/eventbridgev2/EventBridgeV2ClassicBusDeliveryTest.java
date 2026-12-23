@@ -84,7 +84,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
     void anEnvelopeEvent_arrivesAsAClassicEntryWithoutATime() {
         subscribe();
 
-        service.putEvents(putRequest(entry("{\"n\":\"one\"}", "[\"arn:r1\",\"arn:r2\"]")), REGION);
+        service.putEvents(putRequest(entry("{\"n\":\"one\"}", "[\"arn:r1\",\"arn:r2\"]")), REGION, UNCHECKED);
 
         await().atMost(10, TimeUnit.SECONDS).until(() -> classicCalls.size() == 1);
         Map<String, Object> sent = classicCalls.get(0);
@@ -101,7 +101,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
         subscribe();
 
         service.putEvents(putRequest(entry("{}", "[]"), entry("{}", "[]"), entry("{}", "[]")),
-                REGION);
+                REGION, UNCHECKED);
 
         await().atMost(10, TimeUnit.SECONDS).until(() -> classicCalls.size() == 3);
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);

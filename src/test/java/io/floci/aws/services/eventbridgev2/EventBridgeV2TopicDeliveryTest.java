@@ -396,7 +396,7 @@ class EventBridgeV2TopicDeliveryTest {
                 + "{\"TargetArn\":\"" + QUEUE_ARN_PREFIX + "q\",\"RoleArn\":\"" + ROLE + "\"}}"), REGION);
 
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\","
-                + "\"Detail\":\"{}\"}]}"), REGION);
+                + "\"Detail\":\"{}\"}]}"), REGION, UNCHECKED);
 
         assertEquals(1, sentToQueues.size());
         assertEquals(List.of(), published);
@@ -566,7 +566,7 @@ class EventBridgeV2TopicDeliveryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        service.putEvents(request, REGION);
+        service.putEvents(request, REGION, UNCHECKED);
         awaitWorker();
     }
 
@@ -577,7 +577,7 @@ class EventBridgeV2TopicDeliveryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT, UNCHECKED);
         awaitWorker();
     }
 

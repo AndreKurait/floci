@@ -137,7 +137,7 @@ class EventBridgeV2UniversalDeliveryTest {
             entry.put("DetailType", "t");
             entry.put("Detail", "{\"n\":\"" + marker + "\"}");
         }
-        service.putEvents(request, REGION);
+        service.putEvents(request, REGION, UNCHECKED);
     }
 
     private JsonNode record() {

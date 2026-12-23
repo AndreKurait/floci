@@ -17,6 +17,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.EventBridgeV2Exception;
+import software.amazon.awssdk.services.eventbridgev2.model.PutEventsResponse;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -117,6 +118,26 @@ class EventBridgeV2BusKeyIamIntegrationTest {
     private void remove(String arn) {
         caller.updateEventBus(request -> request.eventBusArn(arn)
                 .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier("")));
+    }
+
+    @Test
+    void puttingEventsToABusUnderACustomerManagedKeyNeedsTheKeyDecrypt() {
+        String key = key();
+        String arn = root.createEventBus(request -> request.name(uniqueName("bus-"))
+                .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key))).eventBusArn();
+        buses.add(arn);
+
+        allow();
+        assertDenied(DECRYPT, () -> put(arn));
+        allow(statement("Allow", "kms:*", "*"), statement("Deny", DECRYPT, key));
+        assertDenied(DECRYPT, () -> put(arn));
+        allow(statement("Allow", DECRYPT, key));
+        assertEquals(0, put(arn).failedEntryCount());
+    }
+
+    private PutEventsResponse put(String arn) {
+        return caller.putEvents(request -> request.eventBusArn(arn)
+                .entries(entry -> entry.source("app").detailType("order").detail("{\"id\":1}")));
     }
 
     @Test

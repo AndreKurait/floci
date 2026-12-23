@@ -674,7 +674,7 @@ class EventBridgeV2RevokeResourceTest {
         String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
 
         service.putEvents(json("{\"EventBusArn\":\"" + recreated + "\",\"Entries\":[{\"Source\":\"s\","
-                + "\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
+                + "\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION, UNCHECKED);
 
         assertTrue(delivered.isEmpty());
     }
@@ -752,7 +752,7 @@ class EventBridgeV2RevokeResourceTest {
 
     private void putEvent() {
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"s\","
-                + "\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
+                + "\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION, UNCHECKED);
     }
 
     private void assertBusKept(String message) {

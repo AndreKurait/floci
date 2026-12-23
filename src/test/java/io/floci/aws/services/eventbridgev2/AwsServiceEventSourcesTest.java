@@ -635,7 +635,7 @@ class AwsServiceEventSourcesTest {
         service.forwardServiceEvent(bus, ruleArn(source),
                 "{\"id\":\"e1\",\"source\":\"aws.ssm\",\"detail-type\":\"x\",\"detail\":{}}");
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
-                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION, UNCHECKED);
 
         ArgumentCaptor<List<PublishedEvent>> delivered = ArgumentCaptor.captor();
         verify(delivery, times(2)).deliver(any(), delivered.capture());
