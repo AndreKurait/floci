@@ -49,6 +49,7 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ComputeConfig;
+import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.CreateFargateProfileRequest;
 import io.floci.aws.services.eks.model.CreateNodeGroupRequest;
@@ -64,6 +65,8 @@ import io.floci.aws.services.eks.model.NodegroupScalingConfig;
 import io.floci.aws.services.eks.model.NodegroupStatus;
 import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.eks.model.Provider;
+import io.floci.aws.services.eks.model.RemoteNetworkConfig;
+import io.floci.aws.services.eks.model.RemoteNetworkConfig.RemoteNetwork;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
@@ -71,6 +74,7 @@ import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
+import io.floci.aws.services.eks.model.ZonalShiftConfig;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -1085,6 +1089,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         cluster.setStorageConfig(request.getStorageConfig());
         cluster.setUpgradePolicy(upgradePolicy);
         cluster.setDeletionProtection(Boolean.TRUE.equals(request.getDeletionProtection()));
+        cluster.setZonalShiftConfig(named(request.getZonalShiftConfig()));
+        cluster.setControlPlaneScalingConfig(requireTier(request.getControlPlaneScalingConfig()));
         cluster.setArn(arn);
         cluster.setAccountId(accountId);
         cluster.setCreatedAt(Instant.now());
@@ -1133,7 +1139,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String ipFamily = resolveIpFamily(request.getKubernetesNetworkConfig());
         ResourcesVpcConfig vpcConfig = buildVpcConfigResponse(request.getResourcesVpcConfig(), resolvedVpcId, ipFamily);
         String vpcCidr = resolveClusterVpcCidr(region, vpcConfig.getVpcId());
-        KubernetesNetworkConfig networkConfig = buildNetworkConfig(request.getKubernetesNetworkConfig(), vpcCidr);
+        RemoteNetworkConfig remoteNetworks = requireRemoteNetworks(request.getRemoteNetworkConfig(),
+                authenticationMode, ipFamily, vpcCidr, null);
+        KubernetesNetworkConfig networkConfig = buildNetworkConfig(request.getKubernetesNetworkConfig(), vpcCidr,
+                RemoteNetworkConfig.cidrs(remoteNetworks));
         Logging logging = buildLogging(request.getLogging());
         List<EncryptionConfig> encryptionConfig = buildEncryptionConfig(request.getEncryptionConfig());
         SecurityGroup clusterSg = null;
@@ -1151,6 +1160,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         cluster.setResourcesVpcConfig(vpcConfig);
         cluster.setKubernetesNetworkConfig(networkConfig);
+        cluster.setRemoteNetworkConfig(remoteNetworks);
         cluster.setPodCidr(EksClusterManager.DEFAULT_POD_CIDR);
         cluster.setLogging(logging);
         cluster.setEncryptionConfig(encryptionConfig);
@@ -1354,10 +1364,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             Map.of("CONFIG_MAP", 0, "API_AND_CONFIG_MAP", 1, "API", 2);
 
     /**
-     * UpdateClusterConfig for {@code resourcesVpcConfig} endpoint access, {@code logging},
-     * {@code accessConfig.authenticationMode} and {@code upgradePolicy}. AWS accepts more members and lets the subnets
-     * and security groups change; floci applies these four families and refuses a different subnet or security group
-     * list.
+     * UpdateClusterConfig for the members of {@link UpdateClusterConfigRequest}. AWS accepts more, which the REST
+     * endpoint refuses.
      * Each family the request names is stored as its own {@link Update} and all are returned in order. The
      * REST endpoint refuses a request naming more than one family, as EKS does, so it returns the only one. The
      * request is kept with the first update, and a repeat of its {@code clientRequestToken} returns that update.
@@ -1366,11 +1374,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public synchronized List<Update> updateClusterConfig(String name, UpdateClusterConfigRequest request) {
         Cluster cluster = requireClusterInRequestRegion(name);
         EksAddonService.requireActiveCluster(cluster);
-        if (request == null || (request.resourcesVpcConfig() == null && request.logging() == null
-                && request.accessConfig() == null && request.upgradePolicy() == null && !request.changesAutoMode()
-                && request.deletionProtection() == null)) {
+        if (request == null || request.namesNoSetting()) {
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
-                    + "logging, accessConfig, upgradePolicy, deletionProtection and the EKS Auto Mode configuration only", 400);
+                    + "logging, accessConfig, upgradePolicy, deletionProtection, zonalShiftConfig, "
+                    + "remoteNetworkConfig, controlPlaneScalingConfig and the EKS Auto Mode configuration only", 400);
         }
         String token = request.clientRequestToken();
         if (token != null && !token.isBlank()) {
@@ -1452,6 +1459,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     + "change the supportType", 400);
         }
         AutoMode nextAutoMode = request.changesAutoMode() ? requireAutoModeChange(cluster, request) : null;
+        ZonalShiftConfig zonalShift = named(request.zonalShiftConfig());
+        ControlPlaneScalingConfig scaling = requireTier(request.controlPlaneScalingConfig());
+        // Both lists empty is the request that removes the configuration; neither list names nothing to change.
+        RemoteNetworkConfig requestedNetworks = request.remoteNetworkConfig();
+        boolean networksRequested = requestedNetworks != null && (requestedNetworks.remoteNodeNetworks() != null
+                || requestedNetworks.remotePodNetworks() != null);
+        RemoteNetworkConfig remoteNetworks = !networksRequested ? null
+                : requireRemoteNetworks(cluster, requestedNetworks, requestedMode == null ? mode : requestedMode);
         // Read before the write below, which may change this very object.
         boolean blockStorageWasOn = StorageConfig.blockStorageOn(cluster.getStorageConfig());
         // Read inside the write below, from the copy it replaces, so a concurrent update can't hide a change.
@@ -1496,6 +1511,26 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         List.of(new UpdateParam("DeletionProtection", String.valueOf(requestedProtection))), null,
                         updates.isEmpty() ? request : null));
             }
+            if (zonalShift != null) {
+                current.setZonalShiftConfig(zonalShift);
+                updates.add(addons.recordUpdate(current, "ZonalShiftConfigUpdate",
+                        List.of(new UpdateParam("ZonalShiftConfig", json(zonalShift))), null,
+                        updates.isEmpty() ? request : null));
+            }
+            if (networksRequested) {
+                current.setRemoteNetworkConfig(remoteNetworks);
+                updates.add(addons.recordUpdate(current, "RemoteNetworkConfigUpdate",
+                        List.of(new UpdateParam("RemoteNetworkConfig", json(requestedNetworks))), null,
+                        updates.isEmpty() ? request : null));
+            }
+            if (scaling != null) {
+                String previousTier = ControlPlaneScalingConfig.tierOf(current.getControlPlaneScalingConfig());
+                current.setControlPlaneScalingConfig(scaling);
+                updates.add(addons.recordUpdate(current, "ControlPlaneScalingConfigUpdate",
+                        List.of(new UpdateParam("UpdatedTier", scaling.tier()),
+                                new UpdateParam("PreviousTier", previousTier)), null,
+                        updates.isEmpty() ? request : null));
+            }
             if (endpointRequested && currentVpc != null) {
                 currentVpc.setEndpointPublicAccess(finalPublicAccess);
                 currentVpc.setEndpointPrivateAccess(finalPrivateAccess);
@@ -1538,8 +1573,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         if (updates.isEmpty()) {
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
-                    + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
-                    + "configuration only", 400);
+                    + "deletionProtection, zonalShiftConfig.enabled, remoteNetworkConfig, "
+                    + "controlPlaneScalingConfig.tier, logging, accessConfig.authenticationMode, "
+                    + "upgradePolicy.supportType and the EKS Auto Mode configuration only", 400);
         }
         if (endpointRequested && !config.services().eks().mock() && clusterManager != null) {
             // An endpoint update changes the access (requireEndpointChange): its node answers the private endpoint, or
@@ -1594,6 +1630,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         && Objects.equals(a.getPublicAccessCidrs(), b.getPublicAccessCidrs())
                         && Objects.equals(a.getControlPlaneEgressMode(), b.getControlPlaneEgressMode());
         return sameVpc && Objects.equals(existing.deletionProtection(), request.deletionProtection())
+                && Objects.equals(existing.zonalShiftConfig(), request.zonalShiftConfig())
+                && Objects.equals(existing.remoteNetworkConfig(), request.remoteNetworkConfig())
+                && Objects.equals(existing.controlPlaneScalingConfig(), request.controlPlaneScalingConfig())
                 && Objects.equals(existing.logging(), request.logging())
                 && Objects.equals(existing.accessConfig(), request.accessConfig())
                 && Objects.equals(existing.upgradePolicy(), request.upgradePolicy())
@@ -1601,6 +1640,87 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 && Objects.equals(existing.storageConfig(), request.storageConfig())
                 && Objects.equals(elasticLoadBalancing(existing.kubernetesNetworkConfig()),
                         elasticLoadBalancing(request.kubernetesNetworkConfig()));
+    }
+
+    /** {@code config}, or null when it does not say whether zonal shift is enabled. */
+    private static ZonalShiftConfig named(ZonalShiftConfig config) {
+        return config == null || config.enabled() == null ? null : config;
+    }
+
+    /** {@code config}, or null when it names no tier. */
+    private static ControlPlaneScalingConfig requireTier(ControlPlaneScalingConfig config) {
+        if (config == null || config.tier() == null) {
+            return null;
+        }
+        if (!ControlPlaneScalingConfig.TIERS.contains(config.tier())) {
+            throw new AwsException("InvalidParameterException",
+                    "The specified parameter controlPlaneScalingConfig.tier is not valid: " + config.tier(), 400);
+        }
+        return config;
+    }
+
+    /** The private IPv4 ranges, RFC 1918's and RFC 6598's, that hybrid nodes and their pods have addresses in. */
+    private static final List<String> REMOTE_NETWORK_RANGES =
+            List.of("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10");
+
+    /** As below, for a cluster that exists. */
+    private RemoteNetworkConfig requireRemoteNetworks(Cluster cluster, RemoteNetworkConfig requested,
+                                                      String authenticationMode) {
+        KubernetesNetworkConfig network = cluster.getKubernetesNetworkConfig();
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        return requireRemoteNetworks(requested, authenticationMode, network == null ? null : network.getIpFamily(),
+                vpc == null ? null : resolveClusterVpcCidr(regionResolver.getRegion(), vpc.getVpcId()),
+                network == null ? null : network.getServiceIpv4Cidr());
+    }
+
+    /**
+     * The networks a cluster keeps for EKS Hybrid Nodes, or null when {@code requested} names none. EKS takes them
+     * for an IPv4 cluster that authenticates through access entries, one entry per list, each block within
+     * {@link #REMOTE_NETWORK_RANGES} and overlapping neither another one nor the VPC's or the services'.
+     */
+    private static RemoteNetworkConfig requireRemoteNetworks(RemoteNetworkConfig requested, String authenticationMode,
+                                                             String ipFamily, String vpcCidr, String serviceCidr) {
+        RemoteNetworkConfig networks = RemoteNetworkConfig.named(requested);
+        if (networks == null) {
+            return null;
+        }
+        if ("CONFIG_MAP".equals(authenticationMode)) {
+            throw new AwsException("InvalidParameterException", "remoteNetworkConfig needs the authenticationMode "
+                    + "API or API_AND_CONFIG_MAP", 400);
+        }
+        if ("ipv6".equals(ipFamily)) {
+            throw new AwsException("InvalidParameterException", "remoteNetworkConfig needs the ipFamily ipv4", 400);
+        }
+        requireOneNetwork("remoteNodeNetworks", networks.remoteNodeNetworks());
+        requireOneNetwork("remotePodNetworks", networks.remotePodNetworks());
+        List<String> taken = new ArrayList<>(Stream.of(vpcCidr, serviceCidr).filter(Objects::nonNull).toList());
+        for (String cidr : RemoteNetworkConfig.cidrs(networks)) {
+            if (cidr.contains(":") || !SecurityGroupPolicy.validCidr(cidr)
+                    || REMOTE_NETWORK_RANGES.stream().noneMatch(range -> Ipv4Cidrs.contains(range, cidr))) {
+                throw new AwsException("InvalidParameterException", "The specified parameter remoteNetworkConfig is "
+                        + "not valid: " + cidr + " is not a CIDR block within " + REMOTE_NETWORK_RANGES, 400);
+            }
+            for (String other : taken) {
+                if (Ipv4Cidrs.overlaps(cidr, other)) {
+                    throw new AwsException("InvalidParameterException", "The specified parameter remoteNetworkConfig "
+                            + "is not valid: " + cidr + " overlaps with " + other, 400);
+                }
+            }
+            taken.add(cidr);
+        }
+        return networks;
+    }
+
+    private static void requireOneNetwork(String list, List<RemoteNetwork> networks) {
+        if (networks == null) {
+            return;
+        }
+        RemoteNetwork network = networks.get(0);
+        if (networks.size() > 1 || network == null || network.cidrs() == null || network.cidrs().isEmpty()
+                || network.cidrs().stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InvalidParameterException", "The specified parameter remoteNetworkConfig." + list
+                    + " is not valid: it takes one entry with one or more cidrs", 400);
+        }
     }
 
     private static ElasticLoadBalancing elasticLoadBalancing(KubernetesNetworkConfig network) {
@@ -1830,14 +1950,33 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current -> storeAutoMode(current, new AutoMode(compute, storage, loadBalancing)));
     }
 
+    /** Puts back the deletion protection an update changed. */
+    public void restoreDeletionProtection(String name, boolean deletionProtection) {
+        restoreSetting(name, current -> current.setDeletionProtection(deletionProtection));
+    }
+
+    /** Puts back the zonal shift setting an update changed, null for a cluster that had none. */
+    public void restoreZonalShift(String name, ZonalShiftConfig zonalShift) {
+        restoreSetting(name, current -> current.setZonalShiftConfig(zonalShift));
+    }
+
+    /** Puts back the hybrid node networks an update changed, null for a cluster that had none. */
+    public void restoreRemoteNetworks(String name, RemoteNetworkConfig remoteNetworks) {
+        restoreSetting(name, current -> current.setRemoteNetworkConfig(remoteNetworks));
+    }
+
+    /** Puts back the control plane tier an update changed, null for a cluster that had none. */
+    public void restoreControlPlaneScaling(String name, ControlPlaneScalingConfig scaling) {
+        restoreSetting(name, current -> current.setControlPlaneScalingConfig(scaling));
+    }
+
     /**
-     * Puts back the deletion protection an update changed: unlike UpdateClusterConfig it needs no active cluster and
+     * Writes a setting that is only stored back as it was: unlike UpdateClusterConfig it needs no active cluster and
      * records no update.
      */
-    public synchronized void restoreDeletionProtection(String name, boolean deletionProtection) {
+    private synchronized void restoreSetting(String name, Consumer<Cluster> setting) {
         Cluster cluster = requireClusterInRequestRegion(name);
-        saveClusterIfNotDeleting(regionResolver.getAccountId(), clusterKey(cluster),
-                current -> current.setDeletionProtection(deletionProtection));
+        saveClusterIfNotDeleting(regionResolver.getAccountId(), clusterKey(cluster), setting);
     }
 
     /** The log types a {@link Logging} setting enables; empty for a null setting. */
@@ -3543,6 +3682,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     public static final String DEFAULT_SERVICE_IPV4_CIDR = "10.100.0.0/16";
     public static final String ALTERNATIVE_SERVICE_IPV4_CIDR = "172.20.0.0/16";
+    /** The block EKS falls back to when a cluster's hybrid node networks overlap with the ones above. */
+    private static final String REMOTE_NETWORK_SERVICE_IPV4_CIDR = "172.16.0.0/16";
     public static final String DEFAULT_K8S_VERSION = "1.29";
     public static final Pattern K8S_VERSION_PATTERN = Pattern.compile("^1\\.(\\d+)$");
     public static final int MIN_SUPPORTED_K8S_MINOR = 28;
@@ -3586,7 +3727,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return null;
     }
 
-    private KubernetesNetworkConfig buildNetworkConfig(KubernetesNetworkConfig request, String vpcCidr) {
+    private KubernetesNetworkConfig buildNetworkConfig(KubernetesNetworkConfig request, String vpcCidr,
+                                                       List<String> remoteCidrs) {
         KubernetesNetworkConfig config = new KubernetesNetworkConfig();
         String requestedCidr = request != null ? request.getServiceIpv4Cidr() : null;
         String resolvedCidr;
@@ -3596,7 +3738,24 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 throw new AwsException("InvalidParameterException",
                         "The specified service IPv4 CIDR " + requestedCidr + " overlaps with the VPC CIDR " + vpcCidr, 400);
             }
+            for (String remoteCidr : remoteCidrs) {
+                if (Ipv4Cidrs.overlaps(requestedCidr, remoteCidr)) {
+                    throw new AwsException("InvalidParameterException", "The specified service IPv4 CIDR "
+                            + requestedCidr + " overlaps with the remote network CIDR " + remoteCidr, 400);
+                }
+            }
             resolvedCidr = requestedCidr;
+        } else if (!remoteCidrs.isEmpty()) {
+            List<String> taken = new ArrayList<>(remoteCidrs);
+            if (vpcCidr != null) {
+                taken.add(vpcCidr);
+            }
+            resolvedCidr = Stream.of(DEFAULT_SERVICE_IPV4_CIDR, ALTERNATIVE_SERVICE_IPV4_CIDR,
+                            REMOTE_NETWORK_SERVICE_IPV4_CIDR)
+                    .filter(block -> taken.stream().noneMatch(cidr -> Ipv4Cidrs.overlaps(block, cidr)))
+                    .findFirst().orElseThrow(() -> new AwsException("InvalidParameterException",
+                            "Every default service IPv4 CIDR block overlaps with the VPC CIDR or a remote network "
+                                    + "CIDR. Please specify a non-overlapping serviceIpv4Cidr.", 400));
         } else {
             if (vpcCidr != null && Ipv4Cidrs.overlaps(DEFAULT_SERVICE_IPV4_CIDR, vpcCidr)) {
                 if (Ipv4Cidrs.overlaps(ALTERNATIVE_SERVICE_IPV4_CIDR, vpcCidr)) {

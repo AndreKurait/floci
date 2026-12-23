@@ -11,16 +11,19 @@ import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.BlockStorage;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ComputeConfig;
+import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.Nodegroup;
+import io.floci.aws.services.eks.model.RemoteNetworkConfig;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpgradePolicy;
+import io.floci.aws.services.eks.model.ZonalShiftConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -69,7 +72,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     /** The cluster properties updateInPlace applies through UpdateClusterConfig, besides Tags. */
     private static final Set<String> CLUSTER_APPLIED =
             Set.of("ResourcesVpcConfig", "Logging", "AccessConfig", "UpgradePolicy", "ComputeConfig", "StorageConfig",
-                    "KubernetesNetworkConfig", "DeletionProtection");
+                    "KubernetesNetworkConfig", "DeletionProtection", "ZonalShiftConfig", "RemoteNetworkConfig",
+                    "ControlPlaneScalingConfig");
     private static final String NODEGROUP_SNAPSHOT_ATTR = CfnRollback.EKS_NODEGROUP_UPDATE_SNAPSHOT_ATTR;
     /** The nodegroup properties updateNodegroupInPlace applies through EksService.updateNodeGroup, besides Tags. */
     private static final Set<String> NODEGROUP_APPLIED =
@@ -151,6 +155,10 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setLogging(logging(props, ctx));
         request.setUpgradePolicy(createSetting(props, "UpgradePolicy", ctx, new TypeReference<>() { }));
         request.setDeletionProtection(createSetting(props, "DeletionProtection", ctx, new TypeReference<>() { }));
+        request.setZonalShiftConfig(createSetting(props, "ZonalShiftConfig", ctx, new TypeReference<>() { }));
+        request.setRemoteNetworkConfig(createSetting(props, "RemoteNetworkConfig", ctx, new TypeReference<>() { }));
+        request.setControlPlaneScalingConfig(
+                createSetting(props, "ControlPlaneScalingConfig", ctx, new TypeReference<>() { }));
         Cluster created = eksService.createCluster(request);
         // The cluster this resource named before is gone or replaced; publish writes only what the
         // new one has, so its endpoint and certificate must not outlive it.
@@ -266,8 +274,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * The update AWS makes for the properties it does not replace on: the cluster keeps its name.
-     * Tags, Logging, AccessConfig.AuthenticationMode, UpgradePolicy, DeletionProtection and the endpoint access
-     * members of ResourcesVpcConfig are applied, and only when the template's value differs from the live cluster's.
+     * Tags, the endpoint access members of ResourcesVpcConfig, AccessConfig.AuthenticationMode and the other
+     * properties of {@link #CLUSTER_APPLIED} are applied, and only when the template's value differs from the live
+     * cluster's.
      * EksService has no UpdateClusterVersion, so a changed Version is accepted with a warning and not applied. AWS lets
      * UpdateClusterConfig choose different subnets and security groups, but floci does not apply that, so a
      * changed or dropped subnet or security group list fails the resource. The snapshot holds, and the
@@ -314,9 +323,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         ResourcesVpcConfig endpoint = vpc.copy();
         endpoint.setSubnetIds(null);
         endpoint.setSecurityGroupIds(null);
-        eksService.updateClusterConfig(name, new UpdateClusterConfigRequest(endpoint, request.logging(),
-                request.accessConfig(), request.upgradePolicy(), request.clientRequestToken(), request.computeConfig(),
-                request.storageConfig(), request.kubernetesNetworkConfig(), request.deletionProtection()));
+        eksService.updateClusterConfig(name, request.withResourcesVpcConfig(endpoint));
         eksService.updateClusterConfig(name, new UpdateClusterConfigRequest(lists, null, null, null, null));
     }
 
@@ -409,7 +416,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * on, private access off, every address allowed, no log type exported and extended support; floci applies that
      * default itself.
      * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back, and neither does a dropped
-     * DeletionProtection: CloudFormation's reference names no value it returns to. A subnet or security
+     * DeletionProtection, ZonalShiftConfig or ControlPlaneScalingConfig: CloudFormation's reference names no value
+     * they return to. It says RemoteNetworkConfig can be removed, so a dropped one is. A subnet or security
      * group list is named only when it differs from the live cluster's, a dropped list counting as an empty
      * one, so an unchanged list does not turn an endpoint change into a second type of update.
      */
@@ -486,16 +494,32 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             Boolean desired = createSetting(props, "DeletionProtection", ctx, new TypeReference<>() { });
             protection = desired == null || desired == live.isDeletionProtection() ? null : desired;
         }
-        AutoModeChange autoMode = autoModeChange(props, ctx, changes, live);
-        if (vpc == null && logging == null && access == null && upgradePolicy == null && protection == null
-                && autoMode == null) {
-            return null;
+        ZonalShiftConfig zonalShift = null;
+        if (changed(changes, "ZonalShiftConfig")) {
+            ZonalShiftConfig desired = createSetting(props, "ZonalShiftConfig", ctx, new TypeReference<>() { });
+            zonalShift = desired == null || desired.enabled() == null
+                    || desired.enabled() == ZonalShiftConfig.zonalShiftOn(live.getZonalShiftConfig()) ? null : desired;
         }
-        return autoMode == null
-                ? new UpdateClusterConfigRequest(vpc, logging, access, upgradePolicy, null,
-                        null, null, null, protection)
-                : new UpdateClusterConfigRequest(vpc, logging, access, upgradePolicy, null,
-                        autoMode.compute(), autoMode.storage(), autoMode.network(), protection);
+        RemoteNetworkConfig remoteNetworks = null;
+        if (changed(changes, "RemoteNetworkConfig")) {
+            RemoteNetworkConfig desired = RemoteNetworkConfig.named(
+                    createSetting(props, "RemoteNetworkConfig", ctx, new TypeReference<>() { }));
+            if (!Objects.equals(desired, live.getRemoteNetworkConfig())) {
+                remoteNetworks = desired == null ? RemoteNetworkConfig.REMOVED : desired;
+            }
+        }
+        ControlPlaneScalingConfig scaling = null;
+        if (changed(changes, "ControlPlaneScalingConfig")) {
+            ControlPlaneScalingConfig desired =
+                    createSetting(props, "ControlPlaneScalingConfig", ctx, new TypeReference<>() { });
+            scaling = desired == null || desired.tier() == null || desired.tier().equals(
+                    ControlPlaneScalingConfig.tierOf(live.getControlPlaneScalingConfig())) ? null : desired;
+        }
+        AutoModeChange autoMode = autoModeChange(props, ctx, changes, live);
+        UpdateClusterConfigRequest request = new UpdateClusterConfigRequest(vpc, logging, access, upgradePolicy, null,
+                autoMode == null ? null : autoMode.compute(), autoMode == null ? null : autoMode.storage(),
+                autoMode == null ? null : autoMode.network(), protection, zonalShift, remoteNetworks, scaling);
+        return request.namesNoSetting() ? null : request;
     }
 
     /** The EKS Auto Mode members of an UpdateClusterConfig request. */
@@ -610,6 +634,16 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         if (request.deletionProtection() != null) {
             snapshot.put("deletionProtection", live.isDeletionProtection());
         }
+        // Null for a cluster that had none, which the rollback puts back as such.
+        if (request.zonalShiftConfig() != null) {
+            snapshot.set("zonalShiftConfig", MAPPER.valueToTree(live.getZonalShiftConfig()));
+        }
+        if (request.remoteNetworkConfig() != null) {
+            snapshot.set("remoteNetworkConfig", MAPPER.valueToTree(live.getRemoteNetworkConfig()));
+        }
+        if (request.controlPlaneScalingConfig() != null) {
+            snapshot.set("controlPlaneScalingConfig", MAPPER.valueToTree(live.getControlPlaneScalingConfig()));
+        }
         if (request.changesAutoMode()) {
             ObjectNode autoMode = snapshot.putObject("autoMode");
             autoMode.set("compute", MAPPER.valueToTree(live.getComputeConfig()));
@@ -649,6 +683,18 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         }
         if (name != null && snapshot.has("deletionProtection")) {
             eksService.restoreDeletionProtection(name, JsonNodes.asBoolean(snapshot.get("deletionProtection"), false));
+        }
+        if (name != null && snapshot.has("zonalShiftConfig")) {
+            eksService.restoreZonalShift(name,
+                    MAPPER.convertValue(snapshot.get("zonalShiftConfig"), ZonalShiftConfig.class));
+        }
+        if (name != null && snapshot.has("remoteNetworkConfig")) {
+            eksService.restoreRemoteNetworks(name,
+                    MAPPER.convertValue(snapshot.get("remoteNetworkConfig"), RemoteNetworkConfig.class));
+        }
+        if (name != null && snapshot.has("controlPlaneScalingConfig")) {
+            eksService.restoreControlPlaneScaling(name,
+                    MAPPER.convertValue(snapshot.get("controlPlaneScalingConfig"), ControlPlaneScalingConfig.class));
         }
         JsonNode autoMode = snapshot.get("autoMode");
         if (name != null && autoMode != null) {

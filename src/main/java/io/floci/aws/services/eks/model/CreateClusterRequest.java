@@ -54,6 +54,31 @@ public class CreateClusterRequest {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean deletionProtection;
 
+    @JsonProperty("zonalShiftConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ZonalShiftConfig zonalShiftConfig;
+
+    @JsonProperty("remoteNetworkConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private RemoteNetworkConfig remoteNetworkConfig;
+
+    @JsonProperty("controlPlaneScalingConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ControlPlaneScalingConfig controlPlaneScalingConfig;
+
+    public ZonalShiftConfig getZonalShiftConfig() { return zonalShiftConfig; }
+    public void setZonalShiftConfig(ZonalShiftConfig zonalShiftConfig) { this.zonalShiftConfig = zonalShiftConfig; }
+
+    public RemoteNetworkConfig getRemoteNetworkConfig() { return remoteNetworkConfig; }
+    public void setRemoteNetworkConfig(RemoteNetworkConfig remoteNetworkConfig) {
+        this.remoteNetworkConfig = remoteNetworkConfig;
+    }
+
+    public ControlPlaneScalingConfig getControlPlaneScalingConfig() { return controlPlaneScalingConfig; }
+    public void setControlPlaneScalingConfig(ControlPlaneScalingConfig controlPlaneScalingConfig) {
+        this.controlPlaneScalingConfig = controlPlaneScalingConfig;
+    }
+
     public Boolean getDeletionProtection() { return deletionProtection; }
     public void setDeletionProtection(Boolean deletionProtection) { this.deletionProtection = deletionProtection; }
 

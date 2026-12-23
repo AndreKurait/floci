@@ -72,12 +72,13 @@ public class EksController {
 
 
     private static final List<String> UPDATE_CONFIG_FAMILIES =
-            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy", "deletionProtection");
+            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy", "deletionProtection",
+                    "zonalShiftConfig", "remoteNetworkConfig", "controlPlaneScalingConfig");
     /** The members that together make one EKS Auto Mode update. */
     private static final List<String> AUTO_MODE_MEMBERS = List.of("computeConfig", "storageConfig", "kubernetesNetworkConfig");
     private static final Set<String> UPDATE_CONFIG_MEMBERS = Set.of("name", "clientRequestToken", "resourcesVpcConfig",
             "logging", "accessConfig", "upgradePolicy", "computeConfig", "storageConfig", "kubernetesNetworkConfig",
-            "deletionProtection");
+            "deletionProtection", "zonalShiftConfig", "remoteNetworkConfig", "controlPlaneScalingConfig");
 
     private final EksService eksService;
     private final EksAccessEntryService accessEntries;

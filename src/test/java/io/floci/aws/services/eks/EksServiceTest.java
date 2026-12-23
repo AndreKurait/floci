@@ -43,6 +43,7 @@ import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterOidcKey;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ComputeConfig;
+import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.CreateFargateProfileRequest;
 import io.floci.aws.services.eks.model.CreateNodeGroupRequest;
@@ -58,12 +59,15 @@ import io.floci.aws.services.eks.model.NodegroupScalingConfig;
 import io.floci.aws.services.eks.model.NodegroupStatus;
 import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.eks.model.Provider;
+import io.floci.aws.services.eks.model.RemoteNetworkConfig;
+import io.floci.aws.services.eks.model.RemoteNetworkConfig.RemoteNetwork;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
+import io.floci.aws.services.eks.model.ZonalShiftConfig;
 import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
@@ -2269,7 +2273,7 @@ class EksServiceTest {
         assertEquals(ClusterStatus.ACTIVE, service.describeCluster("protected").getStatus());
 
         UpdateClusterConfigRequest off = new UpdateClusterConfigRequest(null, null, null, null, null, null, null,
-                null, false);
+                null, false, null, null, null);
         service.updateClusterConfig("protected", off);
         verify(addons).recordUpdate(any(), eq("DeletionProtectionUpdate"),
                 eq(List.of(new UpdateParam("DeletionProtection", "false"))), any(), any());
@@ -2278,6 +2282,93 @@ class EksServiceTest {
         assertEquals("InvalidParameterException", e.getErrorCode());
 
         assertEquals(ClusterStatus.DELETING, service.deleteCluster("protected").getStatus());
+    }
+
+    @Test
+    void zonalShiftHybridNodeNetworksAndTheControlPlaneTierAreKeptFromCreateAndUpdate() {
+        // Catches: a setting CreateCluster drops, and an update that records nothing or cannot remove the networks.
+        EksAddonService addons = mock(EksAddonService.class);
+        EksService service = serviceRecordingUpdates(addons);
+        service.createCluster(hybrid("hybrid", "API", networks("10.100.0.0/20", "172.20.0.0/16")));
+        Cluster created = service.describeCluster("hybrid");
+        assertEquals(new ZonalShiftConfig(true), created.getZonalShiftConfig());
+        assertEquals(new ControlPlaneScalingConfig("tier-xl"), created.getControlPlaneScalingConfig());
+        assertEquals(networks("10.100.0.0/20", "172.20.0.0/16"), created.getRemoteNetworkConfig());
+        assertEquals("172.16.0.0/16", created.getKubernetesNetworkConfig().getServiceIpv4Cidr());
+
+        service.updateClusterConfig("hybrid", hybridUpdate(new ZonalShiftConfig(false), null, null));
+        service.updateClusterConfig("hybrid", hybridUpdate(null, RemoteNetworkConfig.REMOVED, null));
+        service.updateClusterConfig("hybrid", hybridUpdate(null, null, new ControlPlaneScalingConfig("standard")));
+        Cluster updated = service.describeCluster("hybrid");
+        assertEquals(new ZonalShiftConfig(false), updated.getZonalShiftConfig());
+        assertNull(updated.getRemoteNetworkConfig());
+        assertEquals(new ControlPlaneScalingConfig("standard"), updated.getControlPlaneScalingConfig());
+        verify(addons).recordUpdate(any(), eq("ZonalShiftConfigUpdate"),
+                eq(List.of(new UpdateParam("ZonalShiftConfig", "{\"enabled\":false}"))), any(), any());
+        verify(addons).recordUpdate(any(), eq("RemoteNetworkConfigUpdate"), eq(List.of(new UpdateParam(
+                "RemoteNetworkConfig", "{\"remoteNodeNetworks\":[],\"remotePodNetworks\":[]}"))), any(), any());
+        verify(addons).recordUpdate(any(), eq("ControlPlaneScalingConfigUpdate"), eq(List.of(
+                new UpdateParam("UpdatedTier", "standard"), new UpdateParam("PreviousTier", "tier-xl"))), any(), any());
+
+        // Named, but with nothing in them: no setting to change.
+        assertRefused(() -> service.updateClusterConfig("hybrid", hybridUpdate(new ZonalShiftConfig(null),
+                new RemoteNetworkConfig(null, null), new ControlPlaneScalingConfig(null))), "supports");
+        assertRefused(() -> service.updateClusterConfig("hybrid",
+                hybridUpdate(null, null, new ControlPlaneScalingConfig("tier-3xl"))), "tier-3xl");
+        assertRefused(() -> service.updateClusterConfig("hybrid",
+                hybridUpdate(null, networks("172.16.4.0/24", null), null)), "overlaps with 172.16.0.0/16");
+    }
+
+    @Test
+    void hybridNodeNetworksEksRefusesAreRefused() {
+        // Catches: networks kept that no hybrid node can use, and a cluster it cannot authenticate to.
+        String[][] refused = {{"CONFIG_MAP", "10.8.0.0/16", null, "authenticationMode"},
+                {"API", "8.8.8.0/24", null, "8.8.8.0/24 is not"}, {"API", "10.0.0.0/7", null, "10.0.0.0/7 is not"},
+                {"API", "fd00::/8", null, "fd00::/8 is not"}, {"API", "10.8.0.0", null, "10.8.0.0 is not"},
+                {"API", "10.8.0.0/16", "10.8.4.0/24", "10.8.4.0/24 overlaps with 10.8.0.0/16"}};
+        for (String[] row : refused) {
+            assertRefused(() -> eksService.createCluster(hybrid("refused", row[0], networks(row[1], row[2]))), row[3]);
+        }
+        RemoteNetwork one = new RemoteNetwork(List.of("10.8.0.0/16"));
+        for (List<RemoteNetwork> list : List.of(List.of(one, one), List.of(new RemoteNetwork(null)),
+                List.of(new RemoteNetwork(List.of())))) {
+            assertRefused(() -> eksService.createCluster(hybrid("refused", "API", new RemoteNetworkConfig(list, null))),
+                    "takes one entry");
+        }
+        CreateClusterRequest taken = hybrid("refused", "API", networks("10.8.0.0/16", null));
+        KubernetesNetworkConfig network = new KubernetesNetworkConfig();
+        network.setServiceIpv4Cidr("10.8.0.0/20");
+        taken.setKubernetesNetworkConfig(network);
+        assertRefused(() -> eksService.createCluster(taken), "overlaps with the remote network CIDR 10.8.0.0/16");
+        assertThrows(AwsException.class, () -> eksService.describeCluster("refused"));
+    }
+
+    private static void assertRefused(Executable request, String reason) {
+        AwsException e = assertThrows(AwsException.class, request, reason);
+        assertEquals("InvalidParameterException", e.getErrorCode(), reason);
+        assertTrue(e.getMessage().contains(reason), e.getMessage());
+    }
+
+    private static CreateClusterRequest hybrid(String name, String authenticationMode, RemoteNetworkConfig networks) {
+        CreateClusterRequest create = new CreateClusterRequest();
+        create.setName(name);
+        create.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        create.setAccessConfig(new AccessConfig(authenticationMode, null));
+        create.setZonalShiftConfig(new ZonalShiftConfig(true));
+        create.setControlPlaneScalingConfig(new ControlPlaneScalingConfig("tier-xl"));
+        create.setRemoteNetworkConfig(networks);
+        return create;
+    }
+
+    private static RemoteNetworkConfig networks(String nodes, String pods) {
+        return new RemoteNetworkConfig(List.of(new RemoteNetwork(List.of(nodes))),
+                pods == null ? null : List.of(new RemoteNetwork(List.of(pods))));
+    }
+
+    private static UpdateClusterConfigRequest hybridUpdate(ZonalShiftConfig zonalShift, RemoteNetworkConfig networks,
+                                                           ControlPlaneScalingConfig scaling) {
+        return new UpdateClusterConfigRequest(null, null, null, null, null, null, null, null, null, zonalShift,
+                networks, scaling);
     }
 
     @Test

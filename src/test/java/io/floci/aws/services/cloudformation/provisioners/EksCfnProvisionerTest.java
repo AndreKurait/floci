@@ -10,16 +10,20 @@ import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ComputeConfig;
+import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.OidcIdentity;
+import io.floci.aws.services.eks.model.RemoteNetworkConfig;
+import io.floci.aws.services.eks.model.RemoteNetworkConfig.RemoteNetwork;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpgradePolicy;
+import io.floci.aws.services.eks.model.ZonalShiftConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -172,10 +176,57 @@ class EksCfnProvisionerTest {
         JsonNode off = props(role + ", \"DeletionProtection\": false}");
         provisioner.provision(r, off, update(on, off));
         verify(eks).updateClusterConfig("prod",
-                new UpdateClusterConfigRequest(null, null, null, null, null, null, null, null, false));
+                new UpdateClusterConfigRequest(null, null, null, null, null, null, null, null, false, null, null,
+                        null));
         assertTrue(provisioner.rollbackUpdate(r));
         verify(eks).restoreDeletionProtection("prod", true);
         verify(eks, never()).restoreClusterConfig(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void zonalShiftHybridNodeNetworksAndTheControlPlaneTierFollowTheTemplateAndARollback() throws Exception {
+        // Catches: a setting the template changes that is not sent, dropped networks that stay, another dropped
+        // setting that is reset, and a rollback that leaves the update's values.
+        Cluster live = new Cluster();
+        live.setName("prod");
+        live.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(live);
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+        String role = "{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\"";
+        JsonNode before = props(role + ", \"ZonalShiftConfig\": {\"Enabled\": \"true\"}, \"RemoteNetworkConfig\": "
+                + "{\"RemoteNodeNetworks\": [{\"Cidrs\": [\"10.8.0.0/16\"]}]}, "
+                + "\"ControlPlaneScalingConfig\": {\"Tier\": \"tier-xl\"}}");
+        provisioner.provision(r, before, ctx());
+        ArgumentCaptor<CreateClusterRequest> create = ArgumentCaptor.forClass(CreateClusterRequest.class);
+        verify(eks).createCluster(create.capture());
+        RemoteNetworkConfig networks =
+                new RemoteNetworkConfig(List.of(new RemoteNetwork(List.of("10.8.0.0/16"))), null);
+        assertEquals(new ZonalShiftConfig(true), create.getValue().getZonalShiftConfig());
+        assertEquals(networks, create.getValue().getRemoteNetworkConfig());
+        assertEquals(new ControlPlaneScalingConfig("tier-xl"), create.getValue().getControlPlaneScalingConfig());
+
+        live.setZonalShiftConfig(new ZonalShiftConfig(true));
+        live.setRemoteNetworkConfig(networks);
+        when(eks.describeCluster("prod")).thenReturn(live);
+        JsonNode dropped = props(role + "}");
+        provisioner.provision(r, dropped, update(before, dropped));
+        verify(eks).updateClusterConfig("prod", new UpdateClusterConfigRequest(null, null, null, null, null, null,
+                null, null, null, null, RemoteNetworkConfig.REMOVED, null));
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(eks).restoreRemoteNetworks("prod", networks);
+        verify(eks, never()).restoreZonalShift(any(), any());
+        verify(eks, never()).restoreControlPlaneScaling(any(), any());
+
+        JsonNode after = props(role + ", \"ZonalShiftConfig\": {\"Enabled\": false}, \"RemoteNetworkConfig\": "
+                + "{\"RemoteNodeNetworks\": [{\"Cidrs\": [\"10.8.0.0/16\"]}], \"RemotePodNetworks\": []}, "
+                + "\"ControlPlaneScalingConfig\": {\"Tier\": \"tier-2xl\"}}");
+        provisioner.provision(r, after, update(before, after));
+        verify(eks).updateClusterConfig("prod", new UpdateClusterConfigRequest(null, null, null, null, null, null,
+                null, null, null, new ZonalShiftConfig(false), null, new ControlPlaneScalingConfig("tier-2xl")));
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(eks).restoreZonalShift("prod", new ZonalShiftConfig(true));
+        // The live cluster had no tier stored, so none is what goes back.
+        verify(eks).restoreControlPlaneScaling("prod", null);
     }
 
     @Test

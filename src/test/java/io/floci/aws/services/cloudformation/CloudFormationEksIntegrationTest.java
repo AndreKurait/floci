@@ -470,8 +470,49 @@ class CloudFormationEksIntegrationTest {
         }
     }
 
+    @Test
+    void aClustersZonalShiftHybridNodeNetworksAndTierFollowTheTemplateAndAStackRollback() {
+        // Catches: settings a template declares that DescribeCluster does not return after the create, the update
+        // or its rollback.
+        String stack = "cfn-eks-hyb-" + Long.toString(System.nanoTime(), 36);
+        String mode = "\"AccessConfig\": {\"AuthenticationMode\": \"API\"}, ";
+        String first = mode + "\"ZonalShiftConfig\": {\"Enabled\": true}, \"ControlPlaneScalingConfig\": "
+                + "{\"Tier\": \"tier-xl\"}, \"RemoteNetworkConfig\": {\"RemoteNodeNetworks\": [{\"Cidrs\": "
+                + "[\"10.8.0.0/16\"]}], \"RemotePodNetworks\": [{\"Cidrs\": [\"10.9.0.0/16\"]}]}";
+        String second = mode + "\"ZonalShiftConfig\": {\"Enabled\": false}, "
+                + "\"ControlPlaneScalingConfig\": {\"Tier\": \"standard\"}";
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(client, stack, clusterStack(first, false), "CREATE_COMPLETE");
+            String cluster = "/clusters/" + physicalId(client, stack, "Subject");
+            Map<String, Object> networks = Map.of(
+                    "remoteNodeNetworks", List.of(Map.of("cidrs", List.of("10.8.0.0/16"))),
+                    "remotePodNetworks", List.of(Map.of("cidrs", List.of("10.9.0.0/16"))));
+            assertHybrid(given().get(cluster).jsonPath(), true, networks, "tier-xl");
+
+            CfnStackWaits.updateStack(client, stack, clusterStack(second, true), "UPDATE_ROLLBACK_COMPLETE");
+            assertHybrid(given().get(cluster).jsonPath(), true, networks, "tier-xl");
+
+            CfnStackWaits.updateStack(client, stack, clusterStack(second, false), "UPDATE_COMPLETE");
+            assertHybrid(given().get(cluster).jsonPath(), false, null, "standard");
+        } finally {
+            CfnStackWaits.deleteStack(stack);
+        }
+    }
+
+    private static void assertHybrid(JsonPath cluster, boolean zonalShift, Map<String, Object> networks, String tier) {
+        assertEquals(zonalShift, cluster.getBoolean("cluster.zonalShiftConfig.enabled"));
+        assertEquals(networks, cluster.get("cluster.remoteNetworkConfig"));
+        assertEquals(tier, cluster.getString("cluster.controlPlaneScalingConfig.tier"));
+    }
+
     private static String protectedStack(String protection, boolean fails) {
-        String template = subjectStack("", "", "AWS::EKS::Cluster", ROLE + "\"DeletionProtection\": " + protection);
+        return clusterStack("\"DeletionProtection\": " + protection, fails);
+    }
+
+    /** A cluster with {@code settings}, and a resource after it that fails when {@code fails}. */
+    private static String clusterStack(String settings, boolean fails) {
+        String template = subjectStack("", "", "AWS::EKS::Cluster", ROLE + settings);
         return fails ? template.substring(0, template.length() - 2)
                 + CfnStackWaits.failingResourceAfter("Subject") + "}}" : template;
     }
