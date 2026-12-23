@@ -2,10 +2,11 @@ package io.floci.aws.core.common;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.FileSystemException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.ProviderMismatchException;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
@@ -18,8 +19,8 @@ import java.util.stream.Stream;
 
 public final class FileTrees {
 
-    /** How many files of a tree are copied at a time. More of them only wait for each other in the filesystem. */
-    private static final int COPIES = 8;
+    /** More of them only wait for each other in the filesystem. */
+    private static final int LINKED_AT_A_TIME = 8;
 
     private static final Duration LONGEST_CLOCK_TICK = Duration.ofMillis(100);
 
@@ -57,25 +58,34 @@ public final class FileTrees {
         }
     }
 
-    /** {@link #copy(Path, Path, FileTime)} of a tree as it is now. */
-    public static void copy(Path source, Path target) throws IOException {
-        copy(source, target, null);
+    /**
+     * A tree as {@link #stateOf} found it: which directory it is, and a time later than all modifications made to it.
+     * Another tree that is moved to its path is another directory, or a newer one that got the key of the deleted one.
+     */
+    public record State(Object directory, FileTime since) { }
+
+    /** {@link #link(Path, Path, State)} of a tree as it is now, which nothing changes or moves meanwhile. */
+    public static void link(Path source, Path target) throws IOException {
+        link(source, target, null);
     }
 
     /**
-     * Copies the directory {@code source} with everything under it to {@code target}, which has nothing yet. The two
-     * share no file, so a change of one does not reach the other, but a filesystem that can lets them share the bytes
-     * on disk until then. A link becomes the file it leads to, or an empty directory when it leads to one.
+     * Gives {@code target}, which has nothing yet, the files of the directory {@code source} and everything under it as
+     * hard links, so that a file is on disk and in memory once, however many trees have it, and is quickly gone. The
+     * directories are its own: a file that one tree gets, loses or has replaced stays as it is in the other. Only a
+     * file that is written in place changes in both. A file that cannot be linked is copied. A symbolic link becomes
+     * the file it leads to, or an empty directory when it leads to one.
      *
-     * @param unchangedSince a {@link #timeAfterChanges} of the source, which fails the copy when anything in the source
-     *                       has changed since then; null to take the source as it is
+     * @param state what the source was like, which fails the call when it is no longer that at its end: a file or
+     *              directory of it was modified, or another tree is at its path; null to take the source as it is
      */
-    public static void copy(Path source, Path target, FileTime unchangedSince) throws IOException {
+    public static void link(Path source, Path target, State state) throws IOException {
         List<Path> directories = new ArrayList<>();
         List<Path> files = new ArrayList<>();
         Files.walkFileTree(source, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
+                requireUnchanged(directory, attributes.lastModifiedTime(), state);
                 Files.createDirectories(target.resolve(source.relativize(directory).toString()));
                 directories.add(directory);
                 return FileVisitResult.CONTINUE;
@@ -83,62 +93,82 @@ public final class FileTrees {
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                if (attributes.isSymbolicLink() && Files.isDirectory(file)) {
+                requireUnchanged(file, attributes.lastModifiedTime(), state);
+                if (!attributes.isSymbolicLink()) {
+                    files.add(file);
+                } else if (Files.isDirectory(file)) {
                     Files.createDirectory(target.resolve(source.relativize(file).toString()));
                 } else {
-                    files.add(file);
+                    Files.copy(file, target.resolve(source.relativize(file).toString()));
                 }
                 return FileVisitResult.CONTINUE;
             }
         });
-        int share = Math.ceilDiv(files.size(), COPIES);
+        int share = Math.ceilDiv(files.size(), LINKED_AT_A_TIME);
         try {
-            IntStream.range(0, COPIES).parallel().forEach(part -> files.stream().skip((long) part * share).limit(share)
-                    .forEach(file -> copyFile(file, target.resolve(source.relativize(file).toString()), unchangedSince)));
+            IntStream.range(0, LINKED_AT_A_TIME).parallel().forEach(part ->
+                    files.stream().skip((long) part * share).limit(share)
+                            .forEach(file -> linkFile(file, target.resolve(source.relativize(file).toString()))));
         } catch (UncheckedIOException e) {
             throw e.getCause();
         }
-        if (unchangedSince != null) {
-            // After its files: one that came or went meanwhile changed the directory it is in.
+        if (state != null) {
+            // After the last link: a file that came or went meanwhile modified its directory, and a tree that was moved
+            // to the path meanwhile gave this one files of its own.
             for (Path directory : directories) {
-                requireUnchanged(directory, unchangedSince);
+                requireUnchanged(directory, Files.getLastModifiedTime(directory), state);
+            }
+            if (!state.directory().equals(directoryKey(source))) {
+                throw new IOException(source + " has been replaced");
             }
         }
     }
 
-    private static void copyFile(Path file, Path destination, FileTime unchangedSince) {
+    private static void linkFile(Path file, Path destination) {
         try {
-            Files.copy(file, destination);
-            if (unchangedSince != null) {
-                requireUnchanged(file, unchangedSince);
+            try {
+                Files.createLink(destination, file);
+            } catch (UnsupportedOperationException | ProviderMismatchException | FileSystemException e) {
+                Files.copy(file, destination);
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
 
-    private static void requireUnchanged(Path path, FileTime since) throws IOException {
-        if (changeTime(path).compareTo(since) >= 0) {
+    private static void requireUnchanged(Path path, FileTime modified, State state) throws IOException {
+        if (state != null && modified.compareTo(state.since()) >= 0) {
             throw new IOException(path + " has changed");
         }
     }
 
     /**
-     * A time of the filesystem of {@code directory} that is later than all changes made there until now, so that every
-     * change from now on has this time or a later one. It is the time at which an inode changes, which no program can
-     * set as it can the time of a file's last modification.
+     * The state of the directory {@code tree} now, by which {@link #link} tells later whether it is still the same.
      *
-     * @throws UnsupportedOperationException when the filesystem doesn't tell it, or only roughly
+     * @throws UnsupportedOperationException when the filesystem doesn't tell directories or the times of changes apart
      */
-    public static FileTime timeAfterChanges(Path directory) throws IOException {
+    public static State stateOf(Path tree) throws IOException {
+        Object directory = directoryKey(tree);
+        if (directory == null) {
+            throw new UnsupportedOperationException("The filesystem of " + tree + " doesn't tell its directories apart");
+        }
+        return new State(directory, timeAfterChanges(tree.toAbsolutePath().getParent()));
+    }
+
+    private static Object directoryKey(Path tree) throws IOException {
+        return Files.readAttributes(tree, BasicFileAttributes.class).fileKey();
+    }
+
+    /** A time of the filesystem of {@code directory} that whatever is modified from now on has, or a later one. */
+    private static FileTime timeAfterChanges(Path directory) throws IOException {
         Path probe = Files.createTempFile(directory, ".floci-time-", null);
         try {
-            FileTime before = changeTime(probe);
+            FileTime before = Files.getLastModifiedTime(probe);
             long deadline = System.nanoTime() + LONGEST_CLOCK_TICK.toNanos();
             // The clock behind it moves every few milliseconds.
             while (System.nanoTime() < deadline) {
-                Files.setLastModifiedTime(probe, before);
-                FileTime now = changeTime(probe);
+                Files.write(probe, new byte[1]);
+                FileTime now = Files.getLastModifiedTime(probe);
                 if (now.compareTo(before) > 0) {
                     return now;
                 }
@@ -149,9 +179,5 @@ public final class FileTrees {
         } finally {
             Files.deleteIfExists(probe);
         }
-    }
-
-    private static FileTime changeTime(Path path) throws IOException {
-        return (FileTime) Files.getAttribute(path, "unix:ctime", LinkOption.NOFOLLOW_LINKS);
     }
 }

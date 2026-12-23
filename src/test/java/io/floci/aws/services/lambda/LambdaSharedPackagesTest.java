@@ -24,7 +24,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -45,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -52,7 +52,7 @@ import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
-/** A package several functions name in S3 is unpacked once, and each of them has files of its own. */
+/** A package several functions name in S3 is unpacked once, and each of them keeps its files whatever the others do. */
 class LambdaSharedPackagesTest {
 
     private static final String REGION = "us-east-1";
@@ -86,7 +86,7 @@ class LambdaSharedPackagesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"memory", "persistent"})
-    void eachFunctionHasItsOwnFilesOfAPackageUnpackedOnce(String s3Mode) throws IOException {
+    void eachFunctionKeepsItsFilesOfAPackageUnpackedOnce(String s3Mode) throws IOException {
         start(s3Mode);
         byte[] zip = upload("one");
 
@@ -106,27 +106,24 @@ class LambdaSharedPackagesTest {
             assertArrayEquals(zip, s3.getObject(LambdaService.tasksBucketName(REGION), LambdaService.codeObjectKey(function))
                     .getData());
         }
-        Files.writeString(index(second), "changed on the host");
+        assertTrue(Files.isSameFile(index(first), index(third)));
+        lambda.updateFunctionCode(REGION, "second", Map.of("ZipFile", Base64.getEncoder().encodeToString(zip("two"))));
         lambda.deleteFunction(REGION, "first");
-        assertEquals(List.of("one", "one"), List.of(code(version), code(third)));
+        assertEquals(List.of("two", "one", "one"), List.of(code(second), code(version), code(third)));
         assertEquals("one", code(create("fourth")));
-        assertEquals(1, extractions());
+        assertEquals(2, extractions());
     }
 
-    /** The last function's files are the ones to be copied, so whatever happened to them must not go on to the next. */
+    /** The last function's files are the ones to be shared, so whatever happened to them must not go on to the next. */
     @ParameterizedTest
     @ValueSource(strings = {"edited", "added", "removed", "deleted", "redeployed"})
-    void filesThatHaveChangedAreNotCopied(String change) throws IOException {
+    void filesThatHaveChangedAreNotShared(String change) throws IOException {
         start("persistent");
         upload("one");
         LambdaFunction last = create("last");
         Path part = Path.of(last.getCodeLocalPath(), "lib", "deep", "part.js");
         switch (change) {
-            case "edited" -> {
-                FileTime before = Files.getLastModifiedTime(part);
-                Files.writeString(part, "two");
-                Files.setLastModifiedTime(part, before);
-            }
+            case "edited" -> Files.writeString(part, "two");
             case "added" -> Files.writeString(part.resolveSibling("more.js"), "more");
             case "removed" -> Files.delete(part);
             case "deleted" -> lambda.deleteFunction(REGION, "last");
@@ -156,7 +153,7 @@ class LambdaSharedPackagesTest {
         assertEquals(2, extractions());
     }
 
-    /** An update deploys the package anew also to the function whose files are the ones to be copied. */
+    /** An update deploys the package anew also to the function whose files are the ones to be shared. */
     @Test
     void anUpdateWithTheSamePackageRestoresTheFunctionsFiles() throws IOException {
         start("persistent");

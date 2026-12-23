@@ -22,7 +22,7 @@ import java.util.Map;
 
 /**
  * A .zip package on its way to a function or layer: the bytes when they are already in memory,
- * a copy staged on disk so a package read from S3 is never held in the heap, or its files, copied from
+ * a copy staged on disk so a package read from S3 is never held in the heap, or its files, linked from
  * a function that has the same package ({@link SharedPackages}).
  */
 public final class DeploymentPackage implements AutoCloseable {

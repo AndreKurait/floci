@@ -10,6 +10,7 @@ import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -179,9 +180,12 @@ class CodeStoreTest {
         assertTrue(version.normalize().startsWith(baseDir.normalize()));
     }
 
+    /**
+     * A deployment and most editors put another file in the place of one, which the version doesn't see. Only a file of
+     * the code store that somebody writes into on the host, which Floci never does, changes for the version too.
+     */
     @Test
-    void versionFilesRemainIndependentAfterInPlaceHostEdits(@TempDir Path baseDir)
-            throws IOException {
+    void aVersionKeepsTheFilesItSharesWithLatestWhenTheyAreReplaced(@TempDir Path baseDir) throws IOException {
         CodeStore store = new CodeStore(baseDir);
         Path latest = store.getCodePath(ACCOUNT_A, REGION, "fn");
         writeHandler(latest.resolve("lib"), "handler");
@@ -189,11 +193,11 @@ class CodeStoreTest {
 
         Path version = store.copyForVersion(ACCOUNT_A, REGION, "fn", "1", latest);
 
-        assertFalse(Files.isSameFile(latest.resolve("lib/index.js"), version.resolve("lib/index.js")));
-        Files.writeString(latest.resolve("lib/index.js"), "changed in place");
+        assertTrue(Files.isSameFile(latest.resolve("lib/index.js"), version.resolve("lib/index.js")));
+        Files.move(Files.writeString(baseDir.resolve("edited"), "replaced"), latest.resolve("lib/index.js"),
+                StandardCopyOption.REPLACE_EXISTING);
         assertEquals("handler", Files.readString(version.resolve("lib/index.js")));
         assertFalse(Files.isSymbolicLink(version.resolve("index.js")));
-        assertFalse(Files.isSameFile(latest.resolve("index.js"), version.resolve("index.js")));
         assertEquals("handler", Files.readString(version.resolve("index.js")));
     }
 

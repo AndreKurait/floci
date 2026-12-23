@@ -10,7 +10,6 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -21,9 +20,8 @@ import java.util.stream.Stream;
 
 /**
  * Unpacks a package once for all functions of an account that name the same S3 object. The first one unpacks it, and
- * each other one gets a copy of its files, which takes a fraction of the time and, where the filesystem shares the
- * bytes of copies, nearly no room. Each function has files of its own, so a change of one function's files reaches no
- * other one.
+ * each other one gets a directory of its own with links to its files, which takes a fraction of the time and no room.
+ * A deployment or a deletion of one function leaves the files to the others.
  *
  * <p>Nothing is kept for later: the files are those of the last function that got them. When it is deleted, gets other
  * code or has a file changed on the host, the next function unpacks the package again.
@@ -55,8 +53,8 @@ public final class SharedPackages {
         DeploymentPackage stage() throws IOException;
     }
 
-    /** A function that has the package, its files unchanged since {@code since} and its ZIP stored with {@code eTag}. */
-    private record Unpacked(Destination at, FileTime since, String eTag, String sha256) { }
+    /** A function that has the package: its files while they are as {@code state}, its ZIP while it has {@code eTag}. */
+    private record Unpacked(Destination at, FileTrees.State state, String eTag, String sha256) { }
 
     private final S3Service s3Service;
     private final Map<Source, Unpacked> unpacked = Collections.synchronizedMap(
@@ -75,7 +73,7 @@ public final class SharedPackages {
     }
 
     /**
-     * The package {@code source} for the function at {@code destination}: a copy of another function's files, or what
+     * The package {@code source} for the function at {@code destination}: with another function's files, or what
      * {@code zip} stages when no function has them. Until the caller closes the latter, other functions that want the
      * same package wait for its files, so a caller takes no lock meanwhile that one of them could hold.
      */
@@ -87,9 +85,9 @@ public final class SharedPackages {
         while (true) {
             Unpacked known = unpacked.get(source);
             if (known != null) {
-                DeploymentPackage copy = copy(source, known, destination);
-                if (copy != null) {
-                    return copy;
+                DeploymentPackage linked = link(source, known, destination);
+                if (linked != null) {
+                    return linked;
                 }
                 unpacked.remove(source, known);
             }
@@ -97,7 +95,7 @@ public final class SharedPackages {
             boolean staged = false;
             try {
                 if (unpacked.containsKey(source)) {
-                    // Unpacked while this one waited. It is copied without the lock, beside the others' copies.
+                    // Unpacked while this one waited. Its files are linked without the lock, beside the others'.
                     continue;
                 }
                 DeploymentPackage opened = zip.stage();
@@ -119,8 +117,8 @@ public final class SharedPackages {
             return;
         }
         try {
-            FileTime since = FileTrees.timeAfterChanges(destination.codePath().toAbsolutePath().getParent());
-            unpacked.put(zip.source(), new Unpacked(destination, since, zip.storedETag(), zip.sha256()));
+            unpacked.put(zip.source(), new Unpacked(destination, FileTrees.stateOf(destination.codePath()),
+                    zip.storedETag(), zip.sha256()));
         } catch (UnsupportedOperationException e) {
             sharing = false;
             LOG.infov("Each Lambda function unpacks its package itself: {0}", e.getMessage());
@@ -130,7 +128,7 @@ public final class SharedPackages {
     }
 
     /** The files of {@code known} beside {@code destination}, ready to be installed there. Null when they are gone or changed. */
-    private DeploymentPackage copy(Source source, Unpacked known, Destination destination) {
+    private DeploymentPackage link(Source source, Unpacked known, Destination destination) {
         Path codePath = destination.codePath().toAbsolutePath().normalize();
         Path staging = codePath.resolveSibling(codePath.getFileName() + ".floci-staging-" + UUID.randomUUID());
         try {
@@ -142,10 +140,11 @@ public final class SharedPackages {
                         new CopyObjectOptions().withCopySourceConditions(
                                 new CopySourceConditions(known.eTag(), null, null, null))));
             }
-            FileTrees.copy(known.at().codePath(), staging, known.since());
+            // That function may get another package meanwhile: nothing here holds its lock.
+            FileTrees.link(known.at().codePath(), staging, known.state());
             return DeploymentPackage.unpackedAt(staging, source, known.sha256(), known.eTag());
         } catch (IOException | RuntimeException e) {
-            LOG.debugv(e, "The package at {0} cannot be copied, unpacking it again", known.at().codePath());
+            LOG.debugv(e, "The package at {0} cannot be shared, unpacking it again", known.at().codePath());
         }
         try {
             FileTrees.delete(staging);
