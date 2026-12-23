@@ -18,6 +18,7 @@ import java.util.function.Function;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -54,7 +55,7 @@ class CloudFormationLambdaHotReloadCodeTest {
                 .thenAnswer(inv -> hotReloadFunction(HOST_PATH));
         when(lambdaService.updateFunctionConfiguration(anyString(), anyString(), anyMap(), nullable(Caller.class)))
                 .thenAnswer(inv -> hotReloadFunction(HOST_PATH));
-        when(lambdaService.updateFunctionCode(anyString(), anyString(), anyMap()))
+        when(lambdaService.updateFunctionCode(anyString(), anyString(), anyMap(), nullable(Caller.class)))
                 .thenAnswer(inv -> hotReloadFunction((String) ((Map<?, ?>) inv.getArgument(2)).get("S3Key")));
         provisioner = CfnProvisionerFixture.builder()
                 .s3(s3Service)
@@ -68,7 +69,7 @@ class CloudFormationLambdaHotReloadCodeTest {
         StackResource result = provision(HOST_PATH, null, Map.of());
 
         assertEquals("CREATE_COMPLETE", result.getStatus());
-        verify(s3Service, never()).headObject(anyString(), anyString());
+        verify(s3Service, never()).headObject(anyString(), anyString(), any());
         verify(s3Service, never()).getObject(anyString(), anyString());
 
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.captor();
@@ -86,8 +87,8 @@ class CloudFormationLambdaHotReloadCodeTest {
 
         assertEquals(FUNCTION_NAME, result.getPhysicalId());
         verify(lambdaService, never()).createFunction(anyString(), anyMap(), nullable(Caller.class));
-        verify(lambdaService, never()).updateFunctionCode(anyString(), anyString(), anyMap());
-        verify(s3Service, never()).headObject(anyString(), anyString());
+        verify(lambdaService, never()).updateFunctionCode(anyString(), anyString(), anyMap(), nullable(Caller.class));
+        verify(s3Service, never()).headObject(anyString(), anyString(), any());
     }
 
     @Test
@@ -96,7 +97,7 @@ class CloudFormationLambdaHotReloadCodeTest {
 
         provision(HOST_PATH, FUNCTION_NAME, Map.of());
 
-        verify(lambdaService, never()).updateFunctionCode(anyString(), anyString(), anyMap());
+        verify(lambdaService, never()).updateFunctionCode(anyString(), anyString(), anyMap(), nullable(Caller.class));
     }
 
     @Test
@@ -108,7 +109,7 @@ class CloudFormationLambdaHotReloadCodeTest {
         StackResource result = provision("/home/dev/project/build/../dist/", FUNCTION_NAME,
                 Map.of("FlociLambdaCodeIdentity", "hot-reload:" + HOST_PATH));
 
-        verify(lambdaService, never()).updateFunctionCode(anyString(), anyString(), anyMap());
+        verify(lambdaService, never()).updateFunctionCode(anyString(), anyString(), anyMap(), nullable(Caller.class));
         assertEquals("hot-reload:" + HOST_PATH, result.getAttributes().get("FlociLambdaCodeIdentity"));
     }
 
@@ -118,7 +119,7 @@ class CloudFormationLambdaHotReloadCodeTest {
 
         provision(HOST_PATH + "/", FUNCTION_NAME, Map.of());
 
-        verify(lambdaService, never()).updateFunctionCode(anyString(), anyString(), anyMap());
+        verify(lambdaService, never()).updateFunctionCode(anyString(), anyString(), anyMap(), nullable(Caller.class));
     }
 
     @Test
@@ -140,7 +141,7 @@ class CloudFormationLambdaHotReloadCodeTest {
 
         verify(lambdaService, never()).createFunction(anyString(), anyMap(), nullable(Caller.class));
         verify(lambdaService).updateFunctionCode(eq(REGION), eq(FUNCTION_NAME),
-                eq(Map.of("S3Bucket", "hot-reload", "S3Key", "/home/dev/other/dist")));
+                eq(Map.of("S3Bucket", "hot-reload", "S3Key", "/home/dev/other/dist")), nullable(Caller.class));
         assertEquals("hot-reload:/home/dev/other/dist", result.getAttributes().get("FlociLambdaCodeIdentity"));
     }
 

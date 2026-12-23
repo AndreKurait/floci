@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -40,7 +41,8 @@ class LambdaPackageAccessTest {
     private final RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
     private final IamConditionContextResolver conditions = mock(IamConditionContextResolver.class);
     private final S3Service s3 = mock(S3Service.class);
-    private final LambdaPackageAccess access = new LambdaPackageAccess(enforcement, roleAccess, conditions, s3);
+    private final LambdaPackageAccess access = new LambdaPackageAccess(enforcement, roleAccess, conditions, s3,
+            new RegionResolver(REGION, "111111111111"));
 
     @BeforeEach
     void setUp() {

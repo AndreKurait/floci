@@ -102,7 +102,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -275,6 +274,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final LambdaExecutionRoleTrust executionRoleTrust;
     // null in unit tests, which check no key the variables of a function are kept under
     private final LambdaEnvironmentKeyAuthorizer environmentKeys;
+    // null in unit tests, which read no code from S3
+    private final LambdaPackageAccess packageAccess;
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
     private final Set<String> creatingFunctions = ConcurrentHashMap.newKeySet();
@@ -348,6 +349,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.roleAccess = null;
         this.executionRoleTrust = null;
         this.environmentKeys = null;
+        this.packageAccess = null;
         this.functionStore = functionStore;
         this.executorService = null;
         this.concurrencyLimiter = new LambdaConcurrencyLimiter();
@@ -524,7 +526,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
                 kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
                 customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
-                roleAccess, executionRoleTrust, null);
+                roleAccess, executionRoleTrust, null, null);
     }
 
     @Inject
@@ -554,10 +556,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          EcrService ecrService,
                          RoleResourceAccessAuthorizer roleAccess,
                          LambdaExecutionRoleTrust executionRoleTrust,
-                         LambdaEnvironmentKeyAuthorizer environmentKeys) {
+                         LambdaEnvironmentKeyAuthorizer environmentKeys,
+                         LambdaPackageAccess packageAccess) {
         this.roleAccess = roleAccess;
         this.executionRoleTrust = executionRoleTrust;
         this.environmentKeys = environmentKeys;
+        this.packageAccess = packageAccess;
         this.ecrService = ecrService;
         this.customResourceLiveness = customResourceLiveness;
         this.durableExecutionService = durableExecutionService;
@@ -717,27 +721,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return Set.of(new SupportedResourceType("lambda:function", "lambda", true));
     }
 
+    /**
+     * Creates the function for another service that has checked its own caller for the customer managed key it names,
+     * or has none to check. With IAM enforcement on, its code cannot be an S3 object, which is read for a caller.
+     */
     public LambdaFunction createFunction(String region, Map<String, Object> request) {
-        return createFunction(region, request, EnvironmentKeyAccess.UNCHECKED);
+        return createFunction(region, request, EnvironmentKeyAccess.UNCHECKED, packageReads(null));
     }
 
     /**
-     * Creates the function on behalf of {@code caller}, which a customer managed key it names has to allow what
-     * Lambda asks of KMS. For a service of Floci that configures functions as a role it runs as.
+     * Creates the function for {@code caller}, which a customer managed key it names has to allow what Lambda asks of
+     * KMS ({@link LambdaEnvironmentKeyAuthorizer#access}), and which has to be allowed to read the S3 object it names
+     * as its code ({@link LambdaPackageAccess}).
      */
     public LambdaFunction createFunction(String region, Map<String, Object> request, Caller caller) {
-        return createFunction(region, request, environmentKeyAccess(caller));
+        return createFunction(region, request, environmentKeyAccess(caller), packageReads(caller));
     }
 
-    /**
-     * Creates the function for a caller that a customer managed key it names has to allow what Lambda asks of KMS
-     * ({@code access}, from {@link LambdaEnvironmentKeyAuthorizer#access}). The overload without one is for another
-     * service that has checked its own caller for the key, or has none to check.
-     */
-    public LambdaFunction createFunction(String region, Map<String, Object> request, EnvironmentKeyAccess access) {
+    private LambdaFunction createFunction(String region, Map<String, Object> request, EnvironmentKeyAccess access,
+                                          LambdaPackageAccess.Reads reads) {
         Object codeSigningConfigValue = request.get("CodeSigningConfigArn");
         if (codeSigningConfigValue == null) {
-            return createFunctionInternal(region, request, access);
+            return createFunctionInternal(region, request, access, reads);
         }
         if (codeSigningConfigService == null) {
             throw new IllegalStateException("Lambda code-signing configuration service is unavailable");
@@ -747,11 +752,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // uses the same lock while checking attached functions, so a concurrent create cannot
         // validate a configuration and then leave a dangling attachment after deletion.
         return codeSigningConfigService.withConfigLock(codeSigningConfigArn,
-                () -> createFunctionInternal(region, request, access));
+                () -> createFunctionInternal(region, request, access, reads));
     }
 
     private LambdaFunction createFunctionInternal(String region, Map<String, Object> request,
-                                                  EnvironmentKeyAccess access) {
+                                                  EnvironmentKeyAccess access, LambdaPackageAccess.Reads reads) {
         Map<String, Object> environment = structureMember(request, "Environment");
         Map<String, String> environmentVariables = environmentVariables(environment);
         Map<String, Object> ephemeralStorage = structureMember(request, "EphemeralStorage");
@@ -920,7 +925,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (functionStore.get(region, functionName).isPresent()) {
                 throw functionAlreadyExists(functionName);
             }
-            deployFunctionCode(fn, code, region);
+            deployFunctionCode(fn, code, region, reads);
             saveHoldingSubnets(region, fn, vpcConfig != null, true);
         } finally {
             creatingFunctions.remove(fn.getFunctionArn());
@@ -937,7 +942,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return new AwsException("ResourceConflictException", "Function already exist: " + functionName, 409);
     }
 
-    private void deployFunctionCode(LambdaFunction fn, Map<String, Object> code, String region) {
+    private void deployFunctionCode(LambdaFunction fn, Map<String, Object> code, String region,
+                                    LambdaPackageAccess.Reads reads) {
         if (code != null) {
             String imageUri = (String) code.get("ImageUri");
             if (imageUri != null) {
@@ -956,7 +962,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 if ("hot-reload".equals(s3Bucket)) {
                     applyHotReload(fn, s3Key);
                 } else {
-                    extractZipCodeFromS3(fn, s3Bucket, s3Key, region);
+                    extractZipCodeFromS3(fn, s3Bucket, s3Key, (String) code.get("S3ObjectVersion"), region, reads);
                 }
             }
         }
@@ -1299,7 +1305,24 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 + ("$LATEST".equals(version) ? "" : "%020d".formatted(Long.parseLong(version)));
     }
 
+    /** As {@link #createFunction(String, Map)}, for no caller: S3 code is refused with IAM enforcement on. */
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request) {
+        return updateFunctionCode(region, functionName, request, packageReads(null));
+    }
+
+    /**
+     * Updates the function for {@code caller}, which has to be allowed to read the S3 object the request names
+     * ({@link LambdaPackageAccess}). A function an ARN names in another account is updated there
+     * ({@link #inNamedAccount}), and the object read from the caller's.
+     */
+    public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request,
+                                             Caller caller) {
+        LambdaPackageAccess.Reads reads = packageReads(caller);
+        return inNamedAccount(region, functionName, () -> updateFunctionCode(region, functionName, request, reads));
+    }
+
+    private LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request,
+                                              LambdaPackageAccess.Reads reads) {
         // Read before the lookup: AWS refuses a DryRun that isn't a boolean ahead of an unknown function.
         booleanMember(request, "DryRun");
         LambdaFunction fn = getFunction(region, functionName);
@@ -1316,7 +1339,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 ? null : resolveImageUri(imageUri);
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             // Read again under the lock: a DeleteFunction during the lookup must not be undone by saving the old object.
-            return updateFunctionCodeLocked(region, getFunction(region, functionName), request, resolvedImageUri);
+            return updateFunctionCodeLocked(region, getFunction(region, functionName), request, resolvedImageUri,
+                    reads);
         }
     }
 
@@ -1353,7 +1377,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private LambdaFunction updateFunctionCodeLocked(String region, LambdaFunction fn,
-                                                    Map<String, Object> request, String resolvedImageUri) {
+                                                    Map<String, Object> request, String resolvedImageUri,
+                                                    LambdaPackageAccess.Reads reads) {
         String functionName = fn.getFunctionName();
         List<String> architectures = validateArchitectures(request.get("Architectures"));
 
@@ -1361,13 +1386,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String imageUri = (String) request.get("ImageUri");
         String s3Bucket = (String) request.get("S3Bucket");
         String s3Key = (String) request.get("S3Key");
-        validateS3CodeLocation(s3Bucket, s3Key);
+        String s3ObjectVersion = (String) request.get("S3ObjectVersion");
+        validateS3CodeLocation(s3Bucket, s3Key, s3ObjectVersion);
 
         requireMatchingRevisionId(fn, request);
         if (booleanMember(request, "DryRun")) {
             // A dry run changes nothing and publishes no version; AWS looks the function up first (measured in
             // us-east-1). The code it names must still be one the update could take, short of unpacking it.
-            checkCodeSource(zipFileBase64, s3Bucket, s3Key);
+            checkCodeSource(zipFileBase64, s3Bucket, s3Key, s3ObjectVersion, region, reads);
             return fn;
         }
 
@@ -1386,7 +1412,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if ("hot-reload".equals(s3Bucket)) {
                 applyHotReload(fn, s3Key);
             } else {
-                extractZipCodeFromS3(fn, s3Bucket, s3Key, region);
+                extractZipCodeFromS3(fn, s3Bucket, s3Key, s3ObjectVersion, region, reads);
             }
         }
 
@@ -1463,6 +1489,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private EnvironmentKeyAccess environmentKeyAccess(Caller caller) {
         return environmentKeys == null ? EnvironmentKeyAccess.UNCHECKED : environmentKeys.access(caller);
+    }
+
+    private LambdaPackageAccess.Reads packageReads(Caller caller) {
+        return packageAccess == null ? null : packageAccess.as(caller);
     }
 
     /**
@@ -4055,7 +4085,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
     }
 
-    private static void validateS3CodeLocation(String bucket, String key) {
+    private static void validateS3CodeLocation(String bucket, String key, String objectVersion) {
         if (bucket != null) {
             if (bucket.length() < 3) {
                 throw SmithyValidationErrors.validationException(
@@ -4068,6 +4098,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (key != null) {
             validateNonEmpty(key, "s3Key", false);
             validateMaxLength(key, "s3Key", 1024);
+        }
+        if (objectVersion != null) {
+            validateNonEmpty(objectVersion, "s3ObjectVersion", false);
+            validateMaxLength(objectVersion, "s3ObjectVersion", 1024);
         }
     }
 
@@ -4997,35 +5031,33 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 && "kubernetes".equalsIgnoreCase(config.services().lambda().executor().trim());
     }
 
-    private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String region) {
-        DeploymentPackage zip = fetchCode(s3Bucket, s3Key, () -> readS3Package(fn, s3Bucket, s3Key, region));
-        try (zip) {
+    private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String s3ObjectVersion,
+                                      String region, LambdaPackageAccess.Reads reads) {
+        try (DeploymentPackage zip = readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region,
+                object -> stage(fn, object, region))) {
             extractZipCodePackage(fn, zip, region);
         }
-        fn.setS3Bucket(s3Bucket);
-        fn.setS3Key(s3Key);
+        // The reactive sync reads the bucket the name is in the function's account. Where another account's caller read
+        // a bucket of its own, that is one nobody has been checked for.
+        boolean functionsBucket = Objects.equals(bucketOwner(s3Bucket),
+                reads.inCallersAccount(() -> bucketOwner(s3Bucket)));
+        fn.setS3Bucket(functionsBucket ? s3Bucket : null);
+        fn.setS3Key(functionsBucket ? s3Key : null);
     }
 
-    /**
-     * Reads the code at {@code s3://s3Bucket/s3Key} with {@code read}, refusing it as {@code UpdateFunctionCode} does
-     * when S3 isn't available or the object can't be read.
-     */
-    private <T> T fetchCode(String s3Bucket, String s3Key, Callable<T> read) {
-        if (s3Service == null) {
+    /** Reads the code a request names in S3 for its caller, refusing what the caller or nobody can read. */
+    private static <T> T readCode(LambdaPackageAccess.Reads reads, String s3Bucket, String s3Key,
+                                  String s3ObjectVersion, String region, LambdaPackageAccess.Reader<T> reader) {
+        if (reads == null) {
             throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
         }
-        try {
-            return read.call();
-        } catch (Exception e) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Unable to fetch code from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
-        }
+        return reads.read("code", s3Bucket, s3Key, s3ObjectVersion, region, reader);
     }
 
     /** Staged beside the function's code directory, where the extractor stages too. */
-    private DeploymentPackage readS3Package(LambdaFunction fn, String s3Bucket, String s3Key, String region)
+    private DeploymentPackage stage(LambdaFunction fn, S3Service.ObjectRead object, String region)
             throws IOException {
-        return DeploymentPackage.read(s3Service.openObject(s3Bucket, s3Key, null),
+        return DeploymentPackage.read(object,
                 codeStore.getCodePath(ownerAccount(fn), region, fn.getFunctionName()).getParent());
     }
 
@@ -5033,7 +5065,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * The checks {@code UpdateFunctionCode} makes on the code it names before unpacking it: an inline ZIP's size,
      * a hot-reload path, and an S3 object that can be read.
      */
-    private void checkCodeSource(String zipFileBase64, String s3Bucket, String s3Key) {
+    private void checkCodeSource(String zipFileBase64, String s3Bucket, String s3Key, String s3ObjectVersion,
+                                 String region, LambdaPackageAccess.Reads reads) {
         if (zipFileBase64 != null) {
             requireDirectUploadSize(zipFileBase64);
         }
@@ -5044,7 +5077,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             HotReloadPathPolicy.dockerHostPath(config, s3Key);
             return;
         }
-        fetchCode(s3Bucket, s3Key, () -> s3Service.headObject(s3Bucket, s3Key));
+        readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region, object -> {
+            object.close();
+            return null;
+        });
     }
 
     private void applyHotReload(LambdaFunction fn, String hostPath) {
@@ -6206,7 +6242,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             LOG.infov("Reactive S3 Sync: updating function {0} from s3://{1}/{2}",
                     fn.getFunctionName(), bucketName, key);
             try {
-                try (DeploymentPackage zip = readS3Package(fn, bucketName, key, region)) {
+                // The upload has no caller of Lambda: the one who linked the function to the object was checked then.
+                try (DeploymentPackage zip = stage(fn, s3Service.openObject(bucketName, key, null), region)) {
                     extractZipCodePackage(fn, zip, region);
                 }
                 fn.setLastModified(Instant.now().toEpochMilli());

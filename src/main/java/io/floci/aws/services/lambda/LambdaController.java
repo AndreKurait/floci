@@ -87,12 +87,12 @@ public class LambdaController {
     @Path("/functions")
     public Response createFunction(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String region = regionResolver.resolveRegion(headers);
-        EnvironmentKeyAccess access = access(headers, uriInfo);
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            LambdaFunction fn = lambdaService.createFunction(region, request, access);
-            Map<String, Object> configuration = buildFunctionConfiguration(fn, access, "CreateFunction");
+            LambdaFunction fn = lambdaService.createFunction(region, request, caller(headers, uriInfo));
+            Map<String, Object> configuration = buildFunctionConfiguration(fn, access(headers, uriInfo),
+                    "CreateFunction");
             unqualifyArn(configuration);
             return Response.status(201)
                     .entity(configuration)
@@ -275,8 +275,8 @@ public class LambdaController {
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            LambdaFunction fn = lambdaService.inNamedAccount(region, functionName,
-                    () -> lambdaService.updateFunctionCode(region, functionName, request));
+            LambdaFunction fn = lambdaService.updateFunctionCode(region, functionName, request,
+                    caller(headers, uriInfo));
             return Response.ok(buildFunctionConfiguration(fn, access(headers, uriInfo), "UpdateFunctionCode"))
                     .build();
         } catch (AwsException e) {
@@ -833,8 +833,12 @@ public class LambdaController {
 
     /** What the signer of this request may have AWS KMS do with the keys of the functions' variables. */
     private EnvironmentKeyAccess access(HttpHeaders headers, UriInfo uriInfo) {
-        return environmentKeys.access(Caller.signer(IamEnforcementFilter.requestAuthorization(
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters())));
+        return environmentKeys.access(caller(headers, uriInfo));
+    }
+
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     private Map<String, Object> buildFunctionConfiguration(LambdaFunction fn, EnvironmentKeyAccess access,
