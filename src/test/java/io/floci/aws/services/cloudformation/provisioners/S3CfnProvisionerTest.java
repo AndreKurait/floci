@@ -252,6 +252,90 @@ class S3CfnProvisionerTest {
     }
 
     @Test
+    void anAccessControlIsWrittenOnceOwnershipEnablesAcls() {
+        provisionBucket("""
+                {"BucketName":"my-bucket","AccessControl":"LogDeliveryWrite",
+                 "OwnershipControls":{"Rules":[{"ObjectOwnership":"ObjectWriter"}]}}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketOwnershipControls(eq("my-bucket"), anyString());
+        order.verify(s3).putBucketAcl("my-bucket", "", "log-delivery-write", null, null, null, null, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PublicRead", "LogDeliveryWrite", "AuthenticatedRead", "BucketOwnerRead"})
+    void anAccessControlOtherThanPrivateNeedsOwnershipThatEnablesAcls(String accessControl) {
+        AwsException error = assertThrows(AwsException.class, () -> provisionBucket(
+                "{\"BucketName\":\"my-bucket\",\"AccessControl\":\"" + accessControl + "\"}"));
+
+        assertEquals("AccessControlListNotSupported", error.getErrorCode());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aPrivateAccessControlNeedsNoOwnershipAndWritesNoAcl() {
+        provisionBucket("{\"BucketName\":\"my-bucket\",\"AccessControl\":\"Private\"}");
+
+        verify(s3).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anUnknownAccessControlFailsBeforeCreatingTheBucket() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisionBucket("{\"BucketName\":\"my-bucket\",\"AccessControl\":\"Bogus\"}"));
+
+        assertEquals("Invalid AccessControl value: Bogus", error.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+    }
+
+    @Test
+    void aPublicAclBlockedByBlockPublicAccessFailsAndRemovesTheNewBucket() {
+        doThrow(new AwsException("AccessDenied", "Access Denied", 403)).when(s3)
+                .putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+
+        AwsException error = assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName":"my-bucket","AccessControl":"PublicRead",
+                 "PublicAccessBlockConfiguration":{"BlockPublicAcls":true},
+                 "OwnershipControls":{"Rules":[{"ObjectOwnership":"ObjectWriter"}]}}
+                """));
+
+        assertEquals("AccessDenied", error.getErrorCode());
+        InOrder order = inOrder(s3);
+        order.verify(s3).putPublicAccessBlock(eq("my-bucket"), anyString());
+        order.verify(s3).putBucketAcl("my-bucket", "", "public-read", null, null, null, null, null);
+        verify(s3).deleteBucket("my-bucket");
+    }
+
+    @Test
+    void removingAccessControlPutsThePrivateAclBackWhileAclsStillApply() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(true);
+        updateBucket("""
+                {"BucketName": "b", "AccessControl": "LogDeliveryWrite",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+        order.verify(s3).deleteBucketOwnershipControls("b");
+    }
+
+    @Test
+    void removingAccessControlFromABucketWithEnforcedOwnershipWritesNoAcl() {
+        updateBucket("""
+                {"BucketName": "b", "AccessControl": "Private"}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void omittedOwnershipDoesNotChangeANewOrUnmanagedBucket() {
         provisionBucket("{\"BucketName\":\"my-bucket\"}");
         updateBucket("{\"BucketName\": \"b\"}", "{\"BucketName\": \"b\"}");

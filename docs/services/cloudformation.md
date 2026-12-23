@@ -1220,6 +1220,23 @@ directly through S3. A failed stack update restores the previous logging configu
   property answers `GetBucketOwnershipControls` with `OwnershipControlsNotFoundError`, where AWS
   reports its default, `BucketOwnerEnforced`.
 
+## S3 access control
+
+`AWS::S3::Bucket.AccessControl` sets the bucket's canned ACL. It is applied after `OwnershipControls` on create and
+in place on update, and it is what server access logging needs from a destination that relies on its ACL rather than
+a bucket policy (`LogDeliveryWrite`).
+
+- S3 buckets have ACLs disabled by default and refuse every canned ACL but `Private` while they stay disabled. So a
+  value other than `Private` needs `OwnershipControls` with `ObjectOwnership` `ObjectWriter` or
+  `BucketOwnerPreferred`. Without one, the resource fails with `AccessControlListNotSupported` before the bucket is
+  created or changed. The CloudFormation reference says the same: the resource fails to deploy with any value but
+  `Private` unless `OwnershipControls` enables ACLs.
+- An update that removes `AccessControl` puts the bucket's ACL back to `Private`, while ACLs still take effect. The
+  CloudFormation reference does not say what a removal does; `Private` is S3's default canned ACL.
+- `PublicRead`, `PublicReadWrite` and `AuthenticatedRead` are written through the bucket's public access block. A
+  bucket whose `PublicAccessBlockConfiguration` blocks public ACLs refuses the write with `AccessDenied`, as
+  `PutBucketAcl` does, and the stack fails and removes a bucket it created.
+
 ## ECS task definitions
 
 CloudFormation hands an `AWS::ECS::TaskDefinition`'s properties to the ECS resource handler

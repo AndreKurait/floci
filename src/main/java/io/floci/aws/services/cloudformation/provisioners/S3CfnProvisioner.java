@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.FilterRule;
@@ -35,13 +36,13 @@ import java.util.regex.Pattern;
  * to the same S3 service method used by a direct {@code PutBucket*} request. Ownership controls
  * are validated here before the service stores their XML. A property the template does not declare is left alone, except that
  * an update removing {@code NotificationConfiguration}, {@code LoggingConfiguration} or
- * {@code OwnershipControls} clears it.
+ * {@code OwnershipControls} clears it, and one removing {@code AccessControl} puts the bucket's ACL back to private.
  *
  * <p>Covered on {@code AWS::S3::Bucket}: {@code BucketName}, {@code BucketNamePrefix} in the
  * {@code account-regional} {@code BucketNamespace}, {@code CorsConfiguration},
  * {@code VersioningConfiguration}, {@code PublicAccessBlockConfiguration},
  * {@code BucketEncryption}, {@code LifecycleConfiguration}, {@code LoggingConfiguration},
- * {@code OwnershipControls}, {@code NotificationConfiguration}, {@code ObjectLockEnabled},
+ * {@code OwnershipControls}, {@code AccessControl}, {@code NotificationConfiguration}, {@code ObjectLockEnabled},
  * {@code ObjectLockConfiguration} and {@code Tags}. {@code NotificationConfiguration} is the
  * exception to the XML translation: its service method takes the parsed model, so the provisioner
  * builds that model instead.
@@ -50,8 +51,13 @@ import java.util.regex.Pattern;
  * {@code RoutingRules} are stored as the template gives them, and no request is redirected by them.
  * {@code AccelerateConfiguration} sets the acceleration status, and a removed one suspends it. Both go back to AWS's default when an update removes them.
  *
+ * <p>{@code AccessControl} is the canned ACL. S3 refuses every value but {@code Private} while ACLs are disabled, so
+ * any other value needs an {@code OwnershipControls} that enables them, and is refused without one. The ACL is written
+ * after the ownership controls it depends on. A public value goes through Block Public Access, which refuses the write
+ * when it blocks public ACLs.
+ *
  * <p><b>Silently dropped</b>, each of which has a service method waiting for it:
- * {@code ReplicationConfiguration}, {@code AccessControl}, and the four numbered configuration
+ * {@code ReplicationConfiguration}, and the four numbered configuration
  * lists ({@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations},
  * {@code InventoryConfigurations}, {@code MetricsConfigurations}). Declaring one of these still
  * reports CREATE_COMPLETE for a bucket that does not carry it.
@@ -162,6 +168,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             // Built before anything is created, so a configuration that fails validation creates nothing.
             NotificationConfiguration notifications = notificationConfiguration(props, ctx);
             String ownershipControlsXml = ownershipControlsXml(props, ctx);
+            String cannedAcl = accessControlCanned(props, ctx, ownershipControlsXml);
             String loggingXml = bucketLoggingXml(bucketName, props, ctx);
             boolean objectLockEnabledOnCreate = objectLockEnabled(props, ctx);
             if (ctx.reusesPriorEntity(bucketName)) {
@@ -202,7 +209,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             applyBucketEncryption(bucketName, props, ctx);
             applyLifecycleConfiguration(bucketName, props, ctx);
             applyBucketTags(bucketName, props, ctx);
+            applyBucketAccessControlReset(bucketName, cannedAcl, ctx);
             applyBucketOwnershipControls(bucketName, ownershipControlsXml, ctx);
+            applyBucketAccessControl(bucketName, cannedAcl);
             applyBucketWebsiteConfiguration(bucketName, props, ctx);
             applyBucketAccelerateConfiguration(bucketName, props, ctx);
             applyBucketLoggingConfiguration(bucketName, loggingXml, ctx);
@@ -577,6 +586,75 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         } else if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("OwnershipControls")) {
             s3Service.deleteBucketOwnershipControls(bucketName);
         }
+    }
+
+    /**
+     * The canned ACL the template declares, as the header value S3 takes, or null when it declares none. S3 refuses
+     * every value but {@code private} while ACLs are disabled, so any other value needs an ownership that enables
+     * them, and is refused here before anything is created or changed.
+     */
+    private String accessControlCanned(JsonNode props, ProvisionContext ctx, String ownershipControlsXml) {
+        String declared = ctx.resolveOptional(props, "AccessControl");
+        if (!isSet(declared)) {
+            return null;
+        }
+        String canned = cannedAclHeader(declared);
+        if (canned == null) {
+            throw new AwsException("InvalidArgument", "Invalid AccessControl value: " + declared, 400);
+        }
+        if (!"private".equals(canned) && !aclsEnabledByOwnership(ownershipControlsXml)) {
+            throw new AwsException("AccessControlListNotSupported",
+                    "The bucket does not allow ACLs: AccessControl " + declared
+                            + " needs OwnershipControls with ObjectOwnership ObjectWriter or BucketOwnerPreferred",
+                    400);
+        }
+        return canned;
+    }
+
+    private static String cannedAclHeader(String accessControl) {
+        return switch (accessControl) {
+            case "AuthenticatedRead" -> "authenticated-read";
+            case "AwsExecRead" -> "aws-exec-read";
+            case "BucketOwnerFullControl" -> "bucket-owner-full-control";
+            case "BucketOwnerRead" -> "bucket-owner-read";
+            case "LogDeliveryWrite" -> "log-delivery-write";
+            case "Private" -> "private";
+            case "PublicRead" -> "public-read";
+            case "PublicReadWrite" -> "public-read-write";
+            default -> null;
+        };
+    }
+
+    private static boolean aclsEnabledByOwnership(String ownershipControlsXml) {
+        return ownershipControlsXml != null
+                && (XmlParser.containsValue(ownershipControlsXml, "ObjectOwnership", "ObjectWriter")
+                || XmlParser.containsValue(ownershipControlsXml, "ObjectOwnership", "BucketOwnerPreferred"));
+    }
+
+    /**
+     * Runs before the ownership controls change. An update that drops AccessControl, or sets it to private, puts the
+     * ACL back to private while ACLs still take effect: once ownership is enforced, S3 refuses ACL writes, so the
+     * stored ACL could not be reset after that. A bucket that never declared AccessControl is left alone.
+     */
+    private void applyBucketAccessControlReset(String bucketName, String cannedAcl, ProvisionContext ctx) {
+        if (cannedAcl != null && !"private".equals(cannedAcl)) {
+            return;
+        }
+        if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("AccessControl")
+                && s3Service.bucketAclsEnabled(bucketName)) {
+            putCannedAcl(bucketName, "private");
+        }
+    }
+
+    /** Runs after the ownership controls it needs and the public access block, which refuses a public ACL. */
+    private void applyBucketAccessControl(String bucketName, String cannedAcl) {
+        if (cannedAcl != null && !"private".equals(cannedAcl)) {
+            putCannedAcl(bucketName, cannedAcl);
+        }
+    }
+
+    private void putCannedAcl(String bucketName, String cannedAcl) {
+        s3Service.putBucketAcl(bucketName, "", cannedAcl, null, null, null, null, null);
     }
     private void applyBucketTags(String bucketName, JsonNode props, ProvisionContext ctx) {
         if (declared(props, "Tags") == null) {

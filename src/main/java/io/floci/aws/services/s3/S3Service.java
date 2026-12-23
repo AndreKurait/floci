@@ -1319,6 +1319,16 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     private boolean allowsAccessLog(AccessLogTarget target, String key) {
+        if (allowsAccessLogByPolicyOrAcl(target, key)) {
+            return true;
+        }
+        LOG.warnv("Server access log of bucket {0} not delivered to {1}: its bucket policy does not allow "
+                + "the S3 logging service, and its ACL does not grant Log Delivery WRITE and READ_ACP",
+                target.sourceName(), target.configuration().destination());
+        return false;
+    }
+
+    private boolean allowsAccessLogByPolicyOrAcl(AccessLogTarget target, String key) {
         Bucket destination = target.destination();
         String partition = AwsRegions.partitionFor(target.region());
         String sourceArn = AwsArnUtils.Arn.global(partition, "s3", "", target.sourceName()).toString();
@@ -4416,6 +4426,7 @@ public class S3Service implements Resettable, ResourceProvider {
         snapshot.put("lifecycleConfiguration", bucket.getLifecycleConfiguration());
         snapshot.put("transitionDefaultMinimumObjectSize", bucket.getTransitionDefaultMinimumObjectSize());
         snapshot.put("ownershipControlsConfiguration", bucket.getOwnershipControlsConfiguration());
+        snapshot.put("acl", bucket.getAcl());
         snapshot.put("loggingConfiguration", bucket.getLoggingConfiguration());
         snapshot.set("websiteConfiguration", objectMapper.valueToTree(bucket.getWebsiteConfiguration()));
         snapshot.put("accelerateStatus", bucket.getAccelerateStatus());
@@ -4474,6 +4485,9 @@ public class S3Service implements Resettable, ResourceProvider {
         bucket.setLifecycleConfiguration(lifecycle);
         bucket.setTransitionDefaultMinimumObjectSize(transitionSize);
         bucket.setOwnershipControlsConfiguration(ownership);
+        if (snapshot.has("acl")) {
+            bucket.setAcl(snapshotText(snapshot, "acl"));
+        }
         if (snapshot.has("loggingConfiguration")) {
             bucket.setLoggingConfiguration(logging);
         }
@@ -8475,6 +8489,11 @@ public class S3Service implements Resettable, ResourceProvider {
             bucket.setAcl(newAcl);
             return () -> bucket.setAcl(previous);
         });
+    }
+
+    /** Whether the bucket takes ACL writes, the test {@code PutBucketAcl} applies: ownership is not enforced. */
+    public boolean bucketAclsEnabled(String bucketName) {
+        return bucketStore.get(bucketName).map(bucket -> !bucket.isObjectOwnershipEnforced()).orElse(false);
     }
 
     public String getObjectAcl(String bucketName, String key, String versionId) {
