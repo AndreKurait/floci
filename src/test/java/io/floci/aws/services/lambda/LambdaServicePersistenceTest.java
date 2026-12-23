@@ -11,6 +11,8 @@ import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -51,6 +53,27 @@ class LambdaServicePersistenceTest {
         LambdaFunction third = reloaded.publishVersion(REGION, "versioned-fn", "three");
         assertEquals("3", third.getVersion());
         assertTrue(third.getFunctionArn().endsWith(":3"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRecreatedFunctionGoesOnWithTheNextVersionNumber(boolean restarted) {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        LambdaFunctionStore store = new LambdaFunctionStore(storage);
+        LambdaService service = serviceWithStorage(store, storage);
+        service.createFunction(REGION, baseRequest("recreated-fn"));
+        assertEquals("1", service.publishVersion(REGION, "recreated-fn", "one").getVersion());
+        assertEquals("2", service.publishVersion(REGION, "recreated-fn", "two").getVersion());
+        service.deleteFunction(REGION, "recreated-fn", "2");
+        assertEquals("3", service.publishVersion(REGION, "recreated-fn", "three").getVersion());
+
+        service.deleteFunction(REGION, "recreated-fn");
+        LambdaService later = restarted ? serviceWithStorage(store, storage) : service;
+        later.createFunction(REGION, baseRequest("recreated-fn"));
+
+        assertEquals("4", later.publishVersion(REGION, "recreated-fn", "four").getVersion());
+        assertEquals(List.of("$LATEST", "4"), store.listVersions(REGION, "recreated-fn").stream()
+                .map(LambdaFunction::getVersion).toList());
     }
 
     @Test
