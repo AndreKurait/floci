@@ -274,7 +274,9 @@ AWS::SSM::Document	SsmDocumentCfnProvisioner
 AWS::SSM::Parameter	SsmCfnProvisioner
 AWS::SSM::PatchBaseline	SsmPatchBaselineCfnProvisioner
 AWS::SSM::ResourceDataSync	SsmResourceDataSyncCfnProvisioner
+AWS::SSO::Assignment	SsoAssignmentCfnProvisioner
 AWS::SSO::Instance	SsoInstanceCfnProvisioner
+AWS::SSO::PermissionSet	SsoPermissionSetCfnProvisioner
 AWS::Scheduler::Schedule	SchedulerScheduleCfnProvisioner
 AWS::Scheduler::ScheduleGroup	SchedulerScheduleGroupCfnProvisioner
 AWS::SecretsManager::ResourcePolicy	ResourcePolicyCfnProvisioner

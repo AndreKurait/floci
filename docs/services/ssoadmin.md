@@ -145,6 +145,25 @@ and [AWS customer managed policy requirements](https://docs.aws.amazon.com/singl
 
 `AWS::SSO::Instance` creates an account instance through `CreateInstance` in the stack's account and Region, and deleting the stack removes it through `DeleteInstance`. `Ref` and `Fn::GetAtt InstanceArn` return the instance ARN; `IdentityStoreId`, `OwnerAccountId` and `Status` are also available. `Name` and `Tags` update in place: a changed name through `UpdateInstance`, and the tags driven to the template's set. A dropped `Name` keeps the current name, as `UpdateInstance` cannot clear one. The account limit of one instance still applies, so a stack in an account that already has one fails with `ServiceQuotaExceededException`. Updates use stack rollback and replacement cleanup, including migration of resources saved as legacy stubs.
 
+[`AWS::SSO::PermissionSet`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sso-permissionset.html)
+makes a permission set with its policies, boundary, tags, session duration and relay state. `Ref` returns the ARNs of
+the permission set and the instance, joined by `|`, and `Fn::GetAtt PermissionSetArn` the first of them. An update
+attaches and detaches until the permission set has the template's policies and boundary and no others, one attached
+outside the stack included; a dropped `Description`, `SessionDuration` or `RelayStateType` stays as it is. The update
+then reprovisions the permission set to every account that has it: the
+[type's schema](https://schema.cloudformation.us-east-1.amazonaws.com/aws-sso-permissionset.json) lists
+`sso:ProvisionPermissionSet` for its update, though the page doesn't mention it. An account whose role can't get the
+policies fails the update. A failed update puts the permission set and those roles back. Changes someone made and didn't
+provision before the update aren't put in force by that.
+
+[`AWS::SSO::Assignment`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sso-assignment.html)
+assigns a user or group to an account with a permission set. Every property requires replacement, and an assignment that
+is there already fails the create. `Ref` returns the properties in the order `InstanceArn`, `TargetId`, `TargetType`,
+`PermissionSetArn`, `PrincipalType` and `PrincipalId`, joined by `|`.
+
+Both make their requests with the permissions of the stack's service role or caller; see
+[IAM enforcement](cloudformation.md#iam-enforcement).
+
 ## AWS-compatible failures and state
 
 Permission-set names, ARNs, session durations, managed-policy ARNs, inline-policy sizes, account IDs, principal types, pagination, and duplicate assignments are validated before state is changed. Missing resources return `ResourceNotFoundException`; duplicate or incompatible state returns `ConflictException`; invalid input returns `ValidationException`; enforced local limits return `ServiceQuotaExceededException`.

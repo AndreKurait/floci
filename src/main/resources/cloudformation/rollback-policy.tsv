@@ -274,7 +274,9 @@ AWS::SSM::Document	own
 AWS::SSM::Parameter	own
 AWS::SSM::PatchBaseline	own
 AWS::SSM::ResourceDataSync	own
+AWS::SSO::Assignment	none:no property is updated in place
 AWS::SSO::Instance	replay
+AWS::SSO::PermissionSet	own
 AWS::Scheduler::Schedule	own
 AWS::Scheduler::ScheduleGroup	own
 AWS::SecretsManager::ResourcePolicy	own

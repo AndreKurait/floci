@@ -528,6 +528,12 @@
     "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::000000000000:root"}, "Action": "bedrock:ApplyGuardrail", "Resource": {"Fn::GetAtt": ["Owner", "GuardrailArn"]}}]}},
     "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::000000000000:root"}, "Action": "bedrock:GetGuardrail", "Resource": {"Fn::GetAtt": ["Owner", "GuardrailArn"]}}]}}
   },
+  "PermissionSet": {
+    "type": "AWS::SSO::PermissionSet",
+    "fixed": {"InstanceArn": "arn:aws:sso:::instance/ssoins-7223b02a5d9f7c8e", "Name": "{S}"},
+    "a": {"Description": "one", "SessionDuration": "PT2H", "RelayStateType": "https://example.com/one", "ManagedPolicies": ["arn:aws:iam::aws:policy/ReadOnlyAccess", "arn:aws:iam::aws:policy/SecurityAudit"], "CustomerManagedPolicyReferences": [{"Name": "kept"}, {"Name": "dropped", "Path": "/team/"}], "InlinePolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}},
+    "b": {"Description": "two", "SessionDuration": "PT4H", "RelayStateType": "https://example.com/two", "ManagedPolicies": ["arn:aws:iam::aws:policy/ReadOnlyAccess", "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"], "CustomerManagedPolicyReferences": [{"Name": "kept"}], "PermissionsBoundary": {"CustomerManagedPolicyReference": {"Name": "boundary", "Path": "/team/"}}}
+  },
   "AgentCoreResourcePolicy": {
     "type": "AWS::BedrockAgentCore::ResourcePolicy",
     "fixed": {"ResourceArn": "arn:aws:bedrock-agentcore:us-east-1:000000000000:gateway/g-{S}"},

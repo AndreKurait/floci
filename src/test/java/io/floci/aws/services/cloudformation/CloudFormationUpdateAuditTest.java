@@ -168,6 +168,7 @@ class CloudFormationUpdateAuditTest {
         }
         try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             // Its repository also starts the image registry, which lists what earlier tests left in it, before a case.
+            // Its permission set stores the account's Identity Center instance, which Floci makes when it is first used.
             Stack common = CfnStackWaits.createStack(client, "update-audit-common",
                     Files.readString(RESOURCES.resolve("common-stack.json")), "CREATE_COMPLETE");
             String cases = Files.readString(RESOURCES.resolve("cases.json"));

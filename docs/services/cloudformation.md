@@ -415,10 +415,11 @@ CloudFormation acts on a stack's resources with the stack's
 one, with the permissions of the operation's caller, session policies and permissions boundary included, and so
 [needs permission for the services the template describes](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html).
 With IAM enforcement on, Floci checks this for the `AWS::IAM::*` types, `AWS::EKS::AccessEntry`, which says who may
-use a cluster, the [resource policy types](#resource-policy-types), [rotation schedules](#secret-rotation-schedules)
-and [identity pools](#cognito-identity-pools). Each write of such a resource needs what the
+use a cluster, the [resource policy types](#resource-policy-types), [rotation schedules](#secret-rotation-schedules),
+[identity pools](#cognito-identity-pools) and the
+[permission sets and assignments](ssoadmin.md#cloudformation) of IAM Identity Center. Each write of such a resource needs what the
 same request to its service needs, on the ARN of the role, user, group, policy, instance profile, OIDC provider,
-cluster, access entry, secret, queue, topic, stream or layer version and with the condition keys of the request
+cluster, access entry, secret, queue, topic, stream, layer version, permission set or account and with the condition keys of the request
 (`iam:PermissionsBoundary`, `iam:PolicyARN`, `eks:policyArn`, `aws:RequestTag/<key>`):
 
 | Type | Create | Update, for what it changes | Delete |
@@ -449,6 +450,8 @@ cluster, access entry, secret, queue, topic, stream or layer version and with th
 | `AWS::Logs::ResourcePolicy` | `logs:PutResourcePolicy` | the same | `logs:DeleteResourcePolicy` |
 | `AWS::Lambda::LayerVersionPermission` | `lambda:AddLayerVersionPermission` | that and the one for a delete | `lambda:RemoveLayerVersionPermission` |
 | `AWS::Signer::ProfilePermission` | `signer:AddProfilePermission` | that and the one for a delete | `signer:RemoveProfilePermission` |
+| `AWS::SSO::PermissionSet` | `sso:CreatePermissionSet`, `sso:TagResource`, `sso:AttachManagedPolicyToPermissionSet`, `sso:AttachCustomerManagedPolicyReferenceToPermissionSet`, `sso:PutInlinePolicyToPermissionSet`, `sso:PutPermissionsBoundaryToPermissionSet` | `sso:UpdatePermissionSet`, `sso:TagResource`, `sso:UntagResource`, the actions that attach, detach, put and delete a policy or the boundary, `sso:ProvisionPermissionSet` on each account that has the permission set | `sso:DeletePermissionSet` |
+| `AWS::SSO::Assignment` | `sso:CreateAccountAssignment` | that and the one for a delete | `sso:DeleteAccountAssignment` |
 | `AWS::Cognito::IdentityPool` | `cognito-identity:CreateIdentityPool` | `cognito-identity:UpdateIdentityPool` | `cognito-identity:DeleteIdentityPool` |
 | `AWS::Cognito::IdentityPoolRoleAttachment` | `cognito-identity:SetIdentityPoolRoles`, with `iam:PassRole` for each role | the same | `cognito-identity:SetIdentityPoolRoles` |
 
@@ -756,7 +759,7 @@ cross-resource references.
 | Signer | `ProfilePermission`, `SigningProfile` |
 | IAM | `Role`, `User` (a template `LoginProfile` is created, changed and, when a later template drops it, deleted; a login profile created through the API is removed on delete), `Group`, `UserToGroupAddition`, `AccessKey`, `Policy`, `RolePolicy`, `UserPolicy`, `GroupPolicy`, `ManagedPolicy`, `InstanceProfile`, `OIDCProvider`, `ServiceLinkedRole` |
 | Organizations | `Organization`, `OrganizationalUnit`, `Account`, `Policy`, `ResourcePolicy` |
-| IAM Identity Center | `Instance` |
+| IAM Identity Center | `Assignment`, `Instance`, `PermissionSet` |
 | SSM | `Association` (Backing configuration, references, updates, rollback and deletion; State Manager runs it as one `CreateAssociation` makes, see [State Manager associations](ssm.md#state-manager-associations)), `Document` (JSON content, version selection, replacement and rollback; see SSM documents for unsupported properties), `Parameter`, `PatchBaseline` (backed by SSM configuration, tags and patch-group bindings; OperatingSystem changes replace the baseline; DefaultBaseline only registers a default; does not execute patches on managed nodes), `ResourceDataSync` (owns SSM inventory delivery configuration with legacy or nested S3 destinations; destination changes require replacement; checks SSM admission status; does not collect guest inventory) |
 | KMS | `Key` (created with `Description`, `KeyPolicy`, `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`; updated in place for `Description`, `KeyPolicy`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`, keeping tags added outside the stack; a template that drops `Description`, `Enabled` or `EnableKeyRotation` clears the description, enables the key and turns rotation off, a dropped `RotationPeriodInDays` goes back to 365 days, a dropped `KeyPolicy` restores the account default, and one the stack never declared keeps the value set outside it; a rotation change on a key that stays disabled fails, as AWS raises `DisabledException`; a change to `KeySpec`, `KeyUsage`, `Origin` or `MultiRegion` fails the update, as on AWS, and the stack rolls back; a key that leaves its stack is scheduled for deletion after `PendingWindowInDays`, 30 days without one), `Alias` |
 | Secrets Manager | `Secret`, `ResourcePolicy`, `RotationSchedule`, `SecretTargetAttachment` |

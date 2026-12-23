@@ -77,7 +77,8 @@
     "Validator": {"Type": "AWS::ApiGateway::RequestValidator", "Properties": {"RestApiId": {"Ref": "Api"}, "Name": "v"}},
     "Users": {"Type": "AWS::Cognito::UserPool", "Properties": {"UserPoolName": "audit"}},
     "EcsScalingRole": {"Type": "AWS::IAM::ServiceLinkedRole", "Properties": {"AWSServiceName": "ecs.application-autoscaling.amazonaws.com"}},
-    "DynamoDbScalingRole": {"Type": "AWS::IAM::ServiceLinkedRole", "Properties": {"AWSServiceName": "dynamodb.application-autoscaling.amazonaws.com"}}
+    "DynamoDbScalingRole": {"Type": "AWS::IAM::ServiceLinkedRole", "Properties": {"AWSServiceName": "dynamodb.application-autoscaling.amazonaws.com"}},
+    "PermissionSet": {"Type": "AWS::SSO::PermissionSet", "Properties": {"InstanceArn": "arn:aws:sso:::instance/ssoins-7223b02a5d9f7c8e", "Name": "audit"}}
   },
   "Outputs": {
     "Vpc": {"Value": {"Ref": "Vpc"}},

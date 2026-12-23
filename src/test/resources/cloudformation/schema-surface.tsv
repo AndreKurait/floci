@@ -273,7 +273,9 @@ AWS::SSM::Document		Attachments,Content,DocumentFormat,DocumentType,Name,Require
 AWS::SSM::Parameter	Arn	AllowedPattern,DataType,Description,Name,Policies,Tags,Tier,Type,Value
 AWS::SSM::PatchBaseline	Id	ApprovalRules,ApprovedPatches,ApprovedPatchesComplianceLevel,ApprovedPatchesEnableNonSecurity,AvailableSecurityUpdatesComplianceStatus,DefaultBaseline,Description,GlobalFilters,Name,OperatingSystem,PatchGroups,RejectedPatches,RejectedPatchesAction,Sources,Tags
 AWS::SSM::ResourceDataSync		BucketName,BucketPrefix,BucketRegion,KMSKeyArn,S3Destination,SyncFormat,SyncName,SyncSource,SyncType
+AWS::SSO::Assignment		InstanceArn,PermissionSetArn,PrincipalId,PrincipalType,TargetId,TargetType
 AWS::SSO::Instance	IdentityStoreId,InstanceArn,OwnerAccountId,Status	Name,Tags
+AWS::SSO::PermissionSet	PermissionSetArn	CustomerManagedPolicyReferences,Description,InlinePolicy,InstanceArn,ManagedPolicies,Name,PermissionsBoundary,RelayStateType,SessionDuration,Tags
 AWS::Scheduler::Schedule	Arn	Description,EndDate,FlexibleTimeWindow,GroupName,KmsKeyArn,Name,ScheduleExpression,ScheduleExpressionTimezone,StartDate,State,Target	iam:PassRole
 AWS::Scheduler::ScheduleGroup	Arn,CreationDate,LastModificationDate,State	Name,Tags
 AWS::SecretsManager::ResourcePolicy	Id	BlockPublicPolicy,ResourcePolicy,SecretId

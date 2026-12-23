@@ -181,7 +181,9 @@ import io.floci.aws.services.cloudformation.provisioners.SsmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmDocumentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmPatchBaselineCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmResourceDataSyncCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SsoAssignmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsoInstanceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SsoPermissionSetCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsActivityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsAliasCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsCfnProvisioner;
@@ -746,6 +748,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new DsqlCfnProvisioner(dsqlService));
             }
             if (ssoAdminService != null) {
+                discovered.add(new SsoPermissionSetCfnProvisioner(ssoAdminService, CfnResourceAccesses.unchecked()));
+                discovered.add(new SsoAssignmentCfnProvisioner(ssoAdminService, CfnResourceAccesses.unchecked()));
                 discovered.add(new SsoInstanceCfnProvisioner(ssoAdminService,
                         new RegionResolver("us-east-1", "000000000000")));
             }

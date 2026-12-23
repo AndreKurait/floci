@@ -2222,14 +2222,22 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
                         .contains(provisioningStatus)) {
             throw validation("ProvisioningStatus is invalid.");
         }
-        List<String> accountIds = permissionSetProvisionings.scan(key -> true).stream()
+        return Pagination.paginate(accountsWith(permissionSetArn, provisioningStatus), value -> value,
+                optionalMaxResults(request), text(request, "NextToken"), 50, 100, "ValidationException");
+    }
+
+    /** The accounts the permission set is provisioned to, other than as it is now. */
+    public List<String> accountsWithEarlierVersion(String permissionSetArn) {
+        return accountsWith(permissionSetArn, "LATEST_PERMISSION_SET_NOT_PROVISIONED");
+    }
+
+    private List<String> accountsWith(String permissionSetArn, String provisioningStatus) {
+        return permissionSetProvisionings.scan(key -> true).stream()
                 .filter(provisioning -> permissionSetArn.equals(provisioning.permissionSetArn()))
                 .filter(provisioning -> provisioningStatus == null || provisioningStatus.equals(provisioning.status()))
                 .map(PermissionSetProvisioning::accountId)
                 .distinct()
                 .toList();
-        return Pagination.paginate(accountIds, value -> value,
-                optionalMaxResults(request), text(request, "NextToken"), 50, 100, "ValidationException");
     }
 
     private void markPermissionSetProvisioningStale(String permissionSetArn) {

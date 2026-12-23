@@ -153,6 +153,7 @@ AWS::SSM::Association
 AWS::SSM::Document
 AWS::SSM::PatchBaseline
 AWS::SSM::ResourceDataSync
+AWS::SSO::Assignment
 AWS::SSO::Instance
 AWS::SecretsManager::RotationSchedule
 AWS::SecretsManager::SecretTargetAttachment

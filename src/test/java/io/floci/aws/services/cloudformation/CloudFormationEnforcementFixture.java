@@ -40,10 +40,20 @@ abstract class CloudFormationEnforcementFixture {
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
-    final String account = Long.toString(ACCOUNTS.incrementAndGet());
+    final String account;
     final String suffix = Long.toString(System.nanoTime(), 36);
     final String stack = "cfn-iam-" + suffix;
-    final Map<String, String> root = Map.of("Authorization", auth(account, "cloudformation"));
+    final Map<String, String> root;
+
+    CloudFormationEnforcementFixture() {
+        this(Long.toString(ACCOUNTS.incrementAndGet()));
+    }
+
+    /** For what one {@code account} alone has, such as the organization instance of IAM Identity Center. */
+    CloudFormationEnforcementFixture(String account) {
+        this.account = account;
+        this.root = Map.of("Authorization", auth(account, "cloudformation"));
+    }
 
     @BeforeAll
     static void configureRestAssured() {
