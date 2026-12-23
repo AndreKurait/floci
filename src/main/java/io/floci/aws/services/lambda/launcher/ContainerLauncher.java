@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda.launcher;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.transport.DockerHttpClient;
@@ -14,6 +15,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.AdditionalDockerNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -77,10 +79,12 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
@@ -1325,56 +1329,176 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         return codeVolumes;
     }
 
-    /** Copies the function's code, whose {@link CodeTree#digest} is {@code tree}, into its new, empty volume. */
+    /** How the containers that code is copied into volumes through are used on this Docker. */
+    private enum CopyHelper {
+        /** Not known yet: no copy of this run has shown whether an upload needs a running container. */
+        UNPROVEN,
+        /** Docker writes an upload for a container that never started into its volumes. */
+        NEVER_STARTED,
+        /** It does not, so the container is started first. */
+        STARTED
+    }
+
+    /** Set once, under {@link #copyHelperCheck}. */
+    private volatile CopyHelper copyHelper = CopyHelper.UNPROVEN;
+    private final Object copyHelperCheck = new Object();
+    private final AtomicBoolean startedHelperReported = new AtomicBoolean();
+
+    private void settle(CopyHelper shown) {
+        synchronized (copyHelperCheck) {
+            if (copyHelper == CopyHelper.UNPROVEN) {
+                copyHelper = shown;
+            }
+        }
+    }
+
+    /**
+     * Copies the function's code, whose {@link CodeTree#digest} is {@code tree}, into its new, empty volume. Docker
+     * takes files for a volume only through a container that has it. Each copy has a container of its own, as Docker
+     * holds a container's lock for the whole of an upload. It is not started, which saves its start and its stop.
+     */
     void populateCodeVolume(String volName, LambdaFunction fn, String image, String tree) {
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
-        String helperName = ContainerStorageHelper.prefixedDockerName(config, resolveContainerNamePrefix(config),
-                "codevol-" + fn.getFunctionName() + "-" + shortId);
-        // A minimal helper container (sleep) with the volume mounted read-write at /var/task; we
-        // tar-copy the code into it, then discard it — the data persists in the volume.
-        ContainerBuilder.Builder helperBuilder = containerBuilder.newContainer(image)
-                .withName(helperName)
-                .withEnv(List.of())
-                .withEntrypoint(List.of("sleep"))
-                .withCmd(List.of("3600"))
-                .withLabels(containerReconciler.ownershipLabels())
-                .withNamedVolume(volName, TASK_DIR, false);
-        ContainerSpec helperSpec = helperBuilder.build();
+        ContainerSpec helperSpec = copyHelperSpec(volName, fn, image, false);
+        long asked = nanoTime.getAsLong();
         // Gate the heavy work (helper create + ~90MB tar copy) so a burst of first-time populates
         // doesn't thrash the Docker daemon. Only populates are serialized — plain cold starts aren't.
         acquirePopulatePermit(fn.getFunctionName());
         String helperId = null;
+        boolean started = false;
+        boolean copied = false;
         try {
+            long admitted = nanoTime.getAsLong();
             helperId = createContainer(helperSpec, fn, configuredDockerFlags());
-            lifecycleManager.startCreated(helperId, helperSpec);
-            AtomicReference<String> copied = new AtomicReference<>();
-            copyDirToContainerStrict(lifecycleManager.getDockerClient(), helperId,
-                    Path.of(fn.getCodeLocalPath()), TASK_DIR, fn.getFunctionName(),
-                    (sourceDir, out) -> copied.set(CodeTree.writeTarDigested(sourceDir, out)));
-            if (!tree.equals(copied.get())) {
-                throw new IllegalStateException("What was copied into code volume " + volName
-                        + " is not the code of function '" + fn.getFunctionName() + "'");
+            long created = nanoTime.getAsLong();
+            started = copyHelper == CopyHelper.STARTED
+                    || !copyWithoutStart(helperId, volName, fn, image, tree);
+            if (started) {
+                lifecycleManager.startCreated(helperId, helperSpec);
+                copyCode(helperId, volName, fn, tree);
+                settle(CopyHelper.STARTED);
             }
+            copied = true;
+            LOG.infov("Copied the code of function {0} into volume {1}: waited {2} ms for a free copy slot, created the"
+                            + " copy container in {3} ms, copied the files in {4} ms", fn.getFunctionName(), volName,
+                    TimeUnit.NANOSECONDS.toMillis(admitted - asked), TimeUnit.NANOSECONDS.toMillis(created - admitted),
+                    TimeUnit.NANOSECONDS.toMillis(nanoTime.getAsLong() - created));
         } finally {
-            if (helperId != null) {
-                try {
-                    // This helper only sleeps while the copy runs; it has no runtime to drain.
-                    lifecycleManager.stopAndRemove(helperId, null, 0);
-                } catch (Exception e) {
-                    LOG.warnv("Could not remove code-volume helper {0}: {1}", helperId, e.getMessage());
-                }
+            if (copied && !started) {
+                removeLater(helperId);
+            } else if (helperId != null) {
+                removeCopyHelper(helperId, started);
             } else {
                 // A create that threw may still have made the helper: the daemon can accept it while
                 // its response is lost. Left behind, it outlives this run and makes every later
                 // shutdown keep the Floci parent for cleanup. The name is unique to this call.
-                try {
-                    lifecycleManager.removeIfExistsStrict(helperName);
-                } catch (Exception e) {
-                    LOG.warnv("Could not remove code-volume helper {0} after its create failed: {1}",
-                            helperName, e.getMessage());
-                }
+                removeCopyHelper(helperSpec.name(), false);
             }
             populateSemaphore.release();
+        }
+    }
+
+    private ContainerSpec copyHelperSpec(String volName, LambdaFunction fn, String image, boolean readOnly) {
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        return containerBuilder.newContainer(image)
+                .withName(ContainerStorageHelper.prefixedDockerName(config, resolveContainerNamePrefix(config),
+                        (readOnly ? "codevolcheck-" : "codevol-") + fn.getFunctionName() + "-" + shortId))
+                .withEnv(List.of())
+                .withEntrypoint(List.of("sleep"))
+                .withCmd(List.of("3600"))
+                .withNetworkMode("none")
+                .withLabels(containerReconciler.ownershipLabels())
+                .withNamedVolume(volName, TASK_DIR, readOnly)
+                .build();
+    }
+
+    /** Whether the code is in the volume without the helper having been started. */
+    private boolean copyWithoutStart(String helperId, String volName, LambdaFunction fn, String image, String tree) {
+        String reason;
+        try {
+            copyCode(helperId, volName, fn, tree);
+            if (uploadReachedVolume(volName, fn, image)) {
+                return true;
+            }
+            reason = "a second container did not find the files in the volume";
+        } catch (RuntimeException e) {
+            // Once an upload has worked, a refusal is this copy's own failure.
+            if (copyHelper == CopyHelper.NEVER_STARTED || !refusedByDocker(e)) {
+                throw e;
+            }
+            reason = e.getMessage();
+        }
+        if (startedHelperReported.compareAndSet(false, true)) {
+            LOG.warnv("Docker did not copy code into volume {0} through a container that never started: {1}. The"
+                    + " container is started for it, which takes longer", volName, reason);
+        }
+        return false;
+    }
+
+    private void copyCode(String helperId, String volName, LambdaFunction fn, String tree) {
+        AtomicReference<String> copied = new AtomicReference<>();
+        copyDirToContainerStrict(lifecycleManager.getDockerClient(), helperId,
+                Path.of(fn.getCodeLocalPath()), TASK_DIR, fn.getFunctionName(),
+                (sourceDir, out) -> copied.set(CodeTree.writeTarDigested(sourceDir, out)));
+        if (!tree.equals(copied.get())) {
+            throw new IllegalStateException("What was copied into code volume " + volName
+                    + " is not the code of function '" + fn.getFunctionName() + "'");
+        }
+    }
+
+    /**
+     * Whether a second container with the volume has a file of the code. Asked once per run: an engine that keeps an
+     * upload for a container that never started in that container would otherwise leave every volume empty.
+     */
+    private boolean uploadReachedVolume(String volName, LambdaFunction fn, String image) {
+        synchronized (copyHelperCheck) {
+            if (copyHelper != CopyHelper.UNPROVEN) {
+                return copyHelper == CopyHelper.NEVER_STARTED;
+            }
+            ContainerSpec spec = copyHelperSpec(volName, fn, image, true);
+            String checkId = null;
+            try {
+                checkId = createContainer(spec, fn, configuredDockerFlags());
+                boolean reached = ContainerFiles.read(lifecycleManager.getDockerClient(), checkId,
+                        TASK_DIR + "/" + CodeTree.anyFile(Path.of(fn.getCodeLocalPath())), 1).isPresent();
+                settle(reached ? CopyHelper.NEVER_STARTED : CopyHelper.STARTED);
+                return reached;
+            } catch (IOException | RuntimeException e) {
+                LOG.debugv("Could not check code volume {0}: {1}", volName, e.getMessage());
+                return false;
+            } finally {
+                removeCopyHelper(checkId != null ? checkId : spec.name(), false);
+            }
+        }
+    }
+
+    private static boolean refusedByDocker(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            if (cause instanceof DockerException refusal && refusal.getHttpStatus() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** No start waits for this. A shutdown removes the containers Floci never started, so one still queued then goes too. */
+    private void removeLater(String helperId) {
+        try {
+            volumeCleanupScheduler.execute(() -> removeCopyHelper(helperId, false));
+        } catch (RejectedExecutionException shuttingDown) {
+            removeCopyHelper(helperId, false);
+        }
+    }
+
+    private void removeCopyHelper(String helper, boolean started) {
+        try {
+            if (started) {
+                // It only sleeps while the copy runs; it has no runtime to drain.
+                lifecycleManager.stopAndRemove(helper, null, 0);
+            } else {
+                lifecycleManager.removeIfExistsStrict(helper, true);
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not remove code-volume helper {0}: {1}", helper, e.getMessage());
         }
     }
 

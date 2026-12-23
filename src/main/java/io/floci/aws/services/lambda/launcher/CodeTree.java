@@ -21,14 +21,41 @@ import java.util.stream.Stream;
 /** An unpacked package on disk: the tar that carries it into a container, and the digest of what that tar holds. */
 final class CodeTree {
 
+    private static final int BUFFER_BYTES = 64 * 1024;
+
     private CodeTree() {
     }
 
-    /** The digest of every file's path and content, the same for equal trees wherever they are. */
+    /** What a tree holds: the digest of every file's path and content, the same for equal trees wherever they are. */
+    record Contents(String digest, int files, long bytes) {
+    }
+
+    /** Reads the files side by side, as a function's first start waits for this. */
+    static Contents contents(Path root) throws IOException {
+        List<Path> files = files(root);
+        List<FileDigest> digests;
+        try {
+            digests = files.parallelStream().map(CodeTree::digestOf).toList();
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
+        }
+        MessageDigest tree = sha256();
+        long bytes = 0;
+        for (int i = 0; i < files.size(); i++) {
+            add(tree, nameOf(root, files.get(i)), digests.get(i).size(), digests.get(i).sha256());
+            bytes += digests.get(i).size();
+        }
+        return new Contents(HexFormat.of().formatHex(tree.digest()), files.size(), bytes);
+    }
+
+    /** The {@link Contents#digest}. */
     static String digest(Path root) throws IOException {
-        MessageDigest digest = sha256();
-        read(root, null, digest);
-        return HexFormat.of().formatHex(digest.digest());
+        return contents(root).digest();
+    }
+
+    /** The path in the tree of one of its files. */
+    static String anyFile(Path root) throws IOException {
+        return nameOf(root, files(root).getFirst());
     }
 
     /**
@@ -36,51 +63,71 @@ final class CodeTree {
      * package is unpacked without its file modes.
      */
     static void writeTar(Path root, OutputStream out) throws IOException {
-        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
-            read(root, tar, null);
-        }
+        writeTar(root, out, null);
     }
 
     /** {@link #writeTar}, returning the {@link #digest} of what was written. */
     static String writeTarDigested(Path root, OutputStream out) throws IOException {
-        MessageDigest digest = sha256();
-        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
-            read(root, tar, digest);
-        }
-        return HexFormat.of().formatHex(digest.digest());
+        MessageDigest tree = sha256();
+        writeTar(root, out, tree);
+        return HexFormat.of().formatHex(tree.digest());
     }
 
-    private static void read(Path root, TarArchiveOutputStream tar, MessageDigest digest) throws IOException {
-        byte[] buffer = new byte[64 * 1024];
-        for (Path file : files(root)) {
-            String name = root.relativize(file).toString();
-            long size = Files.size(file);
-            if (digest != null) {
-                digest.update(name.getBytes(StandardCharsets.UTF_8));
-                digest.update((byte) 0);
-                digest.update(ByteBuffer.allocate(Long.BYTES).putLong(size).flip());
-            }
-            if (tar != null) {
+    private static void writeTar(Path root, OutputStream out, MessageDigest tree) throws IOException {
+        byte[] buffer = new byte[BUFFER_BYTES];
+        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
+            for (Path file : files(root)) {
+                String name = nameOf(root, file);
                 TarArchiveEntry entry = new TarArchiveEntry(name);
-                entry.setSize(size);
+                entry.setSize(Files.size(file));
                 entry.setMode(0755);
                 tar.putArchiveEntry(entry);
-            }
-            try (InputStream in = Files.newInputStream(file)) {
-                int read;
-                while ((read = in.read(buffer)) >= 0) {
-                    if (digest != null) {
-                        digest.update(buffer, 0, read);
-                    }
-                    if (tar != null) {
-                        tar.write(buffer, 0, read);
-                    }
+                FileDigest written = read(file, buffer, tree == null ? null : sha256(), tar);
+                tar.closeArchiveEntry();
+                if (tree != null) {
+                    add(tree, name, written.size(), written.sha256());
                 }
             }
-            if (tar != null) {
-                tar.closeArchiveEntry();
+        }
+    }
+
+    private record FileDigest(long size, byte[] sha256) {
+    }
+
+    private static FileDigest digestOf(Path file) {
+        try {
+            int buffer = (int) Math.clamp(Files.size(file) + 1, 1, BUFFER_BYTES);
+            return read(file, new byte[buffer], sha256(), OutputStream.nullOutputStream());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static FileDigest read(Path file, byte[] buffer, MessageDigest digest, OutputStream out) throws IOException {
+        long size = 0;
+        try (InputStream in = Files.newInputStream(file)) {
+            int read;
+            while ((read = in.read(buffer)) >= 0) {
+                size += read;
+                if (digest != null) {
+                    digest.update(buffer, 0, read);
+                }
+                out.write(buffer, 0, read);
             }
         }
+        return new FileDigest(size, digest == null ? null : digest.digest());
+    }
+
+    /** The size and the zero byte keep a path and what follows it apart, whatever the path holds. */
+    private static void add(MessageDigest tree, String name, long size, byte[] sha256) {
+        tree.update(name.getBytes(StandardCharsets.UTF_8));
+        tree.update((byte) 0);
+        tree.update(ByteBuffer.allocate(Long.BYTES).putLong(size).flip());
+        tree.update(sha256);
+    }
+
+    private static String nameOf(Path root, Path file) {
+        return root.relativize(file).toString();
     }
 
     private static MessageDigest sha256() {

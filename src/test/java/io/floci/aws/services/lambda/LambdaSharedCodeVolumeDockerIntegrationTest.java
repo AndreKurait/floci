@@ -3,7 +3,10 @@ package io.floci.aws.services.lambda;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Event;
+import com.github.dockerjava.api.model.EventType;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.junit.QuarkusTest;
@@ -18,15 +21,20 @@ import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 import software.amazon.awssdk.services.lambda.model.Runtime;
 
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -59,7 +67,9 @@ class LambdaSharedCodeVolumeDockerIntegrationTest {
         String prefix = "shared-code-" + UUID.randomUUID().toString().substring(0, 8);
         SdkBytes code = SdkBytes.fromByteArray(largeCodeZip(prefix));
         List<String> names = new ArrayList<>();
+        Map<String, Set<String>> copyContainers = new ConcurrentHashMap<>();
         try (LambdaClient client = client(ACCOUNT); LambdaClient otherClient = client(OTHER_ACCOUNT);
+             Closeable events = recordCopyContainers(prefix, copyContainers);
              ExecutorService starts = Executors.newFixedThreadPool(FUNCTIONS)) {
             try {
                 for (int i = 0; i < FUNCTIONS; i++) {
@@ -87,6 +97,7 @@ class LambdaSharedCodeVolumeDockerIntegrationTest {
 
                 String otherVolume = invoke(otherClient, prefix).path("volume").asText();
                 assertNotEquals(volume, otherVolume, "accounts must not share a copy");
+                awaitTwoCopyContainersRemoved(copyContainers);
 
                 while (names.size() > 1) {
                     delete(client, names.removeLast());
@@ -143,6 +154,34 @@ class LambdaSharedCodeVolumeDockerIntegrationTest {
         } catch (NotFoundException gone) {
             return false;
         }
+    }
+
+    /** Records what Docker does with the containers that code is copied through, by the container's name. */
+    private Closeable recordCopyContainers(String prefix, Map<String, Set<String>> actions) throws InterruptedException {
+        ResultCallback.Adapter<Event> recorder = new ResultCallback.Adapter<>() {
+            @Override
+            public void onNext(Event event) {
+                String name = event.getActor() == null || event.getActor().getAttributes() == null ? null
+                        : event.getActor().getAttributes().get("name");
+                if (name != null && name.contains("codevol-" + prefix)) {
+                    actions.computeIfAbsent(name, ignored -> ConcurrentHashMap.newKeySet()).add(event.getAction());
+                }
+            }
+        };
+        docker.eventsCmd().withEventTypeFilter(EventType.CONTAINER).exec(recorder);
+        assertTrue(recorder.awaitStarted(30, TimeUnit.SECONDS), "Docker's events did not start");
+        return recorder;
+    }
+
+    /** One container copied for each account, neither ran, and both go without a start having waited for it. */
+    private static void awaitTwoCopyContainersRemoved(Map<String, Set<String>> actions) throws InterruptedException {
+        long deadline = System.nanoTime() + REMOVAL_LIMIT.toNanos();
+        while (actions.values().stream().filter(seen -> seen.contains("destroy")).count() < 2) {
+            assertTrue(System.nanoTime() < deadline, () -> "copy containers were not removed: " + actions);
+            Thread.sleep(200);
+        }
+        assertEquals(2, actions.size(), actions::toString);
+        assertTrue(actions.values().stream().noneMatch(seen -> seen.contains("start")), actions::toString);
     }
 
     private void awaitRemoved(String volume) throws InterruptedException {

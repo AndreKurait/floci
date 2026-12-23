@@ -397,7 +397,12 @@ final class LambdaCodeVolumes {
             synchronized (lockFor(code)) {
                 known = trees.get(code);
                 if (known == null || !known.identity().equals(identity)) {
-                    known = new Tree(identity, CodeTree.digest(code));
+                    long started = nanoTime.getAsLong();
+                    CodeTree.Contents contents = CodeTree.contents(code);
+                    LOG.infov("Read the code of function {0} in {1} ms: {2} files, {3} MB", fn.getFunctionName(),
+                            TimeUnit.NANOSECONDS.toMillis(nanoTime.getAsLong() - started), contents.files(),
+                            contents.bytes() / (1024 * 1024));
+                    known = new Tree(identity, contents.digest());
                     trees.put(code, known);
                 }
                 return known.digest();

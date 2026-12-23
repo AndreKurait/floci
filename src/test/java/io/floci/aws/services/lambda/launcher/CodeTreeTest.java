@@ -38,6 +38,14 @@ class CodeTreeTest {
     }
 
     @Test
+    void theContentsCountFilesAndBytes() throws IOException {
+        CodeTree.Contents contents = CodeTree.contents(tree("counted", Map.of("index.js", "code", "lib/a.js", "a")));
+
+        assertEquals(2, contents.files());
+        assertEquals(5, contents.bytes());
+    }
+
+    @Test
     void aChangedNameOrContentOrAMissingFileChangesTheDigest() throws IOException {
         String digest = CodeTree.digest(tree("base", Map.of("a", "bc", "d", "e")));
 

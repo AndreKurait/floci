@@ -58,6 +58,7 @@ import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.NamedSubnetVpcs;
+import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
@@ -172,7 +173,9 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.timeout;
 
 @ExtendWith(MockitoExtension.class)
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -318,6 +321,13 @@ class ContainerLauncherTest {
         capturedRemotePaths.clear();
         capturedRuntimeBootstrap = null;
         capturedLayerFiles.clear();
+        // A second container finds the code that was copied into a volume through one that never started.
+        lenient().when(dockerClient.copyArchiveFromContainerCmd(any(), startsWith("/var/task/"))).thenAnswer(inv -> {
+            CopyArchiveFromContainerCmd cmd = mock(CopyArchiveFromContainerCmd.class);
+            when(cmd.exec()).thenReturn(new ByteArrayInputStream(
+                    RetryingTarCopier.singleFileTar("bundle.bin", new byte[]{1}, 0644)));
+            return cmd;
+        });
         lenient().when(dockerClient.copyArchiveToContainerCmd(any())).thenAnswer(inv -> {
             CopyArchiveToContainerCmd cmd = mock(CopyArchiveToContainerCmd.class);
             final InputStream[] captured = {null};
@@ -1472,11 +1482,11 @@ class ContainerLauncherTest {
         });
 
         ArgumentCaptor<String> platformCaptor = ArgumentCaptor.forClass(String.class);
-        verify(lifecycleManager, times(2)).create(any(ContainerSpec.class), platformCaptor.capture());
+        verify(lifecycleManager, times(3)).create(any(ContainerSpec.class), platformCaptor.capture());
         assertTrue(platformCaptor.getAllValues().stream()
                 .allMatch("linux/arm64"::equals));
         ArgumentCaptor<ContainerSpec> specs = ArgumentCaptor.forClass(ContainerSpec.class);
-        verify(lifecycleManager, times(2)).create(specs.capture(), anyString());
+        verify(lifecycleManager, times(3)).create(specs.capture(), anyString());
         for (ContainerSpec spec : specs.getAllValues()) {
             assertEquals("4566", spec.labels().get("io.floci.owner"));
             assertEquals("lambda", spec.labels().get("io.floci.service"));
@@ -3374,7 +3384,7 @@ class ContainerLauncherTest {
         fn.setHandler("index.handler");
         fn.setCodeLocalPath(codePath.toString());
         fn.setCodeSha256("large-fn-sha-v1");
-        when(lifecycleManager.create(any())).thenReturn("helper-123", "container-123");
+        when(lifecycleManager.create(any())).thenReturn("helper-123", "check-123", "container-123");
 
         withLoweredCodeVolumeThreshold(() -> {
             launcher.launch(fn);
@@ -3388,19 +3398,17 @@ class ContainerLauncherTest {
         assertTrue(Boolean.TRUE.equals(codeMount.getReadOnly()), "/var/task volume should be read-only");
         assertTrue(spec.binds().isEmpty(), "large code: real container should have NO bind mounts");
 
-        // ...and /var/task is populated ONCE via a helper container (create -> start -> copy ->
-        // stopAndRemove), not copied onto the real container. The volume is populated exactly once.
+        // ...and /var/task is populated ONCE via a helper container that never starts, not copied onto the
+        // real container.
         assertEquals(1, capturedRemotePaths.stream().filter("/var/task"::equals).count(),
                 "/var/task should be copied exactly once (into the populate helper)");
-        // Two creates: the helper + the real container. The helper is discarded.
-        verify(lifecycleManager, times(2)).create(any());
+        // Three creates: the helper, the one check of a run that the code is in the volume, and the real container.
+        verify(lifecycleManager, times(3)).create(any());
         verify(lifecycleManager, atLeastOnce()).ensureOwnedVolume(any(), any());
-        verify(lifecycleManager).stopAndRemove("helper-123", null, 0);
-        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
-        InOrder order = inOrder(lifecycleManager);
-        order.verify(lifecycleManager).stopAndRemove("helper-123", null, 0);
-        order.verify(lifecycleManager).create(any());
-        order.verify(lifecycleManager).startCreated(eq("container-123"), any());
+        verify(lifecycleManager).removeIfExistsStrict("check-123", true);
+        verify(lifecycleManager, timeout(30_000)).removeIfExistsStrict("helper-123", true);
+        verify(lifecycleManager, times(1)).startCreated(any(), any());
+        verify(lifecycleManager).startCreated(eq("container-123"), any());
         assertEquals(codeVolumeOf(fn), codeMount.getSource());
         assertEquals(Set.of(codeVolumeOf(fn)), volumes.labels.keySet());
         assertEquals(0, launcher.codeVolumes().reserved(codeVolumeOf(fn)), "Docker holds the volume from here");
@@ -3426,9 +3434,9 @@ class ContainerLauncherTest {
         });
 
         InOrder order = inOrder(lifecycleManager, dockerClient);
-        order.verify(lifecycleManager).startCreated(eq("helper-123"), any());
         order.verify(dockerClient).copyArchiveToContainerCmd("helper-123");
-        order.verify(lifecycleManager).stopAndRemove("helper-123", null, 0);
+        order.verify(lifecycleManager).removeIfExistsStrict("helper-123", true);
+        verify(lifecycleManager, never()).startCreated(any(), any());
         verify(lifecycleManager, times(1)).create(any());
         verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
         verify(runtimeApiServerFactory).release(runtimeApiServer);
@@ -3461,7 +3469,7 @@ class ContainerLauncherTest {
         ArgumentCaptor<ContainerSpec> helper = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(helper.capture());
         assertTrue(helper.getValue().name().contains("codevol-helper-create-failure-"), helper.getValue().name());
-        verify(lifecycleManager).removeIfExistsStrict(helper.getValue().name());
+        verify(lifecycleManager).removeIfExistsStrict(helper.getValue().name(), true);
         verify(lifecycleManager, never()).startCreated(any(), any());
         verify(runtimeApiServerFactory).release(runtimeApiServer);
     }
@@ -3533,7 +3541,8 @@ class ContainerLauncherTest {
 
         assertEquals(1, codeCopies());
         ArgumentCaptor<ContainerSpec> specs = ArgumentCaptor.forClass(ContainerSpec.class);
-        verify(lifecycleManager, times(11)).create(specs.capture());
+        // Ten functions' containers, the copy helper, and the check that the copy is in the volume.
+        verify(lifecycleManager, times(12)).create(specs.capture());
         List<Mount> mounts = specs.getAllValues().stream().map(ContainerLauncherTest::varTaskVolumeMount).toList();
         assertEquals(1, mounts.stream().map(Mount::getSource).distinct().count());
         assertEquals(1, mounts.stream().filter(mount -> !Boolean.TRUE.equals(mount.getReadOnly())).count(),
@@ -3566,11 +3575,11 @@ class ContainerLauncherTest {
         LambdaFunction fn = codeVolumeFunction("racing-deploy", "$LATEST", "racing-deploy-sha");
         String before = codeVolumeOf(fn);
         AtomicBoolean replaced = new AtomicBoolean();
-        when(lifecycleManager.startCreated(any(), any())).thenAnswer(call -> {
+        when(lifecycleManager.create(any())).thenAnswer(call -> {
             if (replaced.compareAndSet(false, true)) {
                 Files.write(Path.of(fn.getCodeLocalPath()).resolve("bundle.bin"), new byte[9 * 1024]);
             }
-            return new ContainerLifecycleManager.ContainerInfo("container-123", Map.of());
+            return "container-123";
         });
 
         withLoweredCodeVolumeThreshold(() -> launcher.launch(fn));

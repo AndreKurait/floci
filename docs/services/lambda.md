@@ -1077,6 +1077,10 @@ copied into each container, and layers are copied into `/opt` of each container.
   copied and could tell that another account runs the same code.
 - **First start.** One start copies the code. Other starts of the same code wait for it. If the copy fails,
   each waiting start fails with the reason, and the next start copies again.
+- **Copy container.** Docker takes files for a volume only through a container, so each copy creates one, named
+  `<prefix>-codevol-<function>-<id>`. It never runs, and is removed in the background. The first copy after Floci
+  starts also creates a second container, to check that the files are in the volume. If they are not, or if
+  Docker refuses the upload, Floci logs a warning once and runs the copy container from then on.
 - **Restarts.** Floci records each finished copy in `lambda-codevol-markers` under its persistent path and uses
   the volume again after a restart. A volume without such a record, or one that was removed and created again
   outside Floci, is replaced before use.
@@ -1085,6 +1089,9 @@ copied into each container, and layers are copied into `/opt` of each container.
   that container is gone. Floci removes only volumes that carry its own labels.
 - **Fallback.** If the volume's name is taken by a volume that Floci did not create, or by an unfinished copy
   that cannot be removed, Floci logs a warning once and copies the code into each container.
+
+Floci logs the size of each large package and, for each copy, how long it waited for a free copy slot, how long
+Docker took to create the copy container, and how long the files took.
 
 Copies of *different* packages are capped, because many at once overload the Docker daemon. The default cap is
 `max(2, cpus/2)`, from the CPU count the JVM sees. With a small CPU allocation the cap is 2, so six different
