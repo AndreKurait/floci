@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The {@code Parameters} of an {@code AWS::RDS::DBParameterGroup} or {@code DBClusterParameterGroup}. An update sets
+ * The {@code Parameters} of a {@code DBParameterGroup} or {@code DBClusterParameterGroup}. An update sets
  * the ones the template changed and resets the ones it dropped, so a parameter set outside the stack stays. What each
  * parameter it touched held before is kept on the resource until the update settles, for a rollback.
  */
@@ -41,7 +41,7 @@ final class RdsCfnParameters {
     }
 
     static Group group(RdsService rds, String resourceType, String name, String region) {
-        return "AWS::RDS::DBParameterGroup".equals(resourceType) ? new Group() {
+        return resourceType.endsWith("::DBParameterGroup") ? new Group() {
             @Override
             public Map<String, String> parameters() {
                 return rds.getDbParameterGroup(name, region).getParameters();
@@ -159,7 +159,7 @@ final class RdsCfnParameters {
         return true;
     }
 
-    private static Map<String, String> texts(JsonNode object) {
+    static Map<String, String> texts(JsonNode object) {
         Map<String, String> texts = new LinkedHashMap<>();
         object.properties().forEach(entry -> texts.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return texts;

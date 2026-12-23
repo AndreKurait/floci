@@ -106,6 +106,10 @@ AWS::Cognito::UserPoolUser	own
 AWS::Cognito::UserPoolUserToGroupAttachment	own
 AWS::Config::ConfigRule	replay
 AWS::DSQL::Cluster	none:the update cannot clear every property
+AWS::DocDB::DBCluster	own
+AWS::DocDB::DBClusterParameterGroup	own
+AWS::DocDB::DBInstance	own
+AWS::DocDB::DBSubnetGroup	own
 AWS::DynamoDB::GlobalTable	own
 AWS::DynamoDB::Table	own
 AWS::EC2::CustomerGateway	own
@@ -278,6 +282,11 @@ AWS::Logs::QueryDefinition	own
 AWS::Logs::ResourcePolicy	own
 AWS::Logs::SubscriptionFilter	own
 AWS::MWAA::Environment	own
+AWS::Neptune::DBCluster	own
+AWS::Neptune::DBClusterParameterGroup	own
+AWS::Neptune::DBInstance	own
+AWS::Neptune::DBParameterGroup	own
+AWS::Neptune::DBSubnetGroup	own
 AWS::ObservabilityAdmin::TelemetryEnrichment	own
 AWS::Organizations::Account	own
 AWS::Organizations::Organization	none:the update keeps a property the template drops

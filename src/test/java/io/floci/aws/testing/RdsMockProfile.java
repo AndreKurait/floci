@@ -21,6 +21,9 @@ import java.util.Set;
  *   from starting database containers. The {@code Rds*IntegrationTest} classes and the
  *   {@code CloudFormationRds*} and {@code CloudFormationSecretTargetAttachment} classes rely on
  *   it.</li>
+ *   <li>{@code floci.services.docdb.mock=true} and {@code floci.services.neptune.mock=true} do the same for
+ *   DocumentDB and Neptune. {@code CloudFormationDocDbIntegrationTest} and
+ *   {@code CloudFormationNeptuneIntegrationTest} rely on them.</li>
  *   <li>{@code floci.services.elbv2.mock=false} runs the real ELBv2 data plane. The
  *   {@code ElbV2*IntegrationTest} data-plane classes, {@code ApiGatewayV2AlbIntegrationTest} and
  *   {@code CloudFrontWebSocketIntegrationTest} rely on it.</li>
@@ -67,9 +70,10 @@ import java.util.Set;
  *   checks both.</li>
  * </ul>
  *
- * <p>Each override is inert for the other classes. Each is read by a single service: RDS, the
- * ELBv2 data plane, CloudFront origin fetches, EKS, the CUR and BCM Data Exports emitters, IoT, the
- * EMR release catalogue, Firehose delivery, ElastiCache and the DynamoDB backend. No other class
+ * <p>Each override is inert for the other classes. Each is read by a single service: RDS,
+ * DocumentDB, Neptune, the ELBv2 data plane, CloudFront origin fetches, EKS, the CUR and BCM Data
+ * Exports emitters, IoT, the EMR release catalogue, Firehose delivery, ElastiCache and the
+ * DynamoDB backend. No other class
  * here calls the service an override changes, none calls DynamoDB, and no class here posts an
  * emulator reset apart from {@code DynamoDbBackendResetIntegrationTest}, whose reset is the refused
  * one. The two refusals the guard setting turns off only answer a request signed for an unlisted
@@ -94,6 +98,8 @@ public class RdsMockProfile implements QuarkusTestProfile {
     public Map<String, String> getConfigOverrides() {
         return Map.ofEntries(
                 Map.entry("floci.services.rds.mock", "true"),
+                Map.entry("floci.services.docdb.mock", "true"),
+                Map.entry("floci.services.neptune.mock", "true"),
                 Map.entry("floci.services.elbv2.mock", "false"),
                 Map.entry("floci.services.cloudfront.allowed-private-origin-hosts", "127.0.0.1"),
                 Map.entry("floci.services.eks.mock", "false"),

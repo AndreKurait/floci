@@ -80,6 +80,7 @@ import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserCfnP
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserToGroupAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CustomResourceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.DocDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DsqlCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2DhcpCfnProvisioner;
@@ -174,6 +175,7 @@ import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProv
 import io.floci.aws.services.cloudformation.provisioners.LogsQueryDefinitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsSubscriptionFilterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.NeptuneCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
@@ -183,6 +185,7 @@ import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyCfnProvisione
 import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyTargetGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsEventSubscriptionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsFamilyGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsGlobalClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsIntegrationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsOptionGroupCfnProvisioner;
@@ -302,6 +305,7 @@ import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.mwaa.MwaaEnvironmentKeys;
 import io.floci.aws.services.mwaa.MwaaService;
+import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.pipes.PipesService;
@@ -651,6 +655,8 @@ final class CfnProvisionerFixture {
             }
             discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
                     mock(AthenaJsonHandler.class)));
+            discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class)));
+            discovered.add(new NeptuneCfnProvisioner(mock(NeptuneService.class)));
             discovered.add(new GlueSchemaRegistryCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueCatalogCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueTableCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
@@ -846,6 +852,7 @@ final class CfnProvisionerFixture {
             if (rdsService != null) {
                 discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences, rdsOperationCaller));
                 discovered.add(new RdsDbClusterEndpointCfnProvisioner(rdsService));
+                discovered.add(new RdsFamilyGroupCfnProvisioner(rdsService));
                 discovered.add(new RdsDbProxyCfnProvisioner(rdsService));
                 discovered.add(new RdsDbProxyEndpointCfnProvisioner(rdsService));
                 discovered.add(new RdsDbProxyTargetGroupCfnProvisioner(rdsService));

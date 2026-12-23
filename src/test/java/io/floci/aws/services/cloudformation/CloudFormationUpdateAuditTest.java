@@ -92,7 +92,7 @@ class CloudFormationUpdateAuditTest {
             + "availableipaddresscount|"
             + "lastcompleteddeployment|lastsettleddeployment|versionnumber|hostedzoneid|zones\\.id|rootresourceid|"
             + "loggingtime|lastfiredat|lastaccesseddate|apigateway-\\w+\\.id|cachenamespace|runningcount|pendingcount|"
-            + "proxyport|rds-instances\\.endpoint\\.port");
+            + "proxyport|rds-instances\\.endpoint\\.port|neptune-(clusters|instances)\\.port");
     /** Generated values, replaced one after the other. */
     private static final Map<Pattern, String> GENERATED = new LinkedHashMap<>();
 
@@ -104,7 +104,7 @@ class CloudFormationUpdateAuditTest {
         GENERATED.put(Pattern.compile("(?<=\\.amazonaws\\.com/id/)[0-9A-F]{32}\\b"), "<issuer id>");
         GENERATED.put(Pattern.compile("(?<=/)a-[0-9a-z]{17}\\b"), "<association id>");
         // Before <hex>, which an id that happens to be all digits would be taken for.
-        GENERATED.put(Pattern.compile("\\bdb-[0-9A-F]{24}\\b"), "<id>");
+        GENERATED.put(Pattern.compile("\\b(db|cluster)-[0-9A-F]{24}\\b"), "<id>");
         GENERATED.put(Pattern.compile("\\bd[0-9a-f]{13}(?=\\.cloudfront\\.net\\b)"), "<distribution>");
         GENERATED.put(Pattern.compile("\\b[0-9a-f]{16,}\\b"), "<hex>");
         GENERATED.put(Pattern.compile("\\b(AROA|AIDA|AGPA|ANPA|AIPA|AKIA|ASCA)[A-Z0-9]{12,}\\b"), "<iam id>");
@@ -158,6 +158,7 @@ class CloudFormationUpdateAuditTest {
             // is compacted, a minute after the store opened in a test. A run that takes longer than that would have the
             // compaction put everything written since the start into whichever case it falls in.
             return Map.of("floci.storage.mode", "persistent", "floci.services.rds.mock", "true",
+                    "floci.services.docdb.mock", "true", "floci.services.neptune.mock", "true",
                     "floci.storage.wal.compaction-interval-ms", String.valueOf(Duration.ofHours(1).toMillis()),
                     "floci.storage.persistent-path", "target/update-audit-" + UUID.randomUUID());
         }

@@ -53,7 +53,8 @@ class CfnRoleRequestsTest {
             "AWS::Athena::DataCatalog", "no property of the type and no member of CreateDataCatalog names a role",
             "AWS::Cognito::IdentityPool", "PushSync and CognitoStreams are ignored, as Floci has no Cognito Sync",
             "AWS::Cognito::UserPoolUser", "no property of the type and no member of AdminCreateUser names a role",
-            "AWS::IAM::InstanceProfile", "CfnIam asks for it with iam:AddRoleToInstanceProfile");
+            "AWS::IAM::InstanceProfile", "CfnIam asks for it with iam:AddRoleToInstanceProfile",
+            "AWS::Neptune::DBInstance", "no property of the type names a role");
 
     /**
      * A resource of each type with every kind of role it is given ("@name" for an ARN), and the roles it passes, each
@@ -124,6 +125,7 @@ class CfnRoleRequestsTest {
             AWS::Logs::Destination | {"RoleArn":"@a"} | a>logs
             AWS::Logs::SubscriptionFilter | {"RoleArn":"@a"} | a>logs
             AWS::MWAA::Environment | {"ExecutionRoleArn":"@a"} | a>airflow
+            AWS::Neptune::DBCluster | {"AssociatedRoles":[{"RoleArn":"@a"}]} | a>rds
             AWS::Pipes::Pipe | {"RoleArn":"@a"} | a>pipes
             AWS::RDS::DBCluster | {"MonitoringRoleArn":"@a","DomainIAMRoleName":"b","AssociatedRoles":[{"RoleArn":"@c"}]} | a>rds b>rds c>rds
             AWS::RDS::DBInstance | {"MonitoringRoleArn":"@a","DomainIAMRoleName":"b","AssociatedRoles":[{"RoleArn":"@c"},{"RoleArn":"@d"}]} | a>rds b>rds c>rds d>rds

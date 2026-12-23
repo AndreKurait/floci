@@ -70,6 +70,17 @@ A cluster created or modified with `EnableIAMDatabaseAuthentication` lets in onl
 | `RemoveTagsFromResource` | Remove tags from a cluster or instance by key |
 <!-- floci:actions:end -->
 
+## CloudFormation
+
+A stack makes `AWS::Neptune::DBCluster`, `DBInstance`, `DBSubnetGroup`, `DBParameterGroup` and
+`DBClusterParameterGroup`; `Ref` is the identifier or name, in lower case. A cluster with `SnapshotIdentifier`
+is restored from that snapshot; one with `SourceDBClusterIdentifier` is refused, as Floci does not restore
+Neptune clusters to a point in time.
+
+- An update leaves a setting that the template drops, but for `EnableCloudwatchLogsExports` and
+  `AssociatedRoles`, which follow the template. A failed update puts the old settings and tags back.
+- A role in `AssociatedRoles` must be one the caller may pass to `rds.amazonaws.com`.
+
 ## Cluster snapshots
 
 Manual snapshots of the default TinkerGraph backend preserve vertices, edges, identifiers, labels

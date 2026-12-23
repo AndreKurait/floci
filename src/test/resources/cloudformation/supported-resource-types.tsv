@@ -106,6 +106,10 @@ AWS::Cognito::UserPoolUser	CognitoUserPoolUserCfnProvisioner
 AWS::Cognito::UserPoolUserToGroupAttachment	CognitoUserPoolUserToGroupAttachmentCfnProvisioner
 AWS::Config::ConfigRule	ConfigCfnProvisioner
 AWS::DSQL::Cluster	DsqlCfnProvisioner
+AWS::DocDB::DBCluster	DocDbCfnProvisioner
+AWS::DocDB::DBClusterParameterGroup	RdsFamilyGroupCfnProvisioner
+AWS::DocDB::DBInstance	DocDbCfnProvisioner
+AWS::DocDB::DBSubnetGroup	RdsFamilyGroupCfnProvisioner
 AWS::DynamoDB::GlobalTable	DynamoDbCfnProvisioner
 AWS::DynamoDB::Table	DynamoDbCfnProvisioner
 AWS::EC2::CustomerGateway	Ec2TaggedResourceCfnProvisioner
@@ -278,6 +282,11 @@ AWS::Logs::QueryDefinition	LogsQueryDefinitionCfnProvisioner
 AWS::Logs::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Logs::SubscriptionFilter	LogsSubscriptionFilterCfnProvisioner
 AWS::MWAA::Environment	MwaaCfnProvisioner
+AWS::Neptune::DBCluster	NeptuneCfnProvisioner
+AWS::Neptune::DBClusterParameterGroup	RdsFamilyGroupCfnProvisioner
+AWS::Neptune::DBInstance	NeptuneCfnProvisioner
+AWS::Neptune::DBParameterGroup	RdsFamilyGroupCfnProvisioner
+AWS::Neptune::DBSubnetGroup	RdsFamilyGroupCfnProvisioner
 AWS::ObservabilityAdmin::TelemetryEnrichment	ObservabilityAdminTelemetryEnrichmentCfnProvisioner
 AWS::Organizations::Account	OrganizationsCfnProvisioner
 AWS::Organizations::Organization	OrganizationsCfnProvisioner

@@ -411,6 +411,29 @@
   "AWS::DSQL::Cluster": [
     "Source"
   ],
+  "AWS::DocDB::DBCluster": [
+    "AvailabilityZones",
+    "DBClusterIdentifier",
+    "DBSubnetGroupName",
+    "KmsKeyId",
+    "MasterUsername",
+    "SnapshotIdentifier",
+    "SourceDBClusterIdentifier",
+    "StorageEncrypted"
+  ],
+  "AWS::DocDB::DBClusterParameterGroup": [
+    "Description",
+    "Family",
+    "Name"
+  ],
+  "AWS::DocDB::DBInstance": [
+    "AvailabilityZone",
+    "DBClusterIdentifier",
+    "DBInstanceIdentifier"
+  ],
+  "AWS::DocDB::DBSubnetGroup": [
+    "DBSubnetGroupName"
+  ],
   "AWS::DynamoDB::GlobalTable": [
     "TableName"
   ],
@@ -1310,6 +1333,39 @@
     "KmsKey",
     "NetworkConfiguration/SubnetIds",
     "EndpointManagement"
+  ],
+  "AWS::Neptune::DBCluster": [
+    "AvailabilityZones",
+    "DBClusterIdentifier",
+    "DBSubnetGroupName",
+    "GlobalClusterIdentifier",
+    "KmsKeyId",
+    "RestoreToTime",
+    "RestoreType",
+    "SnapshotIdentifier",
+    "SourceDBClusterIdentifier",
+    "StorageEncrypted",
+    "UseLatestRestorableTime"
+  ],
+  "AWS::Neptune::DBClusterParameterGroup": [
+    "Description",
+    "Family",
+    "Name"
+  ],
+  "AWS::Neptune::DBInstance": [
+    "AvailabilityZone",
+    "DBClusterIdentifier",
+    "DBInstanceIdentifier",
+    "DBSnapshotIdentifier",
+    "DBSubnetGroupName"
+  ],
+  "AWS::Neptune::DBParameterGroup": [
+    "Description",
+    "Family",
+    "Name"
+  ],
+  "AWS::Neptune::DBSubnetGroup": [
+    "DBSubnetGroupName"
   ],
   "AWS::ObservabilityAdmin::TelemetryEnrichment": [
     "Scope"

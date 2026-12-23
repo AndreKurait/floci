@@ -34,6 +34,8 @@ order:
   - AWS::EMRContainers
   - AWS::EMRServerless
   - AWS::RDS
+  - AWS::DocDB
+  - AWS::Neptune
   - AWS::DSQL
   - AWS::ElastiCache
   - AWS::Redshift
@@ -192,6 +194,8 @@ service_labels:
   AWS::ElastiCache: ElastiCache
   AWS::Organizations: Organizations
   AWS::Pipes: Pipes
+  AWS::DocDB: DocumentDB
+  AWS::Neptune: Neptune
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -259,6 +263,15 @@ notes:
   AWS::Athena::PreparedStatement: '`Ref` returns the name; a dropped `Description` stays, as `UpdatePreparedStatement` leaves it'
   AWS::Athena::WorkGroup: 'an update sets what the template drops back to its default, but for `ManagedQueryResultsConfiguration`, which stays; the encryption, owner and ACL of the query results and the settings of Spark sessions are accepted and ignored'
   AWS::AutoScaling::WarmPool: '`Ref` returns the group''s name; an update puts the whole pool, so a dropped setting goes back to its default; configuration only, as no instances are warmed'
+  AWS::DocDB::DBCluster: 'starts a real container; an update leaves a setting that the template drops, and leaves the master password'
+  AWS::DocDB::DBClusterParameterGroup: '`Parameters` and `Tags` update in place, and a parameter that the template drops is reset'
+  AWS::DocDB::DBInstance: 'an update leaves a setting that the template drops'
+  AWS::DocDB::DBSubnetGroup: '`Ref` returns the name in lower case; `DBSubnetGroupDescription`, `SubnetIds` and `Tags` update in place'
+  AWS::Neptune::DBCluster: 'starts a real container; an update leaves a setting that the template drops, but for `EnableCloudwatchLogsExports` and `AssociatedRoles`, which follow the template; `DBPort` counts for a create alone'
+  AWS::Neptune::DBClusterParameterGroup: '`Parameters` and `Tags` update in place, and a parameter that the template drops is reset'
+  AWS::Neptune::DBInstance: 'needs a `DBClusterIdentifier`; an update leaves a setting that the template drops'
+  AWS::Neptune::DBParameterGroup: '`Parameters` and `Tags` update in place, and a parameter that the template drops is reset'
+  AWS::Neptune::DBSubnetGroup: '`Ref` returns the name in lower case; `DBSubnetGroupDescription`, `SubnetIds` and `Tags` update in place'
   AWS::RDS::DBClusterEndpoint: '`Ref` returns the endpoint''s ARN; `CustomEndpointType`, `StaticMembers`, `ExcludedMembers` and `Tags` update in place, and an update without either member list leaves the endpoint''s members as they are, as `ModifyDBClusterEndpoint` does'
   AWS::CloudWatch::MetricStream: 'named by `Name`, else by a generated name; another `Name` replaces it, everything else updates in place and a dropped property goes back to its default; no metrics are sent'
   AWS::Cognito::IdentityPoolPrincipalTag: '`Ref` returns `IdentityPoolId|IdentityProviderName`; deploying, changing and deleting it needs `cognito-identity:SetPrincipalTagAttributeMap`; a pool with one gives no credentials, as Floci does not support them with principal tags'

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -73,6 +74,31 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
 
     static String text(JsonNode values, String name) {
         return JsonNodes.asText(values.path(name), null);
+    }
+
+    /** The list of texts {@code name} of {@code values}, null when it has none. */
+    static List<String> texts(JsonNode values, String name) {
+        return values.hasNonNull(name) ? values.get(name).valueStream().map(JsonNodes::asText).toList() : null;
+    }
+
+    static Boolean flag(JsonNode values, String name) {
+        return values.hasNonNull(name) ? values.get(name).asBoolean() : null;
+    }
+
+    static Integer number(JsonNode values, String name) {
+        return values.hasNonNull(name) ? values.get(name).asInt() : null;
+    }
+
+    /** Runs {@code create}; its error {@code taken}, for a name in use, becomes the one of every CloudFormation type. */
+    static void create(String resourceType, String name, String taken, Runnable create) {
+        try {
+            create.run();
+        } catch (AwsException refused) {
+            if (taken.equals(refused.getErrorCode())) {
+                throw CfnExceptions.alreadyExists(resourceType, name);
+            }
+            throw refused;
+        }
     }
 
     /**

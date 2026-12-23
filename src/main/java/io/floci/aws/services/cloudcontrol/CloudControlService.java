@@ -683,6 +683,11 @@ public class CloudControlService {
             case "AWS::VerifiedPermissions::Policy" -> "PolicyId";
             case "AWS::S3Tables::TableBucket" -> "TableBucketARN";
             case "AWS::VerifiedPermissions::IdentitySource" -> "IdentitySourceId";
+            case "AWS::DocDB::DBCluster", "AWS::Neptune::DBCluster" -> "DBClusterIdentifier";
+            case "AWS::DocDB::DBInstance", "AWS::Neptune::DBInstance" -> "DBInstanceIdentifier";
+            case "AWS::DocDB::DBSubnetGroup", "AWS::Neptune::DBSubnetGroup" -> "DBSubnetGroupName";
+            case "AWS::DocDB::DBClusterParameterGroup", "AWS::Neptune::DBClusterParameterGroup",
+                    "AWS::Neptune::DBParameterGroup" -> "Name";
             default -> "Id";
         };
     }

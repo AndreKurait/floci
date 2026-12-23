@@ -10294,7 +10294,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return modifyDbSubnetGroup(name, subnetIds, regionResolver.getDefaultRegion());
     }
 
-    public synchronized DbSubnetGroup modifyDbSubnetGroup(String name, List<String> subnetIds, String region) {
+    public DbSubnetGroup modifyDbSubnetGroup(String name, List<String> subnetIds, String region) {
+        return modifyDbSubnetGroup(name, null, subnetIds, region);
+    }
+
+    /** A null {@code description} leaves the group's, as a request without {@code DBSubnetGroupDescription} does. */
+    public synchronized DbSubnetGroup modifyDbSubnetGroup(String name, String description, List<String> subnetIds,
+                                                          String region) {
         name = subnetGroupName(name);
         DbSubnetGroup existing = getDbSubnetGroup(name, region);
         if (subnetIds == null || subnetIds.isEmpty()) {
@@ -10302,7 +10308,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "SubnetIds must contain at least one subnet.", 400);
         }
         String effectiveRegion = effectiveRegion(region);
-        DbSubnetGroup group = buildSubnetGroup(name, existing.getDescription(), subnetIds, effectiveRegion);
+        DbSubnetGroup group = buildSubnetGroup(name, description == null ? existing.getDescription() : description,
+                subnetIds, effectiveRegion);
         Collection<String> zones = group.getSubnetAvailabilityZones().values();
         Set<String> removedZones = new HashSet<>(existing.getSubnetAvailabilityZones().values());
         removedZones.removeAll(zones);

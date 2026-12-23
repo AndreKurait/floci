@@ -365,6 +365,30 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         return cluster;
     }
 
+    /**
+     * Puts back the settings {@code earlier} had before a change. One it had none of is cleared, which no request to
+     * change a cluster can do.
+     */
+    public void restoreSettings(NeptuneCluster earlier) {
+        synchronized (clusterMutationLock(earlier.getDbClusterIdentifier())) {
+            NeptuneCluster cluster = getDbCluster(earlier.getDbClusterIdentifier());
+            cluster.setEngineVersion(earlier.getEngineVersion());
+            cluster.setIamDatabaseAuthenticationEnabled(earlier.isIamDatabaseAuthenticationEnabled());
+            cluster.setBackupRetentionPeriod(earlier.getBackupRetentionPeriod());
+            cluster.setPreferredBackupWindow(earlier.getPreferredBackupWindow());
+            cluster.setPreferredMaintenanceWindow(earlier.getPreferredMaintenanceWindow());
+            cluster.setDbClusterParameterGroupName(earlier.getDbClusterParameterGroupName());
+            cluster.setVpcSecurityGroupIds(earlier.getVpcSecurityGroupIds());
+            cluster.setDeletionProtection(earlier.isDeletionProtection());
+            cluster.setCopyTagsToSnapshot(earlier.isCopyTagsToSnapshot());
+            cluster.setEnabledCloudwatchLogsExports(earlier.getEnabledCloudwatchLogsExports());
+            cluster.setAssociatedRoleArns(earlier.getAssociatedRoleArns());
+            cluster.setServerlessV2MinCapacity(earlier.getServerlessV2MinCapacity());
+            cluster.setServerlessV2MaxCapacity(earlier.getServerlessV2MaxCapacity());
+            putCluster(cluster);
+        }
+    }
+
     public void deleteDbCluster(String id) {
         whileNoReset(() -> {
             deleteDbClusterLocked(id);
@@ -1153,6 +1177,20 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         putInstance(instance);
         LOG.infov("Neptune instance {0} modified", id);
         return instance;
+    }
+
+    /** As {@link #restoreSettings(NeptuneCluster)} for an instance. */
+    public void restoreSettings(NeptuneInstance earlier) {
+        String id = earlier.getDbInstanceIdentifier();
+        synchronized (instanceLock(resourceIdentity(currentAccount(), currentRegion(), id))) {
+            NeptuneInstance instance = getDbInstance(id);
+            instance.setDbInstanceClass(earlier.getDbInstanceClass());
+            instance.setAutoMinorVersionUpgrade(earlier.isAutoMinorVersionUpgrade());
+            instance.setPubliclyAccessible(earlier.isPubliclyAccessible());
+            instance.setDbParameterGroupName(earlier.getDbParameterGroupName());
+            instance.setPreferredMaintenanceWindow(earlier.getPreferredMaintenanceWindow());
+            putInstance(instance);
+        }
     }
 
     public void deleteDbInstance(String id) {

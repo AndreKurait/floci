@@ -67,6 +67,17 @@ archive returns `InvalidRestoreFault` and attempts to remove the newly created t
 deletion protection was requested. The source cluster and stored snapshot remain unchanged.
 Mock mode snapshots and restores contain metadata only.
 
+## CloudFormation
+
+A stack makes `AWS::DocDB::DBCluster`, `DBInstance`, `DBSubnetGroup` and `DBClusterParameterGroup`; `Ref` is
+the identifier or name, in lower case. A cluster with `SnapshotIdentifier` is restored from that snapshot, and
+one with `SourceDBClusterIdentifier` needs `UseLatestRestorableTime`.
+
+- An update leaves a setting that the template drops, and a failed update puts the old settings and tags back.
+- A changed `MasterUserPassword` is not applied to the cluster; Floci logs a warning.
+- `ManageMasterUserPassword` gives the cluster a random password, which is kept nowhere: Floci makes no
+  Secrets Manager secret for it.
+
 ## Configuration
 
 | Variable | Default | Description |

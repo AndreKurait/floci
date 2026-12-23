@@ -999,6 +999,64 @@
     "a": {"Description": "one", "State": "DISABLED", "WorkGroupConfiguration": {"EnforceWorkGroupConfiguration": false, "PublishCloudWatchMetricsEnabled": false, "BytesScannedCutoffPerQuery": 10000000, "ResultConfiguration": {"OutputLocation": "s3://audit/one/"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Description": "two", "WorkGroupConfiguration": {"EnforceWorkGroupConfiguration": true, "PublishCloudWatchMetricsEnabled": true, "RequesterPaysEnabled": true, "EngineVersion": {"SelectedEngineVersion": "Athena engine version 3"}, "ManagedQueryResultsConfiguration": {"Enabled": false}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "DocDBCluster": {
+    "type": "AWS::DocDB::DBCluster",
+    "extra": {"PA": {"Type": "AWS::DocDB::DBClusterParameterGroup", "Properties": {"Family": "docdb5.0", "Description": "p", "Parameters": {}}}, "PB": {"Type": "AWS::DocDB::DBClusterParameterGroup", "Properties": {"Family": "docdb5.0", "Description": "p", "Parameters": {}}}},
+    "fixed": {"DBClusterIdentifier": "c-{S}", "MasterUsername": "audit", "MasterUserPassword": "password1", "EngineVersion": "5.0.0", "StorageEncrypted": true},
+    "a": {"BackupRetentionPeriod": 2, "PreferredBackupWindow": "01:00-01:30", "PreferredMaintenanceWindow": "sun:02:00-sun:02:30", "DBClusterParameterGroupName": {"Ref": "PA"}, "VpcSecurityGroupIds": ["@{SgAId}"], "DeletionProtection": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"BackupRetentionPeriod": 3, "PreferredBackupWindow": "03:00-03:30", "PreferredMaintenanceWindow": "sun:04:00-sun:04:30", "DBClusterParameterGroupName": {"Ref": "PB"}, "VpcSecurityGroupIds": ["@{SgBId}"], "DeletionProtection": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DocDBParameterGroup": {
+    "type": "AWS::DocDB::DBClusterParameterGroup",
+    "fixed": {"Name": "p-{S}", "Family": "docdb5.0", "Description": "p"},
+    "a": {"Parameters": {"tls": "enabled", "audit_logs": "disabled"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Parameters": {"tls": "disabled", "ttl_monitor": "enabled"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DocDBInstance": {
+    "type": "AWS::DocDB::DBInstance",
+    "extra": {"C": {"Type": "AWS::DocDB::DBCluster", "Properties": {"DBClusterIdentifier": "c-{S}", "MasterUsername": "audit", "MasterUserPassword": "password1"}}},
+    "fixed": {"DBInstanceIdentifier": "i-{S}", "DBClusterIdentifier": {"Ref": "C"}},
+    "a": {"DBInstanceClass": "db.r5.large", "AutoMinorVersionUpgrade": true, "PreferredMaintenanceWindow": "sun:01:00-sun:01:30", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DBInstanceClass": "db.r6g.large", "AutoMinorVersionUpgrade": false, "PreferredMaintenanceWindow": "mon:01:00-mon:01:30", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DocDBSubnetGroup": {
+    "type": "AWS::DocDB::DBSubnetGroup",
+    "fixed": {"DBSubnetGroupName": "n-{S}"},
+    "a": {"DBSubnetGroupDescription": "one", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DBSubnetGroupDescription": "two", "SubnetIds": ["@{SubnetB}", "@{SubnetC}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "NeptuneCluster": {
+    "type": "AWS::Neptune::DBCluster",
+    "extra": {"PA": {"Type": "AWS::Neptune::DBClusterParameterGroup", "Properties": {"Family": "neptune1.3", "Description": "p", "Parameters": {}}}, "PB": {"Type": "AWS::Neptune::DBClusterParameterGroup", "Properties": {"Family": "neptune1.3", "Description": "p", "Parameters": {}}}},
+    "fixed": {"DBClusterIdentifier": "c-{S}"},
+    "a": {"BackupRetentionPeriod": 2, "PreferredBackupWindow": "01:00-01:30", "PreferredMaintenanceWindow": "sun:02:00-sun:02:30", "DBClusterParameterGroupName": {"Ref": "PA"}, "VpcSecurityGroupIds": ["@{SgAId}"], "CopyTagsToSnapshot": true, "IamAuthEnabled": true, "AssociatedRoles": [{"RoleArn": "@{RoleAArn}"}], "EnableCloudwatchLogsExports": ["audit"], "ServerlessScalingConfiguration": {"MinCapacity": 1, "MaxCapacity": 2.5}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"BackupRetentionPeriod": 3, "PreferredBackupWindow": "03:00-03:30", "PreferredMaintenanceWindow": "sun:04:00-sun:04:30", "DBClusterParameterGroupName": {"Ref": "PB"}, "VpcSecurityGroupIds": ["@{SgBId}"], "CopyTagsToSnapshot": false, "IamAuthEnabled": false, "AssociatedRoles": [{"RoleArn": "@{RoleBArn}"}], "EnableCloudwatchLogsExports": ["slowquery"], "ServerlessScalingConfiguration": {"MinCapacity": 2, "MaxCapacity": 4}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "NeptuneClusterParameterGroup": {
+    "type": "AWS::Neptune::DBClusterParameterGroup",
+    "fixed": {"Name": "p-{S}", "Family": "neptune1.3", "Description": "p"},
+    "a": {"Parameters": {"neptune_query_timeout": "100", "neptune_enable_audit_log": "0"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Parameters": {"neptune_query_timeout": "200", "neptune_streams": "1"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "NeptuneInstance": {
+    "type": "AWS::Neptune::DBInstance",
+    "extra": {"C": {"Type": "AWS::Neptune::DBCluster", "Properties": {"DBClusterIdentifier": "c-{S}"}}, "PA": {"Type": "AWS::Neptune::DBParameterGroup", "Properties": {"Family": "neptune1.3", "Description": "p", "Parameters": {}}}, "PB": {"Type": "AWS::Neptune::DBParameterGroup", "Properties": {"Family": "neptune1.3", "Description": "p", "Parameters": {}}}},
+    "fixed": {"DBInstanceIdentifier": "i-{S}", "DBClusterIdentifier": {"Ref": "C"}},
+    "a": {"DBInstanceClass": "db.r5.large", "AutoMinorVersionUpgrade": true, "PubliclyAccessible": false, "DBParameterGroupName": {"Ref": "PA"}, "PreferredMaintenanceWindow": "sun:01:00-sun:01:30", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DBInstanceClass": "db.r6g.large", "AutoMinorVersionUpgrade": false, "PubliclyAccessible": true, "DBParameterGroupName": {"Ref": "PB"}, "PreferredMaintenanceWindow": "mon:01:00-mon:01:30", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "NeptuneParameterGroup": {
+    "type": "AWS::Neptune::DBParameterGroup",
+    "fixed": {"Name": "p-{S}", "Family": "neptune1.3", "Description": "p"},
+    "a": {"Parameters": {"neptune_query_timeout": "100", "neptune_result_cache": "0"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Parameters": {"neptune_query_timeout": "200", "neptune_dfe_query_engine": "enabled"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "NeptuneSubnetGroup": {
+    "type": "AWS::Neptune::DBSubnetGroup",
+    "fixed": {"DBSubnetGroupName": "n-{S}"},
+    "a": {"DBSubnetGroupDescription": "one", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DBSubnetGroupDescription": "two", "SubnetIds": ["@{SubnetB}", "@{SubnetC}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

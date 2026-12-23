@@ -15,6 +15,10 @@
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::CodeDeploy::DeploymentConfig": "AWS::CodeDeploy::DeploymentConfig",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
+    "AWS::DocDB::DBCluster": "AWS::DocDB::DBCluster",
+    "AWS::DocDB::DBClusterParameterGroup": "AWS::DocDB::DBClusterParameterGroup",
+    "AWS::DocDB::DBInstance": "AWS::DocDB::DBInstance",
+    "AWS::DocDB::DBSubnetGroup": "AWS::DocDB::DBSubnetGroup",
     "AWS::DynamoDB::Table": "AWS::DynamoDB::Table",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
@@ -62,6 +66,11 @@
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
     "AWS::MWAA::Environment": "AWS::MWAA::Environment",
+    "AWS::Neptune::DBCluster": "AWS::Neptune::DBCluster",
+    "AWS::Neptune::DBClusterParameterGroup": "AWS::Neptune::DBClusterParameterGroup",
+    "AWS::Neptune::DBInstance": "AWS::Neptune::DBInstance",
+    "AWS::Neptune::DBParameterGroup": "AWS::Neptune::DBParameterGroup",
+    "AWS::Neptune::DBSubnetGroup": "AWS::Neptune::DBSubnetGroup",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
@@ -860,6 +869,235 @@
       },
       "required": [
         "Seconds"
+      ]
+    },
+    "AWS::DocDB::DBCluster": {
+      "type": "structure",
+      "members": {
+        "StorageEncrypted": "Boolean",
+        "RestoreToTime": "String",
+        "SnapshotIdentifier": "String",
+        "Port": "Integer",
+        "PortAsString": "String",
+        "DBClusterIdentifier": "AWS::DocDB::DBCluster.DBClusterIdentifier",
+        "GlobalClusterIdentifier": "String",
+        "PreferredBackupWindow": "String",
+        "ClusterResourceId": "String",
+        "ServerlessV2PlatformVersion": "String",
+        "Endpoint": "String",
+        "RotateMasterUserPassword": "Boolean",
+        "VpcSecurityGroupIds": "AWS::DocDB::DBCluster.VpcSecurityGroupIds",
+        "CopyTagsToSnapshot": "Boolean",
+        "RestoreType": "String",
+        "Tags": "AWS::DocDB::DBCluster.Tags",
+        "EngineVersion": "String",
+        "StorageType": "String",
+        "KmsKeyId": "String",
+        "AvailabilityZones": "AWS::DocDB::DBCluster.AvailabilityZones",
+        "ServerlessV2ScalingConfiguration": "AWS::DocDB::DBCluster/ServerlessV2ScalingConfiguration",
+        "PreferredMaintenanceWindow": "String",
+        "MasterUserSecretKmsKeyId": "String",
+        "DBSubnetGroupName": "String",
+        "DeletionProtection": "Boolean",
+        "UseLatestRestorableTime": "Boolean",
+        "ManageMasterUserPassword": "Boolean",
+        "MasterUserPassword": "AWS::DocDB::DBCluster.MasterUserPassword",
+        "SourceDBClusterIdentifier": "String",
+        "MasterUsername": "AWS::DocDB::DBCluster.MasterUsername",
+        "ReadEndpoint": "String",
+        "DBClusterParameterGroupName": "String",
+        "BackupRetentionPeriod": "Integer",
+        "EnableCloudwatchLogsExports": "AWS::DocDB::DBCluster.EnableCloudwatchLogsExports",
+        "NetworkType": "String"
+      }
+    },
+    "AWS::DocDB::DBCluster.AvailabilityZones": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DocDB::DBCluster.DBClusterIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "[a-zA-Z][a-zA-Z0-9]*(-[a-zA-Z0-9]+)*"
+    },
+    "AWS::DocDB::DBCluster.EnableCloudwatchLogsExports": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DocDB::DBCluster.MasterUserPassword": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 99
+    },
+    "AWS::DocDB::DBCluster.MasterUsername": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::DocDB::DBCluster.Tags": {
+      "type": "list",
+      "member": "AWS::DocDB::DBCluster/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DocDB::DBCluster.VpcSecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DocDB::DBCluster/ServerlessV2ScalingConfiguration": {
+      "type": "structure",
+      "members": {
+        "MinCapacity": "Double",
+        "MaxCapacity": "Double"
+      },
+      "required": [
+        "MinCapacity",
+        "MaxCapacity"
+      ]
+    },
+    "AWS::DocDB::DBCluster/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::DocDB::DBClusterParameterGroup": {
+      "type": "structure",
+      "members": {
+        "Description": "AWS::DocDB::DBClusterParameterGroup.Description",
+        "Parameters": "Json",
+        "Family": "AWS::DocDB::DBClusterParameterGroup.Family",
+        "Tags": "AWS::DocDB::DBClusterParameterGroup.Tags",
+        "Name": "AWS::DocDB::DBClusterParameterGroup.Name"
+      },
+      "required": [
+        "Family",
+        "Description",
+        "Parameters"
+      ]
+    },
+    "AWS::DocDB::DBClusterParameterGroup.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::DocDB::DBClusterParameterGroup.Family": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::DocDB::DBClusterParameterGroup.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "[a-zA-Z0-9-]*"
+    },
+    "AWS::DocDB::DBClusterParameterGroup.Tags": {
+      "type": "list",
+      "member": "AWS::DocDB::DBClusterParameterGroup/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DocDB::DBClusterParameterGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DocDB::DBInstance": {
+      "type": "structure",
+      "members": {
+        "DBInstanceClass": "String",
+        "Port": "String",
+        "DBClusterIdentifier": "String",
+        "AvailabilityZone": "String",
+        "PreferredMaintenanceWindow": "String",
+        "EnablePerformanceInsights": "Boolean",
+        "AutoMinorVersionUpgrade": "Boolean",
+        "DBInstanceIdentifier": "String",
+        "CACertificateIdentifier": "String",
+        "CertificateRotationRestart": "Boolean",
+        "Endpoint": "String",
+        "Tags": "AWS::DocDB::DBInstance.Tags"
+      },
+      "required": [
+        "DBInstanceClass",
+        "DBClusterIdentifier"
+      ]
+    },
+    "AWS::DocDB::DBInstance.Tags": {
+      "type": "list",
+      "member": "AWS::DocDB::DBInstance/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DocDB::DBInstance/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::DocDB::DBSubnetGroup": {
+      "type": "structure",
+      "members": {
+        "DBSubnetGroupName": "AWS::DocDB::DBSubnetGroup.DBSubnetGroupName",
+        "DBSubnetGroupDescription": "AWS::DocDB::DBSubnetGroup.DBSubnetGroupDescription",
+        "SubnetIds": "AWS::DocDB::DBSubnetGroup.SubnetIds",
+        "Tags": "AWS::DocDB::DBSubnetGroup.Tags"
+      },
+      "required": [
+        "DBSubnetGroupDescription",
+        "SubnetIds"
+      ]
+    },
+    "AWS::DocDB::DBSubnetGroup.DBSubnetGroupDescription": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "AWS::DocDB::DBSubnetGroup.DBSubnetGroupName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "[a-zA-Z][0-9a-zA-Z-:._ ]*"
+    },
+    "AWS::DocDB::DBSubnetGroup.SubnetIds": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": false
+    },
+    "AWS::DocDB::DBSubnetGroup.Tags": {
+      "type": "list",
+      "member": "AWS::DocDB::DBSubnetGroup/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DocDB::DBSubnetGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
       ]
     },
     "AWS::DynamoDB::Table": {
@@ -8091,6 +8329,254 @@
     },
     "AWS::MWAA::Environment/WorkerReplacementStrategy": {
       "type": "string"
+    },
+    "AWS::Neptune::DBCluster": {
+      "type": "structure",
+      "members": {
+        "Endpoint": "String",
+        "ReadEndpoint": "String",
+        "ClusterResourceId": "String",
+        "AssociatedRoles": "AWS::Neptune::DBCluster.AssociatedRoles",
+        "AvailabilityZones": "AWS::Neptune::DBCluster.AvailabilityZones",
+        "BackupRetentionPeriod": "Integer",
+        "CopyTagsToSnapshot": "Boolean",
+        "DBClusterIdentifier": "AWS::Neptune::DBCluster.DBClusterIdentifier",
+        "DBClusterParameterGroupName": "String",
+        "DBInstanceParameterGroupName": "String",
+        "DBPort": "Integer",
+        "DBSubnetGroupName": "String",
+        "DeletionProtection": "Boolean",
+        "EnableCloudwatchLogsExports": "AWS::Neptune::DBCluster.EnableCloudwatchLogsExports",
+        "EngineVersion": "String",
+        "GlobalClusterIdentifier": "AWS::Neptune::DBCluster.GlobalClusterIdentifier",
+        "IamAuthEnabled": "Boolean",
+        "KmsKeyId": "String",
+        "Port": "String",
+        "PreferredBackupWindow": "String",
+        "PreferredMaintenanceWindow": "String",
+        "RestoreToTime": "String",
+        "RestoreType": "String",
+        "ServerlessScalingConfiguration": "AWS::Neptune::DBCluster/ServerlessScalingConfiguration",
+        "SnapshotIdentifier": "String",
+        "SourceDBClusterIdentifier": "String",
+        "StorageEncrypted": "Boolean",
+        "Tags": "AWS::Neptune::DBCluster.Tags",
+        "UseLatestRestorableTime": "Boolean",
+        "VpcSecurityGroupIds": "AWS::Neptune::DBCluster.VpcSecurityGroupIds",
+        "NetworkType": "String"
+      }
+    },
+    "AWS::Neptune::DBCluster.AssociatedRoles": {
+      "type": "list",
+      "member": "AWS::Neptune::DBCluster/DBClusterRole",
+      "uniqueItems": true
+    },
+    "AWS::Neptune::DBCluster.AvailabilityZones": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Neptune::DBCluster.DBClusterIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z]{1}(?:-?[a-zA-Z0-9]){0,62}$"
+    },
+    "AWS::Neptune::DBCluster.EnableCloudwatchLogsExports": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Neptune::DBCluster.GlobalClusterIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[A-Za-z][0-9A-Za-z-:._]*$"
+    },
+    "AWS::Neptune::DBCluster.Tags": {
+      "type": "list",
+      "member": "AWS::Neptune::DBCluster/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::Neptune::DBCluster.VpcSecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Neptune::DBCluster/DBClusterRole": {
+      "type": "structure",
+      "members": {
+        "FeatureName": "String",
+        "RoleArn": "String"
+      },
+      "required": [
+        "RoleArn"
+      ]
+    },
+    "AWS::Neptune::DBCluster/ServerlessScalingConfiguration": {
+      "type": "structure",
+      "members": {
+        "MinCapacity": "Double",
+        "MaxCapacity": "Double"
+      },
+      "required": [
+        "MinCapacity",
+        "MaxCapacity"
+      ]
+    },
+    "AWS::Neptune::DBCluster/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Neptune::DBCluster/Tag.Key",
+        "Value": "AWS::Neptune::DBCluster/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::Neptune::DBCluster/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Neptune::DBCluster/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Neptune::DBClusterParameterGroup": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "Family": "String",
+        "Parameters": "Json",
+        "Name": "String",
+        "Tags": "AWS::Neptune::DBClusterParameterGroup.Tags"
+      },
+      "required": [
+        "Description",
+        "Family",
+        "Parameters"
+      ]
+    },
+    "AWS::Neptune::DBClusterParameterGroup.Tags": {
+      "type": "list",
+      "member": "AWS::Neptune::DBClusterParameterGroup/Tag"
+    },
+    "AWS::Neptune::DBClusterParameterGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Neptune::DBInstance": {
+      "type": "structure",
+      "members": {
+        "AllowMajorVersionUpgrade": "Boolean",
+        "AutoMinorVersionUpgrade": "Boolean",
+        "PubliclyAccessible": "Boolean",
+        "AvailabilityZone": "String",
+        "DBClusterIdentifier": "String",
+        "DBInstanceClass": "String",
+        "DBInstanceIdentifier": "String",
+        "DBParameterGroupName": "String",
+        "DBSnapshotIdentifier": "String",
+        "DBSubnetGroupName": "String",
+        "Endpoint": "String",
+        "PreferredMaintenanceWindow": "String",
+        "Port": "String",
+        "Tags": "AWS::Neptune::DBInstance.Tags"
+      },
+      "required": [
+        "DBInstanceClass"
+      ]
+    },
+    "AWS::Neptune::DBInstance.Tags": {
+      "type": "list",
+      "member": "AWS::Neptune::DBInstance/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Neptune::DBInstance/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Neptune::DBParameterGroup": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Description": "String",
+        "Family": "String",
+        "Parameters": "Json",
+        "Tags": "AWS::Neptune::DBParameterGroup.Tags"
+      },
+      "required": [
+        "Family",
+        "Description",
+        "Parameters"
+      ]
+    },
+    "AWS::Neptune::DBParameterGroup.Tags": {
+      "type": "list",
+      "member": "AWS::Neptune::DBParameterGroup/Tag",
+      "uniqueItems": false
+    },
+    "AWS::Neptune::DBParameterGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Neptune::DBSubnetGroup": {
+      "type": "structure",
+      "members": {
+        "DBSubnetGroupName": "String",
+        "DBSubnetGroupDescription": "String",
+        "SubnetIds": "AWS::Neptune::DBSubnetGroup.SubnetIds",
+        "Tags": "AWS::Neptune::DBSubnetGroup.Tags"
+      },
+      "required": [
+        "DBSubnetGroupDescription",
+        "SubnetIds"
+      ]
+    },
+    "AWS::Neptune::DBSubnetGroup.SubnetIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Neptune::DBSubnetGroup.Tags": {
+      "type": "list",
+      "member": "AWS::Neptune::DBSubnetGroup/Tag",
+      "uniqueItems": false
+    },
+    "AWS::Neptune::DBSubnetGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
     },
     "AWS::ObservabilityAdmin::TelemetryEnrichment": {
       "type": "structure",
