@@ -12,10 +12,13 @@ import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
 import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesHandler;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmActionConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmEvaluationWindow;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmHistoryItem;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmPromQlCriteria;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmWarmUpConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
@@ -1054,8 +1057,53 @@ public class CloudWatchMetricsQueryHandler {
         a.setEvaluateLowSampleCountPercentile(params.getFirst("EvaluateLowSampleCountPercentile"));
 
         a.setDimensions(parseDimensionFilters(params));
+        a.setThresholdMetricId(params.getFirst("ThresholdMetricId"));
+        a.setEvaluationWindow(parseEvaluationWindow(params));
+        a.setWarmUpConfiguration(parseWarmUpConfiguration(params));
+        a.setActionConfiguration(parseActionConfiguration(params));
 
         return a;
+    }
+
+    /**
+     * The window {@code EvaluationWindow} carries, or null for none. A member with nothing in it puts no key on the
+     * wire, so a wall clock window without a time zone shows only as the key of the structure.
+     */
+    private static AlarmEvaluationWindow parseEvaluationWindow(MultivaluedMap<String, String> params) {
+        if (hasKeyUnder(params, "EvaluationWindow.WallClockWindow")) {
+            return new AlarmEvaluationWindow(null,
+                    new AlarmEvaluationWindow.WallClockWindow(params.getFirst("EvaluationWindow.WallClockWindow.Timezone")));
+        }
+        return hasKeyUnder(params, "EvaluationWindow.SlidingWindow")
+                ? new AlarmEvaluationWindow(new AlarmEvaluationWindow.SlidingWindow(), null) : null;
+    }
+
+    private static AlarmWarmUpConfiguration parseWarmUpConfiguration(MultivaluedMap<String, String> params) {
+        if (!hasKeyUnder(params, "WarmUpConfiguration")) {
+            return null;
+        }
+        String only = params.getFirst("WarmUpConfiguration.OnlyStartEvaluatingAfterWarmUpPeriodEnds");
+        return new AlarmWarmUpConfiguration(
+                optionalInteger(params.getFirst("WarmUpConfiguration.WarmUpPeriodDurationInMinutes")),
+                only == null ? null : Boolean.valueOf(only));
+    }
+
+    private static AlarmActionConfiguration parseActionConfiguration(MultivaluedMap<String, String> params) {
+        String propagation = "ActionConfiguration.AlarmTagsPropagation";
+        if (!hasKeyUnder(params, propagation)) {
+            return null;
+        }
+        String enabled = params.getFirst(propagation + ".Enabled");
+        List<String> excluded = memberValues(params, params.keySet(), propagation + ".ExcludedTagKeys");
+        List<String> included = memberValues(params, params.keySet(), propagation + ".IncludedTagKeys");
+        return new AlarmActionConfiguration(new AlarmActionConfiguration.AlarmTagsPropagation(
+                enabled == null ? null : Boolean.valueOf(enabled), excluded.isEmpty() ? null : excluded,
+                included.isEmpty() ? null : included));
+    }
+
+    /** Whether the request has a key that is {@code path} or goes below it. */
+    private static boolean hasKeyUnder(MultivaluedMap<String, String> params, String path) {
+        return params.keySet().stream().anyMatch(k -> k.equals(path) || k.startsWith(path + "."));
     }
 
     private void parseAlarmFields(MultivaluedMap<String, String> params, Alarm alarm) {
@@ -1118,6 +1166,7 @@ public class CloudWatchMetricsQueryHandler {
     private void toAlarmXml(XmlBuilder xml, MetricAlarm a) {
         xml.start("member");
         describeAlarmFields(xml, a);
+        alarmSettingsXml(xml, a);
         AlarmPromQlCriteria promQl = a.promQlCriteria();
         if (promQl != null) {
             // A PromQL alarm as AWS echoes it: its criteria and interval, without the members of an alarm on a metric.
@@ -1162,6 +1211,57 @@ public class CloudWatchMetricsQueryHandler {
         }
 
         xml.end("member");
+    }
+
+    /** The settings a caller may set on an alarm that DescribeAlarms gives back as set: absent ones stay out. */
+    private static void alarmSettingsXml(XmlBuilder xml, MetricAlarm a) {
+        xml.elem("ThresholdMetricId", a.getThresholdMetricId());
+        AlarmEvaluationWindow window = a.getEvaluationWindow();
+        if (window != null) {
+            xml.start("EvaluationWindow");
+            if (window.slidingWindow() != null) {
+                xml.start("SlidingWindow").end("SlidingWindow");
+            }
+            if (window.wallClockWindow() != null) {
+                xml.start("WallClockWindow").elem("Timezone", window.wallClockWindow().timezone()).end("WallClockWindow");
+            }
+            xml.end("EvaluationWindow");
+        }
+        AlarmWarmUpConfiguration warmUp = a.getWarmUpConfiguration();
+        if (warmUp != null) {
+            xml.start("WarmUpConfiguration");
+            if (warmUp.warmUpPeriodDurationInMinutes() != null) {
+                xml.elem("WarmUpPeriodDurationInMinutes", warmUp.warmUpPeriodDurationInMinutes());
+            }
+            if (warmUp.onlyStartEvaluatingAfterWarmUpPeriodEnds() != null) {
+                xml.elem("OnlyStartEvaluatingAfterWarmUpPeriodEnds", warmUp.onlyStartEvaluatingAfterWarmUpPeriodEnds());
+            }
+            xml.end("WarmUpConfiguration");
+        }
+        AlarmActionConfiguration actions = a.getActionConfiguration();
+        if (actions != null) {
+            xml.start("ActionConfiguration");
+            AlarmActionConfiguration.AlarmTagsPropagation propagation = actions.alarmTagsPropagation();
+            if (propagation != null) {
+                xml.start("AlarmTagsPropagation");
+                if (propagation.enabled() != null) {
+                    xml.elem("Enabled", propagation.enabled());
+                }
+                tagKeysXml(xml, "ExcludedTagKeys", propagation.excludedTagKeys());
+                tagKeysXml(xml, "IncludedTagKeys", propagation.includedTagKeys());
+                xml.end("AlarmTagsPropagation");
+            }
+            xml.end("ActionConfiguration");
+        }
+    }
+
+    private static void tagKeysXml(XmlBuilder xml, String list, List<String> keys) {
+        if (keys == null) {
+            return;
+        }
+        xml.start(list);
+        keys.forEach(key -> xml.elem("member", key));
+        xml.end(list);
     }
 
     private void describeAlarmFields(XmlBuilder xml, Alarm a) {

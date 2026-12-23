@@ -13,9 +13,12 @@ import software.amazon.awssdk.services.cloudformation.model.ResourceStatus;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import software.amazon.awssdk.services.cloudwatch.model.MetricAlarm;
+import software.amazon.awssdk.services.cloudwatch.model.Tag;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -287,5 +290,68 @@ class CloudFormationCloudWatchAlarmIntegrationTest {
                     .historyItemType("ConfigurationUpdate")).alarmHistoryItems().size(),
                     "Only the alarm creation should appear in configuration history");
         }
+    }
+
+    private static final String SETTINGS_TEMPLATE = """
+            {"Resources": {
+              "Alarm": {
+                "Type": "AWS::CloudWatch::Alarm",
+                "Properties": {
+                  "AlarmName": "%s", "Namespace": "AWS/EC2", "MetricName": "CPUUtilization",
+                  "Statistic": "Average", "Period": 300, "EvaluationPeriods": 2,
+                  "ComparisonOperator": "GreaterThanThreshold", "Threshold": 80%s
+                }
+              }
+            }}
+            """;
+
+    @Test
+    void tagsAndEvaluationSettingsFollowTheTemplateThroughUpdates() {
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            stacks.add(stackName);
+            String settings = """
+                    , "WarmUpConfiguration": {"WarmUpPeriodDurationInMinutes": 30,
+                        "OnlyStartEvaluatingAfterWarmUpPeriodEnds": true},
+                      "ActionConfiguration": {"AlarmTagsPropagation": {"Enabled": true, "IncludedTagKeys": ["team"]}},
+                      "EvaluationWindow": {"WallClockWindow": {"Timezone": "UTC"}},
+                      "Tags": [{"Key": "team", "Value": "a"}, {"Key": "env", "Value": "dev"}]""";
+            CfnStackWaits.createStack(cfn, stackName, SETTINGS_TEMPLATE.formatted(stackName, settings),
+                    "CREATE_COMPLETE");
+
+            MetricAlarm created = cloudWatch.describeAlarms(request -> request.alarmNames(stackName))
+                    .metricAlarms().getFirst();
+            assertEquals(30, created.warmUpConfiguration().warmUpPeriodDurationInMinutes());
+            assertTrue(created.warmUpConfiguration().onlyStartEvaluatingAfterWarmUpPeriodEnds());
+            assertEquals(List.of("team"), created.actionConfiguration().alarmTagsPropagation().includedTagKeys());
+            assertEquals("UTC", created.evaluationWindow().wallClockWindow().timezone());
+            assertEquals(Map.of("team", "a", "env", "dev"), tagsOf(cloudWatch, created.alarmArn()));
+
+            String changed = settings.replace("\"env\", \"Value\": \"dev\"", "\"env\", \"Value\": \"prod\"")
+                    .replace("\"WarmUpPeriodDurationInMinutes\": 30", "\"WarmUpPeriodDurationInMinutes\": 45");
+            CfnStackWaits.updateStack(cfn, stackName, SETTINGS_TEMPLATE.formatted(stackName, changed),
+                    "UPDATE_COMPLETE");
+            MetricAlarm updated = cloudWatch.describeAlarms(request -> request.alarmNames(stackName))
+                    .metricAlarms().getFirst();
+            assertEquals(45, updated.warmUpConfiguration().warmUpPeriodDurationInMinutes());
+            assertEquals(Map.of("team", "a", "env", "prod"), tagsOf(cloudWatch, updated.alarmArn()));
+
+            CfnStackWaits.updateStack(cfn, stackName, SETTINGS_TEMPLATE.formatted(stackName, ""),
+                    "UPDATE_COMPLETE");
+            MetricAlarm cleared = cloudWatch.describeAlarms(request -> request.alarmNames(stackName))
+                    .metricAlarms().getFirst();
+            assertNull(cleared.warmUpConfiguration());
+            assertNull(cleared.actionConfiguration());
+            assertNull(cleared.evaluationWindow());
+            assertTrue(tagsOf(cloudWatch, cleared.alarmArn()).isEmpty());
+        }
+    }
+
+    private static Map<String, String> tagsOf(CloudWatchClient cloudWatch, String alarmArn) {
+        Map<String, String> tags = new HashMap<>();
+        for (Tag tag : cloudWatch.listTagsForResource(request -> request.resourceARN(alarmArn)).tags()) {
+            tags.put(tag.key(), tag.value());
+        }
+        return tags;
     }
 }

@@ -39,6 +39,14 @@ public class MetricAlarm extends Alarm {
     private String comparisonOperator;
     private String treatMissingData = "missing";
     private String evaluateLowSampleCountPercentile;
+    /** The id of the {@code ANOMALY_DETECTION_BAND} function an alarm on an anomaly detection model compares against. */
+    private String thresholdMetricId;
+    /** The window the alarm evaluates over, as the caller set it; null for the default sliding window. */
+    private AlarmEvaluationWindow evaluationWindow;
+    /** The warm-up period the caller set, or null. */
+    private AlarmWarmUpConfiguration warmUpConfiguration;
+    /** What the alarm's notifications carry, as the caller set it, or null. */
+    private AlarmActionConfiguration actionConfiguration;
     /** A PromQL alarm's criteria; null for an alarm on a metric or on metric math. */
     private AlarmEvaluationCriteria evaluationCriteria;
     /** How often, in seconds, a PromQL alarm runs its query; null for any other alarm. */
@@ -98,6 +106,22 @@ public class MetricAlarm extends Alarm {
 
     public String getEvaluateLowSampleCountPercentile() { return evaluateLowSampleCountPercentile; }
     public void setEvaluateLowSampleCountPercentile(String percentile) { this.evaluateLowSampleCountPercentile = percentile; }
+
+    public String getThresholdMetricId() { return thresholdMetricId; }
+    public void setThresholdMetricId(String thresholdMetricId) { this.thresholdMetricId = thresholdMetricId; }
+
+    public AlarmEvaluationWindow getEvaluationWindow() { return evaluationWindow; }
+    public void setEvaluationWindow(AlarmEvaluationWindow evaluationWindow) { this.evaluationWindow = evaluationWindow; }
+
+    public AlarmWarmUpConfiguration getWarmUpConfiguration() { return warmUpConfiguration; }
+    public void setWarmUpConfiguration(AlarmWarmUpConfiguration warmUpConfiguration) {
+        this.warmUpConfiguration = warmUpConfiguration;
+    }
+
+    public AlarmActionConfiguration getActionConfiguration() { return actionConfiguration; }
+    public void setActionConfiguration(AlarmActionConfiguration actionConfiguration) {
+        this.actionConfiguration = actionConfiguration;
+    }
 
     /**
      * Whether a client's SetAlarmState still holds at {@code nowSeconds}: until the alarm's next evaluation, which AWS

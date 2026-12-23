@@ -1225,6 +1225,10 @@ A percentile SNS notification uses `StatisticType` `ExtendedStatistic` and names
 Other extended statistics, such as `tm99` or `PR(:300)`, are stored and returned on alarms but
 are not evaluated. The console API's `ExtendedStatistics` request shape remains unsupported.
 
+`WarmUpConfiguration`, `EvaluationWindow` and `ActionConfiguration` on a metric alarm, and its
+`ThresholdMetricId`, are stored and returned over Query, JSON and CloudFormation (`AWS::CloudWatch::Alarm`),
+where `Tags` also follow the template. They do not change how the alarm evaluates or what it sends.
+
 ### PromQL alarms {#promql-alarms}
 
 `PutMetricAlarm` with `EvaluationCriteria.PromQLCriteria` creates a PromQL alarm over the metrics

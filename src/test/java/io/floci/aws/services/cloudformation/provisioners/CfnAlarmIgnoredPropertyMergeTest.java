@@ -17,6 +17,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -31,7 +32,8 @@ class CfnAlarmIgnoredPropertyMergeTest {
     private final CloudWatchMetricsService metrics = mock(CloudWatchMetricsService.class);
 
     @ParameterizedTest
-    @ValueSource(strings = {"ExtendedStatistic", "EvaluateLowSampleCountPercentile", "Metrics", "EvaluationCriteria"})
+    @ValueSource(strings = {"ExtendedStatistic", "EvaluateLowSampleCountPercentile", "Metrics", "EvaluationCriteria",
+            "ThresholdMetricId", "EvaluationWindow", "WarmUpConfiguration", "ActionConfiguration"})
     void implementedAlarmPropertiesReachTheProvisionerUnderStrictConfiguration(String property) throws Exception {
         ObjectNode properties = JSON.createObjectNode().put("AlarmName", "merged-alarm");
         switch (property) {
@@ -41,6 +43,13 @@ class CfnAlarmIgnoredPropertyMergeTest {
                     JSON.readTree("[{\"Id\":\"result\",\"Expression\":\"1 + 1\",\"ReturnData\":true}]"));
             case "EvaluationCriteria" -> properties.set(property,
                     JSON.readTree("{\"PromQLCriteria\":{\"Query\":\"up > 1\"}}"));
+            case "ThresholdMetricId" -> properties.put(property, "band");
+            case "EvaluationWindow" -> properties.set(property,
+                    JSON.readTree("{\"WallClockWindow\":{\"Timezone\":\"UTC\"}}"));
+            case "WarmUpConfiguration" -> properties.set(property,
+                    JSON.readTree("{\"WarmUpPeriodDurationInMinutes\":30}"));
+            case "ActionConfiguration" -> properties.set(property,
+                    JSON.readTree("{\"AlarmTagsPropagation\":{\"Enabled\":true}}"));
             default -> throw new AssertionError(property);
         }
 
@@ -60,12 +69,19 @@ class CfnAlarmIgnoredPropertyMergeTest {
                     assertEquals("ignore", alarm.getValue().getEvaluateLowSampleCountPercentile());
             case "Metrics" -> assertEquals("1 + 1", alarm.getValue().getMetrics().getFirst().expression());
             case "EvaluationCriteria" -> assertEquals("up > 1", evaluation.getValue().promQl().query());
+            case "ThresholdMetricId" -> assertEquals("band", alarm.getValue().getThresholdMetricId());
+            case "EvaluationWindow" ->
+                    assertEquals("UTC", alarm.getValue().getEvaluationWindow().wallClockWindow().timezone());
+            case "WarmUpConfiguration" ->
+                    assertEquals(30, alarm.getValue().getWarmUpConfiguration().warmUpPeriodDurationInMinutes());
+            case "ActionConfiguration" -> assertTrue(
+                    alarm.getValue().getActionConfiguration().alarmTagsPropagation().enabled());
             default -> throw new AssertionError(property);
         }
     }
 
     @Test
-    void anUnimplementedWindowStillFailsBeforeTheBackendRuns() {
+    void anEvaluationWindowThatIsNotAnObjectFailsBeforeTheBackendRuns() {
         ObjectNode properties = JSON.createObjectNode().put("AlarmName", "merged-alarm").put("EvaluationWindow", 30);
 
         StackResource resource = dispatcher().provision("Alarm", TYPE, properties,

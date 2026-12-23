@@ -508,6 +508,39 @@ class CloudWatchMetricsJsonHandlerTest {
         return ((ObjectNode) describeResp.getEntity()).get("MetricAlarms").get(0);
     }
 
+    @Test
+    void putMetricAlarm_storesAndReturnsTheEvaluationSettings() throws Exception {
+        ObjectNode request = alarmRequest("WithSettings");
+        request.put("ThresholdMetricId", "band");
+        request.set("EvaluationWindow", MAPPER.readTree("{\"SlidingWindow\":{}}"));
+        request.set("WarmUpConfiguration", MAPPER.readTree(
+                "{\"WarmUpPeriodDurationInMinutes\":30,\"OnlyStartEvaluatingAfterWarmUpPeriodEnds\":true}"));
+        request.set("ActionConfiguration", MAPPER.readTree(
+                "{\"AlarmTagsPropagation\":{\"Enabled\":true,\"ExcludedTagKeys\":[\"secret\"]}}"));
+
+        JsonNode alarm = describeFirstAlarm(request);
+
+        assertEquals("band", alarm.path("ThresholdMetricId").asString());
+        assertTrue(alarm.path("EvaluationWindow").path("SlidingWindow").isObject());
+        assertTrue(alarm.path("EvaluationWindow").path("WallClockWindow").isMissingNode());
+        assertEquals(30, alarm.path("WarmUpConfiguration").path("WarmUpPeriodDurationInMinutes").asInt());
+        assertTrue(alarm.path("WarmUpConfiguration").path("OnlyStartEvaluatingAfterWarmUpPeriodEnds").asBoolean());
+        JsonNode propagation = alarm.path("ActionConfiguration").path("AlarmTagsPropagation");
+        assertTrue(propagation.path("Enabled").asBoolean());
+        assertEquals("secret", propagation.path("ExcludedTagKeys").get(0).asString());
+        assertTrue(propagation.path("IncludedTagKeys").isMissingNode());
+    }
+
+    @Test
+    void putMetricAlarm_leavesTheEvaluationSettingsOutWhenTheRequestHasNone() {
+        JsonNode alarm = describeFirstAlarm(alarmRequest("WithoutSettings"));
+
+        assertTrue(alarm.path("ThresholdMetricId").isMissingNode());
+        assertTrue(alarm.path("EvaluationWindow").isMissingNode());
+        assertTrue(alarm.path("WarmUpConfiguration").isMissingNode());
+        assertTrue(alarm.path("ActionConfiguration").isMissingNode());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"\"60\"", "60.5", "true", "[60]", "4294967356"})
     void putMetricAlarm_refusesAnIntervalThatIsNoIntegerOrBeyondAnInt(String interval) throws Exception {

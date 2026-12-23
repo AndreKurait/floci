@@ -11,10 +11,13 @@ import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
 import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesHandler;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmActionConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmEvaluationWindow;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmHistoryItem;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmPromQlCriteria;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmWarmUpConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
@@ -426,6 +429,10 @@ public class CloudWatchMetricsJsonHandler {
         alarm.setEvaluateLowSampleCountPercentile(
                 JsonNodes.asText(request.path("EvaluateLowSampleCountPercentile"), null));
         alarm.setDimensions(parseDimensionsJson(request.path("Dimensions")));
+        alarm.setThresholdMetricId(JsonNodes.asText(request.path("ThresholdMetricId"), null));
+        alarm.setEvaluationWindow(structure(request, "EvaluationWindow", AlarmEvaluationWindow.class));
+        alarm.setWarmUpConfiguration(structure(request, "WarmUpConfiguration", AlarmWarmUpConfiguration.class));
+        alarm.setActionConfiguration(structure(request, "ActionConfiguration", AlarmActionConfiguration.class));
 
         JsonNode criteria = request.path("EvaluationCriteria").path("PromQLCriteria");
         CloudWatchMetricsService.PromQlCriteria promQl = criteria.isObject()
@@ -437,6 +444,12 @@ public class CloudWatchMetricsJsonHandler {
         metricsService.putMetricAlarm(alarm, region,
                 new CloudWatchMetricsService.AlarmEvaluation(integer(request, "EvaluationInterval"), promQl, members));
         return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    /** A structure member of a PutMetricAlarm request as {@code type} holds it: null when absent or null. */
+    private <T> T structure(JsonNode request, String member, Class<T> type) {
+        JsonNode node = request.get(member);
+        return node == null || node.isNull() ? null : objectMapper.convertValue(node, type);
     }
 
     /** An integer member of a PutMetricAlarm request: null when absent or null, an integer otherwise. */
@@ -544,6 +557,7 @@ public class CloudWatchMetricsJsonHandler {
     /** A metric alarm as DescribeAlarms and DescribeAlarmsForMetric list it. */
     private void metricAlarmFields(ObjectNode node, MetricAlarm a) {
         describeAlarmFields(node, a);
+        alarmSettings(node, a);
         if (a.promQlCriteria() != null) {
             promQlAlarmFields(node, a);
             return;
@@ -585,6 +599,22 @@ public class CloudWatchMetricsJsonHandler {
         if (a.getTreatMissingData() != null) node.put("TreatMissingData", a.getTreatMissingData());
         if (a.getEvaluateLowSampleCountPercentile() != null) {
             node.put("EvaluateLowSampleCountPercentile", a.getEvaluateLowSampleCountPercentile());
+        }
+    }
+
+    /** The settings a caller may set on an alarm that DescribeAlarms gives back as set: absent ones stay out. */
+    private void alarmSettings(ObjectNode node, MetricAlarm a) {
+        if (a.getThresholdMetricId() != null) {
+            node.put("ThresholdMetricId", a.getThresholdMetricId());
+        }
+        if (a.getEvaluationWindow() != null) {
+            node.set("EvaluationWindow", objectMapper.valueToTree(a.getEvaluationWindow()));
+        }
+        if (a.getWarmUpConfiguration() != null) {
+            node.set("WarmUpConfiguration", objectMapper.valueToTree(a.getWarmUpConfiguration()));
+        }
+        if (a.getActionConfiguration() != null) {
+            node.set("ActionConfiguration", objectMapper.valueToTree(a.getActionConfiguration()));
         }
     }
 

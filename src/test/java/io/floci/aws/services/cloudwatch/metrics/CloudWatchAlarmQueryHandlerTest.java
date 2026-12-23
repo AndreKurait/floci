@@ -157,6 +157,44 @@ class CloudWatchAlarmQueryHandlerTest {
     }
 
     @Test
+    void putAndDescribeMetricAlarmKeepsTheEvaluationSettings() {
+        String region = "us-east-1";
+        CloudWatchMetricsService service = new CloudWatchMetricsService(new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new RegionResolver(region, "123456789012"));
+        CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(service, null, null, null, null);
+        MultivaluedMap<String, String> put = new MultivaluedHashMap<>();
+        put.putSingle("AlarmName", "settings-query");
+        put.putSingle("Namespace", "AWS/EC2");
+        put.putSingle("MetricName", "CPUUtilization");
+        put.putSingle("Statistic", "Average");
+        put.putSingle("Period", "300");
+        put.putSingle("EvaluationPeriods", "1");
+        put.putSingle("Threshold", "1");
+        put.putSingle("ComparisonOperator", "GreaterThanThreshold");
+        put.putSingle("ThresholdMetricId", "band");
+        put.putSingle("EvaluationWindow.WallClockWindow.Timezone", "UTC");
+        put.putSingle("WarmUpConfiguration.WarmUpPeriodDurationInMinutes", "30");
+        put.putSingle("WarmUpConfiguration.OnlyStartEvaluatingAfterWarmUpPeriodEnds", "true");
+        put.putSingle("ActionConfiguration.AlarmTagsPropagation.Enabled", "true");
+        put.putSingle("ActionConfiguration.AlarmTagsPropagation.IncludedTagKeys.member.1", "team");
+        assertEquals(200, handler.handle("PutMetricAlarm", put, region).getStatus());
+
+        MultivaluedMap<String, String> describe = new MultivaluedHashMap<>();
+        describe.putSingle("AlarmNames.member.1", "settings-query");
+        String xml = (String) handler.handle("DescribeAlarms", describe, region).getEntity();
+
+        assertTrue(xml.contains("<ThresholdMetricId>band</ThresholdMetricId>"), xml);
+        assertTrue(xml.contains("<WallClockWindow><Timezone>UTC</Timezone></WallClockWindow>"), xml);
+        assertTrue(xml.contains("<WarmUpPeriodDurationInMinutes>30</WarmUpPeriodDurationInMinutes>"), xml);
+        assertTrue(xml.contains("<OnlyStartEvaluatingAfterWarmUpPeriodEnds>true</OnlyStartEvaluatingAfterWarmUpPeriodEnds>"),
+                xml);
+        assertTrue(xml.contains("<Enabled>true</Enabled>"), xml);
+        assertTrue(xml.contains("<IncludedTagKeys><member>team</member></IncludedTagKeys>"), xml);
+        assertFalse(xml.contains("<ExcludedTagKeys>"), xml);
+        assertFalse(xml.contains("<SlidingWindow"), xml);
+    }
+
+    @Test
     void putMetricAlarmRejectsStatisticAndExtendedStatisticTogether() {
         String region = "us-east-1";
         CloudWatchMetricsService service = new CloudWatchMetricsService(new InMemoryStorage<>(),
