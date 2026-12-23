@@ -2751,8 +2751,14 @@ public class CloudFormationService implements ResourceProvider {
 
     public Future<?> executeCreateChangeSet(String stackName, String changeSetName, String region,
                                             boolean disableRollback, String clientRequestToken) {
+        return executeCreateChangeSet(stackName, changeSetName, region,
+                disableRollback ? OnFailure.DO_NOTHING : OnFailure.ROLLBACK, clientRequestToken);
+    }
+
+    Future<?> executeCreateChangeSet(String stackName, String changeSetName, String region,
+                                     OnFailure onFailure, String clientRequestToken) {
         return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(),
-                false, disableRollback, clientRequestToken);
+                false, onFailure, clientRequestToken);
     }
 
     /**
@@ -2774,8 +2780,8 @@ public class CloudFormationService implements ResourceProvider {
 
     public Future<?> executeChangeSetForRequest(String stackName, String changeSetName, String region,
                                                 String clientRequestToken) {
-        return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), true, false,
-                clientRequestToken);
+        return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), true,
+                OnFailure.ROLLBACK, clientRequestToken);
     }
 
     /**
@@ -2802,8 +2808,8 @@ public class CloudFormationService implements ResourceProvider {
 
     public Future<?> executeChangeSetWithToken(String stackName, String changeSetName, String region,
                                                String clientRequestToken) {
-        return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), false, false,
-                clientRequestToken);
+        return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), false,
+                OnFailure.ROLLBACK, clientRequestToken);
     }
 
     /**
@@ -2828,7 +2834,8 @@ public class CloudFormationService implements ResourceProvider {
     public Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId,
                                       boolean serviceManaged) {
         return asStackSetInstance(accountId, region, serviceManaged,
-                () -> claimAndSubmitExecution(stackName, changeSetName, region, accountId, false, false, null));
+                () -> claimAndSubmitExecution(stackName, changeSetName, region, accountId, false,
+                        OnFailure.ROLLBACK, null));
     }
 
     private record ClaimedExecution(ChangeSet changeSet, boolean isCreate, ExecutionIdentity identity,
@@ -2839,7 +2846,8 @@ public class CloudFormationService implements ResourceProvider {
 
     private record ChangeSetState(String status, String executionStatus) {}
 
-    private record StackMutationSnapshot(String status, String statusReason, Instant lastUpdatedTime, boolean disableRollback, String roleArn,
+    private record StackMutationSnapshot(String status, String statusReason, Instant lastUpdatedTime, boolean disableRollback,
+                                         boolean deleteOnCreateFailure, String roleArn,
                                          String clientRequestToken,
                                          List<StackEvent> events,
                                          Map<String, ChangeSet> changeSets,
@@ -2848,7 +2856,7 @@ public class CloudFormationService implements ResourceProvider {
 
     // compute() holds the stack's per-key lock for the whole claim, so only one racing execution can win.
     private Future<?> claimAndSubmitExecution(String stackNameOrArn, String changeSetName, String region,
-                                              String accountId, boolean requireAvailable, boolean disableCreateRollback,
+                                              String accountId, boolean requireAvailable, OnFailure onCreateFailure,
                                               String clientRequestToken) {
         String canonicalStackName = getStackForChangeSet(stackNameOrArn, changeSetName, region,
                 accountId).getStackName();
@@ -2883,7 +2891,8 @@ public class CloudFormationService implements ResourceProvider {
             boolean isCreate = "CREATE".equalsIgnoreCase(cs.getChangeSetType()) ||
                     "CREATE_IN_PROGRESS".equals(existing.getStatus());
             if (isCreate) {
-                existing.setDisableRollback(disableCreateRollback);
+                existing.setDisableRollback(onCreateFailure == OnFailure.DO_NOTHING);
+                existing.setDeleteOnCreateFailure(onCreateFailure == OnFailure.DELETE);
             }
             cs.setExecutionStatus("EXECUTE_IN_PROGRESS");
             if (requireAvailable) {
@@ -2962,12 +2971,15 @@ public class CloudFormationService implements ResourceProvider {
                             region, accountId, claimed.identity(), cs.getStackPolicyBody(), cs.getResourceTypes());
                 }
                 String status = stack.getStatus();
-                cs.setExecutionStatus(status != null && (status.contains("ROLLBACK") || status.endsWith("_FAILED"))
+                boolean deleted = "DELETE_COMPLETE".equals(status);
+                cs.setExecutionStatus(status != null && (deleted || status.contains("ROLLBACK") || status.endsWith("_FAILED"))
                     ? "EXECUTE_FAILED" : "EXECUTE_COMPLETE");
                 if (cs.getProcessedTemplateBody() == null && "EXECUTE_COMPLETE".equals(cs.getExecutionStatus())) {
                     cs.setProcessedTemplateBody(stack.getTemplateBody());
                 }
-                persistStack(stack);
+                if (!deleted) {
+                    persistStack(stack);
+                }
             } catch (RuntimeException | Error e) {
                 LOG.errorv(e, "Stack {0} execution aborted unexpectedly", stack.getStackName());
                 throw e;
@@ -3536,7 +3548,7 @@ public class CloudFormationService implements ResourceProvider {
             states.put(changeSet, new ChangeSetState(changeSet.getStatus(), changeSet.getExecutionStatus()));
         }
         return new StackMutationSnapshot(stack.getStatus(), stack.getStatusReason(), stack.getLastUpdatedTime(), stack.isDisableRollback(),
-                stack.getRoleArn(), stack.getClientRequestToken(),
+                stack.isDeleteOnCreateFailure(), stack.getRoleArn(), stack.getClientRequestToken(),
                 stack.eventsSnapshot(), stack.changeSetsSnapshot(), states, stack.getStackPolicyBody(), stack.getOriginalTemplateBody());
     }
 
@@ -3545,6 +3557,7 @@ public class CloudFormationService implements ResourceProvider {
             return;
         }
         stack.setDisableRollback(snapshot.disableRollback());
+        stack.setDeleteOnCreateFailure(snapshot.deleteOnCreateFailure());
         stack.setRoleArn(snapshot.roleArn());
         stack.setClientRequestToken(snapshot.clientRequestToken());
         stack.setStatusReason(snapshot.statusReason());
@@ -4975,10 +4988,14 @@ public class CloudFormationService implements ResourceProvider {
             LOG.errorv("Stack {0} execution failed: {1}", stack.getStackName(), e.getMessage());
             if (isCreate) {
                 stack.setStatusReason(e.getMessage());
+                stack.replaceTags(operationTags);
+                if (stack.isDeleteOnCreateFailure()) {
+                    deleteFailedCreate(stack, region, e.getMessage());
+                    return;
+                }
                 addEvent(stack, stack.getStackName(), stack.getStackId(),
                         STACK_TYPE, "CREATE_FAILED", e.getMessage());
                 stack.setStatus("CREATE_FAILED");
-                stack.replaceTags(operationTags);
                 persistStack(stack);
             } else {
                 stack.replaceTags(previousTags);
@@ -5056,8 +5073,9 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * Handles a resource that failed to provision.
      *
-     * <p>On a <b>create</b>, deletes resources created by the failed execution unless rollback is disabled. On
-     * an <b>update</b>, restores the prior resource, template, output, and export state.
+     * <p>On a <b>create</b>, deletes resources created by the failed execution unless rollback is disabled, and the
+     * stack with them when {@code OnFailure} was DELETE. On an <b>update</b>, restores the prior resource, template,
+     * output, and export state.
      */
     void rollbackFailedExecution(Stack stack, String region, boolean isCreate, StackResource failedResource,
                                  StackUpdateSnapshot previousState, Set<String> attemptedResourceIds) {
@@ -5088,7 +5106,7 @@ public class CloudFormationService implements ResourceProvider {
                     failed.getLogicalId(), failed.getStatusReason());
         }
         rollbackFailedExecution(stack, region, isCreate,
-                rollbackReason(isCreate && stack.getParentId() == null && !stack.isDisableRollback(), failedResources),
+                rollbackReason(stack, isCreate, failedResources),
                 previousState,
                 attemptedResourceIds, deployment);
     }
@@ -5158,6 +5176,9 @@ public class CloudFormationService implements ResourceProvider {
                     STACK_TYPE, "CREATE_FAILED", reason);
             stack.setLastUpdatedTime(now());
             stack.setStatus("CREATE_FAILED");
+        } else if (isCreate && stack.isDeleteOnCreateFailure()) {
+            deleteFailedCreate(stack, region, reason);
+            return;
         } else if (isCreate) {
             addEvent(stack, stack.getStackName(), stack.getStackId(),
                     STACK_TYPE, "ROLLBACK_IN_PROGRESS", reason);
@@ -5191,15 +5212,34 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
+     * What {@code OnFailure} DELETE asks for: the stack goes with everything its create made, so nothing may store it
+     * afterwards. A resource that cannot be deleted leaves it DELETE_FAILED, for DeleteStack to try again.
+     */
+    private void deleteFailedCreate(Stack stack, String region, String reason) {
+        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, "DELETE_IN_PROGRESS", reason);
+        stack.setLastUpdatedTime(now());
+        stack.setStatus("DELETE_IN_PROGRESS");
+        persistStack(stack);
+        try {
+            deleteStackResources(stack, List.of(), region, ownerAccount(stack), true);
+        } catch (RuntimeException e) {
+            LOG.warnv("Stack {0} failed to create and could not be deleted: {1}", stack.getStackName(), e.getMessage());
+        }
+    }
+
+    /**
      * The stack's reason for rolling back: a summary naming the failed resources, whose own messages
      * stay on their own events. A resource an update adds failed to create, and only a create
-     * rollback says the rollback was requested, the default OnFailure counting as the request.
+     * says its rollback, or its delete, was requested, the default OnFailure counting as the request.
      */
-    private static String rollbackReason(boolean rollbackRequested, List<StackResource> failedResources) {
+    private static String rollbackReason(Stack stack, boolean isCreate, List<StackResource> failedResources) {
         String operation = "UPDATE_FAILED".equals(failedResources.getFirst().getStatus()) ? "update" : "create";
         String summary = "The following resource(s) failed to " + operation + ": ["
                 + failedResources.stream().map(StackResource::getLogicalId).collect(Collectors.joining(", ")) + "].";
-        return rollbackRequested ? summary + " Rollback requested by user." : summary;
+        if (!isCreate || stack.getParentId() != null || stack.isDisableRollback()) {
+            return summary;
+        }
+        return summary + (stack.isDeleteOnCreateFailure() ? " Delete requested by user." : " Rollback requested by user.");
     }
 
     /**

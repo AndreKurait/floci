@@ -83,6 +83,8 @@ public class Stack {
     private Map<String, String> tags = orderedMap();
     private boolean enableTerminationProtection = false;
     private boolean disableRollback = false;
+    /** CreateStack asked with {@code OnFailure} for the stack to be deleted should its creation fail. */
+    private boolean deleteOnCreateFailure = false;
     private volatile String stackPolicyBody;
     private volatile String delegatedRoleBoundaryArn;
     /**
@@ -113,6 +115,8 @@ public class Stack {
     public void setStatus(String status) { this.status = status; }
     public boolean isDisableRollback() { return disableRollback; }
     public void setDisableRollback(boolean disableRollback) { this.disableRollback = disableRollback; }
+    public boolean isDeleteOnCreateFailure() { return deleteOnCreateFailure; }
+    public void setDeleteOnCreateFailure(boolean deleteOnCreateFailure) { this.deleteOnCreateFailure = deleteOnCreateFailure; }
     public String getStatusReason() { return statusReason; }
     public void setStatusReason(String statusReason) { this.statusReason = statusReason; }
     public String getParentId() { return parentId; }
