@@ -1057,14 +1057,16 @@ class ScheduleInvokerTest {
         assertEquals("StateMachineDoesNotExist", error.getErrorCode());
     }
 
-    @Test
-    void qualifiedStateMachineTargetRemainsUnsupported() {
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "PROD"})
+    void stateMachineVersionOrAliasIsStarted(String qualifier) {
         Target target = new Target();
-        target.setArn("arn:aws:states:us-east-1:000000000000:stateMachine:scheduled-workflow:PROD");
+        target.setArn("arn:aws:states:us-east-1:000000000000:stateMachine:scheduled-workflow:" + qualifier);
+        target.setInput("{}");
 
-        assertThrows(UnsupportedOperationException.class,
-                () -> invoke(target, "us-east-1"));
-        verifyNoInteractions(stepFunctionsService);
+        invoke(target, "us-east-1");
+
+        verify(stepFunctionsService).startExecution(eq(target.getArn()), anyString(), eq("{}"), eq("us-east-1"));
     }
 
     @Test

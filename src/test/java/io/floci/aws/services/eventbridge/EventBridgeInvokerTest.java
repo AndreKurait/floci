@@ -29,6 +29,8 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
@@ -116,15 +118,14 @@ class EventBridgeInvokerTest {
                 arn, null, "{\"source\":\"override\"}", "us-east-1");
     }
 
-    @Test
-    void invokeTarget_qualifiedStateMachineTargetRemainsUnsupported() {
-        String versionArn = "arn:aws:states:us-east-1:000000000000:stateMachine:orders:1";
-        String aliasArn = "arn:aws:states:us-east-1:000000000000:stateMachine:orders:PROD";
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "PROD"})
+    void invokeTarget_stateMachineVersionOrAliasIsStarted(String qualifier) {
+        String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:orders:" + qualifier;
 
-        invoker.invokeTarget(new Target("version", versionArn, "{}", null), "{}", "us-east-1");
-        invoker.invokeTarget(new Target("alias", aliasArn, "{}", null), "{}", "us-east-1");
+        invoker.invokeTarget(new Target("id1", arn, "{}", null), "{\"ignored\":true}", "us-east-1");
 
-        verifyNoInteractions(stepFunctionsService);
+        verify(stepFunctionsService).startExecution(arn, null, "{}", "us-east-1");
     }
 
     @Test

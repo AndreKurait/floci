@@ -249,12 +249,14 @@ aws events put-targets \
 
 ## Step Functions Targets
 
-A matching rule can start an unqualified Step Functions state machine ARN. The target supports the
-full event as the default input, plus `Input`, `InputPath`, and `InputTransformer`. Floci resolves
-the state machine from the account and region in its ARN.
+A matching rule can start a Step Functions state machine, by its ARN or by the ARN of one of its versions or
+aliases. The target supports the full event as the default input, plus `Input`, `InputPath`, and
+`InputTransformer`. Floci resolves the state machine from the account and region in its ARN.
 
-State machine aliases and versions are not supported as EventBridge targets. With IAM enforcement on, the
-target needs a role allowed `states:StartExecution` (see [Target Roles](#target-roles)).
+With IAM enforcement on, the target needs a role allowed `states:StartExecution` on the state machine's own ARN
+(see [Target Roles](#target-roles)). A version number or alias name is the condition key
+`states:StateMachineQualifier`, as in a
+[direct call](https://docs.aws.amazon.com/step-functions/latest/dg/auth-version-alias.html).
 
 ## AppSync Targets
 

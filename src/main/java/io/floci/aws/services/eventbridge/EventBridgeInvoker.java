@@ -826,13 +826,9 @@ public class EventBridgeInvoker {
         return regionResolver == null ? null : regionResolver.getAccountId();
     }
 
+    /** A state machine's ARN, which may end in a version number or an alias name. */
     private static boolean isStateMachineArn(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "states")) {
-            return false;
-        }
-        String resource = AwsArnUtils.parse(arn).resource();
-        String prefix = StepFunctionsResourceType.STATE_MACHINE.prefix();
-        return resource.startsWith(prefix) && resource.indexOf(':', prefix.length()) < 0;
+        return AwsArnUtils.isArnFor(arn, "states", StepFunctionsResourceType.STATE_MACHINE.stem());
     }
 
     // Failures are thrown, not just logged, so TargetDispatcher can retry the retryable ones and dead-letter the rest.
