@@ -20,6 +20,7 @@ import static io.floci.aws.testing.StepFunctionsExecutions.quote;
 import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -166,6 +167,9 @@ class StepFunctionsContextObjectPathIntegrationTest {
 
         JsonNode records = mapper.readTree(parent.jsonPath().getString("output"));
         assertEquals(2, records.size());
+        // JsonPath reads a decimal number as a float, which is up to a minute off for a time of today.
+        Instant parentStart = Instant.ofEpochMilli(
+                mapper.readTree(parent.asString()).path("startDate").decimalValue().movePointRight(3).longValue());
         Set<String> children = new HashSet<>();
         for (int i = 0; i < 2; i++) {
             JsonNode record = records.get(i);
@@ -176,8 +180,7 @@ class StepFunctionsContextObjectPathIntegrationTest {
             assertEquals(mapper.readTree(record.path("Input").asString()), execution.path("Input"));
             assertEquals(i + 1, execution.path("Input").path("n").asInt());
             assertEquals(ROLE_ARN, execution.path("RoleArn").asString());
-            assertTrue(Instant.parse(execution.path("StartTime").asString()).toEpochMilli()
-                    >= (long) (parent.jsonPath().getDouble("startDate") * 1000), execution::toString);
+            assertFalse(Instant.parse(execution.path("StartTime").asString()).isBefore(parentStart), execution::toString);
             assertEquals(parent.jsonPath().getString("executionArn"), read.path("parent").asString());
             children.add(execution.path("Id").asString());
         }
