@@ -32,7 +32,9 @@ public class MskIamAccess {
     /**
      * The client's address is not known, as its connection arrives from the broker's relay. IAM decides a policy
      * that asks for {@code aws:SourceIp} as one whose key is missing: neither an Allow nor a Deny for certain
-     * addresses applies.
+     * addresses applies. Its connection is always a TLS one: {@link MskIamListener} reads nothing of a client's before
+     * the TLS handshake, as MSK has its IAM clients connect with {@code SASL_SSL}:
+     * https://docs.aws.amazon.com/msk/latest/developerguide/configure-clients-for-iam-access-control.html
      */
     private static final Map<String, List<String>> CONDITIONS = Map.of("aws:SecureTransport", List.of("true"));
 

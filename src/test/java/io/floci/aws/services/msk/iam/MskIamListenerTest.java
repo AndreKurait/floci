@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
@@ -66,6 +67,7 @@ class MskIamListenerTest {
     private static final String SECOND = "b-2.orders.abc123.c1.kafka.us-east-1.amazonaws.com";
     private static final MskIamListeners.Place LOOPBACK = new MskIamListeners.Place("127.0.0.1", "127.0.0.1",
             List.of());
+    private static final int TLS_ALERT = 21;
     private static final KafkaSchema HANDSHAKE = KafkaSchema.of("ErrorCode:int16 Mechanisms:string[]");
     private static final KafkaSchema AUTHENTICATED = KafkaSchema.of(
             "ErrorCode:int16 ErrorMessage:string? AuthBytes:bytes SessionLifetimeMs:int64");
@@ -124,6 +126,26 @@ class MskIamListenerTest {
             assertNotNull(client.versions(0));
         }
         assertThrows(IOException.class, () -> new Client("b-1.stock.def456.c1.kafka.us-east-1.amazonaws.com"));
+    }
+
+    // Catches: a client answered in plain text, for which the aws:SecureTransport its policies are read with is untrue.
+    @Test
+    void aClientThatDoesNotUseTlsIsNotAnswered() throws Exception {
+        try (Socket plain = new Socket("127.0.0.1", listener.port())) {
+            plain.setSoTimeout(20_000);
+            ByteArrayOutputStream versions = new ByteArrayOutputStream();
+            versions.writeBytes(HexFormat.of().parseHex("0012" + "0000" + "00000007" + "0001" + "61"));
+            MskIamConnection.writeMessage(plain.getOutputStream(), versions);
+
+            int first;
+            try {
+                first = plain.getInputStream().read();
+            } catch (SocketException e) {
+                first = -1;
+            }
+
+            assertTrue(first == -1 || first == TLS_ALERT, "Kafka's answer starts with its length, not " + first);
+        }
     }
 
     // Catches: anything of a client's reaching the broker before the client signed in.

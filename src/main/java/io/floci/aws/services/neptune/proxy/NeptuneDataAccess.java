@@ -127,6 +127,8 @@ public class NeptuneDataAccess {
         return RequestScopes.callAs(access.accountId(), access.region(), () -> {
             for (String action : new TreeSet<>(actions)) {
                 Map<String, List<String>> conditions = new HashMap<>();
+                // What the connection is: the proxy listens in plain TCP, where Neptune itself takes only TLS
+                // (https://docs.aws.amazon.com/neptune/latest/userguide/security-ssl.html).
                 conditions.put("aws:SecureTransport", List.of("false"));
                 if (sourceIp != null) {
                     conditions.put("aws:SourceIp", List.of(sourceIp));
