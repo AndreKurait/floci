@@ -6207,6 +6207,51 @@ def test_a_kinesis_guide_whose_condition_key_or_policies_changed_is_refused() ->
         r.kinesis_forwarded(kinesis_documents(), {**source, "producer": producer}, via)
 
 
+def events_documents() -> list[dict]:
+    """The Service Reference's Amazon EventBridge operations and the AWS KMS action they ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    names = ("DescribeRule", "DisableRule", "EnableRule", "ListRules", "ListTargetsByRule", "PutRule",
+             "ListRuleNamesByTarget", "PutTargets", "PutEvents", "DeleteRule")
+    return [{"Name": "events", "Operations": [{"Name": name} for name in names]},
+            {"Name": "kms", "Actions": [{"Name": "Decrypt", **kms_action}]}]
+
+
+def test_an_eventbridge_rule_operation_asks_kms_to_decrypt_via_events_as_the_page_says() -> None:
+    found = r.events_forwarded(events_documents(), r.load_eventbridge_kms_permissions(), r.load_via_services())
+    use = [{"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "events",
+            "context": {"member": "EncryptionContext", "key": "aws:events:event-bus:arn", "arn": "resource"}}]
+    assert found == {"events": {name: use for name in (
+        "DescribeRule", "DisableRule", "EnableRule", "ListRuleNamesByTarget", "ListRules", "ListTargetsByRule", "PutRule",
+        "PutTargets")}}
+    assert "PutEvents" not in found["events"] and "DeleteRule" not in found["events"]
+    assert r.events_forwarded([document for document in events_documents() if document["Name"] != "events"],
+                              r.load_eventbridge_kms_permissions(), r.load_via_services()) == {}
+
+
+def test_an_eventbridge_operation_the_reference_does_not_list_or_an_endpoint_named_otherwise_is_refused() -> None:
+    source = r.load_eventbridge_kms_permissions()
+    documents = events_documents()
+    documents[0]["Operations"] = [operation for operation in documents[0]["Operations"] if operation["Name"] != "PutRule"]
+    with pytest.raises(ValueError, match="lists PutRule, which the Service Reference does not list"):
+        r.events_forwarded(documents, source, r.load_via_services())
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.events_forwarded(events_documents(), source, {r.EVENTBRIDGE_VIA_SERVICE_NAME: "events.amazonaws.com"})
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.events_forwarded(events_documents(), source, {})
+
+
+def test_an_eventbridge_action_without_a_key_or_a_page_whose_condition_key_changed_is_refused() -> None:
+    source = r.load_eventbridge_kms_permissions()
+    via = r.load_via_services()
+    documents = events_documents()
+    documents[1]["Actions"][0]["Resources"] = [{"Name": "key"}, {"Name": "alias"}]
+    with pytest.raises(ValueError, match="does not give a key alone"):
+        r.events_forwarded(documents, source, via)
+    moved = {**source, "encryptionContext": {**source["encryptionContext"], "conditionKey": "kms:ViaService"}}
+    with pytest.raises(ValueError, match="condition key does not match"):
+        r.events_forwarded(events_documents(), moved, via)
+
+
 # --------------------------------------------------------------------------- #
 # companions: the action an SES send carrying a configuration override needs
 # --------------------------------------------------------------------------- #

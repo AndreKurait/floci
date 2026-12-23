@@ -355,7 +355,7 @@ public class AwsJson11Controller {
         return switch (serviceKey) {
             case "ssm" -> ssmJsonHandler.handle(
                     action, request, region, authorization, baseUri);
-            case "events" -> eventBridgeHandler.handle(action, request, region);
+            case "events" -> eventBridgeHandler.handle(action, request, region, Caller.signer(authorization));
             case "servicediscovery" -> cloudMapHandler.handle(action, request, region);
             case "elasticmapreduce" -> emrHandler.handle(action, request, region);
             case "wafv2" -> wafV2Handler.handle(action, request, region);

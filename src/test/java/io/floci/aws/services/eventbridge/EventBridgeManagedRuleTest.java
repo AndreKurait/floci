@@ -8,6 +8,7 @@ import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,7 +50,7 @@ class EventBridgeManagedRuleTest {
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), MAPPER, null,
                 dispatcher, mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
                 mock(AppSyncTargetValidator.class));
-        handler = new EventBridgeHandler(service, MAPPER);
+        handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), MAPPER);
         service.putManagedRule(RULE, PRINCIPAL, "{\"source\":[\"aws.ssm\"]}", new Target(RULE, BUS_ARN, null, null),
                 REGION);
     }

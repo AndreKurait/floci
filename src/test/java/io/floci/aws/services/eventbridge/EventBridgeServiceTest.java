@@ -19,6 +19,7 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.core.storage.InMemoryStorage;
@@ -259,7 +260,8 @@ class EventBridgeServiceTest {
         EventBus bus = service.createEventBus("archive-tags", null, null, REGION);
         String existing = service.createArchive("guarded", bus.getArn(), null, null, 0, REGION).getArchiveArn();
         String missing = existing.replace("archive/guarded", "archive/missing");
-        EventBridgeHandler handler = new EventBridgeHandler(service, JacksonConfig.jsonMapper());
+        EventBridgeHandler handler = new EventBridgeHandler(
+                service, AllowingAuthorizers.allowBusKeys(), JacksonConfig.jsonMapper());
 
         for (String arn : List.of(existing, missing)) {
             for (Executable tagOperation : List.<Executable>of(
@@ -286,7 +288,8 @@ class EventBridgeServiceTest {
     @Test
     void createArchiveRefusesATagListAndAcceptsAnEmptyOne() throws Exception {
         String source = service.createEventBus("archive-create-tags", null, null, REGION).getArn();
-        EventBridgeHandler handler = new EventBridgeHandler(service, JacksonConfig.jsonMapper());
+        EventBridgeHandler handler = new EventBridgeHandler(
+                service, AllowingAuthorizers.allowBusKeys(), JacksonConfig.jsonMapper());
 
         try (Response response = handler.handle("CreateArchive", JacksonConfig.jsonMapper().readTree(
                 "{\"ArchiveName\":\"tagged\",\"EventSourceArn\":\"" + source
@@ -2563,7 +2566,8 @@ class EventBridgeServiceTest {
         }
 
         if (request) {
-            EventBridgeHandler handler = new EventBridgeHandler(service, OBJECT_MAPPER);
+            EventBridgeHandler handler = new EventBridgeHandler(
+                    service, AllowingAuthorizers.allowBusKeys(), OBJECT_MAPPER);
             try (Response response = handler.handle("PutEvents",
                     OBJECT_MAPPER.valueToTree(Map.of("Entries", List.of(entry))), REGION)) {
                 assertEquals(200, response.getStatus());
@@ -2595,7 +2599,7 @@ class EventBridgeServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"\"not-a-timestamp\"", "\"2026-01-02T03:04:05Z\"", "{}", "true", "1e100"})
     void putEventsRejectsInvalidExplicitTimeInsteadOfReplacingItWithNow(String supplied) throws Exception {
-        EventBridgeHandler handler = new EventBridgeHandler(service, OBJECT_MAPPER);
+        EventBridgeHandler handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), OBJECT_MAPPER);
         JsonNode request = OBJECT_MAPPER.readTree("{\"Entries\":[{\"Source\":\"example.app\","
                 + "\"DetailType\":\"Example\",\"Detail\":\"{}\",\"Time\":" + supplied + "}]}");
         try (Response response = handler.handle("PutEvents", request, REGION)) {
