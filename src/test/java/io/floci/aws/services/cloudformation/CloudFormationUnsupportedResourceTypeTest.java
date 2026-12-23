@@ -13,6 +13,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -105,6 +106,24 @@ class CloudFormationUnsupportedResourceTypeTest {
     }
 
     @Test
+    void aTypeTheStrictSettingNamesIsStillStubbed() {
+        List<LogRecord> logged = new CopyOnWriteArrayList<>();
+        CfnResourceDispatcher strict = provisionerWithStubAllowed(false, UNSUPPORTED_TYPE);
+
+        StackResource named = whileCapturingProvisionerLogs(logged, () -> strict.provision(LOGICAL_ID,
+                UNSUPPORTED_TYPE, props(), engine(), REGION, ACCOUNT_ID, STACK_NAME));
+        StackResource other = strict.provision(LOGICAL_ID, UNSUPPORTED_TYPE + "s", props(), engine(),
+                REGION, ACCOUNT_ID, STACK_NAME);
+
+        assertEquals("CREATE_COMPLETE", named.getStatus());
+        assertEquals(STUB_REASON, named.getStatusReason());
+        assertEquals("arn:aws:stub:::" + LOGICAL_ID, named.getAttributes().get("Arn"));
+        assertTrue(logged.stream().noneMatch(r -> r.getLevel().intValue() >= Level.WARNING.intValue()),
+                "a type that is stubbed on purpose is no warning: " + rendered(logged));
+        assertEquals("CREATE_FAILED", other.getStatus());
+    }
+
+    @Test
     void absentConfigMeansTheDocumentedDefault() {
         // A provisioner built in a unit test carries no config, and the knob defaults to true, so
         // absent config has to mean the lenient behaviour. Reading it the other way round makes
@@ -182,7 +201,7 @@ class CloudFormationUnsupportedResourceTypeTest {
         return CfnProvisionerFixture.builder().objectMapper(mapper).config(config).ecr(ecr).build();
     }
 
-    private CfnResourceDispatcher provisionerWithStubAllowed(boolean allowed) {
+    private CfnResourceDispatcher provisionerWithStubAllowed(boolean allowed, String... stubbedTypes) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.CloudFormationServiceConfig cloudformation =
@@ -190,6 +209,7 @@ class CloudFormationUnsupportedResourceTypeTest {
         when(config.services()).thenReturn(services);
         when(services.cloudformation()).thenReturn(cloudformation);
         when(cloudformation.allowStubUnsupportedResourceTypes()).thenReturn(allowed);
+        when(cloudformation.stubbedResourceTypes()).thenReturn(Optional.of(List.of(stubbedTypes)));
         return CfnProvisionerFixture.builder().objectMapper(mapper).config(config).build();
     }
 

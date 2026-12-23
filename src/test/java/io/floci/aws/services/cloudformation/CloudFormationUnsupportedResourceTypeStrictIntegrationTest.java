@@ -59,4 +59,22 @@ class CloudFormationUnsupportedResourceTypeStrictIntegrationTest {
         assertThat(CfnStackWaits.failedResourceReason(stackName, CFN_AUTH),
                 containsString("Resource type AWS::Fake::Thing is not supported by Floci."));
     }
+
+    @Test
+    void aStackOfATypeTheSettingNamesIsCreated() {
+        String stackName = "cfn-stubbed-strict-" + Long.toString(System.nanoTime(), 36);
+
+        createStack(stackName, """
+                {
+                  "Resources": {
+                    "MyThing": {
+                      "Type": "AWS::Fake::StubbedThing",
+                      "Properties": {}
+                    }
+                  }
+                }
+                """);
+
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+    }
 }

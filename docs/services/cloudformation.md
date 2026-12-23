@@ -662,7 +662,10 @@ Resource type AWS::Fake::Thing is not supported by Floci. It was stubbed and not
 Set `floci.services.cloudformation.allow-stub-unsupported-resource-types` to `false`
 (`FLOCI_SERVICES_CLOUDFORMATION_ALLOW_STUB_UNSUPPORTED_RESOURCE_TYPES=false`) to fail such a
 resource instead: it reaches `CREATE_FAILED` and the stack rolls back by default. Use it in a pipeline that
-must not pass over a resource it never got.
+must not pass over a resource it never got. Types it knows it can do without are named in
+`floci.services.cloudformation.stubbed-resource-types`
+(`FLOCI_SERVICES_CLOUDFORMATION_STUBBED_RESOURCE_TYPES=AWS::Fake::Thing,AWS::Fake::Other`) and stay
+stubbed, each with the status reason above.
 
 ## Properties Floci does not apply
 
