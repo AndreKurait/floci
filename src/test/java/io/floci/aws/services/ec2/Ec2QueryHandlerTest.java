@@ -169,7 +169,7 @@ class Ec2QueryHandlerTest {
         params.putSingle("VolumeType", "gp3");
         params.putSingle("Iops", iops);
         Response response = handler(service).handle("CreateVolume", params, "us-east-1");
-        assertInvalidParameterValue(response, "invalid".equals(iops) ? "Invalid integer value invalid" : "Iops");
+        assertInvalidParameterValue(response, "invalid".equals(iops) ? "Invalid integer value invalid" : "iops");
         verifyNoInteractions(service);
     }
 

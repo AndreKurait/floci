@@ -26388,7 +26388,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                int size, boolean encrypted, String kmsKeyId, int iops, Integer throughput,
                                String snapshotId, List<Tag> volumeTags) {
         return createVolume(region, availabilityZone, volumeType, size, encrypted ? Boolean.TRUE : null, kmsKeyId,
-                iops > 0 ? iops : null, throughput, snapshotId, volumeTags, null);
+                iops != 0 ? iops : null, throughput, snapshotId, volumeTags, null);
     }
 
     /**
@@ -26495,6 +26495,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private CheckedVolume checkedVolume(String region, String volumeType, int size, Boolean encrypted, Integer iops,
                                         Integer throughput, String snapshotId,
                                         Function<String, Optional<Snapshot>> ownSnapshot) {
+        requireNotNegative("iops", iops);
+        requireNotNegative("throughput", throughput);
         requireCreatableVolumeType(volumeType);
         int volumeSize = size;
         boolean volumeEncrypted = Boolean.TRUE.equals(encrypted);
@@ -26532,7 +26534,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String account = callerAccountId();
         try {
             CheckedVolume checked = checkedVolume(region, volumeType, size, encrypted ? Boolean.TRUE : null,
-                    iops > 0 ? iops : null, throughput, snapshotId,
+                    iops != 0 ? iops : null, throughput, snapshotId,
                     key -> AccountAwareStorageBackend.readInAccount(snapshots, account, key));
             Ec2EbsEncryptionService.EbsDefaults defaults = pinnedHeldEbsDefaults(account, region);
             Volume planned = newVolume(region, availabilityZone, volumeType, checked.size(), checked.encrypted(),
@@ -26752,6 +26754,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (size > range.max()) {
             throw new AwsException("InvalidParameterValue", "Volume of " + size + "GiB is too large for volume type "
                     + type + "; maximum is " + range.max() + "GiB", 400);
+        }
+    }
+
+    /** CreateVolume's error for a negative {@code parameter} (measured for size, iops and throughput). */
+    static void requireNotNegative(String parameter, Integer value) {
+        if (value != null && value < 0) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value (" + value + ") for parameter " + parameter + " is invalid. Value must be a positive integer.",
+                    400);
         }
     }
 
