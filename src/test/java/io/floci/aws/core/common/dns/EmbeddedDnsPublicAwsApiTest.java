@@ -253,6 +253,37 @@ class EmbeddedDnsPublicAwsApiTest {
                 dns.planQuery("api.corp.example", CLIENT, CONTROL, 1));
     }
 
+    /** A peer is served outside Floci, so nobody enters its record in the zone that Floci holds. */
+    @Test
+    void aZoneWithoutARecordForADeclaredPeerDoesNotDenyThePeer() {
+        DnsRecord.Soa soa = new DnsRecord.Soa("ns.example hostmaster.example 1 2 3 4 5");
+        DnsRecordSource zone = new DnsRecordSource() {
+            @Override
+            public Optional<DnsAnswer> resolveIpv4(String name) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
+                DnsAnswer answer = "entered.peer.example".equals(name)
+                        ? DnsAnswer.records(List.of("198.51.100.7"), 30) : DnsAnswer.nxDomain();
+                return Optional.of(answer.withAuthority("peer.example", soa, 60));
+            }
+        };
+        EmbeddedDnsServer dns = server(true, List.of(zone), List.of(), VPC,
+                List.of("api.peer.example", "entered.peer.example"));
+        String outside = "172.17.0.20";
+        assertEquals(List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
+                addresses(dns, "API.peer.example", CLIENT));
+        assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM, dns.planQuery("API.peer.example", outside, CONTROL, 1));
+        assertEquals(Optional.empty(), dns.resolveOwnedName("api.peer.example", 1, CONTROL, VPC, CLIENT));
+        for (String client : List.of(CLIENT, outside)) {
+            assertEquals(List.of("198.51.100.7"), addresses(dns, "entered.peer.example", client));
+            assertEquals(3, dns.planQuery("undeclared.peer.example", client, CONTROL, 1)
+                    .answer().orElseThrow().responseCode());
+        }
+    }
+
     @Test
     void exactPeerNamesSupportSingleLabelsAndUnderscoresWithoutSuffixExpansion() {
         for (String name : List.of("peer", "peer_service.example", "_peer", "123",
