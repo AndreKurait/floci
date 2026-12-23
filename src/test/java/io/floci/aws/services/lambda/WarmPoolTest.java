@@ -53,6 +53,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -1824,5 +1825,57 @@ class WarmPoolTest {
         return fn;
     }
 
+    /** From the launch to the end of the stop, also once the function is deleted. Another function's do not count. */
+    @Test
+    void aFunctionHoldsNetworkInterfacesUntilItsLastEnvironmentHasStopped() throws Exception {
+        WarmPool pool = buildPool();
+        pool.init();
+        LambdaFunction fn = function("vpc-fn");
+        LambdaFunction other = function("vpc-fn-2");
+        when(containerLauncher.givesNetworkInterface(any())).thenReturn(true);
+        ContainerHandle handle = new ContainerHandle("cid-vpc", "vpc-fn", null, ContainerState.WARM);
+        CountDownLatch finishLaunch = new CountDownLatch(1);
+        CountDownLatch finishStop = new CountDownLatch(1);
+        when(containerLauncher.launch(fn)).thenAnswer(invocation -> {
+            assertTrue(finishLaunch.await(10, TimeUnit.SECONDS));
+            return handle;
+        });
+        doAnswer(invocation -> finishStop.await(10, TimeUnit.SECONDS)).when(containerLauncher).stop(handle);
+        assertFalse(pool.holdsNetworkInterfaces(fn));
+        try (ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<ContainerHandle> call = calls.submit(() -> pool.acquire(fn));
+            verify(containerLauncher, timeout(5000)).launch(fn);
+            pool.drainFunction(fn);
+            assertTrue(pool.holdsNetworkInterfaces(fn));
+            assertFalse(pool.holdsNetworkInterfaces(other));
 
+            finishLaunch.countDown();
+            assertSame(handle, call.get(5, TimeUnit.SECONDS));
+            assertTrue(pool.holdsNetworkInterfaces(fn));
+
+            Future<?> end = calls.submit(() -> pool.release(handle));
+            verify(containerLauncher, timeout(5000)).stop(handle);
+            assertTrue(pool.holdsNetworkInterfaces(fn));
+            finishStop.countDown();
+            end.get(5, TimeUnit.SECONDS);
+            assertFalse(pool.holdsNetworkInterfaces(fn));
+        } finally {
+            finishLaunch.countDown();
+            finishStop.countDown();
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void aFunctionWithoutNetworkInterfacesHoldsNone() {
+        WarmPool pool = buildPool();
+        pool.init();
+        LambdaFunction fn = function("no-vpc-fn");
+        when(containerLauncher.launch(fn))
+                .thenReturn(new ContainerHandle("cid", "no-vpc-fn", null, ContainerState.WARM));
+        pool.acquire(fn);
+
+        assertFalse(pool.holdsNetworkInterfaces(fn));
+        pool.shutdown();
+    }
 }

@@ -27,5 +27,10 @@ public interface LambdaRuntimeLauncher {
     default void retireFunctionCode(List<LambdaFunction> deletedFunctions) {
     }
 
+    /** Whether each environment of {@code fn} holds a network interface in the function's VPC until it is stopped. */
+    default boolean givesNetworkInterface(LambdaFunction fn) {
+        return false;
+    }
+
     boolean isAlive(ContainerHandle handle);
 }

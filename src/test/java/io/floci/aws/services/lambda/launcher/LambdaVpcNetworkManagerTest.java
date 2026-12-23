@@ -158,9 +158,20 @@ class LambdaVpcNetworkManagerTest {
 
     @Test
     void disabledEnforcementDoesNotAllocateNetworkResources() {
+        assertFalse(manager.protects(function()));
         assertTrue(manager.prepare(function(), "environment", "192.0.2.1", 9001,
                 DockerFlags.parse("")).isEmpty());
         verifyNoInteractions(ec2, lifecycle);
+    }
+
+    @Test
+    void onlyAFunctionInAVpcGetsNetworkInterfaces() {
+        when(firewall.enabled()).thenReturn(true);
+        LambdaFunction outside = function();
+        outside.setVpcConfig(null);
+
+        assertTrue(manager.protects(function()));
+        assertFalse(manager.protects(outside));
     }
 
     @Test

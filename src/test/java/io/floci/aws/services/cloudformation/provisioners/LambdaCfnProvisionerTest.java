@@ -11,8 +11,10 @@ import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -30,6 +32,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -54,8 +57,10 @@ class LambdaCfnProvisionerTest {
             "arn:aws:lambda:us-east-1:000000000000:code-signing-config:csc-0123456789abcdef0";
 
     private final LambdaService lambda = mock(LambdaService.class);
+    private final TestTime time = TestTime.create();
     private final LambdaCfnProvisioner provisioner = new LambdaCfnProvisioner(
-            lambda, mock(LambdaLayerService.class), mock(S3Service.class), null, operationCaller());
+            lambda, mock(LambdaLayerService.class), mock(S3Service.class), null, operationCaller(),
+            time::nanoTime, time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /** The caller of the operation the function is written as: what the provisioner hands Lambda's key checks. */
@@ -128,6 +133,45 @@ class LambdaCfnProvisionerTest {
         when(lambda.updateFunctionCode(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
         when(lambda.listTags(FUNCTION_ARN + name)).thenReturn(new HashMap<>(currentTags));
         return existing;
+    }
+
+    /** The security groups and subnets that the stack deletes next are in use until then. */
+    @Test
+    void aDeletedFunctionIsGoneOnceItsNetworkInterfacesAre() {
+        LambdaFunction function = lambdaFunction("my-fn");
+        when(lambda.getFunction(REGION, "my-fn")).thenReturn(function);
+        when(lambda.holdsNetworkInterfaces(function)).thenReturn(true, true, false);
+
+        provisioner.delete("AWS::Lambda::Function", "my-fn", REGION);
+
+        InOrder order = inOrder(lambda);
+        order.verify(lambda).deleteFunction(REGION, "my-fn");
+        order.verify(lambda, times(3)).holdsNetworkInterfaces(function);
+        assertEquals(TestTime.DEFAULT_START.plusMillis(500), time.now());
+    }
+
+    @Test
+    void aFunctionWhoseNetworkInterfacesStayFailsItsDeletion() {
+        LambdaFunction function = lambdaFunction("my-fn");
+        when(lambda.getFunction(REGION, "my-fn")).thenReturn(function);
+        when(lambda.holdsNetworkInterfaces(function)).thenReturn(true);
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::Lambda::Function", "my-fn", REGION));
+
+        assertEquals("The network interfaces of Lambda function my-fn were still in use 20 minutes after its deletion",
+                failure.getMessage());
+        assertEquals(TestTime.DEFAULT_START.plusSeconds(1200), time.now());
+    }
+
+    @Test
+    void aFunctionThatIsGoneAlreadyIsNotWaitedFor() {
+        when(lambda.getFunction(REGION, "my-fn"))
+                .thenThrow(new AwsException("ResourceNotFoundException", "Function not found", 404));
+
+        provisioner.delete("AWS::Lambda::Function", "my-fn", REGION);
+
+        verify(lambda, never()).holdsNetworkInterfaces(any());
     }
 
     @Test
