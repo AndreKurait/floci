@@ -4462,7 +4462,11 @@ public class ApiGatewayExecuteController {
         }
 
         if (!"REQUEST".equalsIgnoreCase(authorizer.getAuthorizerType())) {
-            return new RequestAuthorizerResult(null, null); // Not a REQUEST authorizer — skip
+            // A CUSTOM route decides by a REQUEST authorizer only. One of another type decides nothing, so the request is
+            // refused as for a broken authorizer, the way a WebSocket $connect is.
+            return new RequestAuthorizerResult(Response.status(500)
+                    .entity(jsonMessage("Authorizer is not a REQUEST authorizer"))
+                    .type(MediaType.APPLICATION_JSON).build(), null);
         }
 
         String payloadFormatVersion = authorizer.getAuthorizerPayloadFormatVersion();
