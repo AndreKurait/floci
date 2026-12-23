@@ -250,10 +250,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * targets goes back with it, even when deleting the replacement fails. Without a cleanup record, a
      * load balancer is moved back to the subnets an update took it off, and a target group gets back
      * the registrations and health settings the update changed. A listener certificate resource gets
-     * back the certificates the update changed on its listener. A listener or rule without a record
-     * was modified in place, and putting that back needs a snapshot this provisioner does not keep, so
-     * the engine reports it as not rolled back, as it did for the switch; its tags, and a listener's
-     * attributes, are put back all the same.
+     * back the certificates the update changed on its listener. A listener without a record was
+     * modified in place, and putting that back needs a snapshot this provisioner does not keep, so
+     * the engine reports it as not rolled back, as it did for the switch; its tags and attributes are
+     * put back all the same. A rule without a record is reported the same way, here to have the engine
+     * write its previous priority, conditions and actions again, which an update sets in full, after
+     * its tags are back.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -857,10 +859,19 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Rule rule;
         Rule prior = ctx.isUpdate() ? priorRule(ctx) : null;
         if (prior != null && (listenerArn == null || listenerArn.equals(prior.getListenerArn()))) {
-            if (!String.valueOf(priority).equals(prior.getPriority())) {
+            String priorPriority = prior.getPriority();
+            boolean reprioritised = !String.valueOf(priority).equals(priorPriority);
+            if (reprioritised) {
                 elbV2Service.setRulePriorities(ctx.region(), Map.of(ctx.priorPhysicalId(), priority));
             }
-            rule = elbV2Service.modifyRule(ctx.region(), ctx.priorPhysicalId(), conditions, actions);
+            try {
+                rule = elbV2Service.modifyRule(ctx.region(), ctx.priorPhysicalId(), conditions, actions);
+            } catch (RuntimeException e) {
+                if (reprioritised) {
+                    giveRulePriorityBack(ctx, Integer.parseInt(priorPriority), e);
+                }
+                throw e;
+            }
         } else {
             rule = elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, tags);
         }
@@ -869,6 +880,20 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("RuleArn", rule.getRuleArn());
         r.getAttributes().put("IsDefault", String.valueOf(rule.isDefault()));
         reconcileTags(r, tags, ctx);
+    }
+
+    /**
+     * A rule whose new priority was taken but whose conditions or actions were refused goes back to
+     * the priority it had: the engine keeps a resource whose own update failed as it was, so nothing
+     * else would move it back, and the priority decides which rule answers a request first. The
+     * priority is read before the change, as the rule the service describes is the one it changes.
+     */
+    private void giveRulePriorityBack(ProvisionContext ctx, int priorPriority, RuntimeException failure) {
+        try {
+            elbV2Service.setRulePriorities(ctx.region(), Map.of(ctx.priorPhysicalId(), priorPriority));
+        } catch (RuntimeException e) {
+            failure.addSuppressed(e);
+        }
     }
 
     /**

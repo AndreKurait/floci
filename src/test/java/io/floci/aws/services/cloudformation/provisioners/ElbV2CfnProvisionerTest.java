@@ -45,10 +45,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -746,6 +748,67 @@ class ElbV2CfnProvisionerTest {
         verify(elb).removeTags(List.of(RULE_ARN), List.of("new"));
         verify(elb).addTags(List.of(RULE_ARN), Map.of("old", "1"));
         assertEquals("[\"old\"]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    // Catches: a rule given a new priority whose actions were then refused kept the new priority, so a
+    // rule that answered first no longer did after the failed update, and nothing moved it back.
+    @Test
+    void aRuleWhoseActionsAreRefusedAfterItsNewPriorityTookGetsItsPriorityBack() {
+        Rule current = rule(LISTENER_ARN);
+        current.setPriority("10");
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
+        // The service describes the rule it keeps, so setting the priority changes what the description says.
+        doAnswer(invocation -> {
+            Map<String, Integer> priorities = invocation.getArgument(1);
+            current.setPriority(String.valueOf(priorities.get(RULE_ARN)));
+            return null;
+        }).when(elb).setRulePriorities(eq(REGION), anyMap());
+        AwsException refused = new AwsException("TargetGroupNotFound", "no such target group", 400);
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenThrow(refused);
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "20");
+        props.putArray("Actions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props, ctx(RULE_ARN)));
+
+        assertSame(refused, thrown);
+        InOrder order = inOrder(elb);
+        order.verify(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 20));
+        order.verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList());
+        order.verify(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 10));
+    }
+
+    @Test
+    void aRuleThatKeepsItsPriorityHasNoPriorityToGiveBack() {
+        Rule current = rule(LISTENER_ARN);
+        current.setPriority("10");
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList()))
+                .thenThrow(new AwsException("TargetGroupNotFound", "no such target group", 400));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "10");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props, ctx(RULE_ARN)));
+
+        verify(elb, never()).setRulePriorities(anyString(), any());
+    }
+
+    @Test
+    void aRuleWhosePriorityCannotBeGivenBackReportsTheRefusedActionsAndKeepsTheOtherFailure() {
+        Rule current = rule(LISTENER_ARN);
+        current.setPriority("10");
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
+        AwsException refused = new AwsException("TargetGroupNotFound", "no such target group", 400);
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenThrow(refused);
+        AwsException taken = new AwsException("PriorityInUse", "taken meanwhile", 400);
+        doThrow(taken).when(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 10));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "20");
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props, ctx(RULE_ARN)));
+
+        assertSame(refused, thrown);
+        assertEquals(List.of(taken), List.of(thrown.getSuppressed()));
     }
 
     @Test

@@ -188,7 +188,7 @@ AWS::ElastiCache::UserGroup	own
 AWS::ElasticLoadBalancing::LoadBalancer	own
 AWS::ElasticLoadBalancingV2::Listener	none:the update cannot clear every property
 AWS::ElasticLoadBalancingV2::ListenerCertificate	own
-AWS::ElasticLoadBalancingV2::ListenerRule	unchecked:replaying the previous properties is not checked yet
+AWS::ElasticLoadBalancingV2::ListenerRule	replay
 AWS::ElasticLoadBalancingV2::LoadBalancer	own
 AWS::ElasticLoadBalancingV2::TargetGroup	own
 AWS::Events::ApiDestination	own
