@@ -207,6 +207,7 @@ floci:
       scale-cpu-with-memory: false
       honour-architectures: false
       zip-max-entries: 100000
+      pre-initialized-functions: ahead-of-calls-*
       async-retry-delay-seconds: 1
       durable-sweep-enabled: true
       durable-sweep-interval-seconds: 1
