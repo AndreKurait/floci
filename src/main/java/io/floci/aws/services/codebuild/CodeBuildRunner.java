@@ -267,7 +267,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             Optional<String> network = containerBuilder.resolveDockerNetwork(config.services().codebuild().dockerNetwork());
             CodeBuildRoleCredentials.BuildCredentials credentials;
             try {
-                credentials = roleCredentials.provision(executionId, buildId, serviceRoleOf(build, project),
+                credentials = roleCredentials.provision(project, executionId, buildId, serviceRoleOf(build, project),
                         accountOf(project), network);
             } catch (CodeBuildRoleCredentials.RoleNotFoundException e) {
                 completePhaseWithError(build, "PROVISIONING", "FAILED", "CLIENT_ERROR", e.getMessage());

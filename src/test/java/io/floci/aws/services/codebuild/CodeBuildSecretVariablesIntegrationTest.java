@@ -120,7 +120,7 @@ class CodeBuildSecretVariablesIntegrationTest {
         when(config.services().codebuild().dockerNetwork()).thenReturn(Optional.empty());
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         CodeBuildRoleCredentials roleCredentials = mock(CodeBuildRoleCredentials.class);
-        when(roleCredentials.provision(anyString(), anyString(), any(), anyString(), any()))
+        when(roleCredentials.provision(any(), anyString(), anyString(), any(), anyString(), any()))
                 .thenReturn(new CodeBuildRoleCredentials.BuildCredentials(Map.of(), null));
         CodeBuildImagePullService imagePulls = mock(CodeBuildImagePullService.class);
         when(imagePulls.pull(any(), any(), any(), any(), any()))

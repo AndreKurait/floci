@@ -291,7 +291,7 @@ class CodeBuildRunnerImagePullTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         CodeBuildRoleCredentials roleCredentials = mock(CodeBuildRoleCredentials.class);
-        when(roleCredentials.provision(anyString(), anyString(), any(), anyString(), any()))
+        when(roleCredentials.provision(any(), anyString(), anyString(), any(), anyString(), any()))
                 .thenReturn(new CodeBuildRoleCredentials.BuildCredentials(Map.of(), null));
         CodeBuildRunner runner = spy(new CodeBuildRunner(docker, docker, containerBuilder, lifecycle, logStreamer,
                 null, null, null, config, mock(ContainerDetector.class), regionResolver,
