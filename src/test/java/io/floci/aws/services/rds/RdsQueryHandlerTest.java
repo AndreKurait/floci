@@ -12,6 +12,7 @@ import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
+import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbInstance;
@@ -1176,6 +1177,29 @@ class RdsQueryHandlerTest {
         assertEquals(400, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("<Code>DBClusterRoleAlreadyExists</Code>"));
         verify(service).deleteDbCluster(eq("mycluster"), any());
+    }
+
+    @Test
+    void createDbClusterRefusesAnInsightsKeyTheServiceRejectsBeforeCreatingTheCluster() {
+        doThrow(new AwsException("KMSKeyNotAccessibleFault", "key is not usable", 400))
+                .when(service).requireClusterInsightsKey(any(), any());
+
+        MultivaluedMap<String, String> p = params();
+        p.add("DBClusterIdentifier", "mycluster");
+        p.add("Engine", "aurora-postgresql");
+        p.add("MasterUsername", "admin");
+        p.add("EnablePerformanceInsights", "true");
+        p.add("PerformanceInsightsKMSKeyId", "alias/no-such-key");
+        Response response = handler.handle("CreateDBCluster", p);
+
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("<Code>KMSKeyNotAccessibleFault</Code>"));
+        ArgumentCaptor<DbClusterMonitoringSettings> settings = ArgumentCaptor.forClass(DbClusterMonitoringSettings.class);
+        verify(service).requireClusterInsightsKey(any(), settings.capture());
+        assertEquals("alias/no-such-key", settings.getValue().performanceInsightsKmsKeyId());
+        verify(service, never()).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), anyBoolean(), any(), anyBoolean(), any(), any());
     }
 
     @Test
@@ -3890,6 +3914,21 @@ class RdsQueryHandlerTest {
         String body = (String) handler.handle("DescribeDBClusters", p).getEntity();
 
         assertTrue(body.contains("<DBClusterIdentifier>docs</DBClusterIdentifier>"), body);
+    }
+
+    @Test
+    void describeDbClusters_reportsTheInsightsKeyOnlyWhilePerformanceInsightsIsOn() {
+        DbCluster cluster = makeCluster("aurora");
+        cluster.setPerformanceInsightsKmsKeyId("arn:aws:kms:us-east-1:000000000000:key/abc");
+        when(service.listDbClusters(null, null)).thenReturn(List.of(cluster));
+
+        String off = (String) handler.handle("DescribeDBClusters", params()).getEntity();
+        assertFalse(off.contains("PerformanceInsightsKMSKeyId"), off);
+
+        cluster.setPerformanceInsightsEnabled(true);
+        String on = (String) handler.handle("DescribeDBClusters", params()).getEntity();
+        assertTrue(on.contains(
+                "<PerformanceInsightsKMSKeyId>arn:aws:kms:us-east-1:000000000000:key/abc</PerformanceInsightsKMSKeyId>"), on);
     }
 
     @Test

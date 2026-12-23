@@ -14541,10 +14541,23 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveRegion = effectiveRegion(region);
         return withClusterPublication(clusterId, effectiveRegion, () -> {
             DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
-            applyClusterMonitoringSettings(cluster, settings, create);
+            applyClusterMonitoringSettings(cluster, settings, create,
+                    resolveClusterInsightsKeyArn(settings, effectiveRegion));
             putClusterForScope(currentAccountId(), effectiveRegion, cluster.getDbClusterIdentifier(), cluster);
             return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
         });
+    }
+
+    /**
+     * Refuses a Performance Insights key the request names and the account cannot use, as
+     * CreateDBCluster and ModifyDBCluster do, storing nothing. A request with no key passes.
+     */
+    public void requireClusterInsightsKey(String region, DbClusterMonitoringSettings settings) {
+        resolveClusterInsightsKeyArn(settings, effectiveRegion(region));
+    }
+
+    private String resolveClusterInsightsKeyArn(DbClusterMonitoringSettings settings, String region) {
+        return resolveKmsKeyArn(settings.performanceInsightsKmsKeyId(), region);
     }
 
     /**
@@ -14553,9 +14566,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      */
     public synchronized void validateClusterMonitoringSettings(String region, String clusterId,
                                                                DbClusterMonitoringSettings settings) {
-        DbCluster copy = RESPONSE_COPIER.convertValue(getDbCluster(clusterId, effectiveRegion(region)),
-                DbCluster.class);
-        applyClusterMonitoringSettings(copy, settings, false);
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster copy = RESPONSE_COPIER.convertValue(getDbCluster(clusterId, effectiveRegion), DbCluster.class);
+        applyClusterMonitoringSettings(copy, settings, false, resolveClusterInsightsKeyArn(settings, effectiveRegion));
     }
 
     /**
@@ -14563,11 +14576,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * nothing, so a caller that cannot take a created cluster back can refuse the request first.
      */
     public static void validateNewClusterMonitoringSettings(DbClusterMonitoringSettings settings) {
-        applyClusterMonitoringSettings(new DbCluster(), settings, true);
+        applyClusterMonitoringSettings(new DbCluster(), settings, true, null);
     }
 
+    /** {@code insightsKeyArn} is the request's Performance Insights key as resolved, null when it names none. */
     private static void applyClusterMonitoringSettings(DbCluster cluster, DbClusterMonitoringSettings settings,
-                                                       boolean create) {
+                                                       boolean create, String insightsKeyArn) {
         settings.validate();
         int interval = settings.monitoringInterval() != null
                 ? settings.monitoringInterval() : cluster.getMonitoringInterval();
@@ -14601,6 +14615,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         cluster.setPerformanceInsightsEnabled(insightsEnabled);
         cluster.setPerformanceInsightsRetentionPeriod(insightsEnabled ? retention : null);
+        if (insightsKeyArn != null) {
+            cluster.setPerformanceInsightsKmsKeyId(insightsKeyArn);
+        }
         cluster.setDatabaseInsightsMode(mode);
     }
 

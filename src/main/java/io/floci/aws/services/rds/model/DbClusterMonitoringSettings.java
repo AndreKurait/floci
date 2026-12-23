@@ -6,21 +6,24 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 /**
  * The Enhanced Monitoring, Performance Insights and Database Insights members of a CreateDBCluster
  * or ModifyDBCluster request. A null member is one the request left out: on create that means the
- * AWS default, on modify it means unchanged.
+ * AWS default, on modify it means unchanged. {@code performanceInsightsKmsKeyId} is the key as the
+ * request names it (an ARN, a key id or an alias); the service stores the key's ARN.
  */
 @RegisterForReflection
 public record DbClusterMonitoringSettings(Integer monitoringInterval,
                                           String monitoringRoleArn,
                                           Boolean performanceInsightsEnabled,
                                           Integer performanceInsightsRetentionPeriod,
-                                          String databaseInsightsMode) {
+                                          String databaseInsightsMode,
+                                          String performanceInsightsKmsKeyId) {
 
     public static final String DATABASE_INSIGHTS_STANDARD = "standard";
     public static final String DATABASE_INSIGHTS_ADVANCED = "advanced";
 
     public boolean isEmpty() {
         return monitoringInterval == null && monitoringRoleArn == null && performanceInsightsEnabled == null
-                && performanceInsightsRetentionPeriod == null && databaseInsightsMode == null;
+                && performanceInsightsRetentionPeriod == null && databaseInsightsMode == null
+                && (performanceInsightsKmsKeyId == null || performanceInsightsKmsKeyId.isBlank());
     }
 
     /**

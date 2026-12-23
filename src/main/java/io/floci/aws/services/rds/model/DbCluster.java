@@ -43,6 +43,8 @@ public class DbCluster {
     private boolean performanceInsightsEnabled;
     private transient volatile Object telemetryRevision = new Object();
     private Integer performanceInsightsRetentionPeriod;
+    // The key ARN a request named for the Performance Insights data; null until one does.
+    private String performanceInsightsKmsKeyId;
     // Null on a cluster stored before it was kept; the response then leaves it out.
     private String databaseInsightsMode;
     // Null until a request names them (DbClusterEngineSettings); the response then leaves each out.
@@ -335,6 +337,11 @@ public class DbCluster {
     public Integer getPerformanceInsightsRetentionPeriod() { return performanceInsightsRetentionPeriod; }
     public void setPerformanceInsightsRetentionPeriod(Integer performanceInsightsRetentionPeriod) {
         this.performanceInsightsRetentionPeriod = performanceInsightsRetentionPeriod;
+    }
+
+    public String getPerformanceInsightsKmsKeyId() { return performanceInsightsKmsKeyId; }
+    public void setPerformanceInsightsKmsKeyId(String performanceInsightsKmsKeyId) {
+        this.performanceInsightsKmsKeyId = performanceInsightsKmsKeyId;
     }
 
     public String getDatabaseInsightsMode() { return databaseInsightsMode; }

@@ -16,32 +16,35 @@ import java.util.List;
  * once the cluster exists: the backup retention period, copying tags to snapshots, the log types
  * exported to CloudWatch Logs, the Performance Insights and Database Insights members, and the
  * storage, network, lifecycle and backtrack members of {@link DbClusterEngineSettings}, and the
- * Enhanced Monitoring pair. A null member is one the template does not declare, which is left as it
- * is; a log type list is the whole set wanted, so an empty one clears it. The monitoring role is
- * stored here without a check of who may pass it: the provisioner makes that check before it
- * sends the role, and does not make it for a role a rollback puts back.
+ * Enhanced Monitoring pair, and the key that encrypts the Performance Insights data. A null member
+ * is one the template does not declare, which is left as it is; a log type list is the whole set
+ * wanted, so an empty one clears it. The monitoring role is stored here without a check of who may
+ * pass it: the provisioner makes that check before it sends the role, and does not make it for a
+ * role a rollback puts back. The insights key is judged by the service, which refuses one it
+ * cannot use, as the cluster API does.
  */
 record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSnapshot, List<String> logExports,
                             Boolean performanceInsightsEnabled, Integer performanceInsightsRetentionPeriod,
                             String databaseInsightsMode, DbClusterEngineSettings engineSettings,
-                            Integer monitoringInterval, String monitoringRoleArn) {
+                            Integer monitoringInterval, String monitoringRoleArn,
+                            String performanceInsightsKmsKeyId) {
 
-    static final DbClusterApiSettings NONE =
-            new DbClusterApiSettings(null, null, null, null, null, null, DbClusterEngineSettings.NONE, null, null);
+    static final DbClusterApiSettings NONE = new DbClusterApiSettings(
+            null, null, null, null, null, null, DbClusterEngineSettings.NONE, null, null, null);
 
     /** Not {@code settings}: an instance's rollback record keeps its stored settings under that name. */
     private static final String KEY = "clusterSettings";
 
     DbClusterMonitoringSettings monitoring() {
         return new DbClusterMonitoringSettings(monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
-                performanceInsightsRetentionPeriod, databaseInsightsMode);
+                performanceInsightsRetentionPeriod, databaseInsightsMode, performanceInsightsKmsKeyId);
     }
 
     /**
      * Refuses what the API refuses, before anything is created or changed: a retention period outside
      * its range, and Performance Insights or Database Insights values that are invalid on their own or
      * with the ones the cluster has ({@code create}: a cluster with none), and engine settings the
-     * database {@code engine} does not take.
+     * database {@code engine} does not take, and an insights key the account cannot use.
      */
     void validate(RdsService rds, String region, String id, boolean create, String engine) {
         if (backupRetentionPeriod != null) {
@@ -54,6 +57,7 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
         }
         if (create) {
             RdsService.validateNewClusterMonitoringSettings(monitoring);
+            rds.requireClusterInsightsKey(region, monitoring);
         } else {
             rds.validateClusterMonitoringSettings(region, id, monitoring);
         }
@@ -118,6 +122,7 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
             node.put("monitoringInterval", monitoringInterval);
         }
         putText(node, "monitoringRoleArn", monitoringRoleArn);
+        putText(node, "performanceInsightsKmsKeyId", performanceInsightsKmsKeyId);
     }
 
     private static void putText(ObjectNode node, String name, String value) {
@@ -160,6 +165,7 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                         node.has("iops") ? JsonNodes.intValue(node.get("iops")) : null,
                         text(node, "dbClusterInstanceClass")),
                 node.has("monitoringInterval") ? JsonNodes.intValue(node.get("monitoringInterval")) : null,
-                text(node, "monitoringRoleArn"));
+                text(node, "monitoringRoleArn"),
+                text(node, "performanceInsightsKmsKeyId"));
     }
 }

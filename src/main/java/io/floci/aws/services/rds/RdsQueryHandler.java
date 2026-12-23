@@ -1528,6 +1528,7 @@ public class RdsQueryHandler {
                     ? vpcSecurityGroupIds(params) : null;
             DbClusterMonitoringSettings monitoring = clusterMonitoringSettings(params);
             monitoring.validate();
+            service.requireClusterInsightsKey(region, monitoring);
             DbClusterEngineSettings engineSettings = clusterEngineSettings(params);
             engineSettings.validate(engine);
             List<String> availabilityZones = service.requireClusterAvailabilityZones(region, dbSubnetGroupName,
@@ -1603,7 +1604,8 @@ public class RdsQueryHandler {
                 params.getFirst("MonitoringRoleArn"),
                 parseOptionalBoolean(params, "EnablePerformanceInsights"),
                 parseIntegerParam(params, "PerformanceInsightsRetentionPeriod"),
-                params.getFirst("DatabaseInsightsMode"));
+                params.getFirst("DatabaseInsightsMode"),
+                params.getFirst("PerformanceInsightsKMSKeyId"));
     }
 
     /** The storage, network, backtrack and lifecycle members of a Create/ModifyDBCluster. */
@@ -4014,6 +4016,9 @@ public class RdsQueryHandler {
             xml.elem("MonitoringRoleArn", c.getMonitoringRoleArn());
         }
         xml.elem("PerformanceInsightsEnabled", c.isPerformanceInsightsEnabled());
+        if (c.isPerformanceInsightsEnabled() && c.getPerformanceInsightsKmsKeyId() != null) {
+            xml.elem("PerformanceInsightsKMSKeyId", c.getPerformanceInsightsKmsKeyId());
+        }
         if (c.isPerformanceInsightsEnabled() && c.getPerformanceInsightsRetentionPeriod() != null) {
             xml.elem("PerformanceInsightsRetentionPeriod", c.getPerformanceInsightsRetentionPeriod());
         }

@@ -347,7 +347,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", true,
                 List.of("postgresql"), null);
         verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster",
-                new DbClusterMonitoringSettings(null, null, true, 31, "standard"), true);
+                new DbClusterMonitoringSettings(null, null, true, 31, "standard", null), true);
     }
 
     @Test
@@ -2837,7 +2837,7 @@ class RdsCfnProvisionerTest {
                         + "\"PerformanceInsightsEnabled\":true}");
 
         assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
-        DbClusterMonitoringSettings insights = new DbClusterMonitoringSettings(null, null, true, null, null);
+        DbClusterMonitoringSettings insights = new DbClusterMonitoringSettings(null, null, true, null, null, null);
         verify(rdsService).validateClusterMonitoringSettings("us-east-1", "mycluster", insights);
         verify(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 14);
         verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", false,
@@ -2912,7 +2912,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", true,
                 List.of("postgresql"), null);
         verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster",
-                new DbClusterMonitoringSettings(null, null, false, null, null), false);
+                new DbClusterMonitoringSettings(null, null, false, null, null, null), false);
         assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
     }
 
@@ -3109,10 +3109,10 @@ class RdsCfnProvisionerTest {
             + OTHER_MONITORING_ROLE + "\"";
 
     private static final DbClusterMonitoringSettings DECLARED_MONITORING =
-            new DbClusterMonitoringSettings(60, MONITORING_ROLE, null, null, null);
+            new DbClusterMonitoringSettings(60, MONITORING_ROLE, null, null, null, null);
 
     private static final DbClusterMonitoringSettings OTHER_MONITORING_SETTINGS =
-            new DbClusterMonitoringSettings(30, OTHER_MONITORING_ROLE, null, null, null);
+            new DbClusterMonitoringSettings(30, OTHER_MONITORING_ROLE, null, null, null, null);
 
     private void verifyNoClusterCreated() {
         verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(),
@@ -3144,7 +3144,7 @@ class RdsCfnProvisionerTest {
 
         assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
         verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster",
-                new DbClusterMonitoringSettings(0, null, null, null, null), true);
+                new DbClusterMonitoringSettings(0, null, null, null, null, null), true);
         verify(operationCaller, never()).requireMayPassRoles(anyString(), anyMap(), anyString());
     }
 
@@ -3280,7 +3280,115 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
     }
 
-    private static final String ROLE_A = "arn:aws:iam::000000000000:role/rds-s3-import";
+    private static final String INSIGHTS_KEY = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+
+    private static AwsException keyNotAccessible() {
+        return new AwsException("KMSKeyNotAccessibleFault", "The specified KMS key [" + INSIGHTS_KEY
+                + "] does not exist, is not enabled or you do not have permissions to access it.", 400);
+    }
+
+    private static final String OTHER_INSIGHTS_KEY = "alias/insights-two";
+
+    private static final String INSIGHTS = "\"PerformanceInsightsEnabled\":true,\"PerformanceInsightsKmsKeyId\":\""
+            + INSIGHTS_KEY + "\"";
+
+    private static final DbClusterMonitoringSettings INSIGHTS_SETTINGS =
+            new DbClusterMonitoringSettings(null, null, true, null, null, INSIGHTS_KEY);
+
+    private static final DbClusterMonitoringSettings OTHER_INSIGHTS_SETTINGS =
+            new DbClusterMonitoringSettings(null, null, true, null, null, OTHER_INSIGHTS_KEY);
+
+    @Test
+    void dbClusterSendsThePerformanceInsightsKeyAtCreateOnceTheServiceHasCheckedIt() {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + "," + INSIGHTS + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        InOrder order = inOrder(rdsService);
+        order.verify(rdsService).requireClusterInsightsKey("us-east-1", INSIGHTS_SETTINGS);
+        order.verify(rdsService).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(),
+                any(), any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                anyBoolean(), any(), anyBoolean(), any(), any());
+        order.verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster", INSIGHTS_SETTINGS, true);
+    }
+
+    @Test
+    void dbClusterWhoseInsightsKeyTheServiceRefusesFailsBeforeItIsCreated() {
+        createDbClusterEchoesRequestedId();
+        doThrow(keyNotAccessible()).when(rdsService)
+                .requireClusterInsightsKey(any(), any());
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + "," + INSIGHTS + "}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertTrue(r.getStatusReason().contains("does not exist, is not enabled"), r.getStatusReason());
+        verifyNoClusterCreated();
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void dbClusterWithABlankInsightsKeyDeclaresNoKeyAndStoresNoMonitoringSetting() {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster",
+                "{" + CLUSTER_BASE + ",\"PerformanceInsightsKmsKeyId\":\"\"}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService, never()).requireClusterInsightsKey(any(), any());
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void anUpdateSendsTheInsightsKeyTheNewTemplateDeclaresOnceTheServiceHasCheckedIt() {
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "}", "{" + CLUSTER_BASE + "," + INSIGHTS + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        InOrder order = inOrder(rdsService);
+        order.verify(rdsService).validateClusterMonitoringSettings("us-east-1", "mycluster", INSIGHTS_SETTINGS);
+        order.verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster", INSIGHTS_SETTINGS, false);
+    }
+
+    @Test
+    void anUpdateWithAnInsightsKeyTheServiceRefusesChangesNothing() {
+        doThrow(keyNotAccessible()).when(rdsService)
+                .validateClusterMonitoringSettings(any(), any(), any());
+
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\"," + INSIGHTS + "}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService, never()).modifyDbCluster(any(), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void anUpdateThatLeavesOutTheDeclaredInsightsKeyLeavesItAsItIs() {
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "," + INSIGHTS + "}", "{" + CLUSTER_BASE + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void aRollbackPutsBackTheInsightsKeyThePreviousTemplateDeclaredWithoutCheckingItAgain() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class),
+                "{" + CLUSTER_BASE + "," + INSIGHTS + "}",
+                "{" + CLUSTER_BASE + ",\"PerformanceInsightsEnabled\":true,\"PerformanceInsightsKmsKeyId\":\""
+                        + OTHER_INSIGHTS_KEY + "\"}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        Mockito.clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster", INSIGHTS_SETTINGS, false);
+        verify(rdsService, never()).setClusterMonitoringSettings("us-east-1", "mycluster", OTHER_INSIGHTS_SETTINGS,
+                false);
+        verify(rdsService, never()).requireClusterInsightsKey(any(), any());
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+    }
+
+    private static final String ROLE_A ="arn:aws:iam::000000000000:role/rds-s3-import";
 
     private static final String ROLE_B = "arn:aws:iam::000000000000:role/rds-s3-export";
 

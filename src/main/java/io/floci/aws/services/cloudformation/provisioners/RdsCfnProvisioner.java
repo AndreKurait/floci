@@ -1736,7 +1736,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         parseOptionalIntProp(props, "Iops", engine),
                         resolveOptional(props, "DBClusterInstanceClass", engine)),
                 parseOptionalIntProp(props, "MonitoringInterval", engine),
-                blankToNull(resolveOptional(props, "MonitoringRoleArn", engine)));
+                blankToNull(resolveOptional(props, "MonitoringRoleArn", engine)),
+                blankToNull(resolveOptional(props, "PerformanceInsightsKmsKeyId", engine)));
     }
 
     /**
