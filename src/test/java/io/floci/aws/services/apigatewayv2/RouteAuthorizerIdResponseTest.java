@@ -292,6 +292,105 @@ class RouteAuthorizerIdResponseTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"NONE", "AWS_IAM", "CUSTOM"})
+    void updateRouteRefusesScopesThatItsAuthorizationDoesNotCheck(String authorizationType) {
+        String apiId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"authz-route-update-scope-type","protocolType":"HTTP"}
+                        """)
+                .when().post("/v2/apis")
+                .then().statusCode(201)
+                .extract().path("apiId");
+        String routeId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"GET /update-scoped","authorizationType":"JWT","authorizerId":"auth-1"}
+                        """)
+                .when().post("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(201)
+                .extract().path("routeId");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"authorizationType":"%s","authorizerId":"auth-1","authorizationScopes":["orders/read"]}
+                        """.formatted(authorizationType))
+                .when().patch("/v2/apis/" + apiId + "/routes/" + routeId)
+                .then().statusCode(400)
+                .body("message", equalTo("Invalid Route authorization type specified. Authorization Scopes are only "
+                        + "valid for COGNITO_USER_POOLS and JWT authorization types"));
+
+        given()
+                .when().get("/v2/apis/" + apiId + "/routes/" + routeId)
+                .then().statusCode(200)
+                .body("authorizationType", equalTo("JWT"));
+    }
+
+    @Test
+    void updateRouteRefusesScopesGivenToARouteThatIsNotJwt() {
+        String apiId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"authz-route-update-scope-only","protocolType":"HTTP"}
+                        """)
+                .when().post("/v2/apis")
+                .then().statusCode(201)
+                .extract().path("apiId");
+        String routeId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"GET /open","authorizationType":"NONE"}
+                        """)
+                .when().post("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(201)
+                .extract().path("routeId");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"authorizationScopes":["orders/read"]}
+                        """)
+                .when().patch("/v2/apis/" + apiId + "/routes/" + routeId)
+                .then().statusCode(400);
+
+        given()
+                .when().get("/v2/apis/" + apiId + "/routes/" + routeId)
+                .then().statusCode(200)
+                .body("authorizationType", equalTo("NONE"));
+    }
+
+    @Test
+    void updateRouteLeavingJwtClearsItsScopesTogether() {
+        // The scopes go with the type they are checked for: a route moved off JWT in the same update may drop them.
+        String apiId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"authz-route-update-leave-jwt","protocolType":"HTTP"}
+                        """)
+                .when().post("/v2/apis")
+                .then().statusCode(201)
+                .extract().path("apiId");
+        String routeId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"GET /leaving","authorizationType":"JWT","authorizerId":"auth-1","authorizationScopes":["orders/read"]}
+                        """)
+                .when().post("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(201)
+                .extract().path("routeId");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"authorizationType":"NONE","authorizationScopes":[]}
+                        """)
+                .when().patch("/v2/apis/" + apiId + "/routes/" + routeId)
+                .then().statusCode(200)
+                .body("authorizationType", equalTo("NONE"));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"JWT", "CUSTOM"})
     void createRouteRefusesAJwtOrCustomRouteThatNamesNoAuthorizer(String authorizationType) {
         // Such a route has no authorizer to check a request with, so it would be served with no check.
