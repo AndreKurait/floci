@@ -108,6 +108,73 @@ class CloudFormationPolicyResourceMoveIntegrationTest {
         assertThrows(NoSuchEntityException.class, () -> rolePolicy());
     }
 
+    @Test
+    void removingAPolicyResourceTakesOffAPolicyThatWasEditedMeanwhile() {
+        Stack created = stack.create(template("Old", "AllowOld", "Allow"));
+        String topicArn = output(created, "TopicArn");
+        String queueUrl = output(created, "QueueUrl");
+        String bucket = stack.name() + "-b";
+        // AddPermission and PutBucketPolicy rewrite the whole policy, PutRolePolicy replaces the document.
+        stack.client(SnsClient.builder()).addPermission(request -> request.topicArn(topicArn).label("AddedByHand")
+                .awsAccountIds("000000000000").actionNames("Publish"));
+        stack.client(SqsClient.builder()).addPermission(request -> request.queueUrl(queueUrl).label("AddedByHand")
+                .awsAccountIds("000000000000").actions("SendMessage"));
+        stack.client(S3Client.builder()).putBucketPolicy(request -> request.bucket(bucket).policy("""
+                {"Version": "2012-10-17", "Statement": [{"Sid": "AddedByHand", "Effect": "Allow",
+                  "Principal": {"AWS": "arn:aws:iam::000000000000:root"}, "Action": "s3:GetObject",
+                  "Resource": "arn:aws:s3:::%s/*"}]}""".formatted(bucket)));
+        stack.client(IamClient.builder()).putRolePolicy(request -> request.roleName(stack.name() + "-r")
+                .policyName("shared").policyDocument("""
+                        {"Version": "2012-10-17", "Statement": [{"Sid": "AddedByHand", "Effect": "Allow",
+                          "Action": "s3:GetObject", "Resource": "*"}]}"""));
+
+        stack.update(template(null, null, null), "UPDATE_COMPLETE");
+
+        // Catches: a removed policy resource leaving the policy it wrote, as somebody else's rewrite of it, on a
+        // topic, queue, bucket and role the stack no longer holds a policy resource for.
+        assertFalse(topicPolicy(topicArn).contains("AddedByHand"), topicPolicy(topicArn));
+        assertEquals("", queuePolicy(queueUrl));
+        S3Exception noPolicy = assertThrows(S3Exception.class, () -> bucketPolicy(bucket));
+        assertEquals(404, noPolicy.statusCode());
+        assertThrows(NoSuchEntityException.class, () -> rolePolicy());
+    }
+
+    @Test
+    void anUpdateThatDropsARoleTakesItsPolicyOffAlthoughAPutRolePolicyReplacedIt() {
+        stack.create(twoRoles("[{\"Ref\": \"RoleA\"}, {\"Ref\": \"RoleB\"}]"));
+        IamClient iam = stack.client(IamClient.builder());
+        iam.putRolePolicy(request -> request.roleName(stack.name() + "-rb").policyName("shared").policyDocument("""
+                {"Version": "2012-10-17", "Statement": [{"Sid": "AddedByHand", "Effect": "Allow",
+                  "Action": "s3:GetObject", "Resource": "*"}]}"""));
+
+        stack.update(twoRoles("[{\"Ref\": \"RoleA\"}]"), "UPDATE_COMPLETE");
+
+        // Catches: an update that drops a role leaving the policy on it, because the document there is no longer
+        // the one the resource wrote, so the role keeps permissions the stack does not own.
+        assertThrows(NoSuchEntityException.class,
+                () -> iam.getRolePolicy(request -> request.roleName(stack.name() + "-rb").policyName("shared")));
+        assertTrue(iam.getRolePolicy(request -> request.roleName(stack.name() + "-ra").policyName("shared"))
+                .policyDocument().contains("AllowAll"));
+    }
+
+    private String twoRoles(String roles) {
+        return """
+                {"Resources": {
+                  "RoleA": {"Type": "AWS::IAM::Role", "Properties": {"RoleName": "%1$s-ra",
+                    "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                      "Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"},
+                      "Action": "sts:AssumeRole"}]}}},
+                  "RoleB": {"Type": "AWS::IAM::Role", "Properties": {"RoleName": "%1$s-rb",
+                    "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                      "Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"},
+                      "Action": "sts:AssumeRole"}]}}},
+                  "Policy": {"Type": "AWS::IAM::Policy", "Properties": {
+                    "PolicyName": "shared", "Roles": %2$s,
+                    "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                      "Sid": "AllowAll", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}}
+                }}""".formatted(stack.name(), roles);
+    }
+
     private String template(String policyName, String sid, String effect) {
         String policies = policyName == null ? "" : POLICIES.formatted(policyName, sid, effect, stack.name());
         return TEMPLATE.formatted(stack.name(), policies);

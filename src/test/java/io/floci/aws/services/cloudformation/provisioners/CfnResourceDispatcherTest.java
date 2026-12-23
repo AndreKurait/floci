@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -371,6 +372,50 @@ class CfnResourceDispatcherTest {
 
         verify(owner).delete(resource, "us-east-1");
         verify(owner, never()).delete(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void deleteHandsTheOwnerThePeersItWasGiven() {
+        CfnResourceProvisioner owner = mock(CfnResourceProvisioner.class);
+        when(registry.forType(TYPE)).thenReturn(Optional.of(owner));
+        StackResource resource = new StackResource();
+        resource.setResourceType(TYPE);
+        resource.setPhysicalId("thing-1");
+        StackResource peer = new StackResource();
+        peer.setResourceType(TYPE);
+        peer.setPhysicalId("thing-2");
+
+        dispatcher.delete(resource, "us-east-1", List.of(peer));
+
+        verify(owner).delete(resource, "us-east-1", List.of(peer));
+        verify(owner, never()).delete(resource, "us-east-1");
+    }
+
+    /** Only a peer still in the stack that kept a claim on what it wrote can keep a policy from being taken off. */
+    @Test
+    void claimingPeersAreTheOtherResourcesStillInTheStackThatKeptAClaim() {
+        StackResource resource = claimingResource("Old", "CREATE_COMPLETE", true);
+        StackResource claiming = claimingResource("New", "UPDATE_COMPLETE", true);
+        StackResource unclaiming = claimingResource("Plain", "CREATE_COMPLETE", false);
+        StackResource deleted = claimingResource("Gone", "DELETE_COMPLETE", true);
+
+        List<StackResource> peers = dispatcher.claimingPeers(resource,
+                List.of(resource, claiming, unclaiming, deleted));
+
+        assertEquals(List.of(claiming), peers);
+    }
+
+    private static StackResource claimingResource(String logicalId, String status, boolean claims) {
+        StackResource resource = new StackResource();
+        resource.setLogicalId(logicalId);
+        resource.setResourceType(TYPE);
+        resource.setPhysicalId(logicalId.toLowerCase());
+        resource.setStatus(status);
+        resource.setAttributes(new HashMap<>());
+        if (claims) {
+            resource.getAttributes().put(CfnWrittenPolicy.CLAIMS_ATTR, "digest\tkey");
+        }
+        return resource;
     }
 
     /** A stack made while its type was a stub has nothing in the service, which could refuse the stub's id. */

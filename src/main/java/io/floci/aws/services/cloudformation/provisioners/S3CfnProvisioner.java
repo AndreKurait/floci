@@ -23,6 +23,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -85,8 +86,6 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
 
     private static final String BUCKET = "AWS::S3::Bucket";
     private static final String BUCKET_POLICY = "AWS::S3::BucketPolicy";
-    /** Digest of the document the bucket policy wrote, so that deleting it leaves a bucket another policy took over. */
-    private static final String POLICY_WRITTEN_ATTR = "__FlociBucketPolicyWritten";
     private static final String RETENTION_POINTER = "#/ObjectLockConfiguration/Rule/DefaultRetention";
     private static final String BUCKET_OWNER_ENFORCED_CONTROLS = new XmlBuilder()
             .start("OwnershipControls", AwsNamespaces.S3).start("Rule")
@@ -1232,30 +1231,42 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         JsonNode document = declared(props, "PolicyDocument");
         if (bucketName == null || bucketName.isBlank()) {
             r.setPhysicalId(ctx.isUpdate() ? ctx.priorPhysicalId() : r.getLogicalId());
+            CfnWrittenPolicy.claim(r.getAttributes(), List.of(), null);
             return;
         }
         r.setPhysicalId(bucketName);
         if (document == null) {
+            CfnWrittenPolicy.claim(r.getAttributes(), List.of(), null);
             return;
         }
         String policy = ctx.engine().resolveJsonAttribute(document);
         s3Service.putBucketPolicy(bucketName, policy);
-        r.getAttributes().put(POLICY_WRITTEN_ATTR, CfnWrittenPolicy.record(policy));
+        CfnWrittenPolicy.claim(r.getAttributes(), List.of(bucketKey(bucketName)), policy);
+    }
+
+    /** The key a bucket policy resource claims a bucket by. */
+    private static String bucketKey(String bucketName) {
+        return "bucket:" + bucketName;
     }
 
     /**
-     * A bucket policy that recorded what it wrote clears the bucket only while the bucket still holds it. A
-     * stack update that moves a bucket to a new policy resource writes the new one first, and the delete of the
-     * old must not take it off. The delete of a replaced policy (the id only) cannot tell and clears as before.
+     * A bucket policy clears the bucket unless another policy resource of the stack wrote the policy the bucket
+     * holds. A stack update that moves a bucket to a new policy resource writes the new one first, and the delete of
+     * the old must not take it off ({@link CfnWrittenPolicy}). The delete of a replaced policy (the id only) cannot
+     * tell and clears as before.
      */
     @Override
     public void delete(StackResource resource, String region) {
+        delete(resource, region, List.of());
+    }
+
+    @Override
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
         String bucketName = resource.getPhysicalId();
-        String written = resource.getAttributes() == null ? null : resource.getAttributes().get(POLICY_WRITTEN_ATTR);
-        if (BUCKET_POLICY.equals(resource.getResourceType()) && written != null && isSet(bucketName)) {
-            CfnWrittenPolicy.clearIfHeld("S3 bucket policy", bucketName, written,
-                    () -> currentBucketPolicy(bucketName), () -> s3Service.deleteBucketPolicy(bucketName),
-                    "NoSuchBucket");
+        if (BUCKET_POLICY.equals(resource.getResourceType()) && isSet(bucketName) && !peers.isEmpty()) {
+            CfnWrittenPolicy.clearUnlessClaimed("S3 bucket policy", bucketName, bucketKey(bucketName),
+                    CfnWrittenPolicy.attributesOf(peers), () -> currentBucketPolicy(bucketName),
+                    () -> s3Service.deleteBucketPolicy(bucketName), "NoSuchBucket");
             return;
         }
         delete(resource.getResourceType(), bucketName, region);

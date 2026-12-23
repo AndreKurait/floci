@@ -15,6 +15,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -524,13 +525,34 @@ public class CfnResourceDispatcher {
      * beats the {@code Custom::} fallback the registry applies.
      */
     public void delete(StackResource resource, String region) {
+        delete(resource, region, null);
+    }
+
+    /**
+     * The resources of {@code stackResources} that {@code resource} has to ask before it takes a policy off a target:
+     * those still in the stack, other than itself, that kept a claim on what they wrote (see
+     * {@link CfnWrittenPolicy}). Empty for almost every resource.
+     */
+    public List<StackResource> claimingPeers(StackResource resource, Collection<StackResource> stackResources) {
+        return CfnWrittenPolicy.claimingPeers(resource, stackResources);
+    }
+
+    /**
+     * As {@link #delete(StackResource, String)}, with the claiming peers of the resource, for a provisioner that
+     * leaves what another of them took over (a policy resource whose target an update moved to a new one).
+     */
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
         if (isStub(resource.getPhysicalId(), resource.getAttributes())) {
             return;
         }
         String resourceType = resource.getResourceType();
         CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
         if (owner != null) {
-            owner.delete(resource, region);
+            if (peers == null) {
+                owner.delete(resource, region);
+            } else {
+                owner.delete(resource, region, peers);
+            }
             return;
         }
         if (registry.isServiceDisabled(resourceType)

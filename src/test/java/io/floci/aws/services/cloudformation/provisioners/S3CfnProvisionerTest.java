@@ -1492,12 +1492,52 @@ class S3CfnProvisionerTest {
         StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
         StackResource replacement = provisionBucketPolicy("NewPolicy", "2012-10-17");
 
-        provisioner.delete(old, REGION);
+        provisioner.delete(old, REGION, List.of(replacement));
 
         assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
         verify(s3, never()).deleteBucketPolicy("b");
         provisioner.delete(replacement, REGION);
         assertFalse(held.containsKey("b"));
+    }
+
+    /** PutBucketPolicy replaces the whole policy, so what the bucket holds is no longer the text the resource wrote. */
+    @Test
+    void deletingABucketPolicyClearsABucketAPutBucketPolicyEditedMeanwhile() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource r = provisionBucketPolicy("Policy", "2012-10-17");
+        held.put("b", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PutByHand\"}]}");
+
+        provisioner.delete(r, REGION);
+
+        assertFalse(held.containsKey("b"));
+    }
+
+    /** The bucket moved to a replacement, and then somebody edited what the replacement wrote: nothing owns it. */
+    @Test
+    void deletingABucketPolicyClearsAMovedBucketThatWasEditedSinceTheReplacementWroteIt() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource replacement = provisionBucketPolicy("NewPolicy", "2012-10-17");
+        held.put("b", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PutByHand\"}]}");
+
+        provisioner.delete(old, REGION, List.of(replacement));
+
+        assertFalse(held.containsKey("b"));
+    }
+
+    @Test
+    void deletingABucketPolicyClearsABucketNoPeerClaims() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource peer = resource("OtherPolicy", "AWS::S3::BucketPolicy");
+        provisioner.provision(peer, props("""
+                {"Bucket": "other", "PolicyDocument": {"Version": "2012-10-17"}}
+                """), ctx);
+
+        provisioner.delete(old, REGION, List.of(peer));
+
+        assertFalse(held.containsKey("b"));
+        assertTrue(held.containsKey("other"));
     }
 
     @Test
@@ -1511,26 +1551,29 @@ class S3CfnProvisionerTest {
         verify(s3).deleteBucketPolicy("b");
     }
 
-    /** A resource stored before the record was kept has nothing to compare, and clears as it always did. */
+    /** A resource stored before claims were kept, and a peer stored like it, have nothing to compare: clear as always. */
     @Test
-    void aBucketPolicyFromBeforeItsRecordClearsItsBucketWhateverItHolds() {
+    void aBucketPolicyFromBeforeItsClaimsClearsItsBucketWhateverItHolds() {
         Map<String, String> held = bucketPolicyStore();
         held.put("b", "{\"Version\":\"2012-10-17\"}");
         StackResource legacy = resource("Policy", "AWS::S3::BucketPolicy");
         legacy.setPhysicalId("b");
+        StackResource legacyPeer = resource("Peer", "AWS::S3::BucketPolicy");
+        legacyPeer.setPhysicalId("b");
 
-        provisioner.delete(legacy, REGION);
+        provisioner.delete(legacy, REGION, List.of(legacyPeer));
 
         assertFalse(held.containsKey("b"));
     }
 
     @Test
-    void deletingABucketPolicyOfAVanishedBucketIsToleratedWhenItWasRecorded() {
+    void deletingABucketPolicyOfAVanishedBucketIsToleratedWhileAPeerClaimsIt() {
         bucketPolicyStore();
-        StackResource r = provisionBucketPolicy("Policy", "2012-10-17");
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource peer = provisionBucketPolicy("NewPolicy", "2012-10-17");
         when(s3.getBucketPolicy("b")).thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
 
-        assertDoesNotThrow(() -> provisioner.delete(r, REGION));
+        assertDoesNotThrow(() -> provisioner.delete(old, REGION, List.of(peer)));
 
         verify(s3, never()).deleteBucketPolicy("b");
     }

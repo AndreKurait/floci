@@ -1191,6 +1191,17 @@ public class CloudFormationTemplateEngine {
         return resourceAttributes.get(logicalId);
     }
 
+    /**
+     * The attributes of every resource of the stack but {@code logicalId}, as this deployment has them: what an
+     * update already provisioned is as it now stands, the rest as the update started. A policy resource reads the
+     * claims its peers kept there before it takes a policy off a target.
+     */
+    public List<Map<String, String>> attributesOfOtherResources(String logicalId) {
+        return resourceAttributes.entrySet().stream()
+                .filter(entry -> !entry.getKey().equals(logicalId) && entry.getValue() != null)
+                .map(Map.Entry::getValue).toList();
+    }
+
     private Map<String, String> findAttributeSource(String logicalId, String attrName) {
         Map<String, String> attributes = resourceAttributes.get(logicalId);
         // Provisioners keep private state under __Floci keys; AWS resolves no such attribute.

@@ -1207,7 +1207,7 @@ class SnsCfnProvisionerTest {
         StackResource old = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
         StackResource replacement = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "DenyPublish", "Deny"));
 
-        provisioner.delete(old, REGION);
+        provisioner.delete(old, REGION, List.of(replacement));
 
         assertTrue(held.get(TOPIC_ARN).contains("DenyPublish"), held.get(TOPIC_ARN));
         verify(sns, never()).setTopicAttributes(TOPIC_ARN, "Policy", "", REGION);
@@ -1226,9 +1226,47 @@ class SnsCfnProvisionerTest {
         assertEquals("", held.get(TOPIC_ARN));
     }
 
-    /** A resource stored before the record was kept has nothing to compare, and resets as it always did. */
+    /** AddPermission rewrites the whole policy, so what the topic holds is no longer the text the resource wrote. */
     @Test
-    void aTopicPolicyFromBeforeItsRecordResetsItsTopicsWhateverTheyHold() {
+    void deletingATopicPolicyResetsATopicAnAddPermissionEditedMeanwhile() {
+        Map<String, String> held = topicPolicyStore();
+        StackResource r = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
+        held.put(TOPIC_ARN, held.get(TOPIC_ARN).replace("AllowPublish", "AllowPublish-and-another-statement"));
+
+        provisioner.delete(r, REGION);
+
+        assertEquals("", held.get(TOPIC_ARN));
+    }
+
+    /** The topic moved to a replacement, and then somebody edited what the replacement wrote: nothing owns it. */
+    @Test
+    void deletingATopicPolicyResetsAMovedTopicThatWasEditedSinceTheReplacementWroteIt() {
+        Map<String, String> held = topicPolicyStore();
+        StackResource old = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
+        StackResource replacement = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "DenyPublish", "Deny"));
+        held.put(TOPIC_ARN, held.get(TOPIC_ARN).replace("DenyPublish", "DenyPublish-and-another-statement"));
+
+        provisioner.delete(old, REGION, List.of(replacement));
+
+        assertEquals("", held.get(TOPIC_ARN));
+    }
+
+    @Test
+    void deletingATopicPolicyResetsATopicNoPeerClaims() {
+        String other = "arn:aws:sns:us-east-1:000000000000:other";
+        Map<String, String> held = topicPolicyStore();
+        StackResource old = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
+        StackResource peer = provision("AWS::SNS::TopicPolicy", topicPolicy(other, "DenyPublish", "Deny"));
+
+        provisioner.delete(old, REGION, List.of(peer));
+
+        assertEquals("", held.get(TOPIC_ARN));
+        assertTrue(held.get(other).contains("DenyPublish"), held.get(other));
+    }
+
+    /** A resource stored before claims were kept, and a peer stored like it, have nothing to compare: reset as always. */
+    @Test
+    void aTopicPolicyFromBeforeItsClaimsResetsItsTopicsWhateverTheyHold() {
         Map<String, String> held = topicPolicyStore();
         held.put(TOPIC_ARN, "{\"Statement\":[{\"Sid\":\"Other\"}]}");
         StackResource legacy = new StackResource();
@@ -1236,8 +1274,13 @@ class SnsCfnProvisionerTest {
         legacy.setResourceType("AWS::SNS::TopicPolicy");
         legacy.setPhysicalId("topic-policy-abc12345");
         legacy.setAttributes(new HashMap<>(Map.of("__FlociTopicPolicyTopics", TOPIC_ARN)));
+        StackResource legacyPeer = new StackResource();
+        legacyPeer.setLogicalId("Peer");
+        legacyPeer.setResourceType("AWS::SNS::TopicPolicy");
+        legacyPeer.setPhysicalId("topic-policy-def67890");
+        legacyPeer.setAttributes(new HashMap<>(Map.of("__FlociTopicPolicyTopics", TOPIC_ARN)));
 
-        provisioner.delete(legacy, REGION);
+        provisioner.delete(legacy, REGION, List.of(legacyPeer));
 
         assertEquals("", held.get(TOPIC_ARN));
     }
@@ -1248,7 +1291,8 @@ class SnsCfnProvisionerTest {
         String b = "arn:aws:sns:us-east-1:000000000000:b";
         Map<String, String> held = topicPolicyStore();
         StackResource first = provision("AWS::SNS::TopicPolicy", topicPolicy(a, "AllowPublish", "Allow"));
-        provision("AWS::SNS::TopicPolicy", topicPolicy(a, "DenyPublish", "Deny"));
+        StackResource second = provision("AWS::SNS::TopicPolicy", topicPolicy(a, "DenyPublish", "Deny"));
+        when(engine.attributesOfOtherResources(anyString())).thenReturn(List.of(second.getAttributes()));
 
         provisioner.provision(first, props(topicPolicy(b, "AllowPublish", "Allow")),
                 new ProvisionContext(engine, REGION, "000000000000", "my-stack", first.getPhysicalId()));
@@ -1256,6 +1300,22 @@ class SnsCfnProvisionerTest {
         assertTrue(held.get(a).contains("DenyPublish"), held.get(a));
         assertTrue(held.get(b).contains("AllowPublish"), held.get(b));
         verify(sns, never()).setTopicAttributes(a, "Policy", "", REGION);
+    }
+
+    @Test
+    void aTopicLeavingAPolicyIsResetWhenItWasEditedSinceTheOtherResourceWroteIt() {
+        String a = "arn:aws:sns:us-east-1:000000000000:a";
+        String b = "arn:aws:sns:us-east-1:000000000000:b";
+        Map<String, String> held = topicPolicyStore();
+        StackResource first = provision("AWS::SNS::TopicPolicy", topicPolicy(a, "AllowPublish", "Allow"));
+        StackResource second = provision("AWS::SNS::TopicPolicy", topicPolicy(a, "DenyPublish", "Deny"));
+        held.put(a, held.get(a).replace("DenyPublish", "DenyPublish-and-another-statement"));
+        when(engine.attributesOfOtherResources(anyString())).thenReturn(List.of(second.getAttributes()));
+
+        provisioner.provision(first, props(topicPolicy(b, "AllowPublish", "Allow")),
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", first.getPhysicalId()));
+
+        assertEquals("", held.get(a));
     }
 
     /** A rolled-back update puts back the policy it had written, so what the resource wrote is that policy again. */

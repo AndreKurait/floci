@@ -236,14 +236,12 @@ public class CfnIam {
     }
 
     /**
-     * Whether the role's policy {@code policyName} is the one {@code recorded} names, so that taking it off takes off
-     * what the resource wrote and not what another resource has put under the name since. Asked whatever enforcement
-     * is on, since it reads for the resource's own sake. A resource with no record, and a policy or role that is gone,
-     * hold: the delete is then made as it always was, and answers {@code NoSuchEntity} if it must.
+     * The document of the role's policy {@code policyName}, empty when the role or the policy is gone. A resource
+     * reads it before it takes the policy off, to leave one that another resource of the stack wrote
+     * ({@link CfnWrittenPolicy}). Asked whatever enforcement is on, since it reads for the resource's own sake.
      */
-    boolean roleHoldsWritten(String roleName, String policyName, String recorded) {
-        return recorded == null || held(() -> iam.getRolePolicy(roleName, policyName))
-                .map(document -> CfnWrittenPolicy.holds(recorded, document)).orElse(true);
+    Optional<String> rolePolicyDocument(String roleName, String policyName) {
+        return held(() -> iam.getRolePolicy(roleName, policyName));
     }
 
     void deleteRole(String roleName) {
@@ -407,10 +405,9 @@ public class CfnIam {
         return holds(() -> iam.getUser(userName), user -> document.equals(user.getInlinePolicies().get(policyName)));
     }
 
-    /** As {@link #roleHoldsWritten} for a user. */
-    boolean userHoldsWritten(String userName, String policyName, String recorded) {
-        return recorded == null || held(() -> iam.getUserPolicy(userName, policyName))
-                .map(document -> CfnWrittenPolicy.holds(recorded, document)).orElse(true);
+    /** As {@link #rolePolicyDocument} for a user. */
+    Optional<String> userPolicyDocument(String userName, String policyName) {
+        return held(() -> iam.getUserPolicy(userName, policyName));
     }
 
     /** The password is no part of what the permission is decided on, so the check is not given it. */
@@ -529,10 +526,9 @@ public class CfnIam {
                 group -> document.equals(group.getInlinePolicies().get(policyName)));
     }
 
-    /** As {@link #roleHoldsWritten} for a group. */
-    boolean groupHoldsWritten(String groupName, String policyName, String recorded) {
-        return recorded == null || held(() -> iam.getGroupPolicy(groupName, policyName))
-                .map(document -> CfnWrittenPolicy.holds(recorded, document)).orElse(true);
+    /** As {@link #rolePolicyDocument} for a group. */
+    Optional<String> groupPolicyDocument(String groupName, String policyName) {
+        return held(() -> iam.getGroupPolicy(groupName, policyName));
     }
 
     // Managed policies

@@ -12,6 +12,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -159,6 +160,15 @@ public interface CfnResourceProvisioner {
      */
     default void delete(StackResource resource, String region) {
         delete(resource.getResourceType(), resource.getPhysicalId(), region);
+    }
+
+    /**
+     * Delete with the other resources of the stack in hand, for a type that leaves what another resource of the
+     * stack took over, as a policy resource does when an update has moved its target to a new resource (see
+     * {@link CfnWrittenPolicy}). The peers are those still in the stack; the default ignores them.
+     */
+    default void delete(StackResource resource, String region, Collection<StackResource> peers) {
+        delete(resource, region);
     }
 
     /**
