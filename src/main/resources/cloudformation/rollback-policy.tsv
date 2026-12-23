@@ -6,7 +6,7 @@ AWS::ApiGateway::Authorizer	own
 AWS::ApiGateway::BasePathMapping	none:the update keeps a property the template drops
 AWS::ApiGateway::Deployment	none:no property is updated in place
 AWS::ApiGateway::DomainName	none:the update cannot clear every property
-AWS::ApiGateway::GatewayResponse	unchecked:replaying the previous properties is not checked yet
+AWS::ApiGateway::GatewayResponse	replay
 AWS::ApiGateway::Method	own
 AWS::ApiGateway::Model	own
 AWS::ApiGateway::RequestValidator	own
