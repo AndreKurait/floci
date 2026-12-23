@@ -6,6 +6,8 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.hamcrest.Matchers.equalTo;
 
 /** Exact code, message and status of the not-found, already-exists and invalid-state refusals. */
@@ -137,6 +139,35 @@ class EventBridgeErrorMessagesIntegrationTest {
                 + "000000000000:archive/emsg-gone\",\"EventStartTime\":1700000000,\"EventEndTime\":1700000100,"
                 + "\"Destination\":{\"Arn\":\"" + BUS_ARN + "default\"}}", "ValidationException",
                 "Parameter EventSourceArn is not valid. Reason: Archive emsg-gone does not exist.");
+    }
+
+    @Test
+    void aReplayGoesFromTheCallersArchiveToThatArchivesBusAlone() {
+        createBus("emsg-replay-bus");
+        createBus("emsg-replay-other");
+        createArchive("emsg-replay-arch", "emsg-replay-bus");
+        String archive = "arn:aws:events:us-east-1:000000000000:archive/emsg-replay-arch";
+        String crossBus = "Parameter Destination.Arn is not valid. Reason: Cross event bus replay is not permitted.";
+
+        for (String bus : List.of(BUS_ARN + "emsg-replay-other",
+                "arn:aws:events:us-east-1:111122223333:event-bus/emsg-replay-bus",
+                "arn:aws:events:eu-west-1:000000000000:event-bus/emsg-replay-bus")) {
+            refused("StartReplay", replayOf(archive, bus), "ValidationException", crossBus);
+        }
+        refused("StartReplay", replayOf(archive, "emsg-replay-bus"), "ValidationException",
+                "Parameter Destination.Arn is not valid. Reason: Must contain an event bus ARN.");
+        for (String anothers : List.of(archive.replace("000000000000", "111122223333"),
+                archive.replace("us-east-1", "eu-west-1"))) {
+            refused("StartReplay", replayOf(anothers, BUS_ARN + "emsg-replay-bus"), "ValidationException",
+                    "Parameter EventSourceArn is not valid. Reason: Archive emsg-replay-arch does not exist.");
+        }
+        ok("StartReplay", replayOf(archive, BUS_ARN + "emsg-replay-bus"));
+    }
+
+    private static String replayOf(String archiveArn, String busArn) {
+        return "{\"ReplayName\":\"emsg-replay\",\"EventSourceArn\":\"" + archiveArn
+                + "\",\"EventStartTime\":1700000000,\"EventEndTime\":1700000100,\"Destination\":{\"Arn\":\"" + busArn
+                + "\"}}";
     }
 
     @Test

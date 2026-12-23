@@ -3194,14 +3194,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
         // resolve archive
         String archiveName = archiveNameFromArn(eventSourceArn);
+        String accountId = regionResolver.getAccountId();
         Archive archive = archiveStore.get(archiveKey(region, archiveName))
+                .filter(stored -> accountId.equals(AwsArnUtils.accountOrDefault(eventSourceArn, accountId))
+                        && region.equals(AwsArnUtils.regionOrDefault(eventSourceArn, region)))
                 .orElseThrow(() -> EventBridgeErrors.replaySourceArchiveNotFound(archiveName));
+        requireArchivedBus(destinationArn, archive, region, accountId);
 
         List<ArchivedEvent> events = archivedEventStore
                 .get(archivedEventKey(region, archiveName))
                 .orElse(List.of());
-
-        String capturedAccountId = regionResolver.getAccountId();
 
         Replay replay = new Replay();
         replay.setReplayName(replayName);
@@ -3213,19 +3215,33 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         replay.setEventEndTime(eventEndTime);
         replay.setState(ReplayState.STARTING);
         replay.setReplayStartTime(clock.instant());
-        replay.setAccountId(capturedAccountId);
+        replay.setAccountId(accountId);
         replayStore.put(key, replay);
 
         replayDispatcher.dispatch(
                 replay,
                 events,
-                entries -> putEvents(entries, region, capturedAccountId),
-                (name, state) -> updateReplayStateForAccount(capturedAccountId, name, state, region),
-                time -> updateReplayLastReplayedForAccount(capturedAccountId, replayName, time, region)
+                entries -> putEvents(entries, region, accountId),
+                (name, state) -> updateReplayStateForAccount(accountId, name, state, region),
+                time -> updateReplayLastReplayedForAccount(accountId, replayName, time, region)
         );
 
         LOG.infov("Started replay: {0} from archive {1}", replayName, archiveName);
         return replay;
+    }
+
+    /**
+     * The EventBridge API reference on {@code ReplayDestination}: "You can replay events only to the event bus
+     * specified to create the archive", so another bus is refused, one of another account or Region too.
+     */
+    private void requireArchivedBus(String destinationArn, Archive archive, String region, String accountId) {
+        if (!isBusArn(destinationArn)) {
+            throw EventBridgeErrors.replayDestinationNotAllowed("Must contain an event bus ARN.");
+        }
+        eventBusArn(destinationArn, regionResolver.partitionForRegion(region), region, accountId)
+                .filter(archive.getEventSourceArn()::equals)
+                .orElseThrow(() -> EventBridgeErrors.replayDestinationNotAllowed(
+                        "Cross event bus replay is not permitted."));
     }
 
     public Replay describeReplay(String replayName, String region) {
