@@ -136,6 +136,23 @@ class LambdaFunctionS3ReadIamIntegrationTest extends LambdaS3ReadIamTestSupport 
         assertEquals(sha256(PACKAGE), sha256(offeredCode(OTHER_ACCOUNT, function)));
     }
 
+    /** A function deployed from another account's bucket follows its uploads, which S3 reports as the bucket's owner. */
+    @Test
+    void anUploadToAnotherAccountsBucketGivesTheFunctionsOwnerItsZipToo() throws Exception {
+        String bucket = bucketWithPackage(OTHER_ACCOUNT);
+        bucketPolicy(OTHER_ACCOUNT, bucket, statement("Allow", "{\"AWS\":\"" + ACCOUNT + "\"}", "s3:GetObject",
+                object(bucket)));
+        String function = "s3-function-" + suffix();
+        try (LambdaClient reader = lambda(user(policy(ALLOW_PUBLISH, ALLOW_READ)))) {
+            create(reader, function, bucket, null);
+        }
+
+        s3(OTHER_ACCOUNT, s3 -> s3.putObject(r -> r.bucket(bucket).key(KEY), RequestBody.fromBytes(NEWER)));
+
+        assertCode(ACCOUNT, function, NEWER);
+        assertEquals(sha256(NEWER), sha256(offeredCode(ACCOUNT, function)));
+    }
+
     /** What GetFunction offers for download. */
     private byte[] offeredCode(String account, String function) throws IOException, InterruptedException {
         String location;
