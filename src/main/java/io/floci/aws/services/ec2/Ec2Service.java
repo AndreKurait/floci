@@ -22261,18 +22261,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return callerAccountId();
     }
 
-    /** @param change changes the table and answers true, or leaves it as it is and answers false */
-    private void mutateVpcRouteTable(String region, String routeTableId, boolean holdsAttachmentTopology,
-                                     BooleanSupplier change) {
+    /**
+     * Whatever the target, the write holds the attachment topology lock: a transit gateway attachment can't
+     * disappear before it, and a VPC block can't be associated while the route is checked against the VPC's blocks
+     * and not stored yet.
+     *
+     * @param change changes the table and answers true, or leaves it as it is and answers false
+     */
+    private void mutateVpcRouteTable(String region, String routeTableId, BooleanSupplier change) {
         Object tableLock = lockFor(key(region, routeTableId));
-        if (!holdsAttachmentTopology) {
-            synchronized (tableLock) {
-                if (change.getAsBoolean()) {
-                    notifyCurrentRouteTable(region, routeTableId);
-                }
-            }
-            return;
-        }
         // Validate and persist before an attachment can disappear. Native route listeners can do I/O,
         // so release both monitors before notifying them, including when their stripes coincide.
         boolean changed;
@@ -22343,7 +22340,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         requireTransitGatewayIdForm(transitGatewayId);
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
         ensureDefaultResources(region);
-        mutateVpcRouteTable(region, routeTableId, transitGatewayId != null, () -> {
+        mutateVpcRouteTable(region, routeTableId, () -> {
             RouteTable current = getRequiredRouteTable(region, routeTableId);
             List<Route> next = new ArrayList<>(current.getRoutes());
             Route route = new Route(canonicalDestinationCidrBlock,
@@ -22465,7 +22462,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
 
         ensureDefaultResources(region);
-        mutateVpcRouteTable(region, routeTableId, transitGatewayId != null && !dryRun, () -> {
+        mutateVpcRouteTable(region, routeTableId, () -> {
             RouteTable current = getRequiredRouteTable(region, routeTableId);
             List<Route> next = new ArrayList<>(current.getRoutes());
             Route existing = next.stream()
