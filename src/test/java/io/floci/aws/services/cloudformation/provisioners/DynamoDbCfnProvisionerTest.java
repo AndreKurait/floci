@@ -104,6 +104,37 @@ class DynamoDbCfnProvisionerTest {
                 create.stackName(), priorPhysicalId, event -> { }, props(priorProperties));
     }
 
+    /** Each update that DynamoDB cannot make to a table, and those beside it that it can. */
+    @Test
+    void aChangeOfTheKeysIsPreviewedAsAReplacement() throws Exception {
+        String partition = "{'AttributeName':'pk','KeyType':'HASH'}";
+        String sort = "{'AttributeName':'sk','KeyType':'RANGE'}";
+        assertEquals(Map.of("KeySchema", CfnReplacement.ALWAYS), preview("'pk','KeyType'", "'by','KeyType'"));
+        assertEquals(Map.of("KeySchema", CfnReplacement.ALWAYS), preview("," + sort, ""));
+        assertEquals(Map.of("AttributeDefinitions", CfnReplacement.ALWAYS),
+                preview("'by','AttributeType':'S'", "'by','AttributeType':'N'"));
+        assertEquals(Map.of("LocalSecondaryIndexes", CfnReplacement.ALWAYS), preview("'ALL'", "'KEYS_ONLY'"));
+
+        assertEquals(Map.of(), preview(partition + "," + sort, sort + "," + partition), "the same keys");
+        assertEquals(Map.of(), preview(",{'AttributeName':'on','AttributeType':'S'}", ""), "the attribute of an index");
+        assertEquals(Map.of(), preview("{'AttributeName':'pk','AttributeType'",
+                "{'AttributeName':'new','AttributeType':'S'},{'AttributeName':'pk','AttributeType'"), "one for a new index");
+        assertEquals(Map.of(), preview("PAY_PER_REQUEST", "PROVISIONED"));
+    }
+
+    private Map<String, CfnReplacement> preview(String before, String after) throws Exception {
+        String table = """
+                {'BillingMode':'PAY_PER_REQUEST','AttributeDefinitions':[{'AttributeName':'pk','AttributeType':'S'},\
+                {'AttributeName':'sk','AttributeType':'S'},{'AttributeName':'by','AttributeType':'S'},\
+                {'AttributeName':'on','AttributeType':'S'}],
+                 'KeySchema':[{'AttributeName':'pk','KeyType':'HASH'},{'AttributeName':'sk','KeyType':'RANGE'}],
+                 'LocalSecondaryIndexes':[{'IndexName':'sorted','KeySchema':[{'AttributeName':'pk'},{'AttributeName':'by'}],
+                   'Projection':{'ProjectionType':'ALL'}}]}""";
+        assertTrue(table.contains(before), before);
+        return provisioner.conditionalReplacements("AWS::DynamoDB::Table", props(table.replace('\'', '"')),
+                props(table.replace(before, after).replace('\'', '"')));
+    }
+
     private TableDefinition table(boolean streamed) {
         TableDefinition table = new TableDefinition();
         table.setTableName(TABLE_NAME);

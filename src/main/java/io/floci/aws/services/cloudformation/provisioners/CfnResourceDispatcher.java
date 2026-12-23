@@ -73,9 +73,10 @@ public class CfnResourceDispatcher {
         return registry.isCustomResourceType(resourceType);
     }
 
-    public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode properties) {
+    public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode priorProperties,
+                                                               JsonNode properties) {
         return registry.forType(resourceType)
-                .map(owner -> owner.conditionalReplacements(resourceType, properties)).orElse(Map.of());
+                .map(owner -> owner.conditionalReplacements(resourceType, priorProperties, properties)).orElse(Map.of());
     }
 
     public String referenceValue(String resourceType, String physicalId) {
