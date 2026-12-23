@@ -17,7 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * An action, a resource and a principal are written as strings, so a list entry that is no string
  * names no value, which is what a bare non-string element already came to. It tells where the
  * element carves an exception out: a {@code NotAction} or {@code NotResource} naming nothing
- * excludes nothing, and a statement that excludes nothing would otherwise cover everything.
+ * excludes nothing, and a statement that excludes nothing would otherwise cover everything. A {@code Deny}
+ * is stricter: it reads a number as its text, so what it means to refuse stays refused.
  */
 class IamStatementPatternValuesTest {
 
@@ -49,12 +50,13 @@ class IamStatementPatternValuesTest {
     }
 
     @Test
-    void aDenyWhoseNotResourceNamesNothingDeniesNothing() {
+    void aDenyWhoseNotResourceIsANumberSparesOnlyTheResourceOfThatName() {
         String document = "{\"Version\":\"2012-10-17\",\"Statement\":["
                 + "{\"Effect\":\"Allow\",\"Action\":\"s3:*\",\"Resource\":\"*\"},"
                 + "{\"Effect\":\"Deny\",\"Action\":\"s3:*\",\"NotResource\":[123]}]}";
 
-        assertEquals(Decision.ALLOW, decide(document));
+        assertEquals(Decision.DENY, decide(document));
+        assertEquals(decide(document.replace("123", "\"123\"")), decide(document));
     }
 
     /**
@@ -73,12 +75,12 @@ class IamStatementPatternValuesTest {
     }
 
     @Test
-    void aDenyWhoseNotResourceNamesNothingTakesNoServiceOffTheReport() {
+    void aDenyWhoseNotResourceIsANumberTakesNoServiceOffTheReport() {
         String document = "{\"Version\":\"2012-10-17\",\"Statement\":["
                 + "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"},"
                 + "{\"Effect\":\"Deny\",\"Action\":\"s3:*\",\"NotResource\":[123]}]}";
 
-        assertEquals(Decision.ALLOW, decide(document));
+        assertEquals(Decision.DENY, decide(document));
         assertTrue(evaluator.servicesAllowedByScpLevels(List.of(List.of(document))).contains("s3"));
     }
 
