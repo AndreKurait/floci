@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.zip.CRC32;
 
 import static io.floci.aws.testing.DynamoDbRequests.assertEpochMillisBetween;
+import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.floci.aws.testing.DynamoDbRequests.decimalAt;
 import static io.floci.aws.testing.DynamoDbRequests.nestedMap;
 import static io.restassured.RestAssured.given;
@@ -184,7 +185,7 @@ class DynamoDbIntegrationTest {
 
     @Test
     void createTableWithCustomKmsKeyRetainsItOnDescribe() {
-        String customKeyArn = "arn:aws:kms:us-east-1:000000000000:key/custom-key-id";
+        String customKeyArn = createKmsKey();
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
@@ -232,10 +233,41 @@ class DynamoDbIntegrationTest {
             .statusCode(200);
     }
 
+    /** A key AWS KMS does not use, or does not hold, is one no table can be read, written or encrypted with. */
+    @Test
+    void aTableWhoseKeyIsDisabledServesNoItem() {
+        String keyArn = createKmsKey();
+        String create = """
+                {
+                    "TableName": "%s",
+                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                    "BillingMode": "PAY_PER_REQUEST",
+                    "SSESpecification": {"Enabled": true, "SSEType": "KMS", "KMSMasterKeyId": "%s"}
+                }
+                """;
+        String item = "{\"TableName\": \"DisabledKeyTable\", \"Item\": {\"pk\": {\"S\": \"1\"}}}";
+        ddb("CreateTable", create.formatted("DisabledKeyTable", keyArn)).statusCode(200);
+        ddb("PutItem", item).statusCode(200);
+
+        kms("DisableKey", "{\"KeyId\": \"" + keyArn + "\"}");
+        ddb("PutItem", item).statusCode(400)
+            .body("__type", endsWith("AccessDeniedException"))
+            .body("message", equalTo(keyArn + " is disabled."));
+        ddb("CreateTable", create.formatted("AnotherDisabledKeyTable", keyArn)).statusCode(400)
+            .body("__type", endsWith("ValidationException"));
+        ddb("CreateTable", create.formatted("NoKeyTable", keyArn.substring(0, keyArn.lastIndexOf('/')) + "/none"))
+            .statusCode(400).body("__type", endsWith("ValidationException"));
+
+        kms("EnableKey", "{\"KeyId\": \"" + keyArn + "\"}");
+        ddb("PutItem", item).statusCode(200);
+        ddb("DeleteTable", "{\"TableName\": \"DisabledKeyTable\"}").statusCode(200);
+    }
+
     @Test
     void updateTableCanEnableRotateAndDisableSse() {
-        String firstKeyArn = "arn:aws:kms:us-east-1:000000000000:key/first-key-id";
-        String rotatedKeyArn = "arn:aws:kms:us-east-1:000000000000:key/rotated-key-id";
+        String firstKeyArn = createKmsKey();
+        String rotatedKeyArn = createKmsKey();
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
@@ -4154,6 +4186,21 @@ given()
                 """.formatted(tableName))
         .when().post("/")
         .then().statusCode(200);
+    }
+
+    private static String createKmsKey() {
+        return kms("CreateKey", "{}").extract().path("KeyMetadata.Arn");
+    }
+
+    private static ValidatableResponse kms(String action, String body) {
+        return given()
+            .header("X-Amz-Target", "TrentService." + action)
+            .contentType("application/x-amz-json-1.1")
+            .body(body)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
     }
 
     private static long crc32Of(byte[] bytes) {
