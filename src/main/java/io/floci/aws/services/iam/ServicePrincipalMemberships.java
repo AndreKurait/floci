@@ -25,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -45,9 +44,9 @@ public class ServicePrincipalMemberships {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
-    /** A pattern for the ARN of a role, in one partition and account. */
-    private static final Pattern ROLE = Pattern.compile("arn:([a-z-]+):iam::\\d{12}:" + IamResourceType.ROLE.prefix()
-            + "[A-Za-z0-9_+=,.@/*?-]{1,512}");
+    /** The last part of a role's ARN, or of a pattern for one. */
+    private static final Pattern ROLE = Pattern.compile(IamResourceType.ROLE.prefix() + "[A-Za-z0-9_+=,.@/*?-]{1,512}");
+    private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
 
     /** What an object holds for a membership beside a plain name. */
     private static final Set<String> MEMBER_FIELDS = Set.of("name", "context", "callers", "roles");
@@ -175,10 +174,9 @@ public class ServicePrincipalMemberships {
             throw new IllegalArgumentException("A service principal's object holds its name with " + MEMBER_FIELDS);
         }
         AwsArnUtils.Arn root = AwsArnUtils.parse(account);
-        String own = "arn:" + root.partition() + ":(iam|sts)::" + root.accountId() + ":[^:]{1,1600}";
         return new Member(
                 member.has("context") ? conditionKeys(servicePrincipal, member.get("context")) : Map.of(),
-                member.has("callers") ? patterns(member.get("callers"), caller -> caller.matches(own)) : List.of(),
+                member.has("callers") ? patterns(member.get("callers"), caller -> isCallerOf(root, caller)) : List.of(),
                 member.has("roles") ? patterns(member.get("roles"), ServicePrincipalMemberships::isRole) : List.of());
     }
 
@@ -199,8 +197,23 @@ public class ServicePrincipalMemberships {
     }
 
     private static boolean isRole(String pattern) {
-        Matcher role = ROLE.matcher(pattern);
-        return role.matches() && AwsPartitions.ids().contains(role.group(1));
+        if (!AwsArnUtils.isArn(pattern)) {
+            return false;
+        }
+        AwsArnUtils.Arn role = AwsArnUtils.parse(pattern);
+        return AwsPartitions.ids().contains(role.partition()) && "iam".equals(role.service()) && role.region().isEmpty()
+                && ACCOUNT_ID.matcher(role.accountId()).matches() && ROLE.matcher(role.resource()).matches();
+    }
+
+    /** Whether {@code pattern} is for principals of the account of {@code root}, as IAM or STS names them. */
+    private static boolean isCallerOf(AwsArnUtils.Arn root, String pattern) {
+        if (!AwsArnUtils.isArn(pattern)) {
+            return false;
+        }
+        AwsArnUtils.Arn caller = AwsArnUtils.parse(pattern);
+        return caller.partition().equals(root.partition()) && caller.accountId().equals(root.accountId())
+                && ("iam".equals(caller.service()) || "sts".equals(caller.service())) && caller.region().isEmpty()
+                && !caller.resource().isEmpty() && caller.resource().indexOf(':') < 0;
     }
 
     /**
