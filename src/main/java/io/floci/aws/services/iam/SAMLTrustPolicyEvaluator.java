@@ -86,6 +86,7 @@ public class SAMLTrustPolicyEvaluator {
             if (!TrustPolicyStatements.wellFormed(statements)) {
                 return false;
             }
+            statements = DenyStatements.readable(statements);
             Map<String, List<String>> context = context(claims, roleSessionName, roleTags);
             String version = JsonNodes.asText(root.path("Version"), null);
             if (statements.isArray()) {
