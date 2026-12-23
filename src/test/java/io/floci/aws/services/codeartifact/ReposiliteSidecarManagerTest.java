@@ -283,7 +283,7 @@ class ReposiliteSidecarManagerTest {
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         InOrder order = inOrder(lifecycleManager, networks);
         order.verify(lifecycleManager)
-                .removeIfOwnedExistsStrict("floci-aws-reposilite-ns-reposilite", false, "reposilite-ns");
+                .removeIfOwnedExistsStrict("floci-aws-reposilite-ns-reposilite", true, "reposilite-ns");
         order.verify(networks).network("codeartifact", key);
         order.verify(lifecycleManager).createAndStart(spec.capture());
         assertEquals(expected, spec.getValue().networkMode());
@@ -299,7 +299,7 @@ class ReposiliteSidecarManagerTest {
 
         assertThrows(IllegalStateException.class, manager::ensureReady);
 
-        verify(lifecycleManager).removeIfOwnedExistsStrict("floci-aws-reposilite-ns-reposilite", false, "reposilite-ns");
+        verify(lifecycleManager).removeIfOwnedExistsStrict("floci-aws-reposilite-ns-reposilite", true, "reposilite-ns");
         verify(lifecycleManager, never()).removeIfExists(anyString());
         verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), anyBoolean());
     }

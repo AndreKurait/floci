@@ -315,7 +315,7 @@ public class EmrReleaseImages implements ReleaseImages {
             } finally {
                 for (String container : containers) {
                     try {
-                        docker.removeContainerCmd(container).withForce(true).exec();
+                        ContainerLifecycleManager.removeWithVolumes(docker, container);
                     } catch (RuntimeException e) {
                         LOG.warnv("Could not remove container {0}, left from making {1}:{2}: {3}", container,
                                 repository, tag, e.getMessage());

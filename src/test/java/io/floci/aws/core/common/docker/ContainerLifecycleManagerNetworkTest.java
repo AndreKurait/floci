@@ -222,7 +222,7 @@ class ContainerLifecycleManagerNetworkTest {
                 manager().create(specWithLinkLocalIp(Map.of()));
             }
         });
-        verify(removeCmd, ephemeral ? times(1) : never()).withRemoveVolumes(true);
+        verify(removeCmd).withRemoveVolumes(true);
         verify(dockerClient).removeContainerCmd("container-id");
     }
 

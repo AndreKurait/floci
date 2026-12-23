@@ -4498,7 +4498,7 @@ public class Ec2ContainerManager {
      */
     private boolean removeContainer(String containerId) {
         try {
-            dockerClient.removeContainerCmd(containerId).withForce(true).exec();
+            ContainerLifecycleManager.removeWithVolumes(dockerClient, containerId);
             return true;
         } catch (NotFoundException e) {
             return true;

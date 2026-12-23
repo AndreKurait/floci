@@ -155,7 +155,7 @@ class EmrServerlessHistoriesTest {
 
         // As it starts, an earlier one's; by the shutdown; and once it has started, the shutdown's removal having
         // come before the container was there.
-        verify(lifecycle, times(3)).removeIfFlociCreatedExistsStrict(eq(server), eq(false), any());
+        verify(lifecycle, times(3)).removeIfFlociCreatedExistsStrict(eq(server), eq(true), any());
         verify(lifecycle, never()).removeIfExistsStrict(server);
         verify(lifecycle, never()).removeVolume(anyString());
     }
@@ -175,7 +175,7 @@ class EmrServerlessHistoriesTest {
         histories.server(RUN, "000000000000", "us-east-1", IMAGE, null);
         starts.removeFirst().run();
 
-        verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(eq(server), eq(false), any());
+        verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(eq(server), eq(true), any());
         verify(lifecycle, never()).removeIfExistsStrict(server);
         verify(lifecycle).removeVolume(volume);
     }
@@ -205,7 +205,7 @@ class EmrServerlessHistoriesTest {
 
         histories.stop(RUN);
 
-        verify(lifecycle).removeIfFlociCreatedExistsStrict(eq(server), eq(false), any());
+        verify(lifecycle).removeIfFlociCreatedExistsStrict(eq(server), eq(true), any());
         verify(lifecycle, never()).removeIfExistsStrict(anyString());
     }
 
@@ -222,7 +222,7 @@ class EmrServerlessHistoriesTest {
 
         histories.stopServers();
 
-        verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(eq(server), eq(false), any());
+        verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(eq(server), eq(true), any());
         verify(lifecycle, never()).removeIfExistsStrict(server);
     }
 

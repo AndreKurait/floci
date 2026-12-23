@@ -500,7 +500,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             roleCredentials.revoke(executionId);
             boolean containerGone = true;
             if (containerId != null && runningContainers.remove(executionId, containerId)) {
-                containerGone = lifecycleManager.stopAndConfirmRemoved(containerId, logHandle, 5, false);
+                containerGone = lifecycleManager.stopAndConfirmRemoved(containerId, logHandle, 5, true);
                 // A failed removal leaves the log stream open for a retry, and a build has none.
                 if (!containerGone && logHandle != null) {
                     try { logHandle.close(); } catch (Exception ignored) {}

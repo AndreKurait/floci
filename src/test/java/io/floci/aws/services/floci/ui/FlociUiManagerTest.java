@@ -974,11 +974,11 @@ class FlociUiManagerTest {
         when(lifecycleManager.findByName("floci-ui")).thenReturn(Optional.of(existing));
         when(lifecycleManager.containerEnv("old-ui"))
                 .thenReturn(Optional.of(List.of("AWS_ENDPOINT_URL=http://custom:4566")));
-        when(lifecycleManager.stopAndConfirmRemoved("old-ui", null, 5, false)).thenReturn(true);
+        when(lifecycleManager.stopAndConfirmRemoved("old-ui", null, 5, true)).thenReturn(true);
 
         newStartedSidecar();
 
-        verify(lifecycleManager).stopAndConfirmRemoved("old-ui", null, 5, false);
+        verify(lifecycleManager).stopAndConfirmRemoved("old-ui", null, 5, true);
         verify(lifecycleManager, never()).adopt(anyString(), any(), any());
     }
 
@@ -1000,7 +1000,7 @@ class FlociUiManagerTest {
         when(lifecycleManager.findByName("floci-ui")).thenReturn(Optional.of(existing));
         when(lifecycleManager.containerEnv("old-ui"))
                 .thenReturn(Optional.of(List.of("AWS_ENDPOINT_URL=http://custom:4566")));
-        when(lifecycleManager.stopAndConfirmRemoved("old-ui", null, 5, false)).thenReturn(false);
+        when(lifecycleManager.stopAndConfirmRemoved("old-ui", null, 5, true)).thenReturn(false);
         String image = "floci/floci-ui:latest";
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         when(containerBuilder.resolveImage(image)).thenReturn(image);
