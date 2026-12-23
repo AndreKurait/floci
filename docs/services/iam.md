@@ -997,6 +997,16 @@ narrow it, name who is the member and the roles it is for:
 `*` and `?` may stand in the last part of both. `callers`, `roles` and `context` can stand beside
 each other.
 
+The narrowing only ever limits who is given access. Where a match gives access, a `Principal` in an
+Allow and a `NotPrincipal` in a Deny, the membership counts for the callers and roles it names. Where a
+match refuses, a `Principal` in a Deny and a `NotPrincipal` in an Allow, it counts for every caller of
+the account, as a plain membership does, and brings the same condition keys, so a Deny that names the
+service applies to a caller the membership does not name, and an Allow that carves the service out
+does not grant that caller what its name did not. A trust policy that allows the account and denies
+the service refuses the account's callers whatever `callers` and `roles` say. Every path that assumes
+a role on someone's behalf gives the role to the evaluation, so `roles` counts there as it does for
+`AssumeRole`.
+
 A matching `Principal.Service` delegates to the authenticated caller's account in resource
 and role-trust policies. It does not issue credentials or grant an action by itself:
 identity permissions, session policies, boundaries, SCPs and explicit denies still apply.

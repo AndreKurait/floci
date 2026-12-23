@@ -43,6 +43,15 @@ class ServicePrincipalMembershipsTest {
              "arn:aws:iam::246813579014:root":["credentials.example.com"]}
             """;
 
+    /** Memberships narrowed to the account's root alone, and to a role other than the one asked about. */
+    private static final String NARROWED = """
+            {"arn:aws:iam::246813579012:root":[
+              {"name":"example.aws.internal","callers":["arn:aws:iam::246813579012:root"]},
+              {"name":"credentials.example.com","callers":["arn:aws:iam::246813579012:root"],
+               "context":{"credentials.example.com:region":["eu-west-1"]}},
+              {"name":"example.amazonaws.com","roles":["arn:aws:iam::246813579012:role/other"]}]}
+            """;
+
     @TempDir
     Path directory;
 
@@ -312,6 +321,102 @@ class ServicePrincipalMembershipsTest {
         assertFalse(memberships.contains(SESSION, "example.amazonaws.com"), "for that role's trust alone");
         assertFalse(memberships.contains(SESSION.replace("/worker/", "/other/"), "example.amazonaws.com", role));
         assertFalse(memberships.contains(root, "example.amazonaws.com", role));
+    }
+
+    /**
+     * Narrowing limits who a membership gives access: where a match refuses, a Deny naming the service or an Allow
+     * with a {@code NotPrincipal} naming it, the membership counts by name for every caller of the account.
+     */
+    @Test
+    void aTrustThatAllowsTheAccountAndDeniesTheServiceRefusesACallerTheMembershipIsNarrowedAwayFrom() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        IamPolicyEvaluator policies = new IamPolicyEvaluator(mapper, load(NARROWED));
+        AssumeRolePolicyEvaluator trusts = new AssumeRolePolicyEvaluator(mapper, policies);
+        IamService.CallerArns caller = new IamService.CallerArns(SESSION, ROLE);
+        String allowAccount = "{\"Effect\":\"Allow\",\"Action\":\"sts:AssumeRole\","
+                + "\"Principal\":{\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":root\"}}";
+        String target = "arn:aws:iam::135792468013:role/target";
+        for (String service : List.of(SERVICE, "example.amazonaws.com")) {
+            String denyService = "{\"Effect\":\"Deny\",\"Action\":\"sts:AssumeRole\",\"Principal\":{\"Service\":\""
+                    + service + "\"}}";
+            String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[" + allowAccount + "," + denyService + "]}";
+            IamRole role = role(target, trust);
+            assertEquals(AssumeRolePolicyEvaluator.TrustDecision.EXPLICIT_DENY,
+                    trusts.decideAssumeRole(role, caller, ACCOUNT, Map.of()), service);
+            assertEquals(AssumeRolePolicyEvaluator.TrustDecision.EXPLICIT_DENY,
+                    trusts.decideWithPrincipalId(role, caller, ACCOUNT, Map.of(), role.getRoleId()), service);
+            assertEquals(AssumeRolePolicyEvaluator.TrustDecision.EXPLICIT_DENY,
+                    trusts.decide(role, caller, ACCOUNT, Map.of(), "sts:AssumeRole"), service);
+            assertEquals(AssumeRolePolicyEvaluator.TrustDecision.EXPLICIT_DENY,
+                    trusts.decide(trust, caller, ACCOUNT, Map.of()), "the role is not known: " + service);
+            assertFalse(trusts.allows(role, caller, ACCOUNT, Map.of()), service);
+            assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, trustDecisionOn(policies, trust, target), service);
+            assertEquals(AssumeRolePolicyEvaluator.TrustDecision.ALLOW_ACCOUNT, trusts.decideAssumeRole(
+                    role(target, "{\"Statement\":[" + allowAccount + "]}"), caller, ACCOUNT, Map.of()), service);
+        }
+    }
+
+    @Test
+    void aDenyNamingTheServiceHoldsForACallerTheMembershipIsNarrowedAwayFromWithItsKeys() throws Exception {
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper(), load(NARROWED));
+        RequestPrincipal root = RequestPrincipal.iam("arn:aws:iam::" + ACCOUNT + ":root");
+        String bucket = "arn:aws:s3:::bucket/key";
+        String deny = """
+                {"Statement":{"Effect":"Deny","Principal":{"Service":"example.aws.internal"},
+                "Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}}
+                """;
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, onBucket(evaluator, deny, RequestPrincipal.roleSession(SESSION, ROLE), bucket));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, onBucket(evaluator, deny, root, bucket));
+        // The same statement as an Allow still gives the session nothing: the membership is for the root alone.
+        assertEquals(ResourcePolicyDecision.NEUTRAL, onBucket(evaluator, deny.replace("Deny", "Allow"),
+                RequestPrincipal.roleSession(SESSION, ROLE), bucket));
+        assertEquals(ResourcePolicyDecision.ALLOW_ACCOUNT, onBucket(evaluator, deny.replace("Deny", "Allow"), root, bucket));
+        // The membership brings its keys to a Deny as it does to an Allow.
+        String keyed = """
+                {"Statement":{"Effect":"Deny","Principal":{"Service":"credentials.example.com"},
+                "Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*",
+                "Condition":{"StringEquals":{"credentials.example.com:region":"eu-west-1"}}}}
+                """;
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                onBucket(evaluator, keyed, RequestPrincipal.roleSession(SESSION, ROLE), bucket));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, onBucket(evaluator, keyed.replace("eu-west-1", "us-east-1"),
+                RequestPrincipal.roleSession(SESSION, ROLE), bucket));
+    }
+
+    @Test
+    void anAllowWithANotPrincipalNamingTheServiceExcludesACallerTheMembershipIsNarrowedAwayFrom() throws Exception {
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper(), load(NARROWED));
+        RequestPrincipal session = RequestPrincipal.roleSession(SESSION, ROLE);
+        RequestPrincipal user = RequestPrincipal.iam("arn:aws:iam::" + ACCOUNT + ":user/team/caller");
+        RequestPrincipal stranger = RequestPrincipal.roleSession("arn:aws:sts::135792468013:assumed-role/other/s",
+                "arn:aws:iam::135792468013:role/other");
+        String bucket = "arn:aws:s3:::bucket/key";
+        String allow = """
+                {"Statement":{"Effect":"Allow","NotPrincipal":{"Service":"example.aws.internal"},
+                "Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}}
+                """;
+        assertEquals(ResourcePolicyDecision.NEUTRAL, onBucket(evaluator, allow, session, bucket));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, onBucket(evaluator, allow, user, bucket));
+        assertEquals(ResourcePolicyDecision.ALLOW, onBucket(evaluator, allow, stranger, bucket));
+    }
+
+    @Test
+    void aDenyWithANotPrincipalNamingTheServiceSparesOnlyTheCallersTheMembershipIsFor() throws Exception {
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper(), load(NARROWED));
+        RequestPrincipal root = RequestPrincipal.iam("arn:aws:iam::" + ACCOUNT + ":root");
+        RequestPrincipal user = RequestPrincipal.iam("arn:aws:iam::" + ACCOUNT + ":user/team/caller");
+        String bucket = "arn:aws:s3:::bucket/key";
+        String deny = """
+                {"Statement":{"Effect":"Deny","NotPrincipal":{"Service":"example.aws.internal"},
+                "Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}}
+                """;
+        assertEquals(ResourcePolicyDecision.NEUTRAL, onBucket(evaluator, deny, root, bucket));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, onBucket(evaluator, deny, user, bucket));
+    }
+
+    private static ResourcePolicyDecision onBucket(IamPolicyEvaluator evaluator, String policy, RequestPrincipal caller,
+                                                   String resource) {
+        return evaluator.evaluateResourcePolicyFor(List.of(policy), caller, "s3:GetObject", resource, Map.of());
     }
 
     private static IamRole role(String arn, String trust) {

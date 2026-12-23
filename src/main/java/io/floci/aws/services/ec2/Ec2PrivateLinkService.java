@@ -871,8 +871,10 @@ public class Ec2PrivateLinkService {
         if (callerAccount.equals(service.getOwnerId())) {
             return true;
         }
-        Optional<String> principalArn = callerPrincipalArn();
+        Optional<IamService.CallerArns> caller = callerArns();
+        Optional<String> principalArn = caller.map(IamService.CallerArns::principalArn);
         String partition = AwsRegions.partitionFor(service.getRegion());
+        String serviceCaller = serviceCallerArn(caller, partition, callerAccount);
         for (VpcEndpointServicePermission permission : service.getAllowedPrincipals()) {
             String type;
             try {
@@ -882,9 +884,7 @@ public class Ec2PrivateLinkService {
             }
             boolean allowed = switch (type) {
                 case "All" -> true;
-                case "Service" -> servicePrincipals.contains(
-                        AwsArnUtils.Arn.global(partition, "iam", callerAccount, IamResourceType.ROOT.prefix()).toString(),
-                        permission.getPrincipal());
+                case "Service" -> serviceCaller != null && servicePrincipals.contains(serviceCaller, permission.getPrincipal());
                 case "Account" -> {
                     AwsArnUtils.Arn arn = parsedArn(permission.getPrincipal());
                     yield arn != null && partition.equals(arn.partition()) && callerAccount.equals(arn.accountId());
@@ -898,15 +898,32 @@ public class Ec2PrivateLinkService {
         return false;
     }
 
-    /** The calling user's ARN, or the role's for a role session; empty for an account's own credentials. */
-    private Optional<String> callerPrincipalArn() {
+    /**
+     * The ARN a membership of a service principal is asked about: the caller's own as GetCallerIdentity returns it, so
+     * that a membership for named callers admits them and not every caller of the account, and the account's root for
+     * the account's own credentials. Null for a caller outside of the account or of the service's partition.
+     */
+    private static String serviceCallerArn(Optional<IamService.CallerArns> caller, String partition,
+                                           String callerAccount) {
+        if (caller.isEmpty()) {
+            return AwsArnUtils.Arn.global(partition, "iam", callerAccount, IamResourceType.ROOT.prefix()).toString();
+        }
+        String arn = caller.get().callerArn();
+        if (!AwsArnUtils.isArn(arn)) {
+            return null;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return partition.equals(parsed.partition()) && callerAccount.equals(parsed.accountId()) ? arn : null;
+    }
+
+    /** The calling user or role session; empty for an account's own credentials. */
+    private Optional<IamService.CallerArns> callerArns() {
         if (requestContexts == null || requestContexts.isUnsatisfied()) {
             return Optional.empty();
         }
         try {
             String accessKeyId = requestContexts.get().getAccessKeyId();
-            return accessKeyId == null ? Optional.empty()
-                    : iamService.resolveCallerArns(accessKeyId).map(IamService.CallerArns::principalArn);
+            return accessKeyId == null ? Optional.empty() : iamService.resolveCallerArns(accessKeyId);
         } catch (ContextNotActiveException e) {
             return Optional.empty();
         }

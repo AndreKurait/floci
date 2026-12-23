@@ -197,7 +197,7 @@ class GetStackOutputRoleAuthorizerReaderTest {
         IamRole role = new IamRole("AROAEXEC", EXECUTION_ROLE_NAME, "/", EXECUTION_ROLE, "{\"Statement\":[]}");
         when(iamService.findRole(TARGET, EXECUTION_ROLE_NAME)).thenReturn(Optional.of(role));
         when(iamService.resolvePrincipalContext(EXECUTION_ROLE)).thenReturn(CallerContext.of(List.of(ROLE_POLICY)));
-        when(trust.decide(anyString(), any(), anyString(), anyMap())).thenReturn(trustOfTheAdministrator);
+        when(trust.decideAssumeRole(any(IamRole.class), any(), anyString(), anyMap())).thenReturn(trustOfTheAdministrator);
     }
 
     @Test

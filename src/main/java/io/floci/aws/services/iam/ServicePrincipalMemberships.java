@@ -95,10 +95,18 @@ public class ServicePrincipalMemberships {
 
     /**
      * Whether the caller's account is a member of {@code servicePrincipal} in a policy on {@code resource}: the ARN of
-     * the role for a role's trust, null where it is not known.
+     * the role for a role's trust, null where it is not known. A membership narrowed to callers or roles is for them only.
      */
     boolean contains(String callerArn, String servicePrincipal, String resource) {
-        return member(callerArn, servicePrincipal, resource) != null;
+        return contains(callerArn, servicePrincipal, resource, true);
+    }
+
+    /**
+     * As {@link #contains(String, String, String)}. Not {@code narrowed}, a membership is the account's by name whoever
+     * the caller and whichever the resource: for a statement where a match refuses, so that narrowing never lifts a refusal.
+     */
+    boolean contains(String callerArn, String servicePrincipal, String resource, boolean narrowed) {
+        return member(callerArn, servicePrincipal, resource, narrowed) != null;
     }
 
     /**
@@ -106,13 +114,18 @@ public class ServicePrincipalMemberships {
      * ({@code <service principal>:<key>}); empty for a membership without any and for no membership.
      */
     Map<String, List<String>> conditionKeys(String callerArn, String servicePrincipal, String resource) {
-        Member member = member(callerArn, servicePrincipal, resource);
+        return conditionKeys(callerArn, servicePrincipal, resource, true);
+    }
+
+    /** As {@link #conditionKeys(String, String, String)}, with {@code narrowed} as {@link #contains(String, String, String, boolean)}. */
+    Map<String, List<String>> conditionKeys(String callerArn, String servicePrincipal, String resource, boolean narrowed) {
+        Member member = member(callerArn, servicePrincipal, resource, narrowed);
         return member == null ? Map.of() : member.conditionKeys();
     }
 
-    private Member member(String callerArn, String servicePrincipal, String resource) {
+    private Member member(String callerArn, String servicePrincipal, String resource, boolean narrowed) {
         Member member = servicePrincipal == null ? null : of(callerArn).get(servicePrincipal);
-        return member == null || !member.isFor(callerArn, resource) ? null : member;
+        return member == null || narrowed && !member.isFor(callerArn, resource) ? null : member;
     }
 
     /** Whether any membership brings condition keys. */

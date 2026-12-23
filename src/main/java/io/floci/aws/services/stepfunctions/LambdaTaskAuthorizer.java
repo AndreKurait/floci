@@ -341,7 +341,7 @@ public class LambdaTaskAuthorizer {
 
         // The issued caller's identity is shared by the trust, identity, boundary and SCP evaluations.
         trustCaller.putPrincipalKeys(context);
-        TrustDecision trust = trustEvaluator.decideWithPrincipalId(target.getAssumeRolePolicyDocument(), trustCaller,
+        TrustDecision trust = trustEvaluator.decideWithPrincipalId(target, trustCaller,
                 callerId.accountId(), context, executionRole.getRoleId());
         ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(callerId.accountId(), roleAccount);
         // A grant to the execution role's account delegates to that account, so within it the

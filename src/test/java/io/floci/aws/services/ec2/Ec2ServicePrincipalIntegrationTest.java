@@ -305,6 +305,49 @@ class Ec2ServicePrincipalIntegrationTest {
         }
     }
 
+    /**
+     * A trust that allows the caller's account and denies the service refuses the account's callers, though the
+     * membership of the service in that account is for other roles only: narrowing never lifts a refusal.
+     */
+    @Test
+    void aTrustThatAllowsTheAccountAndDeniesTheServiceRefusesAMemberNarrowedAway() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String open = "service-roles-b-open-" + suffix;
+        String denied = "service-roles-b-denied-" + suffix;
+        String account = "246813579014";
+        StaticCredentialsProvider administrator = bootstrapAdministrator(denied, account);
+        String allowAccount = """
+                {"Effect":"Allow","Action":"sts:AssumeRole","Principal":{"AWS":"arn:aws:iam::%s:root"}}
+                """.formatted(account);
+        String denyService = """
+                {"Effect":"Deny","Action":"sts:AssumeRole","Principal":{"Service":"hosts.example.com"}}
+                """;
+        try (IamClient customer = IamClient.builder().endpointOverride(endpoint).region(REGION)
+                    .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                    .build();
+             IamClient member = IamClient.builder().endpointOverride(endpoint).region(REGION)
+                     .credentialsProvider(administrator).build();
+             StsClient caller = StsClient.builder().endpointOverride(endpoint).region(REGION)
+                     .credentialsProvider(administrator).build()) {
+            Role allowed = customer.createRole(request -> request.roleName(open).assumeRolePolicyDocument(
+                    "{\"Version\":\"2012-10-17\",\"Statement\":[" + allowAccount + "]}")).role();
+            cleanup.register(() -> iamService.deleteRole(open));
+            Role refused = customer.createRole(request -> request.roleName(denied).assumeRolePolicyDocument(
+                    "{\"Version\":\"2012-10-17\",\"Statement\":[" + allowAccount + "," + denyService + "]}")).role();
+            cleanup.register(() -> iamService.deleteRole(denied));
+            member.putUserPolicy(request -> request.userName(denied).policyName("assume").policyDocument("""
+                    {"Statement":{"Effect":"Allow","Action":"sts:AssumeRole","Resource":["%s","%s"]}}
+                    """.formatted(allowed.arn(), refused.arn())));
+            cleanup.register(() -> RequestScopes.runAs(account, REGION.id(),
+                    () -> iamService.deleteUserPolicy(denied, "assume")));
+            assertNotNull(caller.assumeRole(request -> request.roleArn(allowed.arn()).roleSessionName("host"))
+                    .credentials().accessKeyId());
+            assertEquals(403, assertThrows(StsException.class,
+                    () -> caller.assumeRole(request -> request.roleArn(refused.arn()).roleSessionName("host")))
+                    .statusCode());
+        }
+    }
+
     private StaticCredentialsProvider bootstrapAdministrator(String name, String account) {
         AccessKey key = RequestScopes.callAs(account, REGION.id(), () -> {
             iamService.createUser(name, "/");

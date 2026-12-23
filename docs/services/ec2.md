@@ -3789,7 +3789,10 @@ The EC2 override is unset by default. Memberships are read at startup and map ac
 to arrays of exact service-principal names, such as `example.aws.internal`; condition keys that a
 membership brings do not matter here. Memberships select which
 accounts match a service-principal grant; they do not authenticate requests or grant IAM actions.
-Partition and caller-account matching still apply. Invalid membership files fail startup.
+Partition and caller-account matching still apply. A membership narrowed to `callers` is asked with the
+caller's own ARN as `GetCallerIdentity` returns it, and with the account's root ARN only for the account's
+own credentials, so a user of the account is not admitted by a membership that names only the root. Invalid
+membership files fail startup.
 
 ## Cleanup after partial teardown
 
