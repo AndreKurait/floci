@@ -546,7 +546,6 @@ AWS::SNS::Topic	DeliveryStatusLogging	accepted and ignored
 AWS::SNS::Topic	SignatureVersion	accepted and ignored
 AWS::SNS::Topic	Tags	accepted and ignored
 AWS::SNS::Topic	TracingConfig	accepted and ignored
-AWS::SecretsManager::Secret	ReplicaRegions	accepted and ignored
 AWS::SecretsManager::Secret	Type	accepted and ignored
 AWS::ServiceDiscovery::PrivateDnsNamespace	Properties	accepted and ignored
 AWS::ServiceDiscovery::PublicDnsNamespace	Properties	accepted and ignored

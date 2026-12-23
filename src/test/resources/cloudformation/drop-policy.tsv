@@ -266,5 +266,6 @@ AWS::SecretsManager::Secret	Description	clear
 AWS::SecretsManager::Secret	GenerateSecretString	keep:a dropped configuration adds no version, so the stored value stays
 AWS::SecretsManager::Secret	KmsKeyId	keep:the update skips a null, so the stored key stays
 AWS::SecretsManager::Secret	Name	create-only	a drop of an explicit name replaces the secret with one under a generated name
+AWS::SecretsManager::Secret	ReplicaRegions	clear	an update removes the replicas the previous template declared; a replica made outside the stack stays
 AWS::SecretsManager::Secret	SecretString	keep:a dropped value adds no version, so the stored value stays, unless the template now generates one
 AWS::SecretsManager::Secret	Tags	clear	every update drives the tags to the template, also when the template never declared them
