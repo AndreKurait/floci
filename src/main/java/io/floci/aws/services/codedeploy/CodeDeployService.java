@@ -2684,7 +2684,8 @@ public class CodeDeployService {
         LOG.warnv("The CodeDeploy service role {0} may not perform {1} on {2}", roleArn, action, resourceArn);
         return new AwsException(CodeDeployRoleErrors.PERMISSIONS, "The IAM role " + roleArn
                 + " does not give you permission to perform operations in the following AWS service: "
-                + awsService + ".", 403);
+                + awsService + ". Contact your AWS administrator if you need help. If you are an AWS administrator, you "
+                + "can grant permissions to your users or groups by creating IAM policies.", 403);
     }
 
     /**

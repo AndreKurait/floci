@@ -402,7 +402,10 @@ class CodeDeployServiceRoleSourceTest {
         assertEquals("Failed", deployment.getStatus());
         assertEquals("IAM_ROLE_PERMISSIONS", deployment.getErrorInformation().get("code"));
         assertEquals("The IAM role " + ROLE_ARN + " does not give you permission to perform operations in the"
-                + " following AWS service: AWSLambda.", deployment.getErrorInformation().get("message"));
+                + " following AWS service: AWSLambda. "
+                + "Contact your AWS administrator if you need help. If you are an AWS administrator, you can grant "
+                + "permissions to your users or groups by creating IAM policies.",
+                deployment.getErrorInformation().get("message"));
     }
 
     private void assertMissing(Deployment deployment) {

@@ -594,7 +594,10 @@ class CodeDeployEcsRoleTest {
         assertEquals("Failed", deployment.getStatus());
         assertEquals("IAM_ROLE_PERMISSIONS", deployment.getErrorInformation().get("code"));
         assertEquals("The IAM role " + roleArn + " does not give you permission to perform operations in the following"
-                + " AWS service: " + awsService + ".", deployment.getErrorInformation().get("message"));
+                + " AWS service: " + awsService + ". "
+                + "Contact your AWS administrator if you need help. If you are an AWS administrator, you can grant "
+                + "permissions to your users or groups by creating IAM policies.",
+                deployment.getErrorInformation().get("message"));
     }
 
     /** AWS fails a deployment whose group names no existing service role with {@code IAM_ROLE_MISSING}. */
