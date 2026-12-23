@@ -54,6 +54,9 @@ import java.util.function.Supplier;
  * a task whose route table has no path to Floci's own API, such as one in an isolated subnet under VPC
  * routing, still reads it. On the Docker bridge side it answers only a source on a Docker network or this
  * host ({@link HostListenerAddresses}).
+ *
+ * <p>Tasks on an EC2 instance that mount the instance's Docker socket get their answers from here as well
+ * ({@link EcsInstanceDockerView}).
  */
 @ApplicationScoped
 public class EcsTaskRoleCredentialsServer {
@@ -73,6 +76,10 @@ public class EcsTaskRoleCredentialsServer {
     private final ConnectionAdmission admission;
     /** The listeners, on the addresses {@link EcsTaskRoleCredentialsBindAddresses} gives and following them. */
     private final NetworkListeners listeners;
+
+    /** Answers on the Docker sockets of EC2 instances; null outside CDI. */
+    @Inject
+    EcsInstanceDockerView dockerView;
 
     /** The start in progress or done, so that a start during another's waits on it; guarded by this monitor. */
     private CompletableFuture<Void> listening;
@@ -176,6 +183,9 @@ public class EcsTaskRoleCredentialsServer {
         router.route().handler(ConnectionAdmission.routing(vertx, admission));
         router.get("/v2/credentials/:id").blockingHandler(this::handleCredentials);
         addMetadataRoutes(router);
+        if (dockerView != null) {
+            router.route(EcsInstanceDockerView.PATH + ":id/*").blockingHandler(dockerView::handle, false);
+        }
         listeners.start(router, config.services().ecs().taskRoleCredentials().port()).whenComplete((ok, failure) -> {
             Throwable cause = failure instanceof CompletionException && failure.getCause() != null
                     ? failure.getCause() : failure;

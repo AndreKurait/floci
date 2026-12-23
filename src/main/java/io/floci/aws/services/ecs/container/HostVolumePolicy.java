@@ -92,12 +92,12 @@ public class HostVolumePolicy {
     /**
      * Whether the operator approved this path of the Docker host by naming it or a directory above it in
      * {@code host-volume-roots}. A symlink counts as what it points to. {@code allow-unsafe-host-volumes} names no path,
-     * so it approves none here.
+     * so it approves none here. The Docker socket is never approved, whatever holds it.
      *
-     * @throws AwsException for a path that {@link #validate(String)} refuses whatever the settings allow
+     * @throws AwsException for any other path that {@link #validate(String)} refuses whatever the settings allow
      */
     public boolean isApproved(String sourcePath) {
-        return isBelowRoot(validateForm(sourcePath, VOLUME_SOURCE_PATH));
+        return !isDockerSocket(sourcePath) && isBelowRoot(validateForm(sourcePath, VOLUME_SOURCE_PATH));
     }
 
     private List<String> roots() {
@@ -109,9 +109,19 @@ public class HostVolumePolicy {
                 .anyMatch(canonical::startsWith);
     }
 
-    /** Refuses what {@link #validate(String)} refuses whatever the settings allow: no legitimate definition needs it. */
-    public void validateForm(String sourcePath) {
-        validateForm(sourcePath, VOLUME_SOURCE_PATH);
+    /**
+     * For a path of the EC2 instance a task is placed on: refuses what {@link #validate(String)} refuses whatever the
+     * settings allow, except for the Docker socket itself, as {@link EcsInstanceDockerSocket} stands in for it there.
+     */
+    public void validateOnInstance(String sourcePath) {
+        if (!isDockerSocket(sourcePath)) {
+            validateForm(sourcePath, VOLUME_SOURCE_PATH);
+        }
+    }
+
+    /** Whether the path is where a Docker daemon listens by default. */
+    static boolean isDockerSocket(String path) {
+        return LITERAL_DOCKER_SOCKET_PATHS.contains(path);
     }
 
     private Path validateForm(String sourcePath, String field) {

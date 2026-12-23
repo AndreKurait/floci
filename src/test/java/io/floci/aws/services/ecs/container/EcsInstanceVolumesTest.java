@@ -5,6 +5,7 @@ import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.model.Mount;
+import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
@@ -46,6 +47,7 @@ class EcsInstanceVolumesTest {
     private final CopyArchiveToContainerCmd copyIn = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
     private final List<String> copied = new ArrayList<>();
     private final Instance instance = new Instance();
+    private final EcsInstanceDockerSocket dockerSockets = mock(EcsInstanceDockerSocket.class);
     private EcsInstanceVolumes volumes;
 
     @BeforeEach
@@ -64,7 +66,7 @@ class EcsInstanceVolumesTest {
         when(create.exec()).thenReturn(mock(CreateContainerResponse.class));
         instance.setInstanceId("i-1");
         instance.setDockerContainerId("guest");
-        volumes = new EcsInstanceVolumes(containers, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        volumes = new EcsInstanceVolumes(containers, dockerSockets, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
     }
 
     /** What a shell of the guest says the asked path is. */
@@ -136,6 +138,28 @@ class EcsInstanceVolumesTest {
     }
 
     @Test
+    void theTasksOfAnInstanceShareItsDockerSocket() {
+        EcsInstanceDockerSocket.Open socket = new EcsInstanceDockerSocket.Open("volume", "relay", "view");
+        when(dockerSockets.open("i-1", Map.of("owner", "me"))).thenReturn(socket);
+        when(dockerSockets.path(socket)).thenReturn("/docker/volumes/volume/_data/docker.sock");
+        when(dockerSockets.close(socket)).thenReturn(false, true);
+
+        Mount first = mount("task-1", "/var/run/docker.sock");
+        mount("task-2", "/run/docker.sock");
+
+        assertEquals(MountType.BIND, first.getType());
+        assertEquals("/docker/volumes/volume/_data/docker.sock", first.getSource());
+        verify(dockerSockets).open("i-1", Map.of("owner", "me"));
+        volumes.taskEnded("task-1");
+        volumes.instanceTerminated("i-1");
+        verify(dockerSockets, never()).close(socket);
+        volumes.taskEnded("task-2");
+        volumes.taskEnded("task-of-another-instance");
+        volumes.taskEnded("task-of-another-instance");
+        verify(dockerSockets, times(2)).close(socket);
+    }
+
+    @Test
     void noVolumeOutlivesFloci() {
         guestHas("directory");
         String volume = mount("task-1", "/etc/app").getSource();
@@ -150,8 +174,8 @@ class EcsInstanceVolumesTest {
 
     @ParameterizedTest
     @CsvSource({"/etc/ecs/, true", "/var/log/../lib/app, true", "/, false", "/proc, false", "/proc/1/ns, false", "/sys/fs/cgroup, false",
-            "/dev, false", "/devices, true", "/var/run/docker.sock, false", "/run/docker.sock, false"})
-    void onlyOrdinaryDirectoriesAreTheInstances(String path, boolean held) {
+            "/dev, false", "/devices, true", "/var/run/docker.sock, true"})
+    void whatIsNoViewOfTheKernelIsTheInstances(String path, boolean held) {
         assertEquals(held, EcsInstanceVolumes.holds(path));
     }
 }
