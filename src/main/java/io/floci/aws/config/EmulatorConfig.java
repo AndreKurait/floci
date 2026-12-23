@@ -3586,6 +3586,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
+        /**
+         * Publishes the AWS/States execution metrics of the state machines that ran an execution, to CloudWatch once a
+         * minute. When off, executions run as before and none is counted.
+         * Env: FLOCI_SERVICES_STEPFUNCTIONS_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
+
         /** Allows invoking plain HTTP endpoints. By default, AWS only allows HTTPS. */
         @WithDefault("true")
         boolean allowPlaintextHttp();

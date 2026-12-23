@@ -1733,6 +1733,40 @@ Known differences from AWS:
 - Executions aborted by the startup sweep described above emit no `ABORTED` event.
 - Floci does not implement redrive, so `redriveCount` is always `0` and `redriveDate` is null.
 
+## CloudWatch metrics
+
+Floci publishes the `AWS/States` execution metrics of every state machine that ran an execution to CloudWatch once a
+minute, as Step Functions does, so an alarm or `GetMetricData` on them needs no `PutMetricData`. A publication runs
+just after a minute boundary and is stamped with the minute that ended.
+
+| Metric | Unit | Meaning |
+|---|---|---|
+| `ExecutionsStarted` | `Count` | Executions started in the minute |
+| `ExecutionsSucceeded` | `Count` | Executions that ended `SUCCEEDED` |
+| `ExecutionsFailed` | `Count` | Executions that ended `FAILED` |
+| `ExecutionsAborted` | `Count` | Executions that ended `ABORTED`, by `StopExecution` or a cleared service |
+| `ExecutionsTimedOut` | `Count` | Executions that ended `TIMED_OUT` |
+| `ExecutionTime` | `Milliseconds` | Time from the start of an execution to its close, one sample per execution that closed |
+
+Each is published on `StateMachineArn`; on `StateMachineArn` and `Version` for an execution started through a version;
+on `StateMachineArn` and `Alias` for one started through an alias; and, for all the state machines of the account's
+Region, on no dimension. `Version` is the version number and `Alias` the alias name. Standard and Express executions,
+`StartExecution` and `StartSyncExecution`, nested executions included, are counted alike. An execution counts once as
+started and once as closed, so a `StopExecution` that the worker later finds already done adds nothing. A state machine
+with no execution starting or closing in the minute publishes nothing, so an alarm sees missing data for it. An
+execution a restart left running is aborted by the startup sweep and is not counted, because this process never saw it
+start. `FLOCI_SERVICES_STEPFUNCTIONS_CLOUDWATCH_METRICS_ENABLED=false` switches the publisher off. Publication also
+requires the CloudWatch Metrics service to be enabled.
+
+Known differences from AWS:
+
+- AWS publishes `ExecutionsStarted` as two samples, 1 and 0. Floci publishes one sample whose sum is the number started.
+- A minute in which an execution started publishes `ExecutionsSucceeded`, `ExecutionsFailed`, `ExecutionsAborted` and
+  `ExecutionsTimedOut` as 0 when none closed that way, where AWS publishes nothing.
+- The child workflow executions of a Distributed Map are not counted.
+- `ExecutionThrottled`, `ExecutionsRedriven`, the service integration metrics, the activity metrics and the Express
+  billing metrics are not published.
+
 ## Partitions
 
 Service integration resources carry the partition of the state machine's region
@@ -1882,6 +1916,7 @@ unsupported resource.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_STEPFUNCTIONS_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_STEPFUNCTIONS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/States` execution metrics of the state machines that ran an execution to CloudWatch once a minute, see [CloudWatch metrics](#cloudwatch-metrics) |
 | `FLOCI_SERVICES_STEPFUNCTIONS_MAX_WAIT_SECONDS` | `30` | Ceiling in seconds on a `Wait` state pause and a `Retry` backoff when `max-wait-millis` is non-positive |
 | `FLOCI_SERVICES_STEPFUNCTIONS_MAX_WAIT_MILLIS` | `0` | Positive values replace the seconds ceiling for `Wait` states and `Retry` backoff; non-positive values retain it |
 | `SFN_MOCK_CONFIG` | unset | Path to a Step Functions Local compatible mock configuration file (alias: `FLOCI_SERVICES_STEPFUNCTIONS_MOCK_CONFIG_FILE`) |

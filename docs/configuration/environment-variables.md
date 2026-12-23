@@ -489,6 +489,7 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_STEPFUNCTIONS_ENABLED` | `true` | Enable the Step Functions service |
+| `FLOCI_SERVICES_STEPFUNCTIONS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/States` execution metrics of the state machines that ran an execution to CloudWatch once a minute |
 
 ### CloudFormation
 

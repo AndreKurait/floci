@@ -992,6 +992,7 @@ floci:
       enforce-token-validity-limits: true
     stepfunctions:
       enabled: true
+      cloudwatch-metrics-enabled: true
       allow-plaintext-http: false
       mock-config-file: ${SFN_MOCK_CONFIG:}
       max-wait-seconds: 30

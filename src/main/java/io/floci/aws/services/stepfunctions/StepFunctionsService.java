@@ -164,6 +164,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final EmulatorConfig config;
     // null in unit tests whose executions log nothing
     private final ExecutionLogs executionLogs;
+    private final StepFunctionsExecutionActivity executionActivity;
     private final SignedMarkers listExecutionTokens = new SignedMarkers();
     private final SignedMarkers listVersionTokens = new SignedMarkers();
 
@@ -244,14 +245,26 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING);
     }
 
-    @Inject
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
                                 SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
                                 KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
                                 Clock clock, EmulatorConfig config, ExecutionLogs executionLogs) {
         this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
-                kmsService, keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING, config, executionLogs);
+                kmsService, keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING, config, executionLogs,
+                new StepFunctionsExecutionActivity());
+    }
+
+    @Inject
+    public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                AslExecutor aslExecutor, ObjectMapper objectMapper,
+                                SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                                KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                                Clock clock, EmulatorConfig config, ExecutionLogs executionLogs,
+                                StepFunctionsExecutionActivity executionActivity) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                kmsService, keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING, config, executionLogs,
+                executionActivity);
     }
 
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -291,8 +304,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                          KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
                          Clock clock, LongSupplier nanoTime, BoundedWaits waits, EmulatorConfig config,
                          ExecutionLogs executionLogs) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                kmsService, keyAuthorizer, clock, nanoTime, waits, config, executionLogs,
+                new StepFunctionsExecutionActivity());
+    }
+
+    StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                         AslExecutor aslExecutor, ObjectMapper objectMapper,
+                         SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                         KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                         Clock clock, LongSupplier nanoTime, BoundedWaits waits, EmulatorConfig config,
+                         ExecutionLogs executionLogs, StepFunctionsExecutionActivity executionActivity) {
         this.config = config;
         this.executionLogs = executionLogs;
+        this.executionActivity = executionActivity;
         this.stateMachineStore = storageFactory.create("stepfunctions", "sfn-state-machines.json",
                 new TypeReference<Map<String, StateMachine>>() {});
         this.executionStore = storageFactory.create("stepfunctions", "sfn-executions.json",
@@ -327,6 +352,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             aslExecutor.clearNestedExecutionWaits();
         }
         historyCache.clear();
+        executionActivity.reset();
         Map<String, PendingTask> pending;
         synchronized (this) {
             tokenResetsInProgress++;
@@ -1128,6 +1154,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
 
         LOG.infov("Started execution: {0}", arn);
+        executionActivity.started(exec, sm);
         if (!express) {
             emitStatusChange(exec);
         }
@@ -1136,6 +1163,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         // finished history by the time this runs. The worker also lands here after StopExecution
         // aborted it; that ABORTED event is StopExecution's to emit, so it is not emitted twice.
         aslExecutor.executeAsync(sm, exec, history, mockedTestCase, dataKey, (updatedExec, updatedHistory) -> {
+            executionActivity.closed(updatedExec);
             executionStore.put(updatedExec.getExecutionArn(), updatedExec);
             LOG.infov("Execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
             if (!express && !"ABORTED".equals(updatedExec.getStatus())) {
@@ -1252,11 +1280,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             activeSyncExecutions.computeIfAbsent(key,
                     ignored -> Collections.newSetFromMap(new IdentityHashMap<>())).add(exec);
         }
+        executionActivity.started(exec, sm);
         try {
             aslExecutor.executeSync(sm, exec, history, null, dataKey, (updatedExec, updatedHistory) -> {
                 LOG.infov("Sync execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
             });
         } finally {
+            executionActivity.closed(exec);
             synchronized (this) {
                 Set<Execution> executions = activeSyncExecutions.get(key);
                 if (executions != null) {
@@ -1787,6 +1817,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 key -> new ExecutionHistory(exec.getHistory(), logged(exec), false));
         exec.setHistory(history);
         history.sealWith("ExecutionAborted", details, stoppedAt);
+        executionActivity.closed(exec);
         return true;
     }
 

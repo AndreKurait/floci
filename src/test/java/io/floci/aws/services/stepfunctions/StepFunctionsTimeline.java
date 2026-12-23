@@ -55,8 +55,13 @@ final class StepFunctionsTimeline implements AutoCloseable {
     private final StepFunctionsService service;
     private final StepFunctionsJsonHandler handler;
 
-    @SuppressWarnings("unchecked")
     StepFunctionsTimeline() {
+        this(new StepFunctionsExecutionActivity());
+    }
+
+    /** A timeline whose service reports its executions to {@code activity}, which the test then reads. */
+    @SuppressWarnings("unchecked")
+    StepFunctionsTimeline(StepFunctionsExecutionActivity activity) {
         AtomicReference<StepFunctionsService> serviceReference = new AtomicReference<>();
         Instance<StepFunctionsService> serviceInstance = mock(Instance.class);
         when(serviceInstance.get()).thenAnswer(invocation -> serviceReference.get());
@@ -87,7 +92,8 @@ final class StepFunctionsTimeline implements AutoCloseable {
         service = new StepFunctionsService(
                 new InMemoryStorageFactory(ACCOUNT).withStore("sfn-executions.json", executions),
                 new RegionResolver(REGION, ACCOUNT), executor, mapper, mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class), time.clock(), time::nanoTime, waits);
+                mock(StepFunctionsEventPublisher.class), null, null, time.clock(), time::nanoTime, waits, null, null,
+                activity);
         serviceReference.set(service);
         handler = new StepFunctionsJsonHandler(service, mapper, time.clock());
     }
