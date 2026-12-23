@@ -67,6 +67,7 @@ class IamUserCfnProvisionerTest {
         });
 
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
 
         // resolveStringList delegates to the real engine method; for the literal arrays these
         // tests use it just walks the array and calls resolve(...) per element, stubbed above.
@@ -185,6 +186,23 @@ class IamUserCfnProvisionerTest {
         verify(iam).attachUserPolicy("app-user", "arn:aws:iam::aws:policy/PowerUserAccess");
         verify(iam).putUserPolicy(eq("app-user"), eq("s3-access"), any());
         verify(iam).tagUser("app-user", Map.of("Environment", "test", "Owner", "platform"));
+    }
+
+    @Test
+    void anInlinePolicyThatIsNoValueIsLeftOut() {
+        stubCreate("app-user", "/");
+
+        provisioner.provision(resource(), props("""
+                {
+                  "UserName": "app-user",
+                  "Policies": [
+                    {"Ref": "AWS::NoValue"},
+                    {"PolicyName": "s3-access", "PolicyDocument": {"Version": "2012-10-17", "Statement": []}}
+                  ]
+                }
+                """), ProvisionContexts.standalone(null, null));
+
+        verify(iam).putUserPolicy(eq("app-user"), eq("s3-access"), any());
     }
 
     @Test

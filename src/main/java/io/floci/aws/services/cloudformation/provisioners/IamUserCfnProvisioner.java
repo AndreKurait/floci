@@ -179,7 +179,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
             Map<String, String> desiredInlinePolicies = new LinkedHashMap<>();
             if (props != null && props.has("Policies")) {
-                for (JsonNode policy : props.get("Policies")) {
+                for (JsonNode policy : ctx.engine().resolvePropertyShape(props.get("Policies"))) {
                     String declaredName = ctx.resolveOptional(policy, "PolicyName");
                     if (declaredName == null || declaredName.isBlank()) {
                         throw new AwsException("ValidationError",
