@@ -404,6 +404,9 @@ child that is running.
   ran. The events of an Express child go to the log group of the parent.
 - A child belongs to the account and Region of its ARN: another account, or another Region, finds it with none of
   these operations.
+- An IAM policy decides on a child as on `execution:<state machine>/<label>:<name>`, and a grant on the parent's own
+  executions (`execution:<state machine>:*`) does not reach it. It has the tags of the state machine whose Map ran it,
+  which `aws:ResourceTag` conditions read.
 
 Stopping the parent stops the tasks its children wait on, and a child still running when its Map Run ends is aborted.
 

@@ -669,6 +669,34 @@ MEASURED_GUIDE_CONTRADICTIONS: dict[tuple[str, str], dict] = {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
+# CHECKED_NARROWER: the types whose ARNs an action reading a wider type is checked on as given, not on `*`.
+#
+# An action's ARN member is read as the type whose format it fits, unless it also fits a narrower type's format
+# (`narrowerFormats`) the action does not read: an endpoint group's ARN given where an accelerator's is read is not the
+# accelerator's, and the request is checked on `*`. That is right where AWS checks such an ARN on no resource of the
+# action's, and wrong where AWS matches the policy's Resource against the ARN the request acts on, as it does for
+# every resource-level action. An entry says the second: the outer type's actions are checked on an ARN of the inner
+# types as the request gives it (`checkedNarrower`). The generator enforces that each inner type is one the outer type's
+# format has narrower (`checked_narrower`) and that the evidence has a link; review enforces that the evidence is AWS
+# itself: documentation quoted in so many words, a probe or a recorded AccessDenied, and says where it is indirect.
+# ---------------------------------------------------------------------------------------------------------------------
+_LABELLED_EXECUTION_EVIDENCE = (
+    "the Step Functions Developer Guide, 'IAM policies for using Distributed Map states' "
+    "(https://docs.aws.amazon.com/step-functions/latest/dg/iam-policies-eg-dist-map.html), 'Example of IAM policy for "
+    "redriving a Distributed Map': 'The following IAM policy example grants the least privileges required to your "
+    "state machine role for redriving a Distributed Map state', its statement allowing 'states:RedriveExecution' on "
+    "'arn:aws:states:us-east-2:{{123456789012}}:execution:{{myStateMachineName}}/{{myMapRunLabel}}:*', a resource of "
+    "the labelled execution format, where the page's 'Example of IAM policy for running a Distributed Map state' "
+    "allows 'states:DescribeExecution' on the parent's 'execution:{{myStateMachineName}}:*'; the page names the "
+    "labelled ARN as a resource only for RedriveExecution, and DescribeExecution, GetExecutionHistory and "
+    "StopExecution on a child rest on the Service Reference listing the labelled execution type and on IAM matching "
+    "a resource-level action's Resource against the ARN the request names (AWS gives no sentence naming them); the "
+    "Service Reference lists the labelled execution type for no action")
+CHECKED_NARROWER: dict[str, dict[str, tuple[list[str], str]]] = {
+    "states": {"execution": (["labelled execution"], _LABELLED_EXECUTION_EVIDENCE)},
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
 # STATEMENT_SOURCES: the statements an operation's request carries that its service runs against another service as
 # the caller, and the vendored page each one's permissions come from.
 #
@@ -2247,6 +2275,26 @@ def narrower_formats(formats: dict[str, dict[str, str]], path_formats: dict[str,
             if inner:
                 narrower.setdefault(namespace, {})[outer] = inner
     return narrower
+
+
+def checked_narrower(narrower: dict[str, dict[str, list[str]]],
+                     formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
+    """`CHECKED_NARROWER` for the namespaces the document has: each inner type must be one `narrower_formats` gives
+    the outer type, and the evidence must carry a link, or the entry is refused so that a format change or a bad
+    entry cannot leave the table claiming a type AWS was never shown to check as given."""
+    checked: dict[str, dict[str, list[str]]] = {}
+    for namespace, outers in sorted(CHECKED_NARROWER.items()):
+        if namespace not in formats:
+            continue
+        for outer, (inner, evidence) in sorted(outers.items()):
+            lying = narrower.get(namespace, {}).get(outer, [])
+            if not inner or not set(inner) <= set(lying):
+                raise ValueError(f"CHECKED_NARROWER gives {namespace}'s {outer} the types {inner}, not types whose "
+                                 f"formats lie within its own ({lying}): take the entry out or correct it")
+            if not re.search(r"https://\S+", evidence):
+                raise ValueError(f"CHECKED_NARROWER's {namespace} {outer} entry cites no https:// link to its evidence")
+            checked.setdefault(namespace, {})[outer] = sorted(inner)
+    return checked
 
 
 # --------------------------------------------------------------------------- #
@@ -9892,6 +9940,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     operations = {operation: with_in_its_account(entry, granted) for operation, entry in operations.items()}
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
+    narrower = narrower_formats(formats, path_formats, alternates)
     keys = resource_keys(documents, data, namespaces)
     unlisted = unlisted_resource_keys(documents, keys, operations)
     tag_keys = resource_tag_keys(documents, formats)
@@ -9931,7 +9980,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "headerArns": header_arns(operations, namespaces, data),
         "keyResources": key_resources(operations, namespaces, data, formats),
         "alternateFormats": alternates,
-        "narrowerFormats": narrower_formats(formats, path_formats, alternates),
+        "narrowerFormats": narrower,
+        "checkedNarrower": checked_narrower(narrower, formats),
         "tagParents": tag_parents(formats, path_formats),
         "forwardedActions": forwarded,
         "statementActions": statement_types,
@@ -10344,7 +10394,7 @@ def render(document: dict) -> str:
                 "routes", "unqualified", "mintedIds", "mintedSuffixes",
                 "integerVariables", "lowercaseVariables", "withoutLeadingSlash", "lowercasedVariables",
                 "headerArns", "keyResources",
-                "alternateFormats", "narrowerFormats", "tagParents",
+                "alternateFormats", "narrowerFormats", "checkedNarrower", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
@@ -11024,6 +11074,13 @@ def derive(document: dict, data: Path) -> list[str]:
     narrower = narrower_formats(document["arnFormats"], document.get("pathFormats", {}), alternates)
     if document.get("narrowerFormats", {}) != narrower:
         problems.append(f"narrowerFormats differ from the formats: expected {json.dumps(narrower)}")
+    try:
+        checked = checked_narrower(narrower, document["arnFormats"])
+    except ValueError as e:
+        problems.append(str(e))
+    else:
+        if document.get("checkedNarrower", {}) != checked:
+            problems.append(f"checkedNarrower differs from CHECKED_NARROWER: expected {json.dumps(checked)}")
     unqualified = unqualified_types(document["arnFormats"], document["operations"], document["namespaces"], data)
     if document["unqualified"] != unqualified:
         problems.append(f"the file checks {json.dumps(document['unqualified'])} without a qualifier, the reference "

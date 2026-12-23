@@ -184,16 +184,18 @@ final class RequestResourceMembers {
      * name that variable takes with, as IAM matches them, one {@code ?} each after the separator (a Secrets Manager
      * secret's {@code -??????}), or null; {@code narrower} the types of its namespace whose formats lie within it, an
      * ARN of which fits it too and is theirs (an accelerator's endpoint groups and listeners); {@code
+     * checkedNarrower} those of them whose ARNs an action reading this type is checked on as given, not on {@code *}
+     * (a Distributed Map child's labelled execution ARN given as an execution's); {@code
      * withoutLeadingSlash} the variables a request's value fills without one leading {@code /} (an SSM service
      * setting's {@code /ssm/x} is {@code servicesetting/ssm/x}); {@code lowercased} the variables a request's name
      * fills in lower case, as its service stores the value (an RDS subnet group {@code PROD} is {@code prod}).
      */
     record ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted, Pattern integers,
-                     String mintedSuffix, Pattern lowercase, Set<String> narrower, Set<String> withoutLeadingSlash,
-                     Set<String> lowercased) {
+                     String mintedSuffix, Pattern lowercase, Set<String> narrower, Set<String> checkedNarrower,
+                     Set<String> withoutLeadingSlash, Set<String> lowercased) {
 
         ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted) {
-            this(format, pattern, unqualified, minted, null, null, null, Set.of(), Set.of(), Set.of());
+            this(format, pattern, unqualified, minted, null, null, null, Set.of(), Set.of(), Set.of(), Set.of());
         }
 
         ArnFormat(String format, Pattern pattern, boolean unqualified) {
@@ -972,6 +974,7 @@ final class RequestResourceMembers {
                             JsonNodes.asText(suffixes.path(type.getKey()), null),
                             lowercase.isEmpty() ? null : pattern(format, lowercase),
                             names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey())),
+                            names(document.path("checkedNarrower").path(namespace.getKey()).path(type.getKey())),
                             names(document.path("withoutLeadingSlash").path(namespace.getKey()).path(type.getKey())),
                             names(document.path("lowercasedVariables").path(namespace.getKey())
                                     .path(type.getKey()))));
@@ -1007,6 +1010,18 @@ final class RequestResourceMembers {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
                             + type.getKey() + " the narrower formats " + type.getValue()
                             + ", no other types of its namespace with an ARN format");
+                }
+            });
+        });
+        document.path("checkedNarrower").properties().forEach(namespace -> {
+            Map<String, ArnFormat> types = formats.getOrDefault(namespace.getKey(), Map.of());
+            namespace.getValue().properties().forEach(type -> {
+                Set<String> checked = names(type.getValue());
+                if (!types.containsKey(type.getKey()) || !type.getValue().isArray() || checked.isEmpty()
+                        || !types.get(type.getKey()).narrower().containsAll(checked)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " checks " + namespace.getKey() + "'s "
+                            + type.getKey() + " on the ARNs of " + type.getValue()
+                            + " as given, no types whose formats lie within its own");
                 }
             });
         });
