@@ -1190,6 +1190,13 @@ generated role send to it. The function and the role have the tag `lambda:create
 `NONE` also adds the two permissions with which everyone can call the URL. As in SAM, one given by an intrinsic
 function, such as a `Ref` to a parameter, adds none.
 
+## SAM simple tables
+
+An [`AWS::Serverless::SimpleTable`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-simpletable.html)
+becomes an `AWS::DynamoDB::Table` with its `ProvisionedThroughput`, or on demand without one, and its
+`SSESpecification`, `PointInTimeRecoverySpecification`, `TableName` and `Tags`. The key is a string named `id`
+unless `PrimaryKey` gives its `Name` and `Type`, which is `String`, `Number` or `Binary`.
+
 ## SAM function events
 
 Each event of an `AWS::Serverless::Function` adds what SAM adds for its

@@ -235,7 +235,8 @@ class SamTransformProcessor {
                         expandWebFunction(logicalId, resDef, mergeGlobals(globals, "WebFunction", properties),
                                 expandedResources, template, parameterValues);
                 case "AWS::Serverless::SimpleTable" -> {
-                    expandServerlessSimpleTable(logicalId, mergeGlobals(globals, "SimpleTable", properties), expandedResources);
+                    expandedResources.set(logicalId, SamSimpleTable.table(objectMapper, parameters, logicalId,
+                            mergeGlobals(globals, "SimpleTable", properties)));
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::Api" -> {
@@ -1987,55 +1988,6 @@ class SamTransformProcessor {
         return code;
     }
 
-    private void expandServerlessSimpleTable(String logicalId, JsonNode properties, ObjectNode resources) {
-        resources.remove(logicalId);
-
-        ObjectNode tableDef = objectMapper.createObjectNode();
-        tableDef.put("Type", "AWS::DynamoDB::Table");
-
-        ObjectNode tableProps = objectMapper.createObjectNode();
-
-        copyIfPresent(properties, "TableName", tableProps);
-
-        JsonNode primaryKey = properties.path("PrimaryKey");
-        ArrayNode keySchema = objectMapper.createArrayNode();
-        ArrayNode attrDefs = objectMapper.createArrayNode();
-
-        if (primaryKey.isObject()) {
-            String pkName = JsonNodes.asText(primaryKey.path("Name"), "id");
-            String pkType = mapSamAttributeType(JsonNodes.asText(primaryKey.path("Type"), "String"));
-
-            ObjectNode hashKey = objectMapper.createObjectNode();
-            hashKey.put("AttributeName", pkName);
-            hashKey.put("KeyType", "HASH");
-            keySchema.add(hashKey);
-
-            ObjectNode hashAttr = objectMapper.createObjectNode();
-            hashAttr.put("AttributeName", pkName);
-            hashAttr.put("AttributeType", pkType);
-            attrDefs.add(hashAttr);
-        } else {
-            ObjectNode hashKey = objectMapper.createObjectNode();
-            hashKey.put("AttributeName", "id");
-            hashKey.put("KeyType", "HASH");
-            keySchema.add(hashKey);
-
-            ObjectNode hashAttr = objectMapper.createObjectNode();
-            hashAttr.put("AttributeName", "id");
-            hashAttr.put("AttributeType", "S");
-            attrDefs.add(hashAttr);
-        }
-
-        tableProps.set("KeySchema", keySchema);
-        tableProps.set("AttributeDefinitions", attrDefs);
-        tableProps.put("BillingMode", "PAY_PER_REQUEST");
-
-        copyIfPresent(properties, "Tags", tableProps);
-
-        tableDef.set("Properties", tableProps);
-        resources.set(logicalId, tableDef);
-    }
-
     private String expandServerlessApi(String logicalId, JsonNode source, String stageLogicalId,
                                        SamRestApiEvents events, List<SamRestApiEvents.Route> routes,
                                        JsonNode properties, ObjectNode resources,
@@ -2319,18 +2271,10 @@ class SamTransformProcessor {
     }
 
     /** SAM's map of tags as the list of keys and values that CloudFormation's own types take. */
-    private static ArrayNode tagList(ObjectMapper mapper, JsonNode tagsMap) {
+    static ArrayNode tagList(ObjectMapper mapper, JsonNode tagsMap) {
         ArrayNode tags = mapper.createArrayNode();
-        if (tagsMap.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = tagsMap.properties().iterator();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> entry = fields.next();
-                ObjectNode tag = mapper.createObjectNode();
-                tag.put("Key", entry.getKey());
-                tag.set("Value", entry.getValue().deepCopy());
-                tags.add(tag);
-            }
-        }
+        tagsMap.properties().forEach(entry ->
+                tags.addObject().put("Key", entry.getKey()).set("Value", entry.getValue().deepCopy()));
         return tags;
     }
 
@@ -2476,14 +2420,5 @@ class SamTransformProcessor {
     /** Copies {@code source.<field>} to {@code target.<field>} when present and non-null. */
     private void copyIfPresent(JsonNode source, String field, ObjectNode target) {
         copyRenamed(source, field, target, field);
-    }
-
-    private String mapSamAttributeType(String samType) {
-        return switch (samType) {
-            case "String" -> "S";
-            case "Number" -> "N";
-            case "Binary" -> "B";
-            default -> "S";
-        };
     }
 }
