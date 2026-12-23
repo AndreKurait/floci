@@ -280,6 +280,9 @@ Stopped workers can be retired without executing commands in their namespaces.
 The normal container teardown hook also retires NAT workers before the Docker
 client closes. Shutdown and reset pause reconciliation and new runtime creation
 so another service's cleanup callback cannot recreate a retired NAT worker.
+From the moment a shutdown begins, a namespace that comes or goes starts no pass,
+and a pass it started before then ends at its next helper. The other namespaces
+keep the policy they have; a helper whose own write failed is still quarantined.
 Reset resumes routing afterwards, including after a failed storage wipe, and
 refuses to discard records for endpoints whose owners have not retired them.
 Routing failures reach the AWS API caller after quarantining

@@ -17,8 +17,10 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
+import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
+import io.floci.aws.testutil.LogCapture;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +43,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -56,7 +59,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** New namespaces that arrive together find their devices side by side and share one route pass. */
+/** The route passes of namespaces that arrive in a burst or leave in a shutdown. */
 class VpcRoutingArrivalBurstTest {
     private static final String ACCOUNT = "111111111111";
     private static final String REGION = "us-east-1";
@@ -74,6 +77,9 @@ class VpcRoutingArrivalBurstTest {
     private final List<Thread> arrivalThreads = Collections.synchronizedList(new ArrayList<>());
     private final Map<String, Boolean> guards = new ConcurrentHashMap<>();
     private final AtomicInteger execs = new AtomicInteger();
+    /** The last script each helper was given. */
+    private final Map<String, String> scripts = new ConcurrentHashMap<>();
+    private final RouteTable table = new RouteTable();
     private volatile BiConsumer<String, Boolean> beforeExec = (helper, guard) -> { };
 
     @BeforeEach
@@ -84,7 +90,6 @@ class VpcRoutingArrivalBurstTest {
         when(config.services().ec2().awsFaithfulPrivateIp()).thenReturn(true);
         when(vpcs.enabled()).thenReturn(true);
         when(vpcs.effectiveVpcCidr(ACCOUNT, REGION, "vpc")).thenReturn(Optional.of("10.0.0.0/16"));
-        RouteTable table = new RouteTable();
         table.setRouteTableId("rtb");
         table.setVpcId("vpc");
         RouteTableAssociation main = new RouteTableAssociation();
@@ -207,6 +212,119 @@ class VpcRoutingArrivalBurstTest {
         registration.get(15, TimeUnit.SECONDS);
     }
 
+    @Test
+    void theShutdownEndsARetirementsPassAtItsNextHelperAndStartsNoOther() throws Exception {
+        registerOneByOne(4);
+        changeEveryNamespacesRoutes();
+        CountDownLatch pass = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        beforeExec = (helper, guard) -> {
+            pass.countDown();
+            await(release);
+        };
+        CompletableFuture<Void> retirement =
+                CompletableFuture.runAsync(() -> manager.prepareNamespaceRemoval("helper-0"), threads);
+        assertTrue(pass.await(15, TimeUnit.SECONDS));
+
+        manager.beginShutdown();
+        release.countDown();
+        retirement.get(15, TimeUnit.SECONDS);
+
+        assertEquals(List.of("helper-1"), written(4), "neither routes nor a quarantine for the others");
+        manager.unregister(ACCOUNT, REGION, "eni-0");
+        manager.prepareNamespaceRemoval("helper-1");
+        manager.unregister(ACCOUNT, REGION, "eni-1");
+        assertEquals(List.of("helper-1"), written(4));
+    }
+
+    // Catches: a namespace that may hold half of its new policy being left open, as the others need no quarantine.
+    @Test
+    void aWriteThatFailsInTheShutdownClosesItsOwnNamespaceOnly() throws Exception {
+        registerOneByOne(4);
+        changeEveryNamespacesRoutes();
+        AtomicInteger writes = new AtomicInteger();
+        beforeExec = (helper, guard) -> {
+            if (writes.getAndIncrement() == 0) {
+                manager.beginShutdown();
+                throw new IllegalStateException("Docker is unavailable");
+            }
+        };
+
+        manager.prepareNamespaceRemoval("helper-0");
+
+        assertEquals(List.of("helper-1"), written(4));
+        assertEquals(VpcRoutingCommands.endpointGuard(), scripts.get("helper-1"));
+    }
+
+    @Test
+    void aPolicyChangeStillReachesEveryNamespaceInTheShutdown() throws Exception {
+        registerOneByOne(3);
+        changeEveryNamespacesRoutes();
+        manager.beginShutdown();
+
+        manager.reconcile();
+
+        assertEquals(List.of("helper-0", "helper-1", "helper-2"), written(3));
+    }
+
+    @Test
+    void aNamespaceTheShutdownOvertakesStaysClosedAndALaterOneIsRefused() throws Exception {
+        registerOneByOne(1);
+        beforeExec = (helper, guard) -> manager.beginShutdown();
+
+        ExecutionException overtaken =
+                assertThrows(ExecutionException.class, () -> register(1).get(15, TimeUnit.SECONDS));
+        ExecutionException late = assertThrows(ExecutionException.class, () -> register(2).get(15, TimeUnit.SECONDS));
+
+        assertTrue(overtaken.getCause().getMessage().contains("shutting down"), overtaken.getCause().getMessage());
+        assertTrue(late.getCause().getMessage().contains("shutting down"), late.getCause().getMessage());
+        assertEquals(List.of("helper-0", "helper-1"), guarded);
+        assertEquals(List.of("helper-0"), routed);
+    }
+
+    // Catches: one failure and stack trace per namespace, when Docker answers for none of them.
+    @Test
+    void namespacesThatCannotBeQuarantinedAreNamedInOneError() throws Exception {
+        registerOneByOne(3);
+        changeEveryNamespacesRoutes();
+        beforeExec = (helper, guard) -> {
+            throw new IllegalStateException("Docker is unavailable");
+        };
+        when(docker.stopContainerCmd(anyString())).thenThrow(new IllegalStateException("Docker is unavailable"));
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(VpcRoutingManager.class, () ->
+                assertEquals(0, assertThrows(IllegalStateException.class, manager::reconcile).getSuppressed().length));
+
+        List<LogRecord> errors = records.stream()
+                .filter(record -> LogCapture.formatted(record).contains("Could not quarantine")).toList();
+        assertEquals(1, errors.size(), () -> records.stream().map(LogCapture::formatted).toList().toString());
+        assertTrue(LogCapture.formatted(errors.getFirst()).contains("3 VPC namespace(s): helper-0, helper-1, helper-2"),
+                LogCapture.formatted(errors.getFirst()));
+        assertEquals(0, errors.getFirst().getThrown().getSuppressed().length);
+    }
+
+    /** Registers this many namespaces, whose routes later passes then write one at a time. */
+    private void registerOneByOne(int count) throws Exception {
+        when(config.network().securityGroupEnforcement().policyWriteConcurrency()).thenReturn(1);
+        for (int index = 0; index < count; index++) {
+            register(index).get(15, TimeUnit.SECONDS);
+        }
+        assertEquals(count, routed.size());
+    }
+
+    private void changeEveryNamespacesRoutes() {
+        Route route = new Route();
+        route.setDestinationCidrBlock("10.9.0.0/16");
+        route.setGatewayId("local");
+        route.setState("active");
+        table.getRoutes().add(route);
+    }
+
+    /** The helpers that ran a script other than an arrival's guard after the first {@code count} did. */
+    private List<String> written(int count) {
+        return List.copyOf(routed.subList(count, routed.size()));
+    }
+
     /** Registrations blocked on the routing monitor. */
     private long waiting() {
         return arrivalThreads.stream().filter(thread -> thread.getState() == Thread.State.BLOCKED).count();
@@ -229,6 +347,7 @@ class VpcRoutingArrivalBurstTest {
             Object last = call.getArguments()[call.getArguments().length - 1];
             String script = last instanceof String[] words ? words[words.length - 1] : (String) last;
             guards.put(id, script.endsWith("ip -j -4 address"));
+            scripts.put(helper, script);
             return create;
         });
         ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);

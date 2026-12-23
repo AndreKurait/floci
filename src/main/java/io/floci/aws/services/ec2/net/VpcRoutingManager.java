@@ -62,6 +62,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 /** Materializes native IPv4 NAT and internet routes between isolated, managed public endpoints. */
@@ -94,6 +95,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private static final List<String> TRANSPORT_SUBNETS = List.of("198.18.0.0/16", "198.19.0.0/16");
     private String publicNetwork;
     private volatile boolean draining;
+    /** Whether the process is shutting down, not resetting ({@link #beginShutdown}). */
+    private volatile boolean shuttingDown;
+    /** Whether the pass in progress ends when a shutdown begins, guarded by this monitor. */
+    private boolean endsAtShutdown;
     @Inject
     RelayLogs relayLogs;
 
@@ -169,6 +174,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (!enabled()) {
             return;
         }
+        requireRunning();
         validateConfiguration();
         RequestScopes.runAs(identity.accountId(), identity.region(), () -> {
             NetworkInterface eni = ec2.describeNetworkInterfaces(identity.accountId(), identity.region(),
@@ -200,7 +206,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 }
                 requireActive();
                 if (endpoint.applied == null) {
-                    reconcile();
+                    reconcileUnlessStopping();
+                }
+                if (endpoint.applied == null) {
+                    requireRunning();
                 }
             }
         });
@@ -257,7 +266,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (owned) {
             // Retain the endpoint and its address until the owner confirms removal through unregister.
             unavailableNamespaces.add(helper);
-            reconcile();
+            reconcileUnlessStopping();
         }
     }
 
@@ -281,7 +290,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         endpoints.remove(key, endpoint);
         publicAddresses.remove(key, address);
         forgetUnownedNamespaces();
-        reconcile();
+        reconcileUnlessStopping();
         removeEmptyPublicNetwork();
     }
 
@@ -612,11 +621,32 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         removeEmptyPublicNetwork();
     }
 
+    /**
+     * {@link #reconcile} for a namespace that came or went, called with the monitor held. A shutdown releases the
+     * namespaces one after another and gives no address out again, so it starts no such pass, and one in progress ends
+     * at its next helper: each namespace then holds its previous routes, its new ones or its guard.
+     */
+    private void reconcileUnlessStopping() {
+        if (shuttingDown) {
+            publishPublicInstances();
+            return;
+        }
+        endsAtShutdown = true;
+        try {
+            reconcile();
+        } finally {
+            endsAtShutdown = false;
+        }
+    }
+
     /** Also called for internet-gateway attachment and NAT lifecycle changes. */
     public synchronized void reconcile() {
         if (!enabled() || draining) {
             return;
         }
+        boolean ends = endsAtShutdown;
+        BooleanSupplier overtaken = () -> ends && shuttingDown;
+        Set<String> unfinished = ConcurrentHashMap.newKeySet();
         long started = System.nanoTime();
         int attempts = 0;
         admitArrivals();
@@ -624,7 +654,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             while (true) {
                 try {
                     attempts++;
-                    reconcilePresentNamespaces();
+                    reconcilePresentNamespaces(overtaken, unfinished);
                     return;
                 } catch (NotFoundException | ConflictException | InvalidPublicInterfaceException
                         | RoutingCommandException | UnavailableNamespaceException unavailable) {
@@ -643,16 +673,25 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 }
             }
         } catch (RuntimeException failure) {
+            Map<String, RuntimeException> open = new LinkedHashMap<>();
+            if (overtaken.getAsBoolean()) {
+                LOG.debugv(failure, "The shutdown ended a VPC routing pass");
+                unfinished.removeAll(unavailableNamespaces);
+                unfinished.forEach(helper -> quarantine(helper, false, open));
+                reportOpen(open);
+                return;
+            }
             for (Endpoint endpoint : activeEndpoints()) {
                 endpoint.applied = null;
-                quarantine(endpoint.helper, false, failure);
+                quarantine(endpoint.helper, false, open);
             }
             for (NatRuntime nat : nats.values()) {
                 nat.applied = null;
                 if (nat.namespace != null && !unavailableNamespaces.contains(nat.namespace.id())) {
-                    quarantine(nat.namespace.id(), true, failure);
+                    quarantine(nat.namespace.id(), true, open);
                 }
             }
+            reportOpen(open);
             throw failure;
         } finally {
             publishPublicInstances();
@@ -661,7 +700,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
-    private void reconcilePresentNamespaces() {
+    /** {@code unfinished} keeps the helpers whose last write failed: they may hold part of a policy. */
+    private void reconcilePresentNamespaces(BooleanSupplier overtaken, Set<String> unfinished) {
         PassReads reads = new PassReads();
         for (Endpoint endpoint : activeEndpoints()) {
             validateNativePublicInterface(endpoint);
@@ -698,9 +738,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         // Keep topology and identities fixed while independent helpers perform Docker I/O.
         PolicyApplyBatch.run(byHelper.values().stream().<Runnable>map(batch -> () -> {
             for (EndpointPolicy policy : batch) {
+                if (overtaken.getAsBoolean()) {
+                    throw new IllegalStateException("The shutdown overtook a VPC routing pass");
+                }
                 Endpoint endpoint = policy.endpoint();
                 // Retain the combined budget of the two former 20-second exec calls.
                 long started = System.nanoTime();
+                unfinished.add(endpoint.helper);
                 try {
                     run(endpoint.helper, VpcRoutingCommands.guardedEndpoint(endpoint.resolvers, policy.script()), 40);
                 } catch (RuntimeException failure) {
@@ -709,6 +753,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
                     throw failure;
                 }
+                unfinished.remove(endpoint.helper);
             }
         }).toList(), routeWriteConcurrency());
         for (EndpointPolicy policy : policies) {
@@ -1386,21 +1431,27 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
-    private void quarantine(String helper, boolean nat, RuntimeException failure) {
+    /** Closes the namespace, or stops one that cannot be closed; {@code open} receives it if neither works. */
+    private void quarantine(String helper, boolean nat, Map<String, RuntimeException> open) {
         try {
             run(helper, nat ? VpcRoutingCommands.natGuard() : VpcRoutingCommands.endpointGuard());
         } catch (RuntimeException guardFailure) {
-            if (guardFailure != failure) {
-                failure.addSuppressed(guardFailure);
-            }
+            LOG.debugv(guardFailure, "Could not install the guard of VPC namespace {0}; stopping it", helper);
             try {
                 docker.stopContainerCmd(helper).withTimeout(0).exec();
             } catch (RuntimeException stopFailure) {
-                if (stopFailure != failure) {
-                    failure.addSuppressed(stopFailure);
-                }
-                LOG.errorv(stopFailure, "Could not quarantine VPC namespace {0}", helper);
+                LOG.debugv(stopFailure, "Could not stop VPC namespace {0}", helper);
+                open.put(helper, stopFailure);
             }
+        }
+    }
+
+    /** One error for all of them: when Docker does not answer, that is every namespace, for the same reason. */
+    private static void reportOpen(Map<String, RuntimeException> open) {
+        if (!open.isEmpty()) {
+            LOG.errorv(open.values().iterator().next(),
+                    "Could not quarantine {0} VPC namespace(s): {1}. The first failure follows",
+                    open.size(), String.join(", ", open.keySet()));
         }
     }
 
@@ -1442,6 +1493,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     @Override
     public int teardownOrder() {
         return 2;
+    }
+
+    /** Without the monitor, which the pass this ends still holds. */
+    @Override
+    public void beginShutdown() {
+        shuttingDown = true;
     }
 
     @Override
@@ -1491,6 +1548,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     public synchronized void afterReset() {
         draining = false;
         publishPublicInstances();
+    }
+
+    private void requireRunning() {
+        if (shuttingDown) {
+            throw new IllegalStateException("VPC packet routing is shutting down");
+        }
     }
 
     private void requireActive() {
