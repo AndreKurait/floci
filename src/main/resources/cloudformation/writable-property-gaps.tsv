@@ -331,7 +331,6 @@ AWS::RDS::DBInstance	DomainIAMRoleName	accepted and ignored
 AWS::RDS::DBInstance	DomainOu	accepted and ignored
 AWS::RDS::DBInstance	MasterUserAuthenticationType	accepted and ignored
 AWS::RDS::DBInstance	NcharCharacterSetName	accepted and ignored
-AWS::RDS::DBInstance	NetworkType	accepted and ignored
 AWS::RDS::DBInstance	ProcessorFeatures	accepted and ignored
 AWS::RDS::DBInstance	SourceDBClusterIdentifier	accepted and ignored
 AWS::RDS::DBInstance	SourceRegion	accepted and ignored

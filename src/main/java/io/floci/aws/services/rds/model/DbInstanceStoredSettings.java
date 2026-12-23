@@ -17,6 +17,7 @@ public record DbInstanceStoredSettings(int backupRetentionPeriod,
                                        boolean autoMinorVersionUpgrade,
                                        boolean multiAz,
                                        int promotionTier,
+                                       String networkType,
                                        boolean deletionProtection,
                                        boolean publiclyAccessible,
                                        int monitoringInterval,
@@ -42,7 +43,7 @@ public record DbInstanceStoredSettings(int backupRetentionPeriod,
         return new DbInstanceStoredSettings(instance.getBackupRetentionPeriod(), instance.getPreferredBackupWindow(),
                 instance.getPreferredMaintenanceWindow(), instance.isCopyTagsToSnapshot(),
                 instance.isAutoMinorVersionUpgrade(), instance.isMultiAz(), instance.getPromotionTier(),
-                instance.isDeletionProtection(), instance.isPubliclyAccessible(), instance.getMonitoringInterval(),
+                instance.getNetworkType(), instance.isDeletionProtection(), instance.isPubliclyAccessible(), instance.getMonitoringInterval(),
                 instance.getMonitoringRoleArn(), instance.getDatabaseInsightsMode(),
                 instance.isPerformanceInsightsEnabled(), instance.getPerformanceInsightsRetentionPeriod(),
                 instance.getPerformanceInsightsKmsKeyId(), instance.getEngineLifecycleSupport(),
@@ -60,6 +61,7 @@ public record DbInstanceStoredSettings(int backupRetentionPeriod,
         instance.setAutoMinorVersionUpgrade(autoMinorVersionUpgrade);
         instance.setMultiAz(multiAz);
         instance.setPromotionTier(promotionTier);
+        instance.setNetworkType(networkType);
         instance.setDeletionProtection(deletionProtection);
         instance.setPubliclyAccessible(publiclyAccessible);
         instance.setMonitoringInterval(monitoringInterval);

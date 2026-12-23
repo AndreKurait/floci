@@ -416,6 +416,8 @@ public class RdsQueryHandler {
             DbInstanceSettings settings = instanceSettings(params);
             Integer promotionTier = parseIntegerParam(params, "PromotionTier");
             RdsService.validatePromotionTier(promotionTier);
+            String networkType = params.getFirst("NetworkType");
+            service.requireInstanceNetworkType(networkType, null, dbSubnetGroupName, region);
             List<String> vpcSecurityGroupIds = vpcSecurityGroupIds(params);
             Integer requestedPort = parseIntegerParam(params, "Port");
             DbInstance instance = service.beginCreateDbInstance(id, engine, engineVersion, masterUsername,
@@ -427,6 +429,10 @@ public class RdsQueryHandler {
             if (promotionTier != null) {
                 service.setInstancePromotionTier(region, id, promotionTier);
                 instance.setPromotionTier(promotionTier);
+            }
+            if (networkType != null && !networkType.isBlank()) {
+                service.setInstanceNetworkType(region, id, networkType);
+                instance.setNetworkType(networkType);
             }
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("CreateDBInstance", AwsNamespaces.RDS, result)).build();
@@ -982,6 +988,8 @@ public class RdsQueryHandler {
             RdsService.validatePromotionTier(promotionTier);
             DbInstanceScalingChanges scaling = scalingChanges(params);
             List<String> vpcSecurityGroupIds = vpcSecurityGroupIds(params);
+            String networkType = params.getFirst("NetworkType");
+            service.requireInstanceNetworkType(networkType, id, dbSubnetGroupName, region);
             DbInstance instance = service.modifyDbInstance(
                     id, newPassword, iamEnabled, dbSubnetGroupName,
                     vpcSecurityGroupIds, optionGroupName, region, autoMinorVersionUpgrade,
@@ -989,6 +997,9 @@ public class RdsQueryHandler {
                     params.getFirst("DBParameterGroupName"));
             if (promotionTier != null) {
                 instance = service.setInstancePromotionTier(region, id, promotionTier);
+            }
+            if (networkType != null && !networkType.isBlank()) {
+                instance = service.setInstanceNetworkType(region, id, networkType);
             }
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("ModifyDBInstance", AwsNamespaces.RDS, result)).build();
@@ -3647,6 +3658,7 @@ public class RdsQueryHandler {
            .elem("Iops", iops(i))
            .elem("StorageThroughput", storageThroughput(i))
            .elem("PubliclyAccessible", i.isPubliclyAccessible())
+           .elem("NetworkType", i.getNetworkType())
            .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : defaultZoneOf(i.getDbInstanceArn()));
         String secondaryZone = service.standbyAvailabilityZone(i);
         if (secondaryZone != null) {

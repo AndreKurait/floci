@@ -815,6 +815,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String caCertificate = resolveOptional(props, "CACertificateIdentifier", engine);
         Integer promotionTier = parseOptionalIntProp(props, "PromotionTier", engine);
         RdsService.validatePromotionTier(promotionTier);
+        boolean copies = created && namesSource(props, engine);
+        String networkType = created ? blankToNull(resolveOptional(props, "NetworkType", engine))
+                : changedValue(props, "NetworkType", ctx);
         String deleteBackupsRecord = String.valueOf(!Boolean.FALSE.equals(
                 parseOptionalStrictBoolProp(props, "DeleteAutomatedBackups", engine)));
         DbInstanceInPlaceState stateBefore = created ? null : DbInstanceInPlaceState.of(instance);
@@ -826,6 +829,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 : desiredVpcSecurityGroups(vpcSecurityGroups, clusterMember, id, subnetGroupName, ctx);
         if (desiredGroups != null) {
             rdsService.requireVpcSecurityGroupsFit(ctx.region(), id, subnetGroupName, desiredGroups);
+        }
+        if (!copies && networkType != null) {
+            rdsService.requireInstanceNetworkType(networkType, created ? null : id, subnetGroupName, region);
         }
         if (instance != null) {
             requireManagedPasswordUnchanged(instance, manageMasterUserPassword, masterUserSecretKmsKeyId, ctx, engine);
@@ -850,7 +856,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     changedScaling(props, ctx),
                     // A dropped DeletionProtection is sent as nothing: the stored setting stays, as AWS handles it.
                     deletionProtection, changedValue(props, "DBParameterGroupName", ctx));
-        } else if (namesSource(props, engine)) {
+        } else if (copies) {
             DbInstanceSettings settings = instanceSettings(props, engine, true)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
@@ -884,6 +890,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (promotionTier != null && promotionTier != instance.getPromotionTier()) {
             instance = rdsService.setInstancePromotionTier(region, id, promotionTier);
+        }
+        if (networkType != null) {
+            instance = rdsService.setInstanceNetworkType(region, id, networkType);
         }
         // The roles go on before a renamed instance's predecessor is deleted, so a refused list
         // deletes only the new instance and the stack still has the old one to roll back to. A
@@ -1005,6 +1014,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             settings = settings.withWindows(windows[0], windows[1]);
         }
         try {
+            rdsService.requireInstanceNetworkType(resolveOptional(props, "NetworkType", engine), id, null, region);
             return rdsService.modifyDbInstance(id,
                     resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine),
                             region, true),

@@ -1869,6 +1869,12 @@ the primary zone and at least one other. On a cluster member the parameter is ig
 refused with `InvalidParameterCombination` for a cluster member, for an instance served in its VPC and for a port of
 the auth proxy range, as Floci cannot move those endpoints.
 
+## Network type
+
+`CreateDBInstance` and `ModifyDBInstance` store `NetworkType`, and the instance reports it, `IPV4` when none was given.
+Another value than `IPV4` or `DUAL`, and `DUAL` in a DB subnet group with a subnet that has no IPv6 CIDR block, are
+refused with `NetworkTypeNotSupported` before anything changes. The endpoint is served over IPv4 whatever the type.
+
 ## Multi-AZ subnet changes
 
 Moving a standalone Multi-AZ instance to another DB subnet group requires the group to contain

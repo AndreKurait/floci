@@ -11408,6 +11408,27 @@ class RdsServiceTest {
     }
 
     @Test
+    void anInstanceIsDualStackOnlyWhereEverySubnetOfItsGroupHasIpv6() {
+        createPostgresSource("networked");
+        assertEquals("IPV4", rdsService.getDbInstance("networked").getNetworkType());
+        List<String> subnetIds = rdsService.getDbSubnetGroup("default").getSubnetIds();
+        List<Subnet> subnets = subnetIds.stream().map(id -> subnet(id, "vpc-default", "us-east-1a")).toList();
+        when(ec2Service.describeSubnets(eq("us-east-1"), eq(subnetIds), eq(Map.of()))).thenReturn(subnets);
+
+        for (String refused : List.of("DUAL", "IPV6", "dual")) {
+            assertEquals("NetworkTypeNotSupported", assertThrows(AwsException.class, () ->
+                    rdsService.setInstanceNetworkType("us-east-1", "networked", refused)).getErrorCode());
+        }
+        assertEquals("IPV4", rdsService.getDbInstance("networked").getNetworkType());
+
+        subnets.forEach(subnet -> subnet.getIpv6CidrBlockAssociationSet().add(
+                new VpcIpv6CidrBlockAssociation("assoc-" + subnet.getSubnetId(), "2600:1f18:1::/64", null)));
+        assertEquals("DUAL", rdsService.setInstanceNetworkType("us-east-1", "networked", "DUAL").getNetworkType());
+        assertEquals("DUAL", rdsService.getDbInstance("networked").getNetworkType());
+        assertEquals("IPV4", rdsService.setInstanceNetworkType("us-east-1", "networked", "IPV4").getNetworkType());
+    }
+
+    @Test
     void createDbProxyRejectsIpv6NetworkTypeWhenSubnetsHaveNoIpv6CidrBlock() {
         List<String> mixedSubnetIds = List.of("subnet-mixed-a", "subnet-mixed-b");
         when(ec2Service.describeSubnets(eq("us-east-1"), eq(mixedSubnetIds), eq(Map.of())))

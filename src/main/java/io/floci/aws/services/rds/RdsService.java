@@ -13886,8 +13886,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private void validateSubnetsHaveIpv6CidrBlock(List<String> subnetIds, String region) {
         List<Subnet> subnets = ec2Service.describeSubnets(region, subnetIds, Map.of());
         List<String> missing = subnets.stream()
-                .filter(subnet -> subnet.getIpv6CidrBlockAssociationSet().stream()
-                        .noneMatch(assoc -> "associated".equalsIgnoreCase(assoc.getIpv6CidrBlockState())))
+                .filter(subnet -> !hasIpv6CidrBlock(subnet))
                 .map(Subnet::getSubnetId)
                 .toList();
         if (!missing.isEmpty()) {
@@ -13896,6 +13895,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                             + "VpcSubnetIds entry to have an associated IPv6 CIDR block; missing on "
                             + missing + ".", 400);
         }
+    }
+
+    private static boolean hasIpv6CidrBlock(Subnet subnet) {
+        return subnet.getIpv6CidrBlockAssociationSet().stream()
+                .anyMatch(assoc -> "associated".equalsIgnoreCase(assoc.getIpv6CidrBlockState()));
     }
 
     /** AWS stores DBSubnetGroupName as a lowercase string. */
@@ -14434,6 +14438,45 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveRegion = effectiveRegion(region);
         DbInstance instance = getDbInstance(instanceId, effectiveRegion);
         instance.setPromotionTier(tier);
+        putInstanceForScope(currentAccountId(), effectiveRegion, instance.getDbInstanceIdentifier(), instance);
+        return RESPONSE_COPIER.convertValue(instance, DbInstance.class);
+    }
+
+    /**
+     * Refuses a network type a DB instance cannot have: {@code IPV4} and {@code DUAL} are the two there are, and
+     * "a DBSubnetGroup can support only the IPv4 protocol or the IPv4 and the IPv6 protocols (DUAL)", so {@code DUAL}
+     * needs an IPv6 CIDR block on every subnet of the group.
+     *
+     * @param instanceId        the instance whose group counts when the request names none, or null for a new one
+     * @param dbSubnetGroupName the group the request names
+     */
+    public void requireInstanceNetworkType(String networkType, String instanceId, String dbSubnetGroupName,
+                                           String region) {
+        if (isBlank(networkType) || "IPV4".equals(networkType)) {
+            return;
+        }
+        if (!"DUAL".equals(networkType)) {
+            throw new AwsException("NetworkTypeNotSupported", "The network type is invalid for the DB instance."
+                    + " Valid network type values are IPV4 and DUAL.", 400);
+        }
+        String effectiveRegion = effectiveRegion(region);
+        String groupName = isBlank(dbSubnetGroupName) && instanceId != null
+                ? getDbInstance(instanceId, effectiveRegion).getDbSubnetGroupName() : dbSubnetGroupName;
+        DbSubnetGroup group = getInstanceSubnetGroup(isBlank(groupName) ? "default" : groupName, effectiveRegion);
+        boolean dualStack = !group.getSubnetIds().isEmpty()
+                && ec2Service.describeSubnets(effectiveRegion, group.getSubnetIds(), Map.of()).stream()
+                .allMatch(RdsService::hasIpv6CidrBlock);
+        if (!dualStack) {
+            throw new AwsException("NetworkTypeNotSupported", "The DB subnet group " + group.getDbSubnetGroupName()
+                    + " does not support the DUAL network type: each of its subnets needs an IPv6 CIDR block.", 400);
+        }
+    }
+
+    public synchronized DbInstance setInstanceNetworkType(String region, String instanceId, String networkType) {
+        String effectiveRegion = effectiveRegion(region);
+        requireInstanceNetworkType(networkType, instanceId, null, effectiveRegion);
+        DbInstance instance = getDbInstance(instanceId, effectiveRegion);
+        instance.setNetworkType(networkType);
         putInstanceForScope(currentAccountId(), effectiveRegion, instance.getDbInstanceIdentifier(), instance);
         return RESPONSE_COPIER.convertValue(instance, DbInstance.class);
     }

@@ -69,7 +69,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
                 created(call.<ReadReplicaRequest>getArgument(0).dbInstanceIdentifier());
         case "restoreDbInstanceToPointInTime" ->
                 created(call.<PointInTimeRestoreRequest>getArgument(0).targetDbInstanceIdentifier());
-        case "modifyDbInstance", "setInstancePromotionTier" -> onFile();
+        case "modifyDbInstance", "setInstancePromotionTier", "setInstanceNetworkType" -> onFile();
         default -> Mockito.RETURNS_DEFAULTS.answer(call);
     });
     private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
@@ -224,6 +224,25 @@ class RdsInstanceSettingsCfnProvisionerTest {
         StackResource refused = provision(template.formatted(16), null, null, Map.of());
         assertEquals("CREATE_FAILED", refused.getStatus());
         assertEquals(1, arguments("createDbInstance").size());
+    }
+
+    /** A template that drops the network type leaves the instance the one it has. */
+    @Test
+    void theNetworkTypeIsCheckedBeforeTheInstanceChangesAndSetWhenItDiffers() {
+        String dual = "{\"Engine\":\"postgres\",\"NetworkType\":\"DUAL\",\"DBSubnetGroupName\":\"group\"}";
+        StackResource created = create(dual);
+        verify(rds).requireInstanceNetworkType("DUAL", null, "group", "us-east-1");
+        verify(rds).setInstanceNetworkType("us-east-1", created.getPhysicalId(), "DUAL");
+
+        update(created, dual, dual.replace("\"NetworkType\":\"DUAL\",", ""));
+        assertEquals(1, arguments("setInstanceNetworkType").size());
+
+        doThrow(new AwsException("NetworkTypeNotSupported", "no IPv6", 400)).when(rds)
+                .requireInstanceNetworkType("DUAL", created.getPhysicalId(), "group", "us-east-1");
+        StackResource refused = provision(dual, created.getPhysicalId(), dual.replace("DUAL", "IPV4"),
+                created.getAttributes());
+        assertEquals("no IPv6", refused.getStatusReason());
+        assertEquals(1, arguments("modifyDbInstance").size(), "the refused update changes nothing");
     }
 
     @Test

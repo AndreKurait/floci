@@ -181,6 +181,55 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot));
     }
 
+    @Test
+    void theNetworkTypeFollowsTheTemplateWhereTheSubnetsHaveIpv6() {
+        String id = output(stack.create(dualStackTemplate("DUAL", false)), "DbId");
+        assertEquals("DUAL", instance(id).networkType());
+
+        stack.update(dualStackTemplate("IPV4", true), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("DUAL", instance(id).networkType());
+
+        assertEquals(id, output(stack.update(dualStackTemplate("IPV4", false), "UPDATE_COMPLETE"), "DbId"));
+        assertEquals("IPV4", instance(id).networkType());
+    }
+
+    @Test
+    void aDualNetworkTypeIsRefusedInSubnetsWithoutIpv6() {
+        String id = output(stack.create(template(null, false, false)), "DbId");
+
+        stack.update(withSettings(", \"NetworkType\": \"DUAL\"", false), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertTrue(failedResourceReason(stack.name()).contains("does not support the DUAL network type"));
+        assertEquals("IPV4", instance(id).networkType());
+    }
+
+    /** A DB instance of {@code networkType} in a VPC whose two subnets have IPv6. */
+    private static String dualStackTemplate(String networkType, boolean laterFails) {
+        return """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.44.0.0/16"}},
+                  "Ipv6": {"Type": "AWS::EC2::VPCCidrBlock", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "AmazonProvidedIpv6CidrBlock": true}},
+                  %s, %s,
+                  "Group": {"Type": "AWS::RDS::DBSubnetGroup", "Properties": {"DBSubnetGroupDescription": "dual",
+                    "SubnetIds": [{"Ref": "SubnetA"}, {"Ref": "SubnetB"}]}},
+                  "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+                    "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20, "MasterUsername": "dbadmin",
+                    "MasterUserPassword": "password123", "DBSubnetGroupName": {"Ref": "Group"},
+                    "NetworkType": "%s"}}%s
+                }, "Outputs": {"DbId": {"Value": {"Ref": "Db"}}}}
+                """.formatted(ipv6Subnet("SubnetA", "us-east-1a", 0), ipv6Subnet("SubnetB", "us-east-1b", 1), networkType,
+                laterFails ? CfnStackWaits.failingResourceAfter("Db") : "");
+    }
+
+    private static String ipv6Subnet(String logicalId, String zone, int index) {
+        return """
+                "%s": {"Type": "AWS::EC2::Subnet", "DependsOn": "Ipv6", "Properties": {"VpcId": {"Ref": "Vpc"},
+                  "AvailabilityZone": "%s", "CidrBlock": "10.44.%d.0/24", "Ipv6CidrBlock": {"Fn::Select": [%d, {"Fn::Cidr": [
+                    {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}, 4, "64"]}]}}}"""
+                .formatted(logicalId, zone, index, index);
+    }
+
     private void assertCopied(String id) {
         DBInstance instance = instance(id);
         assertEquals(List.of("postgres", "dbadmin", "app", 30, "db.t3.small"),

@@ -217,6 +217,21 @@ class RdsInstanceMonitoringFieldsIntegrationTest {
         assertFalse(body.contains("EnabledCloudwatchLogsExports"));
     }
 
+    /** The subnets of the default VPC have no IPv6 CIDR block. */
+    @Test
+    void aDualNetworkTypeNeedsSubnetsWithIpv6OnCreateAndModify() {
+        create().formParam("NetworkType", "DUAL").when().post("/").then().statusCode(400)
+                .body(containsString("NetworkTypeNotSupported"));
+        rds("DescribeDBInstances").formParam("DBInstanceIdentifier", ID).when().post("/").then().statusCode(404);
+
+        create().formParam("NetworkType", "IPV4").when().post("/").then().statusCode(200);
+        rds("ModifyDBInstance").formParam("DBInstanceIdentifier", ID).formParam("NetworkType", "DUAL")
+                .formParam("BackupRetentionPeriod", "5").when().post("/").then().statusCode(400)
+                .body(containsString("NetworkTypeNotSupported"));
+        describe().body(RESULT + "NetworkType", equalTo("IPV4"))
+                .body(RESULT + "BackupRetentionPeriod", equalTo("1"));
+    }
+
     @Test
     void modifyDBInstance_replacesTheStoredMonitoringMembers() {
         create().formParam("MonitoringInterval", "15").formParam("MonitoringRoleArn", ROLE)

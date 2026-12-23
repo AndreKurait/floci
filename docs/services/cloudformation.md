@@ -1132,7 +1132,7 @@ account's root, as for [dynamic references](#stack-output-references-fngetstacko
 - `StorageType`, `Iops`, `StorageThroughput`, `MaxAllocatedStorage`
 - `MonitoringInterval`, `MonitoringRoleArn`, `EnablePerformanceInsights`, `PerformanceInsightsRetentionPeriod`,
   `DatabaseInsightsMode`, `EnableCloudwatchLogsExports`
-- `MultiAZ`, `AvailabilityZone`, `PromotionTier`, `Port`
+- `MultiAZ`, `AvailabilityZone`, `PromotionTier`, `Port`, `NetworkType`
 - `OptionGroupName`, `LicenseModel`, `EngineLifecycleSupport`, `AutoMinorVersionUpgrade`
 
 An update sends the ones the template changed, as AWS's handler does, and applies them at once. One the template drops
