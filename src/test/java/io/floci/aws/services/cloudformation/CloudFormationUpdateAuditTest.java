@@ -7,7 +7,10 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Output;
@@ -39,6 +42,7 @@ import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -57,6 +61,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * {@code known-differences.tsv} has the differences that stay: a case, {@code ab}, {@code ba} or {@code both}, the start
  * of a field, and the reason. AWS has most of them, too. A reason that begins with "gap:" is still to be repaired, and
  * one with "open:" needs a look at real AWS first. Both files only shrink.
+ *
+ * <p>The cases run in {@link #PARTS} tests, so that none comes near the time limit of a test: part {@code n} has the
+ * cases whose number in {@code cases.json} leaves {@code n} when divided by {@link #PARTS}. A part needs nothing from
+ * another, and {@link #everyCaseIsAuditedByExactlyOnePart} sees to it that no case is left out.
  */
 @QuarkusTest
 @TestProfile(CloudFormationUpdateAuditTest.Profile.class)
@@ -65,6 +73,8 @@ class CloudFormationUpdateAuditTest {
     private static final Path RESOURCES = Path.of("src/test/resources/cloudformation/update-audit");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
+    /** How many tests the cases are shared among. */
+    private static final int PARTS = 6;
 
     /** Files that describe a stack, a point in time or a whole account, not the resource. */
     private static final Pattern OTHER_FILES = Pattern.compile("cloudformation|cloudtrail-event|resourceexplorer2|"
@@ -91,9 +101,10 @@ class CloudFormationUpdateAuditTest {
                 + "fl|i|vol|ami|asg|key)-[0-9a-f]{8,}\\b"), "<id>");
         GENERATED.put(Pattern.compile("(?<=\\.amazonaws\\.com/id/)[0-9A-F]{32}\\b"), "<issuer id>");
         GENERATED.put(Pattern.compile("(?<=/)a-[0-9a-z]{17}\\b"), "<association id>");
+        // Before <hex>, which an id that happens to be all digits would be taken for.
+        GENERATED.put(Pattern.compile("\\bdb-[0-9A-F]{24}\\b"), "<id>");
         GENERATED.put(Pattern.compile("\\b[0-9a-f]{16,}\\b"), "<hex>");
         GENERATED.put(Pattern.compile("\\b(AROA|AIDA|ANPA|AIPA|AKIA|ASCA)[A-Z0-9]{12,}\\b"), "<iam id>");
-        GENERATED.put(Pattern.compile("\\bdb-[0-9A-F]{24}\\b"), "<id>");
         GENERATED.put(Pattern.compile("\\bcar-[a-z0-9]{8}\\b"), "<id>");
         GENERATED.put(Pattern.compile("\\b1[6-9]\\d{8}(\\d{3})?(\\.\\d+)?\\b"), "<time>");
         GENERATED.put(Pattern.compile("(?<=-)[0-9a-f]{8,12}\\b"), "<random>");
@@ -130,7 +141,11 @@ class CloudFormationUpdateAuditTest {
     @ConfigProperty(name = "floci.storage.persistent-path")
     String storage;
 
-    private final Map<Path, StoredFile> files = new HashMap<>();
+    /** What was read of each file of the storage, which the parts run one after the other and so share. */
+    private static final Map<Path, StoredFile> FILES = new HashMap<>();
+    /** {@code cases.json} with the outputs of the common stack filled in. */
+    private static String deployableCases;
+
     private CloudFormationClient cloudFormation;
 
     public static class Profile implements QuarkusTestProfile {
@@ -145,12 +160,12 @@ class CloudFormationUpdateAuditTest {
         }
     }
 
-    @Test
-    void anUpdateLeavesTheServicesWhatACreateDoes() throws IOException {
-        Set<String> found = new TreeSet<>();
-        List<String> report = new ArrayList<>();
+    /** Deploys the common stack in the first part to run, as the port of the app is only known once a test runs. */
+    private void deployTheCommonStackOnce() throws IOException {
+        if (deployableCases != null) {
+            return;
+        }
         try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
-            cloudFormation = client;
             // Its repository also starts the image registry, which lists what earlier tests left in it, before a case.
             Stack common = CfnStackWaits.createStack(client, "update-audit-common",
                     Files.readString(RESOURCES.resolve("common-stack.json")), "CREATE_COMPLETE");
@@ -158,11 +173,50 @@ class CloudFormationUpdateAuditTest {
             for (Output output : common.outputs()) {
                 cases = cases.replace("@{" + output.outputKey() + "}", output.outputValue());
             }
-            for (Map.Entry<String, JsonNode> named : MAPPER.readTree(cases).properties()) {
-                JsonNode one = named.getValue();
-                compare(named.getKey(), one, "ab", one.get("a"), one.get("b"), found, report);
+            deployableCases = cases;
+        }
+    }
+
+    @AfterAll
+    static void forgetTheFiles() {
+        FILES.clear();
+        deployableCases = null;
+    }
+
+    static IntStream parts() {
+        return IntStream.range(0, PARTS);
+    }
+
+    /** The cases of one part, in the order of {@code cases.json}: those whose number leaves {@code part} modulo PARTS. */
+    static List<String> casesOfPart(List<String> names, int part) {
+        List<String> own = new ArrayList<>();
+        for (int number = part; number < names.size(); number += PARTS) {
+            own.add(names.get(number));
+        }
+        return own;
+    }
+
+    private static List<String> namesOf(JsonNode cases) {
+        List<String> names = new ArrayList<>();
+        cases.properties().forEach(named -> names.add(named.getKey()));
+        return names;
+    }
+
+    @ParameterizedTest(name = "cases numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    void anUpdateLeavesTheServicesWhatACreateDoes(int part) throws IOException {
+        deployTheCommonStackOnce();
+        Set<String> found = new TreeSet<>();
+        List<String> report = new ArrayList<>();
+        JsonNode cases = MAPPER.readTree(deployableCases);
+        List<String> own = casesOfPart(namesOf(cases), part);
+        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            cloudFormation = client;
+            for (String name : own) {
+                JsonNode one = cases.get(name);
+                compare(name, one, "ab", one.get("a"), one.get("b"), found, report);
                 if (!one.has("oneWay")) {
-                    compare(named.getKey(), one, "ba", one.get("b"), one.get("a"), found, report);
+                    compare(name, one, "ba", one.get("b"), one.get("a"), found, report);
                 }
             }
         }
@@ -171,8 +225,29 @@ class CloudFormationUpdateAuditTest {
                         .filter(line -> known.stream().noneMatch(one -> one.covers(line.split("\n")[0]))).toList(),
                 "An update left another state than a create, or a case could not be deployed. < is in the created resource, "
                         + "> in the updated one.");
-        assertEquals(List.of(), known.stream().filter(one -> found.stream().noneMatch(one::covers)).toList(),
+        assertEquals(List.of(), known.stream().filter(one -> own.contains(one.name()))
+                        .filter(one -> found.stream().noneMatch(one::covers)).toList(),
                 "These differences are gone, so their rows in known-differences.tsv go, too");
+    }
+
+    @Test
+    void everyCaseIsAuditedByExactlyOnePart() throws IOException {
+        List<String> names = namesOf(MAPPER.readTree(Files.readString(RESOURCES.resolve("cases.json"))));
+        Map<String, Integer> audited = new TreeMap<>();
+        parts().forEach(part -> casesOfPart(names, part).forEach(name -> audited.merge(name, 1, Integer::sum)));
+        Map<String, Integer> once = new TreeMap<>();
+        names.forEach(name -> once.put(name, 1));
+        assertEquals(once, audited, "Each case of update-audit/cases.json belongs to one part, and to no more");
+
+        Set<String> unknown = new TreeSet<>();
+        for (String line : Files.readAllLines(RESOURCES.resolve("known-differences.tsv"))) {
+            String name = Known.of(line).name();
+            if (!once.containsKey(name)) {
+                unknown.add(name);
+            }
+        }
+        assertEquals(Set.of(), unknown, "known-differences.tsv has rows of cases that cases.json does not, which no part "
+                + "would check");
     }
 
     @Test
@@ -262,7 +337,7 @@ class CloudFormationUpdateAuditTest {
         } catch (NoSuchFileException e) {
             return null;
         }
-        StoredFile known = files.get(path);
+        StoredFile known = FILES.get(path);
         if (known != null && known.text().equals(text)) {
             return known;
         }
@@ -276,7 +351,7 @@ class CloudFormationUpdateAuditTest {
             }
         }
         StoredFile file = new StoredFile(text, records);
-        files.put(path, file);
+        FILES.put(path, file);
         return file;
     }
 
