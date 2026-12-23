@@ -369,11 +369,12 @@ class CloudFormationIamResourceEnforcementIntegrationTest extends CloudFormation
                         .put("DefinitionString", "{\"StartAt\":\"Done\",\"States\":{\"Done\":{\"Type\":\"Succeed\"}}}")
                         .toString());
 
-        JsonNode refused = created(caller(STACKS_ONLY), create);
+        String machines = allow("states:CreateStateMachine");
+        JsonNode refused = created(caller(STACKS_ONLY, machines), create);
 
         assertEquals("FAILED", refused.path("OperationStatus").asString());
-        assertThat(refused.path("StatusMessage").asString(), containsString("iam:PassRole"));
-        assertEquals("SUCCESS", created(caller(STACKS_ONLY, allow("iam:PassRole")), create)
+        assertThat(refused.path("StatusMessage").asString(), containsString("PassRole"));
+        assertEquals("SUCCESS", created(caller(STACKS_ONLY, machines, allow("iam:PassRole")), create)
                 .path("OperationStatus").asString());
     }
 
