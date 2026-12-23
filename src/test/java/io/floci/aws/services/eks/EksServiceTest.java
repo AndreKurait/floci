@@ -1418,6 +1418,26 @@ class EksServiceTest {
     }
 
     @Test
+    void aClosedAccountsClusterIsDeletedDespiteItsProtectionOnceItsContainerIsGone() {
+        Cluster cluster = activeCluster();
+        cluster.setDeletionProtection(true);
+        EksClusterManager clusterManager = mock(EksClusterManager.class);
+        EksService service = serviceWithCluster(cluster, clusterManager, false);
+        doThrow(new IllegalStateException("Failed to remove container"))
+                .doNothing()
+                .when(clusterManager).stopCluster(cluster);
+
+        service.purgeAccount("111122223333");
+        verify(clusterManager, never()).stopCluster(any(Cluster.class));
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount("000000000000"));
+        assertEquals("running-cluster", service.describeCluster("running-cluster").getName());
+
+        service.purgeAccount("000000000000");
+        assertThrows(AwsException.class, () -> service.describeCluster("running-cluster"));
+    }
+
+    @Test
     void aDeleteThatCouldNotRemoveTheClusterContainerLeavesTheClusterActive() {
         Cluster cluster = activeCluster();
         EksClusterManager clusterManager = mock(EksClusterManager.class);

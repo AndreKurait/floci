@@ -102,6 +102,7 @@ call `LeaveOrganization`. An account in no organization gets
     - DMS: replication tasks
     - ECR: the images its repositories hold in the registry
     - ECS: tasks, service deployments and ECS Exec sessions
+    - EKS: clusters, with the instances and load balancers of EKS Auto Mode
     - ElastiCache: cache nodes and serverless caches
     - Elastic Load Balancing: listeners, health checks and load balancer nodes
     - RDS: databases, DB proxies, snapshot exports and zero-ETL integrations
