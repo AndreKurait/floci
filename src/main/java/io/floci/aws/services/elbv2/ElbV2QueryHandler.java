@@ -1434,8 +1434,11 @@ public class ElbV2QueryHandler {
         List<RuleCondition> result = new ArrayList<>();
         int i = 1;
         while (true) {
-            String field = p.getFirst("Conditions.member." + i + ".Field");
-            if (field == null) break;
+            String member = "Conditions.member." + i + ".";
+            if (p.keySet().stream().noneMatch(name -> name.startsWith(member))) {
+                break;
+            }
+            String field = p.getFirst(member + "Field");
             RuleCondition c = new RuleCondition();
             c.setField(field);
 
@@ -1522,6 +1525,8 @@ public class ElbV2QueryHandler {
                     }
                     c.setQueryStringValues(pairs);
                 }
+                // The service refuses the condition.
+                case null, default -> { }
             }
             result.add(c);
             i++;

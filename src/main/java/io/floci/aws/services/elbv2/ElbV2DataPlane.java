@@ -3494,11 +3494,7 @@ public class ElbV2DataPlane implements Resettable {
         }
 
         private boolean matchesCondition(RuleCondition condition, HttpServerRequest req, SocketAddress source) {
-            String field = condition.getField();
-            if (field == null) {
-                return true;
-            }
-            return switch (field) {
+            return switch (condition.getField()) {
                 case "host-header" -> {
                     List<String> patterns = condition.getHostHeaderValues().isEmpty()
                             ? condition.getValues()
@@ -3519,7 +3515,7 @@ public class ElbV2DataPlane implements Resettable {
                 case "http-header" -> {
                     String headerName = condition.getHttpHeaderName();
                     if (headerName == null) {
-                        yield true;
+                        yield false;
                     }
                     String headerValue = req.getHeader(headerName);
                     yield condition.getHttpHeaderValues().stream().anyMatch(p -> globMatches(p, headerValue));
@@ -3532,7 +3528,8 @@ public class ElbV2DataPlane implements Resettable {
                 case "query-string" -> {
                     String queryString = req.query();
                     Map<String, String> queryParams = parseQueryString(queryString);
-                    yield condition.getQueryStringValues().stream().allMatch(pair -> {
+                    yield !condition.getQueryStringValues().isEmpty()
+                            && condition.getQueryStringValues().stream().allMatch(pair -> {
                         String key = pair.getKey();
                         String valuePattern = pair.getValue();
                         if (key == null) {
@@ -3545,7 +3542,8 @@ public class ElbV2DataPlane implements Resettable {
                 case "source-ip" -> condition.getSourceIpValues().stream().anyMatch(block -> source == null
                         ? CidrCanonicalizer.sameBlock(block, EVERY_IPV4_ADDRESS)
                         : CidrCanonicalizer.contains(block, source.hostAddress()));
-                default -> true;
+                // A stored condition of a field Floci does not know, or of none, tells nothing about the request.
+                case null, default -> false;
             };
         }
 

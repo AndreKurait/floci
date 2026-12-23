@@ -72,6 +72,8 @@ import java.util.stream.Collectors;
 public class ElbV2Service implements ResourceProvider, ServerCertificateReferenceProvider, VpcDependencyProvider,
         EmulatorOriginSource {
 
+    private static final List<String> CONDITION_FIELDS = List.of("path-pattern", "host-header", "http-header",
+            "http-request-method", "query-string", "source-ip");
     private static final Logger LOG = Logger.getLogger(ElbV2Service.class);
     private static final String DEFAULT_SSL_POLICY = "ELBSecurityPolicy-2016-08";
     private static final String DEFAULT_GRPC_MATCHER = "12";
@@ -1839,6 +1841,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (priority < 1 || priority > 50000) {
             throw new AwsException("ValidationError", "Priority must be between 1 and 50000.", 400);
         }
+        requireConditionFields(conditions);
         requireForwardTargetGroups(region, actions);
 
         Map<String, Rule> regionRules = rules.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
@@ -1929,6 +1932,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public Rule modifyRule(String region, String ruleArn, List<RuleCondition> conditions, List<Action> actions) {
         Rule rule = requireRule(region, ruleArn);
+        requireConditionFields(conditions);
         requireForwardTargetGroups(region, actions);
         String listenerArn = rule.getListenerArn();
         Listener listener = listeners.getOrDefault(region, Map.of()).get(listenerArn);
@@ -1951,6 +1955,23 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         });
         dataPlane.recompileRules(listenerArn, () -> getListenerRules(region, listenerArn));
         return rule;
+    }
+
+    /** Refuses a condition on a field that Elastic Load Balancing does not have, or on none. */
+    private static void requireConditionFields(List<RuleCondition> conditions) {
+        if (conditions == null) {
+            return;
+        }
+        for (RuleCondition condition : conditions) {
+            String field = condition.getField();
+            if (field == null || field.isBlank()) {
+                throw new AwsException("ValidationError", "A condition field must be specified", 400);
+            }
+            if (!CONDITION_FIELDS.contains(field)) {
+                throw new AwsException("ValidationError", "Condition field '" + field + "' must be one of '["
+                        + String.join(",", CONDITION_FIELDS) + "]'", 400);
+            }
+        }
     }
 
     /** The load balancer {@code listener} belongs to; null when the listener or its load balancer is gone. */

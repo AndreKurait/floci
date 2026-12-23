@@ -311,6 +311,8 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   every client on Docker Desktop. With [addresses in a VPC](#addresses-in-a-vpc), the relay of a load balancer's node hides the
   client from Floci. There the condition matches every request with `0.0.0.0/0`, as the relay's clients are on IPv4, and none
   with any other block: a rule that allows a range doesn't apply, and one that blocks a range doesn't either.
+- `CreateRule` and `ModifyRule` refuse a condition whose `Field` is missing or isn't one of Elastic Load Balancing's with
+  `ValidationError`. A rule stored with one by an earlier version matches no request.
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.
 - Rule priorities are unique per listener: `CreateRule` and `SetRulePriorities` only reject a priority held by another rule on the same listener. `SetRulePriorities` is atomic: all priority assignments are validated before any change is committed.
 - `DeleteTargetGroup` is rejected with `ResourceInUse` while the target group is referenced by any listener or rule.

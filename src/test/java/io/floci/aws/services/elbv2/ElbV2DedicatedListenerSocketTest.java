@@ -39,6 +39,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -560,11 +561,30 @@ class ElbV2DedicatedListenerSocketTest {
         assertTrue(httpGet(plane.dedicatedPort(selected.getListenerArn(), port -> false), "open").endsWith("everyone"));
     }
 
+    // Catches: a stored condition that restricts nothing because Floci can't read it, as an older Floci accepted it.
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"source-ips", "http-header", "query-string"})
+    void aStoredConditionThatTellsNothingMatchesNoRequest(String field) throws Exception {
+        when(plane.elbV2Service.dedicatedListenerHost()).thenReturn("127.0.0.1");
+        Listener selected = listener("unread", "HTTP");
+        RuleCondition condition = new RuleCondition();
+        condition.setField(field);
+        publishRuntime(plane, selected, REGION, null, List.of(
+                ruleOn(selected, "restricted", condition), fixedResponse(selected, "other")));
+
+        assertTrue(httpGet(plane.dedicatedPort(selected.getListenerArn(), port -> false), "unread").endsWith("other"));
+    }
+
     /** A rule before the default one, for clients in {@code blocks}. */
     private static Rule fromSource(Listener listener, String body, String... blocks) {
         RuleCondition condition = new RuleCondition();
         condition.setField("source-ip");
         condition.setSourceIpValues(List.of(blocks));
+        return ruleOn(listener, body, condition);
+    }
+
+    private static Rule ruleOn(Listener listener, String body, RuleCondition condition) {
         Rule rule = fixedResponse(listener, body);
         rule.setRuleArn(listener.getListenerArn().replace(":listener/", ":listener-rule/") + "/source");
         rule.setPriority("1");
