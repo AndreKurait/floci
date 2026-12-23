@@ -139,6 +139,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
 
     private final StripedLocks accessPointVolumeLocks = new StripedLocks(64);
     private final Map<String, String> initializedAccessPointVolumes = new ConcurrentHashMap<>();
+    /** Whether this process created the volume {@link #removeAccessPointState} removes. */
+    private volatile boolean accessPointStateCreated;
 
     /** Daemon CPU count, resolved on first use. Null until then, so that empty can mean "unknown". */
     private final AtomicReference<Info> daemonCpuInfo = new AtomicReference<>();
@@ -326,6 +328,20 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     public void stopManagedContainers() {
         removeNeverStartedContainers();
         internalDns.removeUnusedVolumes();
+        removeAccessPointState();
+    }
+
+    /**
+     * Removes the volume that records which access points' roots are initialized, when the file systems end with this
+     * process. Nothing else would, as it has no label to be found by. One that was there before is kept: another Floci
+     * on the same daemon may use it.
+     */
+    private void removeAccessPointState() {
+        if (accessPointStateCreated && "memory".equals(
+                config.storage().services().efs().mode().orElseGet(() -> config.storage().mode()))) {
+            accessPointStateCreated = !removeVolume(
+                    ContainerStorageHelper.dockerName(config, EFS_ACCESS_POINT_STATE_VOLUME));
+        }
     }
 
     /**
@@ -1591,10 +1607,12 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * This excludes the volume from a Floci-scoped {@code docker volume prune} and from a
      * testcontainers module reaping a run's labelled child resources through labels injected
      * into {@code floci.docker.extra-labels}.
+     *
+     * @return whether it was created
      */
-    public void ensureUnmanagedVolume(String volumeName) {
+    public boolean ensureUnmanagedVolume(String volumeName) {
         if (volumeExists(volumeName)) {
-            return;
+            return false;
         }
         dockerClient.createVolumeCmd()
                 .withName(volumeName)
@@ -1603,6 +1621,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                 .withLabels(Map.of())
                 .exec();
         LOG.debugv("Created unmanaged volume {0}", volumeName);
+        return true;
     }
 
     /** Creates a volume with resource ownership labels for recoverable cleanup. */
@@ -1823,7 +1842,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             String stateVolume = ContainerStorageHelper.dockerName(config, EFS_ACCESS_POINT_STATE_VOLUME);
             // The helper releases this volume between launches. A Floci-labelled prune must
             // preserve its records even when it skips data volumes still mounted by functions.
-            ensureUnmanagedVolume(stateVolume);
+            if (ensureUnmanagedVolume(stateVolume)) {
+                accessPointStateCreated = true;
+            }
             rootMount.withVolumeOptions(new VolumeOptions().withNoCopy(true));
             mounts.add(new Mount().withType(MountType.VOLUME).withSource(stateVolume).withTarget(stateMount)
                     .withVolumeOptions(new VolumeOptions().withNoCopy(true)));

@@ -9,6 +9,7 @@ import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
+import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.RemoveVolumeCmd;
 import com.github.dockerjava.api.command.StartContainerCmd;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -655,19 +657,7 @@ class ContainerLifecycleManagerVolumeTest {
         when(dockerClient.inspectVolumeCmd("floci-aws-efs-access-point-state")).thenReturn(inspect);
         when(inspect.exec()).thenReturn(volume);
         when(volume.getLabels()).thenReturn(Map.of(ContainerLifecycleManager.EFS_ACCESS_POINT_ROOT_LABEL, generation));
-
-        CreateContainerCmd create = mock(CreateContainerCmd.class, RETURNS_SELF);
-        CreateContainerResponse created = mock(CreateContainerResponse.class);
-        when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(create);
-        when(create.exec()).thenReturn(created);
-        when(created.getId()).thenReturn("helper-id");
-        when(dockerClient.startContainerCmd("helper-id")).thenReturn(mock(StartContainerCmd.class));
-        WaitContainerCmd wait = mock(WaitContainerCmd.class);
-        WaitContainerResultCallback waited = mock(WaitContainerResultCallback.class);
-        when(dockerClient.waitContainerCmd("helper-id")).thenReturn(wait);
-        when(wait.exec(any(WaitContainerResultCallback.class))).thenReturn(waited);
-        when(waited.awaitStatusCode(anyLong(), any())).thenReturn(1, 0);
-        when(dockerClient.removeContainerCmd("helper-id")).thenReturn(mock(RemoveContainerCmd.class, RETURNS_SELF));
+        CreateContainerCmd create = initHelperExiting(1, 0);
 
         assertThrows(IllegalStateException.class,
                 () -> manager.ensureAccessPointVolume("shared", 1000L, 1000L, "0700", "busybox:stable"));
@@ -679,6 +669,71 @@ class ContainerLifecycleManagerVolumeTest {
                 "if [ -d /floci-efs-state/" + generation + " ]; then exit 0; fi; "
                         + "chown 1000:1000 /floci-shared-volume && chmod 0700 /floci-shared-volume && "
                         + "mkdir -m 0700 /floci-efs-state/" + generation);
+    }
+
+    /**
+     * No file system in memory storage outlives the process, so the volume that records their initialized roots ends with
+     * it: without a label, nobody else can find it. It stays for file systems that are kept, and when it was there before.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "memory,     ,           false, true",
+            "hybrid,     memory,     false, true",
+            "memory,     persistent, false, false",
+            "persistent, ,           false, false",
+            "memory,     ,           true,  false"})
+    void theRecordOfInitializedAccessPointsEndsWithTheirFileSystems(String mode, String efsMode, boolean thereBefore,
+                                                                    boolean removed) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.docker().extraLabels()).thenReturn(List.of());
+        lenient().when(config.storage().mode()).thenReturn(mode);
+        lenient().when(config.storage().services().efs().mode()).thenReturn(Optional.ofNullable(efsMode));
+        manager = new ContainerLifecycleManager(
+                dockerClient, dockerClient, imageCacheService, containerDetector, config);
+        InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
+        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+        when(dockerClient.inspectVolumeCmd("shared")).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(volume);
+        when(volume.getLabels()).thenReturn(Map.of(ContainerLifecycleManager.EFS_ACCESS_POINT_ROOT_LABEL,
+                "4d8e430a-003a-4077-8975-2d56f3176c5b"));
+        InspectVolumeCmd inspectRecord = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("floci-aws-efs-access-point-state")).thenReturn(inspectRecord);
+        if (thereBefore) {
+            when(inspectRecord.exec()).thenReturn(volume);
+        } else {
+            when(inspectRecord.exec()).thenThrow(new NotFoundException("No such volume"));
+            when(dockerClient.createVolumeCmd()).thenReturn(mock(CreateVolumeCmd.class, RETURNS_SELF));
+        }
+        initHelperExiting(0);
+        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(dockerClient.listContainersCmd()).thenReturn(list);
+        when(list.exec()).thenReturn(List.of());
+        RemoveVolumeCmd remove = mock(RemoveVolumeCmd.class);
+        lenient().when(dockerClient.removeVolumeCmd("floci-aws-efs-access-point-state")).thenReturn(remove);
+
+        manager.ensureAccessPointVolume("shared", 1000L, 1000L, "0700", "busybox:stable");
+        manager.stopManagedContainers();
+        manager.stopManagedContainers();
+
+        verify(remove, times(removed ? 1 : 0)).exec();
+    }
+
+    /** The helper that initializes a shared volume's root ends with {@code first}, then with {@code later}. */
+    private CreateContainerCmd initHelperExiting(Integer first, Integer... later) {
+        CreateContainerCmd create = mock(CreateContainerCmd.class, RETURNS_SELF);
+        CreateContainerResponse created = mock(CreateContainerResponse.class);
+        when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(create);
+        when(create.exec()).thenReturn(created);
+        when(created.getId()).thenReturn("helper-id");
+        when(dockerClient.startContainerCmd("helper-id")).thenReturn(mock(StartContainerCmd.class));
+        WaitContainerCmd wait = mock(WaitContainerCmd.class);
+        WaitContainerResultCallback waited = mock(WaitContainerResultCallback.class);
+        when(dockerClient.waitContainerCmd("helper-id")).thenReturn(wait);
+        when(wait.exec(any(WaitContainerResultCallback.class))).thenReturn(waited);
+        when(waited.awaitStatusCode(anyLong(), any())).thenReturn(first, later);
+        when(dockerClient.removeContainerCmd("helper-id")).thenReturn(mock(RemoveContainerCmd.class, RETURNS_SELF));
+        return create;
     }
 
     @Test
