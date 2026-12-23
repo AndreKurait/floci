@@ -110,6 +110,8 @@ public class BackgroundLaunches {
             Thread.ofVirtual().name("lambda-background-launch").start(() -> {
                 try {
                     activity.runInBackground(next.launch());
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "The launch of an environment that nobody waits for failed");
                 } finally {
                     freePlace();
                 }
