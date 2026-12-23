@@ -504,6 +504,33 @@ class EventBridgeServiceTest {
     }
 
     @Test
+    void restoreEventBusConfigurationPutsTheGivenValuesBackAndClearsTheRest() {
+        service.createEventBus("my-bus", null, null, "alias/old", "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
+                null, REGION);
+        service.updateEventBus("my-bus", null, "alias/new", "{\"Arn\":\"new\"}", "{\"Level\":\"INFO\"}", REGION);
+
+        service.restoreEventBusConfiguration("my-bus", "alias/old", "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
+                REGION);
+        EventBus restored = service.describeEventBus("my-bus", REGION);
+        assertEquals("alias/old", restored.getKmsKeyIdentifier());
+        assertEquals("{\"Arn\":\"old\"}", restored.getDeadLetterConfig());
+        assertEquals("{\"Level\":\"ERROR\"}", restored.getLogConfig());
+
+        service.restoreEventBusConfiguration("my-bus", null, null, null, REGION);
+        EventBus cleared = service.describeEventBus("my-bus", REGION);
+        assertNull(cleared.getKmsKeyIdentifier());
+        assertNull(cleared.getDeadLetterConfig());
+        assertNull(cleared.getLogConfig());
+    }
+
+    @Test
+    void restoreEventBusConfigurationOfAMissingBusIsNotFound() {
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.restoreEventBusConfiguration("no-such-bus", null, null, null, REGION));
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
+    }
+
+    @Test
     void deleteEventBus() {
         service.createEventBus("my-bus", null, null, REGION);
         service.deleteEventBus("my-bus", REGION);

@@ -662,8 +662,8 @@
   "EventBus": {
     "type": "AWS::Events::EventBus",
     "fixed": {"Name": "b{S}"},
-    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "KmsKeyIdentifier": "alias/audit-a", "DeadLetterConfig": {"Arn": "arn:aws:sqs:us-east-1:000000000000:audit-a"}, "LogConfig": {"IncludeDetail": "NONE", "Level": "ERROR"}},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "KmsKeyIdentifier": "alias/audit-b", "DeadLetterConfig": {"Arn": "arn:aws:sqs:us-east-1:000000000000:audit-b"}, "LogConfig": {"IncludeDetail": "FULL", "Level": "INFO"}}
   },
   "EventBusPolicy": {
     "type": "AWS::Events::EventBusPolicy",

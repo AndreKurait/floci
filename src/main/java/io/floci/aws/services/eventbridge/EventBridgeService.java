@@ -466,6 +466,25 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return bus;
     }
 
+    /**
+     * Puts a bus's KMS key, dead-letter configuration and log configuration back to the values given,
+     * exactly: unlike {@link #updateEventBus} a null clears the setting. Used by a failed
+     * CloudFormation update to undo an in-place update.
+     */
+    public EventBus restoreEventBusConfiguration(String name, String kmsKeyIdentifier, String deadLetterConfig,
+                                                 String logConfig, String region) {
+        String key = busKey(region, name);
+        synchronized (busLock(region, name)) {
+            EventBus bus = busStore.get(key).orElseThrow(() -> EventBridgeErrors.busNotFound(name));
+            bus.setKmsKeyIdentifier(kmsKeyIdentifier);
+            bus.setDeadLetterConfig(deadLetterConfig);
+            bus.setLogConfig(logConfig);
+            busStore.put(key, bus);
+            LOG.infov("Restored event bus configuration: {0} in region {1}", name, region);
+            return bus;
+        }
+    }
+
     private void validateCustomEventBusName(String name) {
         if (name == null || name.isBlank()) {
             throw new AwsException("ValidationException", "EventBus name is required.", 400);

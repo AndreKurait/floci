@@ -721,8 +721,8 @@ address. Dropping exhausted debt prevents later retries, but does not establish 
 the bus name, and `Fn::GetAtt` supports `Arn` and `Name`. `Description` and `Tags` are applied when
 the bus is created. Rules that reference the bus are removed before stack deletion.
 
-The current implementation supports the `Name`, `EventSourceName`, `Description`, `Tags`, and
-`Policy` properties. With `EventSourceName` the resource creates a
+The current implementation supports the `Name`, `EventSourceName`, `Description`, `Tags`, `Policy`,
+`KmsKeyIdentifier`, `DeadLetterConfig`, and `LogConfig` properties. With `EventSourceName` the resource creates a
 [partner event bus](eventbridge.md#partner-event-buses), whose `Name` must equal it, as AWS
 requires; a template with a different `Name` fails with `ValidationError`. A partner bus takes no
 `Policy` and fails with `ValidationError` when one is given; an `AWS::Events::EventBusPolicy`
@@ -731,14 +731,22 @@ dropping `EventSourceName` makes AWS attempt to replace the bus; on `UpdateStack
 `Name`, Floci keeps the bus as it is instead. An `EventSourceName` the template gives is checked as
 on creation, so a malformed source, one that differs from `Name`, or one added to a custom bus fails
 the update.
-`KmsKeyIdentifier`, `DeadLetterConfig`, and `LogConfig` are rejected with `ValidationError`
-instead of being silently ignored. AWS models a `Name` change as
+`KmsKeyIdentifier`, `DeadLetterConfig` (its `Arn`), and `LogConfig` (its `IncludeDetail` and `Level`)
+are stored on the bus as `CreateEventBus` and `UpdateEventBus` store them, and `DescribeEventBus`
+returns them. A `DeadLetterConfig` or `LogConfig` that is not an object, names a member the registry
+schema does not declare, or gives an `IncludeDetail` or `Level` outside its values fails with
+`ValidationError`. As in Floci's `CreateEventBus`, the key and the queue are stored as given: neither
+is looked up, so the bus takes a key or queue that does not exist, and no `kms:*` permission is
+checked. AWS models a `Name` change as
 resource replacement; Floci currently rejects that update until generic replacement handling is
-available. `Policy` is applied when the bus is created. On `UpdateStack` the template's `Tags` are
-applied to the same bus in place: a key the stack recorded setting and the new template drops is
+available. `Policy` is applied when the bus is created. On `UpdateStack` the template's `Tags`,
+`KmsKeyIdentifier`, `DeadLetterConfig`, and `LogConfig` are applied to the same bus in place. For the
+tags, a key the stack recorded setting and the new template drops is
 removed, and a tag added outside the stack is kept, as on AWS. A bus created before Floci recorded
-its tag keys keeps a key an older template dropped. When a later resource fails the update, the
-tags the bus had before it are put back. Changing `Description` or `Policy` during `UpdateStack` is
+its tag keys keeps a key an older template dropped. A template that drops `KmsKeyIdentifier`,
+`DeadLetterConfig`, or `LogConfig` leaves the bus's setting as it is. When a later resource fails the
+update, the tags and the three settings the bus had before it are put back, including removing one the
+update added. Changing `Description` or `Policy` during `UpdateStack` is
 rejected until transactional resource rollback is available; this prevents a failed stack update
 from leaving the live bus in the rejected configuration.
 

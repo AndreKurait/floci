@@ -179,6 +179,24 @@ class CloudFormationEventBusIntegrationTest {
                 """.formatted(busName, tags, moreResources);
     }
 
+    /** A bus whose properties, after its name and description, are {@code settings}: comma-separated JSON members. */
+    private static String eventBusWithSettingsTemplate(String busName, String settings, String moreResources) {
+        return """
+                {
+                  "Resources": {
+                    "Bus": {
+                      "Type": "AWS::Events::EventBus",
+                      "Properties": {
+                        "Name": "%s",
+                        "Description": "settings bus"%s
+                      }
+                    }
+                    %s
+                  }
+                }
+                """.formatted(busName, settings.isEmpty() ? "" : "," + settings, moreResources);
+    }
+
     private static String eventBusWithPolicyTemplate(String busName, String statementId) {
         return """
                 {
@@ -756,34 +774,93 @@ class CloudFormationEventBusIntegrationTest {
                 """.formatted(busName, eventSourceName);
     }
 
-    // "Policy" is deliberately absent: an inline resource policy is supported (see
-    // provisionEventBridgeEventBus), so rejecting it would regress templates main supports today.
-    @ParameterizedTest
-    @ValueSource(strings = {
-            "KmsKeyIdentifier", "DeadLetterConfig", "LogConfig"
-    })
-    void unsupportedEventBusPropertiesFailInsteadOfBeingIgnored(String propertyName) {
+    /**
+     * The key, dead-letter queue and log configuration the template gives reach the bus, as
+     * CreateEventBus stores them, and an update changes them on the same bus. A template that drops
+     * them leaves them as they are.
+     */
+    @Test
+    void eventBusKmsKeyDeadLetterQueueAndLogConfigAreStoredAndUpdatedInPlace() {
         String suffix = Long.toString(System.nanoTime(), 36);
-        String stackName = "eventbus-unsupported-property-" + suffix;
-        String template = """
-                {
-                  "Resources": {
-                    "Bus": {
-                      "Type": "AWS::Events::EventBus",
-                      "Properties": {
-                        "Name": "unsupported-property-%s",
-                        "%s": "unsupported"
-                      }
-                    }
-                  }
-                }
-                """.formatted(suffix, propertyName);
+        String busName = "settings-bus-" + suffix;
+        String stackName = "eventbus-settings-" + suffix;
+        String queueA = "arn:aws:sqs:us-east-1:000000000000:orders-dlq-a";
+        String queueB = "arn:aws:sqs:us-east-1:000000000000:orders-dlq-b";
 
-        createStack(stackName, template);
-        assertStackStatus(stackName, "ROLLBACK_COMPLETE");
-        String events = describeStackEvents(stackName);
-        if (!events.contains("Unsupported AWS::Events::EventBus properties: " + propertyName)) {
-            throw new AssertionError("unsupported-property failure was not preserved: " + events);
+        createStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"alias/orders-a\","
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + queueA + "\"},"
+                + "\"LogConfig\":{\"IncludeDetail\":\"FULL\",\"Level\":\"INFO\"}", ""));
+        assertStackStatus(stackName, "CREATE_COMPLETE");
+        Map<String, Object> created = describeBus(busName);
+        assertEquals("alias/orders-a", created.get("KmsKeyIdentifier"));
+        assertEquals(Map.of("Arn", queueA), created.get("DeadLetterConfig"));
+        assertEquals(Map.of("IncludeDetail", "FULL", "Level", "INFO"), created.get("LogConfig"));
+
+        updateStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"alias/orders-b\","
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + queueB + "\"},"
+                + "\"LogConfig\":{\"IncludeDetail\":\"NONE\",\"Level\":\"ERROR\"}", ""));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+        Map<String, Object> updated = describeBus(busName);
+        assertEquals(created.get("Arn"), updated.get("Arn"));
+        assertEquals("alias/orders-b", updated.get("KmsKeyIdentifier"));
+        assertEquals(Map.of("Arn", queueB), updated.get("DeadLetterConfig"));
+        assertEquals(Map.of("IncludeDetail", "NONE", "Level", "ERROR"), updated.get("LogConfig"));
+
+        updateStack(stackName, eventBusWithSettingsTemplate(busName, "", ""));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+        assertEquals(updated, describeBus(busName));
+
+        deleteStack(stackName);
+        CfnStackWaits.awaitStackDeleted(stackName);
+    }
+
+    /**
+     * When a later resource fails the update, the key stays the one the bus had and the dead-letter
+     * queue and log configuration the update added are removed again.
+     */
+    @Test
+    void eventBusSettingsUpdateRollsBackWhenALaterResourceFails() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String busName = "rollback-settings-bus-" + suffix;
+        String stackName = "eventbus-settings-rollback-" + suffix;
+
+        createStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"alias/orders-a\"", ""));
+        assertStackStatus(stackName, "CREATE_COMPLETE");
+        Map<String, Object> before = describeBus(busName);
+
+        updateStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"alias/orders-b\","
+                + "\"DeadLetterConfig\":{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:orders-dlq\"},"
+                + "\"LogConfig\":{\"IncludeDetail\":\"FULL\",\"Level\":\"TRACE\"}", """
+                ,"Bad": {"Type": "AWS::Events::EventBus", "DependsOn": "Bus",
+                         "Properties": {"Description": "no name"}}
+                """));
+        assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(before, describeBus(busName));
+        assertEquals("alias/orders-a", describeBus(busName).get("KmsKeyIdentifier"));
+
+        deleteStack(stackName);
+        CfnStackWaits.awaitStackDeleted(stackName);
+    }
+
+    @Test
+    void invalidEventBusSettingsFailValidation() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String[][] cases = {
+                {"log-level", "\"LogConfig\":{\"Level\":\"LOUD\"}", "LogConfig.Level must be one of"},
+                {"log-member", "\"LogConfig\":{\"Mode\":\"INFO\"}", "Unsupported AWS::Events::EventBus LogConfig member"},
+                {"dead-letter-shape", "\"DeadLetterConfig\":\"queue\"", "DeadLetterConfig must be an object"}
+        };
+
+        for (String[] testCase : cases) {
+            String stackName = "eventbus-invalid-setting-" + testCase[0] + "-" + suffix;
+            createStack(stackName, eventBusWithSettingsTemplate("invalid-setting-" + testCase[0] + "-" + suffix,
+                    testCase[1], ""));
+            assertStackStatus(stackName, "ROLLBACK_COMPLETE");
+            String events = describeStackEvents(stackName);
+            if (!events.contains(testCase[2])) {
+                throw new AssertionError(testCase[0] + " setting failure was not preserved: " + events);
+            }
         }
     }
 

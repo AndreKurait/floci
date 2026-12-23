@@ -168,9 +168,6 @@ AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryption	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryptionEnabled	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	TargetControlPort	accepted and ignored
 AWS::Events::Archive	KmsKeyIdentifier	documented as ignored (docs/services/cloudformation.md, EventBridge)
-AWS::Events::EventBus	DeadLetterConfig	rejected with a ValidationError, not supported by Floci
-AWS::Events::EventBus	KmsKeyIdentifier	rejected with a ValidationError, not supported by Floci
-AWS::Events::EventBus	LogConfig	rejected with a ValidationError, not supported by Floci
 AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	accepted and ignored
 AWS::Kinesis::Stream	RecordDistributionStrategy	accepted and ignored
 AWS::Kinesis::Stream	WarmThroughputMiBps	accepted and ignored

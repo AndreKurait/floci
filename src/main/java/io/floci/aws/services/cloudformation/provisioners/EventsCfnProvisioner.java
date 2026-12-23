@@ -75,8 +75,14 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     private static final String EVENT_BUS_CREATED_TIME_ATTR = "FlociEventBusCreatedTime";
     private static final String EVENT_BUS_MANAGED_TAG_KEYS_ATTR = "FlociEventBusManagedTagKeys";
     private static final String EVENT_BUS_MANAGED_POLICY_ATTR = "FlociEventBusManagedPolicy";
-    private static final Set<String> EVENT_BUS_SUPPORTED_PROPERTIES =
-            Set.of("Name", "EventSourceName", "Description", "Tags", "Policy");
+    private static final Set<String> EVENT_BUS_SUPPORTED_PROPERTIES = Set.of(
+            "Name", "EventSourceName", "Description", "Tags", "Policy",
+            "KmsKeyIdentifier", "DeadLetterConfig", "LogConfig");
+    /** The members of an event bus's {@code DeadLetterConfig} and {@code LogConfig}, each with its allowed values. */
+    private static final Map<String, Set<String>> EVENT_BUS_DEAD_LETTER_MEMBERS = Map.of("Arn", Set.of());
+    private static final Map<String, Set<String>> EVENT_BUS_LOG_MEMBERS = Map.of(
+            "IncludeDetail", Set.of("FULL", "NONE"),
+            "Level", Set.of("INFO", "ERROR", "TRACE", "OFF"));
     private static final Pattern EVENT_BUS_TAG_PATTERN =
             Pattern.compile("[\\p{L}\\p{N}\\p{Z}_.:/=+\\-@]*");
     private static final Pattern STATEMENT_ID_PATTERN = Pattern.compile("[a-zA-Z0-9\\-_]+");
@@ -571,11 +577,15 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "AWS::Events::EventBus Policy is not supported on a partner event bus.", 400);
         }
+        String kmsKeyIdentifier = ctx.resolveOptional(props, "KmsKeyIdentifier");
+        String deadLetterConfig = eventBusConfiguration(props, "DeadLetterConfig", EVENT_BUS_DEAD_LETTER_MEMBERS, ctx);
+        String logConfig = eventBusConfiguration(props, "LogConfig", EVENT_BUS_LOG_MEMBERS, ctx);
 
         EventBus bus;
         boolean createdBus = false;
         try {
-            bus = eventBridgeService.createEventBus(busName, eventSourceName, description, tags, ctx.region());
+            bus = eventBridgeService.createEventBus(busName, eventSourceName, description, kmsKeyIdentifier,
+                    deadLetterConfig, logConfig, tags, ctx.region());
             createdBus = true;
             r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         } catch (AwsException e) {
@@ -595,7 +605,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 throw e;
             }
             validateEventBusMutablePropertiesUnchanged(r, bus, description, policy);
-            updateEventBusTags(r, bus, tags, ctx.region());
+            updateEventBusInPlace(r, bus, tags, kmsKeyIdentifier, deadLetterConfig, logConfig, ctx.region());
         }
 
         // Record identity before applying the policy: rollbackCreatedResources skips any resource
@@ -787,28 +797,78 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Drives the tags of the bus the stack already owns to the template's, as AWS's update handler
-     * does: a key the stack set and the template dropped is untagged, and a tag added outside the
-     * stack stays. A bus provisioned before its keys were tracked has none to drop. The tags of the
-     * keys this touches are recorded first, so {@link #rollbackUpdate} can put them back.
+     * Drives the bus the stack already owns to the template's: the tags, as AWS's update handler
+     * does (a key the stack set and the template dropped is untagged, and a tag added outside the
+     * stack stays; a bus provisioned before its keys were tracked has none to drop), and the KMS
+     * key, dead-letter configuration and log configuration the template gives. One the template
+     * leaves out stays as it is. What this touches is recorded first, so {@link #rollbackUpdate}
+     * can put it back.
      */
-    private void updateEventBusTags(StackResource r, EventBus bus, Map<String, String> tags, String region) {
+    private void updateEventBusInPlace(StackResource r, EventBus bus, Map<String, String> tags,
+                                       String kmsKeyIdentifier, String deadLetterConfig, String logConfig,
+                                       String region) {
         Set<String> managedKeys = eventBusManagedTagKeys(r);
         Set<String> touchedKeys = new HashSet<>(managedKeys);
         touchedKeys.addAll(tags.keySet());
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("arn", bus.getArn());
+        snapshot.put("name", bus.getName());
         snapshot.put("managedTagKeys", r.getAttributes().get(EVENT_BUS_MANAGED_TAG_KEYS_ATTR));
+        snapshot.put("kmsKeyIdentifier", bus.getKmsKeyIdentifier());
+        snapshot.put("deadLetterConfig", bus.getDeadLetterConfig());
+        snapshot.put("logConfig", bus.getLogConfig());
         CfnRollback.putTagSnapshot(snapshot, touchedKeys, bus.getTags());
         r.getAttributes().put(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         reconcileEventBusTags(bus.getArn(), managedKeys, tags, region);
+        if (kmsKeyIdentifier != null || deadLetterConfig != null || logConfig != null) {
+            eventBridgeService.updateEventBus(bus.getName(), null, kmsKeyIdentifier, deadLetterConfig, logConfig,
+                    region);
+        }
     }
 
     /**
-     * Puts the managed tags and tracked keys the bus had before the failed update back, and spends
-     * the snapshot. A bus this update did not reach carries no snapshot, which is the false that
-     * keeps the stack reporting that rollback is not implemented.
+     * An event bus's {@code DeadLetterConfig} or {@code LogConfig} as the JSON CreateEventBus takes it,
+     * or null when the template gives none. A member the registry schema does not declare, a value that
+     * is not a string and one outside the enum the schema lists fail the resource, as CloudFormation
+     * would before calling EventBridge.
+     */
+    private String eventBusConfiguration(JsonNode props, String property, Map<String, Set<String>> members,
+                                         ProvisionContext ctx) {
+        JsonNode config = props == null || !props.has(property)
+                ? null : ctx.engine().resolveNodeOmittingNoValue(props.get(property));
+        if (config == null || config.isNull() || config.isMissingNode()) {
+            return null;
+        }
+        if (!config.isObject()) {
+            throw new AwsException("ValidationError",
+                    "AWS::Events::EventBus " + property + " must be an object.", 400);
+        }
+        ObjectNode resolved = MAPPER.createObjectNode();
+        for (Map.Entry<String, JsonNode> member : config.properties()) {
+            Set<String> allowed = members.get(member.getKey());
+            JsonNode value = member.getValue();
+            if (allowed == null) {
+                throw new AwsException("ValidationError",
+                        "Unsupported AWS::Events::EventBus " + property + " member: " + member.getKey(), 400);
+            }
+            if (!value.isString()) {
+                throw new AwsException("ValidationError", "AWS::Events::EventBus " + property + "."
+                        + member.getKey() + " must be a string.", 400);
+            }
+            if (!allowed.isEmpty() && !allowed.contains(value.stringValue(null))) {
+                throw new AwsException("ValidationError", "AWS::Events::EventBus " + property + "."
+                        + member.getKey() + " must be one of " + new TreeSet<>(allowed) + ".", 400);
+            }
+            resolved.put(member.getKey(), value.stringValue(null));
+        }
+        return resolved.isEmpty() ? null : resolved.toString();
+    }
+
+    /**
+     * Puts the managed tags, tracked keys and configuration the bus had before the failed update back,
+     * and spends the snapshot. A bus this update did not reach carries no snapshot, which is the false
+     * that keeps the stack reporting that rollback is not implemented.
      */
     private boolean rollbackEventBusUpdate(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR);
@@ -817,6 +877,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         reconcileEventBusTags(JsonNodes.asText(snapshot.path("arn")), CfnRollback.snapshotTagKeys(snapshot),
                 CfnRollback.snapshotTags(snapshot), JsonNodes.asText(snapshot.path("region")));
+        if (snapshot.has("name")) {
+            eventBridgeService.restoreEventBusConfiguration(JsonNodes.asText(snapshot.path("name")),
+                    snapshotText(snapshot, "kmsKeyIdentifier"), snapshotText(snapshot, "deadLetterConfig"),
+                    snapshotText(snapshot, "logConfig"), JsonNodes.asText(snapshot.path("region")));
+        }
         String managedTagKeys = snapshotText(snapshot, "managedTagKeys");
         if (managedTagKeys == null) {
             resource.getAttributes().remove(EVENT_BUS_MANAGED_TAG_KEYS_ATTR);

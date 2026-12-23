@@ -615,7 +615,7 @@ class EventsCfnProvisionerTest {
 
         assertEquals("ValidationError", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("Invalid AWS::Events::EventBus EventSourceName"));
-        verify(events, never()).createEventBus(any(), any(), any(), any(), any());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -629,7 +629,7 @@ class EventsCfnProvisionerTest {
 
         assertEquals("ValidationError", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("Policy is not supported on a partner event bus"));
-        verify(events, never()).createEventBus(any(), any(), any(), any(), any());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
         verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -642,7 +642,7 @@ class EventsCfnProvisionerTest {
                 """;
         ObjectNode props = mapper.createObjectNode().put("Name", "orders-bus");
         props.set("Policy", text ? mapper.getNodeFactory().textNode(policy) : mapper.readTree(policy));
-        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), eq(REGION)))
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenReturn(new EventBus("orders-bus",
                         "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus", null, Instant.now()));
 
@@ -662,7 +662,7 @@ class EventsCfnProvisionerTest {
                 resource("AWS::Events::EventBus", "Bus"), props, ctx(null)));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        verify(events, never()).createEventBus(any(), any(), any(), any(), any());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
         verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -672,7 +672,7 @@ class EventsCfnProvisionerTest {
         props.set("Policy", mapper.createObjectNode().put("Ref", "AWS::NoValue"));
         ProvisionContext context = ctx(null);
         when(context.engine().resolveNode(props.get("Policy"))).thenReturn(mapper.nullNode());
-        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), eq(REGION)))
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenReturn(new EventBus("orders-bus",
                         "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus", null, Instant.now()));
         StackResource bus = resource("AWS::Events::EventBus", "Bus");
@@ -681,6 +681,129 @@ class EventsCfnProvisionerTest {
 
         assertEquals("orders-bus", bus.getPhysicalId());
         verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    // ── the event bus KMS key, dead-letter queue and log configuration ───────
+
+    private static final String OLD_DEAD_LETTER = "{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:old-dlq\"}";
+    private static final String OLD_LOG = "{\"IncludeDetail\":\"NONE\",\"Level\":\"ERROR\"}";
+
+    private ObjectNode busSettings() {
+        ObjectNode props = mapper.createObjectNode().put("Name", "orders-bus").put("KmsKeyIdentifier", "alias/new");
+        props.putObject("DeadLetterConfig").put("Arn", "arn:aws:sqs:us-east-1:000000000000:new-dlq");
+        props.putObject("LogConfig").put("IncludeDetail", "FULL").put("Level", "INFO");
+        return props;
+    }
+
+    private EventBus busWithSettings(boolean configured) {
+        EventBus bus = new EventBus("orders-bus", "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus",
+                null, Instant.now());
+        if (configured) {
+            bus.setKmsKeyIdentifier("alias/old");
+            bus.setDeadLetterConfig(OLD_DEAD_LETTER);
+            bus.setLogConfig(OLD_LOG);
+        }
+        return bus;
+    }
+
+    private void existingBus(EventBus bus) {
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                .thenThrow(new AwsException("ResourceAlreadyExistsException", "exists", 400));
+        when(events.describeEventBus("orders-bus", REGION)).thenReturn(bus);
+    }
+
+    @Test
+    void eventBusCreatePassesItsKmsKeyDeadLetterQueueAndLogConfigToTheService() throws Exception {
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                .thenReturn(busWithSettings(false));
+        ArgumentCaptor<String> deadLetter = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> log = ArgumentCaptor.forClass(String.class);
+
+        provisioner.provision(resource("AWS::Events::EventBus", "Bus"), busSettings(), ctx(null));
+
+        verify(events).createEventBus(eq("orders-bus"), any(), any(), eq("alias/new"), deadLetter.capture(),
+                log.capture(), any(), eq(REGION));
+        assertEquals(mapper.readTree("{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:new-dlq\"}"),
+                mapper.readTree(deadLetter.getValue()));
+        assertEquals(mapper.readTree("{\"IncludeDetail\":\"FULL\",\"Level\":\"INFO\"}"),
+                mapper.readTree(log.getValue()));
+    }
+
+    @Test
+    void eventBusUpdateAppliesTheSettingsInPlaceAfterSnapshottingTheOnesItReplaces() throws Exception {
+        existingBus(busWithSettings(true));
+        StackResource bus = resource("AWS::Events::EventBus", "Bus");
+        ArgumentCaptor<String> deadLetter = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> log = ArgumentCaptor.forClass(String.class);
+
+        provisioner.provision(bus, busSettings(), ctx("orders-bus"));
+
+        verify(events).updateEventBus(eq("orders-bus"), any(), eq("alias/new"), deadLetter.capture(),
+                log.capture(), eq(REGION));
+        assertEquals(mapper.readTree("{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:new-dlq\"}"),
+                mapper.readTree(deadLetter.getValue()));
+        assertEquals(mapper.readTree("{\"IncludeDetail\":\"FULL\",\"Level\":\"INFO\"}"),
+                mapper.readTree(log.getValue()));
+        JsonNode snapshot = mapper.readTree(bus.getAttributes().get(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR));
+        assertEquals("alias/old", snapshot.get("kmsKeyIdentifier").asString());
+        assertEquals(OLD_DEAD_LETTER, snapshot.get("deadLetterConfig").asString());
+        assertEquals(OLD_LOG, snapshot.get("logConfig").asString());
+    }
+
+    @Test
+    void eventBusUpdateLeavesASettingTheTemplateNoLongerGivesAsItIs() {
+        existingBus(busWithSettings(true));
+        StackResource bus = resource("AWS::Events::EventBus", "Bus");
+
+        provisioner.provision(bus, mapper.createObjectNode().put("Name", "orders-bus"), ctx("orders-bus"));
+
+        verify(events, never()).updateEventBus(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void rollingBackAnEventBusUpdatePutsTheSettingsItReplacedBack() {
+        existingBus(busWithSettings(true));
+        StackResource bus = resource("AWS::Events::EventBus", "Bus");
+        provisioner.provision(bus, busSettings(), ctx("orders-bus"));
+
+        assertTrue(provisioner.retainsFailedUpdateState(bus));
+        assertTrue(provisioner.rollbackUpdate(bus));
+
+        verify(events).restoreEventBusConfiguration("orders-bus", "alias/old", OLD_DEAD_LETTER, OLD_LOG, REGION);
+        assertFalse(bus.getAttributes().containsKey(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void rollingBackAnEventBusUpdateRemovesSettingsTheUpdateAdded() {
+        existingBus(busWithSettings(false));
+        StackResource bus = resource("AWS::Events::EventBus", "Bus");
+        provisioner.provision(bus, busSettings(), ctx("orders-bus"));
+
+        assertTrue(provisioner.rollbackUpdate(bus));
+
+        verify(events).restoreEventBusConfiguration("orders-bus", null, null, null, REGION);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "LogConfig|{\"Level\":\"LOUD\"}|LogConfig.Level must be one of",
+            "LogConfig|{\"IncludeDetail\":\"SOME\"}|LogConfig.IncludeDetail must be one of",
+            "LogConfig|{\"Mode\":\"FULL\"}|Unsupported AWS::Events::EventBus LogConfig member: Mode",
+            "LogConfig|{\"Level\":true}|LogConfig.Level must be a string",
+            "DeadLetterConfig|\"queue\"|DeadLetterConfig must be an object",
+            "DeadLetterConfig|{\"Arn\":7}|DeadLetterConfig.Arn must be a string",
+            "DeadLetterConfig|{\"Queue\":\"q\"}|Unsupported AWS::Events::EventBus DeadLetterConfig member: Queue"})
+    void invalidEventBusSettingsAreValidationErrorsBeforeTheBusIsTouched(String property, String json, String message)
+            throws Exception {
+        ObjectNode props = mapper.createObjectNode().put("Name", "orders-bus");
+        props.set(property, mapper.readTree(json));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::Events::EventBus", "Bus"), props, ctx(null)));
+
+        assertEquals("ValidationError", thrown.getErrorCode());
+        assertTrue(thrown.getMessage().contains(message), thrown.getMessage());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     // ── the policy statement id is held to the modeled pattern ────────────────
