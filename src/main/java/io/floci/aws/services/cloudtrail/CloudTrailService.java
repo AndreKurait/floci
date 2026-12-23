@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudtrail;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -58,7 +59,7 @@ import java.util.regex.Pattern;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 @ApplicationScoped
-public class CloudTrailService implements StoredResourceArns, Resettable {
+public class CloudTrailService implements StoredResourceArns, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(CloudTrailService.class);
 
@@ -688,6 +689,19 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     @Override
     public void clear() {
         eventHistory.clear();
+    }
+
+    /**
+     * Drops the account's event history and the records its trails have waiting for delivery, so a new
+     * account with the same ID, and a trail of the same name, delivers none of them to its own bucket.
+     * Trails live in storage, which the storage purge deletes. A delivery already under way when this
+     * runs ends by itself: a failed one re-queues its records, and the next flush drops them as the
+     * trail is gone.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        eventHistory.purgeAccount(accountId);
+        pendingRecordsByTrail.keySet().removeIf(key -> accountId.equals(key.accountId()));
     }
 
     /** Whether the current account has a trail, so a caller can skip building an event. */

@@ -29,7 +29,6 @@ services.batch.BatchDockerRunner	to do: job containers
 services.budgets.BudgetsService	storage only
 services.ce.CostAnomalyService	storage only
 services.cloudfront.DockerCloudFrontFunctionRuntime	to do: running function containers
-services.cloudtrail.CloudTrailService	to do: event history and records waiting for delivery
 services.cloudwatch.insights.CloudWatchInsightRulesService	storage only
 services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService	storage only
 services.cloudwatch.metrics.OTelEnrichmentService	storage only
