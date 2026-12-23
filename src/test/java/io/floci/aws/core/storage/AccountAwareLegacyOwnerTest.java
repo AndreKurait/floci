@@ -10,6 +10,7 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -318,6 +319,31 @@ class AccountAwareLegacyOwnerTest {
                 () -> assertEquals(OWNER, storage.scanAllAccountEntries(key -> true).get(0).accountId()),
                 () -> assertEquals(OWNER, storage.findAllAccountEntries("key").get(0).accountId()),
                 () -> assertEquals(Set.of("key"), raw.keys()));
+    }
+
+    @Test
+    void aFollowerGoesWithItsLeaderUnlessTheOwnerHasItsOwnAndOneWithoutALeaderStays() {
+        InMemoryStorage<String, String> rawFollowers = new InMemoryStorage<>();
+        AccountAwareStorageBackend<String> followers = new AccountAwareStorageBackend<>(rawFollowers, requests(request),
+                DEFAULT_ACCOUNT);
+        raw.put("led", new Item(OWNER, "a"));
+        rawFollowers.put("a-of-led", "goes");
+        raw.put("stale", new Item(OWNER, "b"));
+        raw.put(OWNER + "/stale", new Item(OWNER, "own"));
+        rawFollowers.put("b-of-stale", "dropped");
+        raw.put("followed", new Item(OWNER, "c"));
+        rawFollowers.put("c-of-followed", "dropped");
+        rawFollowers.put(OWNER + "/c-of-followed", "own");
+        raw.put("unowned", new Item("not-an-account", "d"));
+        rawFollowers.put("d-of-unowned", "stays");
+        rawFollowers.put("e-of-nothing", "stays");
+
+        AccountAwareStorageBackend.moveLegacyFollowers(storage, Item::account, followers,
+                (key, leader) -> leader.marker() + "-of-" + key);
+
+        assertEquals(Map.of(OWNER + "/a-of-led", "goes", OWNER + "/c-of-followed", "own",
+                "d-of-unowned", "stays", "e-of-nothing", "stays"), followers.scanAllAccountsWithRawKeys());
+        assertEquals(Set.of("led", "stale", OWNER + "/stale", "followed", "unowned"), raw.keys());
     }
 
     private Optional<Item> readAs(String account, String key) {
