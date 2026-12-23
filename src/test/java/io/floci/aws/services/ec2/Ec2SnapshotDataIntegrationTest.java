@@ -277,7 +277,8 @@ class Ec2SnapshotDataIntegrationTest {
             // A DeleteSnapshot that arrives while the volume is being made waits until the data is pinned.
             doAnswer(invocation -> {
                 deleter.start();
-                ThreadStates.awaitBlockedIn(deleter, Ec2Service.class, "deleteSnapshot", Duration.ofSeconds(10));
+                ThreadStates.awaitBlockedIn(deleter, Ec2Service.class, "deleteSnapshotAdmitted",
+                        Duration.ofSeconds(10));
                 return true;
             }).when(blockDevices).pinForRestore(eq(snapshotId), anyString());
 
@@ -823,7 +824,8 @@ class Ec2SnapshotDataIntegrationTest {
             Thread deleter = deleter(lastAccount(), sourceId);
             doAnswer(invocation -> {
                 deleter.start();
-                ThreadStates.awaitBlockedIn(deleter, Ec2Service.class, "deleteSnapshot", Duration.ofSeconds(10));
+                ThreadStates.awaitBlockedIn(deleter, Ec2Service.class, "deleteSnapshotAdmitted",
+                        Duration.ofSeconds(10));
                 return true;
             }).when(blockDevices).linkSnapshotData(eq(sourceId), anyString());
 

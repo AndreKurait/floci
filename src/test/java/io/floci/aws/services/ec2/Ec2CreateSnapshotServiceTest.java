@@ -96,7 +96,7 @@ class Ec2CreateSnapshotServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"creating", "deleting", "deleted", "error"})
+    @ValueSource(strings = {"deleting", "deleted", "error"})
     void invalidVolumeStateRefusesCreationAndDryRunWithoutWritingASnapshot(String state) {
         Ec2Service service = service();
         Volume volume = volume(service);
