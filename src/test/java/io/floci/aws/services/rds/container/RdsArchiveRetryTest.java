@@ -212,7 +212,7 @@ class RdsArchiveRetryTest {
         assertSame(uploads.failure, failure.getCause());
         assertEquals(permanent ? 1 : 6, uploads.commands.size());
         verify(lifecycle, never()).startCreated(anyString(), any());
-        verify(lifecycle).stopAndRemoveStrict(CONTAINER, null);
+        verify(lifecycle).stopAndRemoveStrict(CONTAINER, null, 5, true);
         verify(docker, never()).execCreateCmd(anyString());
 
         uploads.failures = 0;

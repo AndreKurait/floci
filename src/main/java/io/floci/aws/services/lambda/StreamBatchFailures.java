@@ -4,10 +4,13 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -20,7 +23,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -62,16 +67,23 @@ public class StreamBatchFailures {
     private final FailedBatchBucketAccess bucketAccess;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
+    private final ServiceRoleCallAuthorizer roles;
+    private final SqsKeyAuthorizer sqsKeys;
+    private final SnsKeyAuthorizer snsKeys;
 
     @Inject
     public StreamBatchFailures(SqsService sqsService, SnsService snsService, S3Service s3Service,
-                               FailedBatchBucketAccess bucketAccess, ObjectMapper objectMapper, EmulatorConfig config) {
+                               FailedBatchBucketAccess bucketAccess, ObjectMapper objectMapper, EmulatorConfig config,
+                               ServiceRoleCallAuthorizer roles, SqsKeyAuthorizer sqsKeys, SnsKeyAuthorizer snsKeys) {
         this.sqsService = sqsService;
         this.snsService = snsService;
         this.s3Service = s3Service;
         this.bucketAccess = bucketAccess;
         this.objectMapper = objectMapper;
         this.baseUrl = config.effectiveBaseUrl();
+        this.roles = roles;
+        this.sqsKeys = sqsKeys;
+        this.snsKeys = snsKeys;
     }
 
     static long retryBackoffMs(long pollIntervalMs, int retries) {
@@ -142,17 +154,17 @@ public class StreamBatchFailures {
 
     /**
      * Sends the invocation record of a discarded batch to the mapping's OnFailure destination, if it
-     * has one. An S3 destination is written with {@code roleArn}, the execution role of the function that failed
-     * the batch. A refused send is logged and the batch is dropped all the same, as AWS does.
+     * has one, as {@code roleArn}, the execution role of the function that failed the batch. A refused send is
+     * logged and the batch is dropped all the same, as AWS does. Returns whether the destination took the record.
      */
-    void sendToOnFailureDestination(EventSourceMapping esm, String roleArn, DiscardedBatch batch,
-                                    InvokeResult invokeResult, int invokeCount, String condition) {
+    boolean sendToOnFailureDestination(EventSourceMapping esm, String roleArn, DiscardedBatch batch,
+                                       InvokeResult invokeResult, int invokeCount, String condition) {
         if (esm.getDestinationConfig() == null || esm.getDestinationConfig().getOnFailure() == null) {
-            return;
+            return false;
         }
         String destinationArn = esm.getDestinationConfig().getOnFailure().getDestination();
         if (destinationArn == null || destinationArn.isBlank()) {
-            return;
+            return false;
         }
 
         // A poller thread carries no request context, so the destination's account is set before
@@ -163,12 +175,19 @@ public class StreamBatchFailures {
                 String region = AwsArnUtils.regionOrDefault(destinationArn, esm.getRegion());
                 String queueUrl = AwsArnUtils.arnToQueueUrl(destinationArn, baseUrl);
                 String record = invocationRecord(esm, batch, invokeResult, invokeCount, condition, false);
-                RequestScopes.runAs(destinationAccount, () -> sqsService.sendMessage(queueUrl, record, null, region));
+                if (!sendAsRole(esm, roleArn, "sqs:SendMessage", destinationArn, region, () ->
+                        RequestScopes.runAs(destinationAccount, () ->
+                                sqsService.sendMessage(queueUrl, record, null, region)))) {
+                    return false;
+                }
             } else if (AwsArnUtils.isArnFor(destinationArn, "sns")) {
                 String region = AwsArnUtils.regionOrDefault(destinationArn, esm.getRegion());
                 String record = invocationRecord(esm, batch, invokeResult, invokeCount, condition, false);
-                RequestScopes.runAs(destinationAccount, () ->
-                        snsService.publish(destinationArn, null, record, "ESM OnFailure", region));
+                if (!sendAsRole(esm, roleArn, "sns:Publish", destinationArn, region, () ->
+                        RequestScopes.runAs(destinationAccount, () ->
+                                snsService.publish(destinationArn, null, record, "ESM OnFailure", region)))) {
+                    return false;
+                }
             } else if (AwsArnUtils.isArnFor(destinationArn, "s3")) {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(destinationArn);
                 if (arn.resource().isBlank()) {
@@ -177,23 +196,63 @@ public class StreamBatchFailures {
                 String key = s3Key(esm.getUuid(), batch.shardId(), Instant.now(), UUID.randomUUID());
                 byte[] body = invocationRecord(esm, batch, invokeResult, invokeCount, condition, true)
                         .getBytes(StandardCharsets.UTF_8);
-                RequestScopes.runAs(esm.getAccountId(), () -> {
-                    bucketAccess.writeRefusal(roleArn, destinationArn, key, esm.getRegion()).ifPresent(refusal -> {
-                        throw new AwsException("AccessDenied", refusal, 403);
-                    });
-                    s3Service.putObject(arn.resource(), key, body, "application/json", Map.of());
-                });
+                // Lambda writes the object with the function's execution role, as which S3 asks for the bucket's key.
+                roles.runAsServiceRole("lambda", roleArn, esm.getAccountId(), esm.getRegion(), () ->
+                        RequestScopes.runAs(esm.getAccountId(), () -> {
+                            bucketAccess.writeRefusal(roleArn, destinationArn, key, esm.getRegion())
+                                    .ifPresent(refusal -> {
+                                        throw new AwsException("AccessDenied", refusal, 403);
+                                    });
+                            s3Service.putObject(arn.resource(), key, body, "application/json", Map.of());
+                        }));
             } else {
                 LOG.warnv("ESM {0}: unsupported OnFailure destination {1}, discarding the batch",
                         esm.getUuid(), destinationArn);
-                return;
+                return false;
             }
             LOG.infov("ESM {0}: sent the discarded batch of shard {1} to {2}",
                     esm.getUuid(), batch.shardId(), destinationArn);
+            return true;
         } catch (Exception e) {
             LOG.errorv(e, "ESM {0}: failed to send to OnFailure destination {1}, discarding the batch",
                     esm.getUuid(), destinationArn);
+            return false;
         }
+    }
+
+    /**
+     * Runs {@code send} as {@code roleArn}, the function's execution role, which Lambda sends as, once the role's policies, and the
+     * policy of the queue or topic when it is in another account, allow it {@code action} on it, and the role may
+     * use its KMS key. A role that may not is refused with {@code AccessDenied}, which the caller logs, discarding the
+     * batch. Returns whether the record was sent, which it is not when the key refuses the role.
+     */
+    private boolean sendAsRole(EventSourceMapping esm, String roleArn, String action, String destinationArn,
+                               String region, Runnable send) {
+        AtomicBoolean sent = new AtomicBoolean();
+        roles.runWithServiceRole("lambda", roleArn, action, destinationArn, esm.getAccountId(), region,
+                () -> {
+                    if (mayUseKey(esm, roleArn, destinationArn)) {
+                        send.run();
+                        sent.set(true);
+                    }
+                });
+        return sent.get();
+    }
+
+    /**
+     * Whether {@code roleArn}, the function's execution role, may use the KMS key of the queue or topic {@code destinationArn} names,
+     * which a send to it asks of the key, and the key is enabled; a queue or topic with no key asks nothing. A
+     * refusal is logged and the batch dropped, as with any destination that refuses the record.
+     */
+    private boolean mayUseKey(EventSourceMapping esm, String roleArn, String destinationArn) {
+        Optional<String> refusal = switch (AwsArnUtils.parse(destinationArn).service()) {
+            case "sqs" -> sqsKeys.roleProducerRefusal(roleArn, destinationArn);
+            case "sns" -> snsKeys.roleProducerRefusal(roleArn, destinationArn);
+            default -> Optional.empty();
+        };
+        refusal.ifPresent(reason -> LOG.warnv("ESM {0}: the role of its function may not use the key of the OnFailure "
+                + "destination {1}, discarding the batch: {2}", esm.getUuid(), destinationArn, reason));
+        return refusal.isEmpty();
     }
 
     private String invocationRecord(EventSourceMapping esm, DiscardedBatch batch, InvokeResult invokeResult,

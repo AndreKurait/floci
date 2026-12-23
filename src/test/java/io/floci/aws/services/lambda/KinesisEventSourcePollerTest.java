@@ -3,6 +3,8 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -17,7 +19,9 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
 import io.vertx.core.Vertx;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -38,7 +42,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -55,7 +62,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
@@ -73,7 +82,8 @@ import static org.mockito.Mockito.when;
  * invoke itself. {@code never()} assertions target actions the exercised code path never performs on any thread
  * (invoke in a fully-filtered path; save in an invoke-error path), so they are timing-independent.
  * Tests that drive several polls in a row wait for each one with {@link #pollOnce}, and move the injected
- * clock past the retry backoff themselves.
+ * clock past the retry backoff themselves. The polls run on {@link PollExecutor}, which knows when they are done.
+ * The timer that starts them in production is driven on a {@link TestTime} timeline at the end of the class.
  */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class KinesisEventSourcePollerTest {
@@ -101,6 +111,9 @@ class KinesisEventSourcePollerTest {
     private SqsService sqsService;
     private SnsService snsService;
     private S3Service s3Service;
+    private KinesisKeyAuthorizer keyAuthorizer;
+    private EmulatorConfig config;
+    private final PollExecutor polls = PollExecutor.onThreads();
     private FailedBatchBucketAccess bucketAccess;
     private final AtomicLong clock = new AtomicLong();
     /** What the store holds for the mapping while a poll runs; a test changes it to delete or disable it. */
@@ -109,7 +122,7 @@ class KinesisEventSourcePollerTest {
     @BeforeEach
     void setUp() {
         clock.set(FIRST_ARRIVAL.plusSeconds(30).toEpochMilli());
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.LambdaServiceConfig lambdaConfig = mock(EmulatorConfig.LambdaServiceConfig.class);
         when(config.services()).thenReturn(services);
@@ -127,13 +140,19 @@ class KinesisEventSourcePollerTest {
         sqsService = mock(SqsService.class);
         snsService = mock(SnsService.class);
         s3Service = mock(S3Service.class);
+        keyAuthorizer = mock(KinesisKeyAuthorizer.class);
         bucketAccess = mock(FailedBatchBucketAccess.class);
 
         poller = new KinesisEventSourcePoller(mock(Vertx.class), kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
                 new PipesFilterMatcher(MAPPER),
-                new StreamBatchFailures(sqsService, snsService, s3Service, bucketAccess, MAPPER, config),
-                clock::get);
+                UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, bucketAccess, MAPPER, config),
+                keyAuthorizer, clock::get, polls);
+    }
+
+    @AfterEach
+    void stopPolls() {
+        polls.shutdownNow();
     }
 
     @Test
@@ -153,6 +172,28 @@ class KinesisEventSourcePollerTest {
         verify(executorService).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
         assertEquals("123", mapping.getShardSequenceNumbers().get(SHARD));
         verify(esmStore).saveForAccount(eq(ACCOUNT), eq(mapping));
+    }
+
+    @Test
+    void atTimestampMappingStartsReadingAtItsStartingPositionTimestamp() throws Exception {
+        stubFunction();
+        stubStreamWith(List.of());
+        long startingAt = Instant.parse("2026-10-20T12:00:00Z").toEpochMilli();
+        when(kinesisService.getShardIteratorForAccount(eq(ACCOUNT), anyString(), eq(SHARD), eq("AT_TIMESTAMP"),
+                isNull(), eq(startingAt), eq(REGION))).thenReturn("iter-at-timestamp");
+        when(kinesisService.getRecordsForAccount(eq(ACCOUNT), eq("iter-at-timestamp"), anyInt(), eq(REGION)))
+                .thenReturn(Map.of("Records", List.of(record("s7", "pk", "{}"))));
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult());
+        EventSourceMapping mapping = esm();
+        mapping.setStartingPosition("AT_TIMESTAMP");
+        mapping.setStartingPositionTimestamp(startingAt);
+
+        pollOnce(mapping);
+
+        assertEquals("s7", mapping.getShardSequenceNumbers().get(SHARD));
+        verify(kinesisService, never()).getShardIteratorForAccount(eq(ACCOUNT), anyString(), eq(SHARD),
+                eq("TRIM_HORIZON"), any(), eq(REGION));
     }
 
     private EventSourceMapping esm(String... patterns) {
@@ -193,6 +234,43 @@ class KinesisEventSourcePollerTest {
                 .thenReturn(Map.of("Records", records));
     }
 
+    @Test
+    void theFunctionsRoleIsCheckedAsTheConsumerOfTheStreamsKey() {
+        LambdaFunction fn = stubFunctionWithRole("arn:aws:iam::000000000000:role/reader");
+        stubStreamWith(List.of(record("s1", "pk", "{}")));
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult());
+
+        pollOnce(esm());
+
+        verify(keyAuthorizer).require(Caller.role(fn.getRole()), "GetRecords", STREAM_ARN);
+        verify(executorService).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void aRoleThatMayNotUseTheStreamsKeyReadsNothingAndLeavesTheCheckpointWhereItWas() {
+        stubFunctionWithRole("arn:aws:iam::000000000000:role/reader");
+        stubStreamWith(List.of(record("s1", "pk", "{}")));
+        doThrow(new AwsException("KMSAccessDeniedException", "not allowed to kms:Decrypt", 400))
+                .when(keyAuthorizer).require(any(Caller.class), eq("GetRecords"), eq(STREAM_ARN));
+        EventSourceMapping mapping = esm();
+
+        pollOnce(mapping);
+
+        verify(kinesisService, never()).getRecordsForAccount(anyString(), anyString(), anyInt(), anyString());
+        verify(executorService, never()).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+        assertTrue(mapping.getShardSequenceNumbers().isEmpty(), "nothing was read, so nothing is checkpointed");
+        verify(esmStore, never()).saveForAccount(anyString(), any());
+    }
+
+    private LambdaFunction stubFunctionWithRole(String roleArn) {
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("fn");
+        fn.setRole(roleArn);
+        when(functionStore.getForAccount(ACCOUNT, REGION, "fn")).thenReturn(Optional.of(fn));
+        return fn;
+    }
+
     private void stubFunction() {
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("fn");
@@ -209,30 +287,16 @@ class KinesisEventSourcePollerTest {
     }
 
     /**
-     * Hard happens-after barrier: re-kick the poll until a SECOND fetch is observed. Because {@code activePolls}
-     * serializes polls per ESM, fetch #2 cannot begin until poll #1's finally-block ran, so poll #1, including its
-     * invoke/checkpoint decision, is fully complete. Negative assertions after this are race-free rather than
-     * relying on structural unreachability alone. (A kick while poll #1 is still in flight is a no-op, so we retry.)
+     * Hard happens-after barrier: waits for poll #1 to finish, including its invoke/checkpoint decision, then
+     * runs a second poll to its end and checks that it fetched. Because {@code activePolls} serializes polls per
+     * ESM, fetch #2 cannot begin until poll #1's finally-block ran. Negative assertions after this are race-free
+     * rather than relying on structural unreachability alone.
      */
     private void awaitPollCompletedViaSecondFetch(EventSourceMapping esm) {
-        long deadline = System.currentTimeMillis() + 5000;
-        while (true) {
-            poller.pollAndInvoke(esm);
-            try {
-                verify(kinesisService, atLeast(2)).getRecordsForAccount(eq(ACCOUNT), eq("iter-0"), anyInt(), eq(REGION));
-                return;
-            } catch (AssertionError retry) {
-                if (System.currentTimeMillis() > deadline) {
-                    throw retry;
-                }
-                try {
-                    Thread.sleep(25);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    throw retry;
-                }
-            }
-        }
+        polls.awaitIdle();
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+        verify(kinesisService, atLeast(2)).getRecordsForAccount(eq(ACCOUNT), eq("iter-0"), anyInt(), eq(REGION));
     }
 
     @Test
@@ -1048,6 +1112,41 @@ class KinesisEventSourcePollerTest {
     }
 
     @Test
+    void mappingDeletedDuringASuccessfulInvokeIsNotSavedBackIntoTheStore() {
+        stubShard("s1");
+        EventSourceMapping esm = esm();
+        recordInvocations(seqs -> {
+            // DeleteEventSourceMapping while the function runs: stop, delete from the store, drop the tombstone.
+            poller.stopPolling(esm.getUuid());
+            storedMapping.set(Optional.empty());
+            poller.mappingDeleted(esm.getUuid());
+            return new InvokeResult();
+        });
+
+        pollOnce(esm);
+
+        verify(esmStore, never()).saveForAccount(anyString(), any());
+    }
+
+    @Test
+    void startPersistedPollersSkipsAnEnabledMappingWithoutAnEventSourceArn() {
+        EventSourceMapping selfManagedKafka = new EventSourceMapping();
+        selfManagedKafka.setUuid("kafka-esm");
+        selfManagedKafka.setAccountId(ACCOUNT);
+        selfManagedKafka.setEnabled(true);
+        when(esmStore.listAll()).thenReturn(List.of(selfManagedKafka, esm()));
+        Vertx vertx = mock(Vertx.class);
+        KinesisEventSourcePoller persisted = new KinesisEventSourcePoller(vertx, kinesisService, executorService,
+                new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
+                new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
+                keyAuthorizer, clock::get, polls);
+
+        persisted.startPersistedPollers();
+
+        verify(vertx, times(1)).setPeriodic(eq(1000L), any());
+    }
+
+    @Test
     void mappingDeletedReleasesItsStopTombstone() {
         poller.stopPolling("k-esm-gone");
 
@@ -1071,13 +1170,543 @@ class KinesisEventSourcePollerTest {
         verifyNoInteractions(sqsService);
     }
 
-    private void pollOnce(EventSourceMapping esm) throws InterruptedException {
+    // ─────────── ParallelizationFactor ───────────
+
+    @Test
+    void aParallelizationFactorRunsBatchesOfOneShardAtOnceSplitByPartitionKey() {
+        List<KinesisRecord> shard = stubShard();
+        shard.addAll(List.of(record("s1", "a", "{}"), record("s2", "b", "{}"), record("s3", "a", "{}")));
+        CyclicBarrier both = new CyclicBarrier(2);
+        List<byte[]> events = recordInvocations(seqs -> {
+            try {
+                both.await(10, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new IllegalStateException("the other batch did not come", e);
+            }
+            return new InvokeResult();
+        });
+        EventSourceMapping esm = esmWithOnFailure(null, null);
+        esm.setParallelizationFactor(2);
+
+        pollOnce(esm);
+
+        assertEquals(Set.of(List.of("s1", "s3"), List.of("s2")), Set.copyOf(invokedSequences(events)));
+        assertEquals("s3", checkpoint(esm));
+    }
+
+    @Test
+    void withAParallelizationFactorTheCheckpointWaitsForAFailedBatchUntilItIsDiscarded() {
+        List<KinesisRecord> shard = stubShard();
+        shard.addAll(List.of(record("s1", "a", "{}"), record("s2", "b", "{}"), record("s3", "c", "{}")));
+        List<byte[]> events = failInvocationsContaining("s2");
+        EventSourceMapping esm = esmWithOnFailure(1, QUEUE_ARN);
+        esm.setParallelizationFactor(3);
+
+        pollOnce(esm);
+        assertEquals("s1", checkpoint(esm), "s3 is done, but s2 before it is not");
+        verifyNoInteractions(sqsService);
+
+        clock.addAndGet(StreamBatchFailures.MAX_RETRY_BACKOFF_MS);
+        pollOnce(esm);
+        assertEquals("s3", checkpoint(esm));
+        assertEquals(4, events.size(), "only s2 is delivered a second time");
+        verify(sqsService).sendMessage(eq(QUEUE_URL), anyString(), isNull(), eq(REGION));
+    }
+
+    @Test
+    void aStoppedMappingForgetsTheRetryStateOfItsParallelBatches() {
+        List<KinesisRecord> shard = stubShard();
+        shard.add(record("s1", "a", "{}"));
+        List<byte[]> events = failInvocationsContaining("s1");
+        EventSourceMapping esm = esmWithOnFailure(5, null);
+        esm.setParallelizationFactor(2);
+
+        pollOnce(esm);
+        pollOnce(esm);
+        assertEquals(1, events.size(), "the backoff is not over");
+
+        poller.stopPolling(esm.getUuid());
+        poller.startPolling(esm);
+        pollOnce(esm);
+        assertEquals(2, events.size());
+    }
+
+    // ─────────── TumblingWindowInSeconds ───────────
+
+    @Test
+    void aWindowPassesItsStateOnAndEndsWithAFinalInvocationWithoutRecords() {
+        List<KinesisRecord> shard = stubShard("s1", "s2", "s3");
+        List<byte[]> events = aggregate();
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setBatchSize(2);
+
+        pollOnce(esm);
+        pollOnce(esm);
+        assertEquals(List.of(List.of("s1", "s2"), List.of("s3")), invokedSequences(events));
+        assertEquals("s3", checkpoint(esm));
+
+        JsonNode first = MAPPER.readTree(events.get(0));
+        assertEquals(List.of("Records", "window", "state", "shardId", "eventSourceARN", "isFinalInvokeForWindow",
+                "isWindowTerminatedEarly"), fieldNames(first));
+        assertEquals("{\"start\":\"2026-10-20T12:07:00Z\",\"end\":\"2026-10-20T12:08:00Z\"}",
+                first.path("window").toString());
+        assertEquals("{}", first.path("state").toString());
+        assertEquals(SHARD, first.path("shardId").asString());
+        assertEquals(STREAM_ARN, first.path("eventSourceARN").asString());
+        assertFalse(first.path("isFinalInvokeForWindow").asBoolean());
+        assertFalse(first.path("isWindowTerminatedEarly").asBoolean());
+        assertEquals("{\"count\":2}", MAPPER.readTree(events.get(1)).path("state").toString());
+
+        // The next window's record ends this one, whatever the clock says.
+        shard.add(record("s4", FIRST_ARRIVAL.plusSeconds(60)));
+        pollOnce(esm);
+        JsonNode last = MAPPER.readTree(events.get(2));
+        assertEquals("[]", last.path("Records").toString());
+        assertEquals("{\"count\":3}", last.path("state").toString());
+        assertEquals("2026-10-20T12:07:00Z", last.path("window").path("start").asString());
+        assertTrue(last.path("isFinalInvokeForWindow").asBoolean());
+        assertFalse(last.path("isWindowTerminatedEarly").asBoolean());
+        assertEquals("s3", checkpoint(esm));
+
+        pollOnce(esm);
+        JsonNode next = MAPPER.readTree(events.get(3));
+        assertEquals(List.of("s4"), sequences(events.get(3)));
+        assertEquals("{}", next.path("state").toString(), "a new window starts without the old state");
+        assertEquals("2026-10-20T12:08:00Z", next.path("window").path("start").asString());
+    }
+
+    @Test
+    void aBatchEndsWhereItsWindowDoes() {
+        List<KinesisRecord> shard = stubShard("s1");
+        shard.add(record("s2", FIRST_ARRIVAL.plusSeconds(60)));
+        List<byte[]> events = aggregate();
+        EventSourceMapping esm = windowedEsm(60);
+
+        pollOnce(esm);
+
+        assertEquals(List.of(List.of("s1")), invokedSequences(events));
+        assertEquals("s1", checkpoint(esm));
+    }
+
+    @Test
+    void aWindowNothingIsAddedToEndsWhenItsTimeIsOver() {
+        stubShard("s1");
+        List<byte[]> events = aggregate();
+        EventSourceMapping esm = windowedEsm(60);
+        pollOnce(esm);
+
+        clock.set(Instant.parse("2026-10-20T12:08:00.999Z").toEpochMilli());
+        pollOnce(esm);
+        assertEquals(1, events.size(), "a record of the window may still be on its way into the shard");
+
+        clock.addAndGet(1);
+        pollOnce(esm);
+        pollOnce(esm);
+        assertEquals(2, events.size());
+        assertTrue(MAPPER.readTree(events.get(1)).path("isFinalInvokeForWindow").asBoolean());
+    }
+
+    @Test
+    void aClosedShardEndsItsWindow() {
+        stubShard("s1");
+        KinesisShard closed = new KinesisShard(SHARD, "0", "1", "0");
+        closed.setClosed(true);
+        List<byte[]> events = aggregate();
+        EventSourceMapping esm = windowedEsm(60);
+        pollOnce(esm);
+
+        kinesisService.describeStreamForAccount(ACCOUNT, "s", REGION).setShards(List.of(closed));
+        pollOnce(esm);
+
+        assertEquals(2, events.size());
+        assertTrue(MAPPER.readTree(events.get(1)).path("isFinalInvokeForWindow").asBoolean());
+        assertTrue(esm.getShardWindows().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "null", "{}", "{\"state\":null}", "{\"state\":3}", "not json"})
+    void aResponseWithoutAStateFailsTheBatchWhichIsRetriedWithTheStateItHad(String response) {
+        stubShard("s1", "s2");
+        AtomicReference<String> answer = new AtomicReference<>("{\"state\":{\"sum\":\"7\"}}");
+        List<byte[]> events = recordInvocations(seqs -> response(answer.get()));
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setBatchSize(1);
+        pollOnce(esm);
+
+        answer.set(response);
+        pollOnce(esm);
+        assertEquals("s1", checkpoint(esm));
+
+        clock.addAndGet(StreamBatchFailures.MAX_RETRY_BACKOFF_MS);
+        pollOnce(esm);
+        assertEquals(List.of("s2"), sequences(events.get(2)));
+        assertEquals("{\"sum\":\"7\"}", MAPPER.readTree(events.get(2)).path("state").toString());
+    }
+
+    @Test
+    void aStateOverOneMegabyteEndsTheWindowEarly() {
+        stubShard("s1", "s2");
+        String big = "x".repeat(TumblingWindows.MAX_STATE_BYTES);
+        List<byte[]> events = recordInvocations(seqs -> response("{\"state\":{\"big\":\"" + big + "\"}}"));
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setBatchSize(1);
+
+        pollOnce(esm);
+        pollOnce(esm);
+        JsonNode last = MAPPER.readTree(events.get(1));
+        assertEquals("[]", last.path("Records").toString());
+        assertEquals(big, last.path("state").path("big").asString());
+        assertTrue(last.path("isFinalInvokeForWindow").asBoolean());
+        assertTrue(last.path("isWindowTerminatedEarly").asBoolean());
+
+        pollOnce(esm);
+        JsonNode next = MAPPER.readTree(events.get(2));
+        assertEquals(List.of("s2"), sequences(events.get(2)));
+        assertEquals("{}", next.path("state").toString());
+        assertFalse(next.path("isWindowTerminatedEarly").asBoolean());
+    }
+
+    @Test
+    void aFailedFinalInvocationHoldsTheShardUntilItSucceeds() {
+        List<KinesisRecord> shard = stubShard("s1");
+        AtomicBoolean broken = new AtomicBoolean(true);
+        List<byte[]> events = recordInvocations(seqs -> seqs.isEmpty() && broken.get()
+                ? new InvokeResult(200, "Unhandled", null, null, "req-1") : response("{\"state\":{\"n\":1}}"));
+        EventSourceMapping esm = windowedEsm(60);
+        pollOnce(esm);
+        shard.add(record("s2", FIRST_ARRIVAL.plusSeconds(60)));
+
+        pollOnce(esm);
+        pollOnce(esm);
+        assertEquals(2, events.size(), "the final invocation waits for its backoff");
+        clock.addAndGet(StreamBatchFailures.MAX_RETRY_BACKOFF_MS);
+        pollOnce(esm);
+        assertEquals(List.of(List.of("s1"), List.of(), List.of()), invokedSequences(events));
+        assertEquals("{\"n\":1}", MAPPER.readTree(events.get(2)).path("state").toString());
+
+        broken.set(false);
+        clock.addAndGet(StreamBatchFailures.MAX_RETRY_BACKOFF_MS);
+        pollOnce(esm);
+        pollOnce(esm);
+        assertEquals(List.of("s2"), sequences(events.get(4)));
+    }
+
+    @Test
+    void aFinalInvocationOutOfRetriesDropsTheStateAndTheShardGoesOn() {
+        List<KinesisRecord> shard = stubShard("s1");
+        List<byte[]> events = recordInvocations(seqs -> seqs.isEmpty()
+                ? new InvokeResult(200, "Unhandled", null, null, "req-1") : response("{\"state\":{\"n\":1}}"));
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setMaximumRetryAttempts(0);
+        pollOnce(esm);
+        shard.add(record("s2", FIRST_ARRIVAL.plusSeconds(60)));
+
+        pollOnce(esm);
+        pollOnce(esm);
+
+        assertEquals(List.of(List.of("s1"), List.of(), List.of("s2")), invokedSequences(events));
+        assertEquals("{}", MAPPER.readTree(events.get(2)).path("state").toString());
+    }
+
+    @Test
+    void aPartialFailureKeepsTheStateReturnedWithIt() {
+        stubShard("s1", "s2");
+        List<byte[]> events = recordInvocations(seqs -> response(seqs.contains("s1")
+                ? "{\"state\":{\"n\":1},\"batchItemFailures\":[{\"itemIdentifier\":\"s2\"}]}"
+                : "{\"state\":{\"n\":2},\"batchItemFailures\":[]}"));
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setFunctionResponseTypes(List.of("ReportBatchItemFailures"));
+
+        pollOnce(esm);
+        assertEquals("s1", checkpoint(esm));
+        clock.addAndGet(StreamBatchFailures.MAX_RETRY_BACKOFF_MS);
+        // The window's end passed meanwhile, but its record is still to be delivered.
+        pollOnce(esm);
+
+        assertEquals(List.of("s2"), sequences(events.get(1)));
+        assertEquals("{\"n\":1}", MAPPER.readTree(events.get(1)).path("state").toString());
+        assertEquals("{\"n\":2}", esm.getShardWindows().get(SHARD).getState());
+    }
+
+    @Test
+    void aDiscardedBatchLeavesTheStateAsItWasAndIsReportedWithItsWindow() throws Exception {
+        stubShard("s1", "s2");
+        List<byte[]> events = recordInvocations(seqs -> seqs.contains("s2")
+                ? new InvokeResult(200, "Unhandled", null, null, "req-1") : response("{\"state\":{\"n\":1}}"));
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setBatchSize(1);
+        esm.setMaximumRetryAttempts(0);
+        esm.setDestinationConfig(esmWithOnFailure(0, BUCKET_ARN).getDestinationConfig());
+
+        pollOnce(esm);
+        pollOnce(esm);
+
+        assertEquals("s2", checkpoint(esm));
+        assertEquals("{\"n\":1}", esm.getShardWindows().get(SHARD).getState());
+        ArgumentCaptor<byte[]> record = ArgumentCaptor.forClass(byte[].class);
+        verify(s3Service).putObject(eq("k-failures"), anyString(), record.capture(), anyString(), any());
+        assertEquals(new String(events.get(1), StandardCharsets.UTF_8),
+                MAPPER.readTree(record.getValue()).path("payload").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 30})
+    void aWindowOfAnotherLengthIsForgotten(int seconds) {
+        stubShard("s1", "s2");
+        List<byte[]> events = aggregate();
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setBatchSize(1);
+        pollOnce(esm);
+
+        esm.setTumblingWindowInSeconds(seconds);
+        pollOnce(esm);
+
+        assertEquals(List.of(List.of("s1"), List.of("s2")), invokedSequences(events));
+        assertEquals(seconds == 0 ? "" : "{}", MAPPER.readTree(events.get(1)).path("state").toString());
+        assertEquals(seconds == 0, esm.getShardWindows().isEmpty());
+    }
+
+    @Test
+    void theBatchesOfAWindowedShardFollowEachOtherWhateverTheParallelizationFactor() {
+        List<KinesisRecord> shard = stubShard();
+        shard.addAll(List.of(record("s1", FIRST_ARRIVAL), record("s2", FIRST_ARRIVAL)));
+        List<byte[]> events = aggregate();
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setParallelizationFactor(2);
+
+        pollOnce(esm);
+
+        assertEquals(List.of(List.of("s1", "s2")), invokedSequences(events));
+    }
+
+    private EventSourceMapping windowedEsm(int seconds) {
+        EventSourceMapping esm = esmWithOnFailure(null, null);
+        esm.setTumblingWindowInSeconds(seconds);
+        return esm;
+    }
+
+    /** A function that counts the records of a window in its state, and returns none from the final invocation. */
+    private List<byte[]> aggregate() {
+        List<byte[]> events = new CopyOnWriteArrayList<>();
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse))).thenAnswer(inv -> {
+            byte[] event = inv.getArgument(1);
+            events.add(event);
+            JsonNode node = MAPPER.readTree(event);
+            return node.path("isFinalInvokeForWindow").asBoolean(false) ? new InvokeResult()
+                    : response("{\"state\":{\"count\":"
+                            + (node.path("state").path("count").asInt(0) + node.path("Records").size()) + "}}");
+        });
+        return events;
+    }
+
+    private static InvokeResult response(String payload) {
+        return new InvokeResult(200, null, payload.getBytes(StandardCharsets.UTF_8), null, "req-1");
+    }
+
+    private void pollOnce(EventSourceMapping esm) {
         poller.pollAndInvoke(esm);
-        long deadline = System.currentTimeMillis() + 3_000;
-        while (!poller.activePolls.isEmpty() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(5);
+        polls.awaitIdle();
+        assertTrue(poller.activePolls.isEmpty(), "a finished poll must release its mapping");
+    }
+
+    // ─────────── The poll timer, backoff and record age on a controlled timeline ───────────
+
+    /** A poller whose timer, clock and polls all run on {@code time}: a tick returns once its poll is done. */
+    private KinesisEventSourcePoller timelinePoller(TestTime time) {
+        return new KinesisEventSourcePoller(TimelineVertx.timersOn(time), kinesisService, executorService,
+                new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
+                new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
+                keyAuthorizer, time::currentTimeMillis, PollExecutor.inline());
+    }
+
+    private int fetches() {
+        return (int) mockingDetails(kinesisService).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("getRecordsForAccount")).count();
+    }
+
+    // Catches: a mapping of a closed account that is still polled, and another account's that no longer is.
+    @Test
+    void aPurgeStopsThePollingOfItsAccountOnly() {
+        TestTime time = TestTime.startingAt(FIRST_ARRIVAL);
+        EventSourceMapping closed = esm();
+        EventSourceMapping other = esm();
+        other.setUuid("other-esm");
+        other.setAccountId("222222222222");
+        when(esmStore.listAll()).thenReturn(List.of(closed, other));
+        KinesisEventSourcePoller timed = timelinePoller(time);
+        timed.startPolling(closed);
+        timed.startPolling(other);
+
+        timed.purgeAccount(ACCOUNT);
+        assertEquals(1, time.pendingTasks());
+        timed.purgeAccount("222222222222");
+        assertEquals(0, time.pendingTasks());
+    }
+
+    @Test
+    void timerPollsAnEnabledMappingOncePerConfiguredIntervalUntilItIsStopped() {
+        TestTime time = TestTime.startingAt(FIRST_ARRIVAL);
+        stubShard();
+        EventSourceMapping esm = esmWithOnFailure(null, null);
+        storedMapping.set(Optional.of(esm));
+        KinesisEventSourcePoller timed = timelinePoller(time);
+
+        timed.startPolling(esm);
+        time.advance(Duration.ofMillis(999));
+        assertEquals(0, fetches(), "polled before the 1 s poll interval elapsed");
+        time.advance(Duration.ofMillis(1));
+        assertEquals(1, fetches(), "not polled when the poll interval elapsed");
+        time.advance(Duration.ofSeconds(9));
+        assertEquals(10, fetches(), "one poll per second");
+
+        esm.setEnabled(false);
+        time.advance(Duration.ofSeconds(5));
+        assertEquals(10, fetches(), "a disabled mapping was polled");
+        esm.setEnabled(true);
+        time.advance(Duration.ofSeconds(1));
+        assertEquals(11, fetches(), "the timer must keep running while the mapping is disabled");
+
+        timed.stopPolling(esm.getUuid());
+        time.advance(Duration.ofMinutes(1));
+        assertEquals(11, fetches(), "polled after stopPolling");
+        assertEquals(0, time.pendingTasks(), "stopPolling must cancel the timer");
+    }
+
+    @Test
+    void startingAMappingTwiceKeepsOneTimer() {
+        TestTime time = TestTime.startingAt(FIRST_ARRIVAL);
+        stubShard();
+        EventSourceMapping esm = esmWithOnFailure(null, null);
+        storedMapping.set(Optional.of(esm));
+        KinesisEventSourcePoller timed = timelinePoller(time);
+
+        timed.startPolling(esm);
+        timed.startPolling(esm);
+        time.advance(Duration.ofSeconds(3));
+
+        assertEquals(1, time.pendingTasks());
+        assertEquals(3, fetches());
+    }
+
+    @Test
+    void timerRetriesAFailedBatchOnTheFirstTickAtItsBackoffAndDiscardsItAfterTheLastRetry() throws Exception {
+        TestTime time = TestTime.startingAt(FIRST_ARRIVAL);
+        stubShard("s1");
+        List<byte[]> events = failInvocationsContaining("s1");
+        EventSourceMapping esm = esmWithOnFailure(3, QUEUE_ARN);
+        storedMapping.set(Optional.of(esm));
+        KinesisEventSourcePoller timed = timelinePoller(time);
+        timed.startPolling(esm);
+        Instant start = time.now();
+
+        time.advance(Duration.ofSeconds(1));
+        assertEquals(1, events.size(), "the first tick invokes");
+        time.advanceTo(start.plusMillis(2_999));
+        assertEquals(1, events.size(), "retried before the first backoff (2 s after the failure at 1 s)");
+        assertEquals(1, fetches(), "a batch in backoff must not be fetched");
+        time.advance(Duration.ofMillis(1));
+        assertEquals(2, events.size(), "not retried on the tick at 3 s");
+
+        time.advanceTo(start.plusMillis(6_999));
+        assertEquals(2, events.size(), "retried before the second backoff (4 s after the failure at 3 s)");
+        time.advance(Duration.ofMillis(1));
+        assertEquals(3, events.size(), "not retried on the tick at 7 s");
+
+        time.advanceTo(start.plusMillis(14_999));
+        assertEquals(3, events.size(), "retried before the third backoff (8 s after the failure at 7 s)");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
+        assertNull(checkpoint(esm), "a batch with retries left must not be checkpointed");
+        time.advance(Duration.ofMillis(1));
+        assertEquals(4, events.size(), "not retried on the tick at 15 s");
+
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
+        JsonNode record = MAPPER.readTree(body.getValue());
+        assertEquals("RetryAttemptsExhausted", record.at("/requestContext/condition").asText());
+        assertEquals(4, record.at("/requestContext/approximateInvokeCount").asInt());
+        assertEquals("s1", checkpoint(esm));
+
+        time.advance(Duration.ofMinutes(5));
+        assertEquals(4, events.size(), "a discarded batch was invoked again");
+        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), any(), anyString());
+    }
+
+    /**
+     * The failing batch is invoked on the ticks at 1, 3, 7, 15, 31 and 63 s: each backoff doubles from twice
+     * the 1 s poll interval. Its record age is checked when an invocation fails.
+     */
+    @Test
+    void timerDiscardsAFailingBatchOnTheFailureThatFindsItAtItsMaximumRecordAge() throws Exception {
+        TestTime time = TestTime.startingAt(FIRST_ARRIVAL);
+        stubShard("s1");
+        List<byte[]> events = failInvocationsContaining("s1");
+        EventSourceMapping esm = esmWithOnFailure(-1, QUEUE_ARN);
+        esm.setMaximumRecordAgeInSeconds(63);
+        storedMapping.set(Optional.of(esm));
+        timelinePoller(time).startPolling(esm);
+
+        time.advance(Duration.ofMillis(62_999));
+        assertEquals(5, events.size());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
+        time.advance(Duration.ofMillis(1));
+
+        assertEquals(6, events.size());
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
+        JsonNode record = MAPPER.readTree(body.getValue());
+        assertEquals("MaximumRecordAgeExceeded", record.at("/requestContext/condition").asText());
+        assertEquals(6, record.at("/requestContext/approximateInvokeCount").asInt());
+        assertEquals("s1", checkpoint(esm));
+    }
+
+    @Test
+    void timerKeepsRetryingAFailingBatchOneMillisecondShortOfItsMaximumRecordAge() throws Exception {
+        TestTime time = TestTime.startingAt(FIRST_ARRIVAL.minusMillis(1));
+        stubShard("s1");
+        List<byte[]> events = failInvocationsContaining("s1");
+        EventSourceMapping esm = esmWithOnFailure(-1, QUEUE_ARN);
+        esm.setMaximumRecordAgeInSeconds(63);
+        storedMapping.set(Optional.of(esm));
+        timelinePoller(time).startPolling(esm);
+
+        time.advance(Duration.ofSeconds(63));
+        assertEquals(6, events.size());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
+        assertNull(checkpoint(esm), "a batch 62.999 s old is within its 63 s maximum age");
+
+        // The sixth backoff is capped at 60 s, so the seventh invocation runs on the tick at 123 s.
+        time.advance(Duration.ofMillis(59_999));
+        assertEquals(6, events.size());
+        time.advance(Duration.ofMillis(1));
+        assertEquals(7, events.size());
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
+        assertEquals("MaximumRecordAgeExceeded",
+                MAPPER.readTree(body.getValue()).at("/requestContext/condition").asText());
+    }
+
+    /** Wiring: the production executor and a real Vert.x timer, at the configured 1 s interval. */
+    @Test
+    void realVertxTimerPollsTheMappingAndDeliversItsRecords() {
+        stubShard("s1");
+        List<byte[]> events = recordInvocations(seqs -> new InvokeResult());
+        EventSourceMapping esm = esmWithOnFailure(null, null);
+        storedMapping.set(Optional.of(esm));
+        Vertx vertx = Vertx.vertx();
+        KinesisEventSourcePoller real = new KinesisEventSourcePoller(vertx, kinesisService, executorService,
+                new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
+                new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
+                keyAuthorizer, new EventSourceMappingActivity());
+        try {
+            real.startPolling(esm);
+
+            verify(esmStore, timeout(10_000)).saveForAccount(eq(ACCOUNT), eq(esm));
+            assertEquals(List.of(List.of("s1")), invokedSequences(events));
+            assertEquals("s1", checkpoint(esm));
+        } finally {
+            real.shutdown();
+            vertx.close().toCompletionStage().toCompletableFuture().join();
         }
-        assertTrue(poller.activePolls.isEmpty(), "poll did not complete before the test timeout");
     }
 
     private static KinesisRecord record(String seq, Instant arrival) {

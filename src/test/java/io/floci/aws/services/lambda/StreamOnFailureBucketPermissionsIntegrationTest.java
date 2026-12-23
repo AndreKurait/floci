@@ -125,7 +125,10 @@ class StreamOnFailureBucketPermissionsIntegrationTest {
 
     @Test
     void aRoleIamDoesNotHoldWritesNothing() {
-        assertEquals(0, recordsWrittenAs("arn:aws:iam::" + ACCOUNT + ":role/" + name));
+        String role = createRole(putObjectInAccount(ACCOUNT));
+
+        assertEquals(0, recordsWrittenAs(role, () ->
+                EnforcementFixtures.removeRole(endpoint.getPort(), auth(ACCOUNT, "iam"), name)));
     }
 
     /** The statement the Lambda developer guide gives for an S3 destination, for buckets {@code account} owns. */
@@ -146,12 +149,19 @@ class StreamOnFailureBucketPermissionsIntegrationTest {
     }
 
     private int recordsWrittenWith(String statements) {
-        return recordsWrittenAs(EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", name,
-                LAMBDA_TRUST, policyOf(statements)));
+        return recordsWrittenAs(createRole(statements), () -> { });
     }
 
-    /** How many records the bucket holds after a batch of a function with {@code role} is discarded. */
-    private int recordsWrittenAs(String role) {
+    private String createRole(String statements) {
+        return EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", name, LAMBDA_TRUST,
+                policyOf(statements));
+    }
+
+    /**
+     * How many records the bucket holds after a batch of a function with {@code role} is discarded, once
+     * {@code beforeTheSend} has run. Lambda takes no function whose role it cannot assume, so a role is removed then.
+     */
+    private int recordsWrittenAs(String role, Runnable beforeTheSend) {
         lambda.createFunction(r -> r.functionName(name).runtime("nodejs22.x").handler("index.handler").role(role)
                 .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(
                         "exports.handler = async () => { throw new Error('failed'); };")))));
@@ -161,6 +171,7 @@ class StreamOnFailureBucketPermissionsIntegrationTest {
             }
         });
         EventSourceMapping mapping = mapping();
+        beforeTheSend.run();
 
         failures.sendToOnFailureDestination(mapping, role, new StreamBatchFailures.DiscardedBatch("KinesisBatchInfo",
                 "shardId-000000000000", "s1", "s1", "2026-10-20T12:07:26.012Z", "2026-10-20T12:07:26.012Z", 1,

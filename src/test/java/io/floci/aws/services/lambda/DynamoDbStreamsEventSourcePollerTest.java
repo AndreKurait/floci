@@ -27,12 +27,14 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.InMemoryStorage;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -46,6 +48,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -75,6 +78,7 @@ import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
@@ -117,6 +121,8 @@ class DynamoDbStreamsEventSourcePollerTest {
     private FailedBatchBucketAccess bucketAccess;
     private final AtomicLong clock = new AtomicLong();
     private final AtomicLong sequence = new AtomicLong();
+    /** Runs the polls of every poller the test builds, and knows when they are done. */
+    private final PollExecutor polls = PollExecutor.onThreads();
 
     @Inject
     Instance<RequestContext> requestContextInstance;
@@ -148,15 +154,21 @@ class DynamoDbStreamsEventSourcePollerTest {
         poller = pollerOver(reader, esmStore);
     }
 
+    @AfterEach
+    void stopPolls() {
+        polls.shutdownNow();
+    }
+
     /** A mocked Vertx makes setPeriodic a no-op, so startPolling registers no live timer and tests drive the polls. */
     private DynamoDbStreamsEventSourcePoller pollerOver(DynamoDbStreamReader streamReader, EsmStore store) {
         return new DynamoDbStreamsEventSourcePoller(
                 mock(Vertx.class), streamReader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
-                store, OBJECT_MAPPER, config, filterMatcher, batchFailures(), clock::get);
+                store, OBJECT_MAPPER, config, filterMatcher, batchFailures(), clock::get, polls);
     }
 
     private StreamBatchFailures batchFailures() {
-        return new StreamBatchFailures(sqsService, snsService, s3Service, bucketAccess, OBJECT_MAPPER, config);
+        return UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, bucketAccess, OBJECT_MAPPER,
+                config);
     }
 
     /**
@@ -188,6 +200,11 @@ class DynamoDbStreamsEventSourcePollerTest {
         @Override
         public ShardsPage describeStream(Stream stream, String exclusiveStartShardId, Integer limit) {
             return new ShardsPage(stream, List.copyOf(shards), null);
+        }
+
+        @Override
+        public String partitionKeyName(Stream stream) {
+            return "pk";
         }
 
         @Override
@@ -335,28 +352,15 @@ class DynamoDbStreamsEventSourcePollerTest {
     }
 
     /**
-     * Hard happens-after barrier: re-kick until a SECOND fetch is observed. {@code activePolls} serializes
-     * polls per ESM, so fetch #2 cannot begin until poll #1's finally-block ran, so poll #1 is fully complete.
+     * Hard happens-after barrier: waits for poll #1 to finish, then runs a second poll to its end and checks
+     * that it fetched. {@code activePolls} serializes polls per ESM, so fetch #2 cannot begin until poll #1's
+     * finally-block ran.
      */
     private void awaitPollCompletedViaSecondFetch(DynamoDbStreamsEventSourcePoller p, EventSourceMapping esm) {
-        long deadline = System.currentTimeMillis() + 5000;
-        while (true) {
-            p.pollAndInvoke(esm);
-            try {
-                verify(reader, atLeast(2)).getRecords(any(), eq(10));
-                return;
-            } catch (AssertionError retry) {
-                if (System.currentTimeMillis() > deadline) {
-                    throw retry;
-                }
-                try {
-                    Thread.sleep(25);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    throw retry;
-                }
-            }
-        }
+        polls.awaitIdle();
+        p.pollAndInvoke(esm);
+        polls.awaitIdle();
+        verify(reader, atLeast(2)).getRecords(any(), eq(10));
     }
 
     private EventSourceMapping filterEsm(String... patterns) {
@@ -793,6 +797,82 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(reader).getShardIterator(any(), eq(SHARD_ID), eq(Position.TRIM_HORIZON), any());
     }
 
+    @Test
+    void aParallelizationFactorSplitsAShardByPartitionKeyWithoutTheSortKey() {
+        stubTrimHorizon(List.of(keyed("s1", "a", "1"), keyed("s2", "b", "1"), keyed("s3", "a", "2")));
+        List<List<String>> batches = recordBatches(null);
+        EventSourceMapping esm = filterEsm();
+        esm.setParallelizationFactor(10);
+
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+
+        assertEquals(Set.of(List.of("s1", "s3"), List.of("s2")), Set.copyOf(batches));
+        assertEquals("s3", esm.getShardSequenceNumbers().get(SHARD_ID));
+    }
+
+    @Test
+    void aParallelShardWhoseCheckpointWasTrimmedKeepsWhatIsDoneAndTheAttemptsOfTheFailedBatch() {
+        stubTrimHorizon(List.of(keyed("s1", "a", "1"), keyed("s2", "b", "1"), keyed("s3", "c", "1")));
+        List<List<String>> batches = recordBatches("s2");
+        EventSourceMapping esm = filterEsm();
+        esm.setParallelizationFactor(3);
+        esm.setMaximumRetryAttempts(1);
+
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+        assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
+        shard.remove(0);
+        advancePastRetry(poller);
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+
+        assertEquals(4, batches.size(), "s2 is retried once and s3 is not delivered again");
+        assertEquals("s3", esm.getShardSequenceNumbers().get(SHARD_ID));
+    }
+
+    @Test
+    void aParallelShardSkipsRecordsPastTheStreamsRetention() {
+        long now = clock.get() / 1_000;
+        stubTrimHorizon(List.of(createdAt(keyed("s1", "a", "1"), now - 86_401), createdAt(keyed("s2", "b", "1"), now)));
+        List<List<String>> batches = recordBatches(null);
+        EventSourceMapping esm = filterEsm();
+        esm.setParallelizationFactor(2);
+
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+        assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+
+        assertEquals(List.of(List.of("s2")), batches);
+        assertEquals("s2", esm.getShardSequenceNumbers().get(SHARD_ID));
+    }
+
+    /** A record of a table whose partition key is {@code pk} and whose sort key is {@code sk}. */
+    private DynamoDbStreamReader.Record keyed(String seq, String partitionKey, String sortKey) {
+        DynamoDbStreamReader.Record record = ddbRecord(seq, "INSERT", "{}");
+        ObjectNode keys = ((ObjectNode) record.awsRecord().path("dynamodb")).putObject("Keys");
+        keys.putObject("sk").put("S", sortKey);
+        keys.putObject("pk").put("S", partitionKey);
+        return record;
+    }
+
+    /** The sequence numbers of every batch the function gets; it raises an error for the ones with {@code poison}. */
+    private List<List<String>> recordBatches(String poison) {
+        List<List<String>> batches = new CopyOnWriteArrayList<>();
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse))).thenAnswer(inv -> {
+            List<String> sequences = new ArrayList<>();
+            OBJECT_MAPPER.readTree(inv.<byte[]>getArgument(1)).path("Records").forEach(
+                    r -> sequences.add(r.path("dynamodb").path("SequenceNumber").asString()));
+            batches.add(sequences);
+            return sequences.contains(poison)
+                    ? new InvokeResult(200, "Unhandled", new byte[0], null, "req-1")
+                    : new InvokeResult();
+        });
+        return batches;
+    }
+
     /** Only a trimmed checkpoint resets the cursor; any other stream failure retries the same window. */
     @Test
     void nonTrimmedStreamErrorLeavesTheCheckpointAlone() {
@@ -839,14 +919,8 @@ class DynamoDbStreamsEventSourcePollerTest {
         p.pollAndInvoke(esm);
         // Verify invoke was called for attempt 1
         verify(executorService, timeout(2000)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
-        // Wait for poll 1 to finish by ensuring activePolls is released
-        long deadline = System.currentTimeMillis() + 3000;
-        while (System.currentTimeMillis() < deadline) {
-            if (p.activePolls.isEmpty()) {
-                break;
-            }
-            Thread.sleep(25);
-        }
+        // Wait for poll 1 to finish
+        polls.awaitIdle();
         // After 1st failure: checkpoint not advanced, no DLQ delivery
         verify(store, never()).saveForAccount(anyString(), any());
         verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
@@ -1102,13 +1176,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         p.pollAndInvoke(esm);
         verify(executorService, timeout(2000)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
 
-        long deadline = System.currentTimeMillis() + 3000;
-        while (System.currentTimeMillis() < deadline) {
-            if (p.activePolls.isEmpty()) {
-                break;
-            }
-            Thread.sleep(25);
-        }
+        polls.awaitIdle();
 
         shard.add(ddbRecord("s2", "INSERT", "{\"status\":{\"S\":\"active\"}}"));
         advancePastRetry(p);
@@ -1158,13 +1226,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         p.pollAndInvoke(esm);
         verify(executorService, timeout(2000)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
 
-        long deadline = System.currentTimeMillis() + 3000;
-        while (System.currentTimeMillis() < deadline) {
-            if (p.activePolls.isEmpty()) {
-                break;
-            }
-            Thread.sleep(25);
-        }
+        polls.awaitIdle();
 
         // After 1st failure: checkpoint not advanced, no DLQ delivery
         verify(store, never()).saveForAccount(anyString(), any());
@@ -1277,13 +1339,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
         verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
-        long deadline = System.currentTimeMillis() + 3000;
-        while (System.currentTimeMillis() < deadline) {
-            if (p.activePolls.isEmpty()) {
-                break;
-            }
-            Thread.sleep(25);
-        }
+        polls.awaitIdle();
 
         // Second poll: fetches [s2], s2 fails again -> maxRetries=1 exhausts (attempt 2, retry 1)
         advancePastRetry(p);
@@ -1304,6 +1360,29 @@ class DynamoDbStreamsEventSourcePollerTest {
         assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(1, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
 
+        verify(executorService, times(2)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void backoffStartsWhenTheFailedInvocationEnds() throws Exception {
+        stubTrimHorizon(List.of(ddbRecord("s1", "INSERT", "{\"status\":{\"S\":\"active\"}}")));
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    clock.addAndGet(10_000);
+                    InvokeResult error = new InvokeResult();
+                    error.setFunctionError("Unhandled");
+                    return error;
+                });
+        EventSourceMapping esm = filterEsm();
+        DynamoDbStreamsEventSourcePoller p = pollerWith(mock(EsmStore.class));
+
+        pollOnce(p, esm);
+        clock.addAndGet(p.retryBackoffMs(1) - 1);
+        pollOnce(p, esm);
+        verify(executorService, times(1)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+
+        clock.addAndGet(1);
+        pollOnce(p, esm);
         verify(executorService, times(2)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
@@ -1567,7 +1646,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         return esm;
     }
 
-    private void pollOnce(DynamoDbStreamsEventSourcePoller p, EventSourceMapping esm) throws InterruptedException {
+    private void pollOnce(DynamoDbStreamsEventSourcePoller p, EventSourceMapping esm) {
         p.pollAndInvoke(esm);
         awaitPollCompleted(p);
     }
@@ -1838,6 +1917,164 @@ class DynamoDbStreamsEventSourcePollerTest {
         pollOnce(p, esm);
 
         assertEquals("s1", checkpoint(esm));
+    }
+
+    // ──────────────────── TumblingWindowInSeconds ────────────────────
+
+    /** The clock stands at 2027-01-15T08:00:00Z, the start of a window. */
+    private static final long WINDOW_START = 1_800_000_000L;
+
+    @Test
+    void aWindowPassesItsStateOnAndEndsWithAFinalInvocationWithoutRecords() throws Exception {
+        stubStream();
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), WINDOW_START));
+        shard.add(createdAt(ddbRecord("s2", "INSERT", "{}"), WINDOW_START + 59));
+        shard.add(createdAt(ddbRecord("s3", "INSERT", "{}"), WINDOW_START + 60));
+        List<JsonNode> events = answerWithState("{\"n\":1}");
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setBatchSize(2);
+        clock.addAndGet(60_000);
+
+        pollOnce(poller, esm);
+        assertEquals("s2", checkpoint(esm));
+        JsonNode first = events.get(0);
+        assertEquals(2, first.path("Records").size());
+        assertEquals("{\"start\":\"2027-01-15T08:00:00Z\",\"end\":\"2027-01-15T08:01:00Z\"}",
+                first.path("window").toString());
+        assertEquals("{}", first.path("state").toString());
+        assertEquals(SHARD_ID, first.path("shardId").asString());
+        assertEquals(STREAM_ARN, first.path("eventSourceARN").asString());
+        assertFalse(first.path("isFinalInvokeForWindow").asBoolean());
+
+        pollOnce(poller, esm);
+        assertEquals("[]", events.get(1).path("Records").toString());
+        assertEquals("{\"n\":1}", events.get(1).path("state").toString());
+        assertTrue(events.get(1).path("isFinalInvokeForWindow").asBoolean());
+        assertFalse(events.get(1).path("isWindowTerminatedEarly").asBoolean());
+
+        pollOnce(poller, esm);
+        assertEquals("s3", checkpoint(esm));
+        assertEquals("{}", events.get(2).path("state").toString());
+        assertEquals("2027-01-15T08:01:00Z", events.get(2).path("window").path("start").asString());
+    }
+
+    @Test
+    void theWindowOfAFinishedShardEndsBeforeItsChildIsRead() throws Exception {
+        stubStream();
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), WINDOW_START));
+        FakeStreamReader streams = new FakeStreamReader(CheckpointLifetime.PROCESS);
+        streams.shard(SHARD_ID, null).addAll(shard);
+        streams.close(SHARD_ID);
+        streams.shard("child", SHARD_ID).add(createdAt(ddbRecord("s2", "INSERT", "{}"), WINDOW_START + 1));
+        List<JsonNode> events = answerWithState("{\"n\":1}");
+        EventSourceMapping esm = windowedEsm(60);
+        DynamoDbStreamsEventSourcePoller childPoller = pollerOver(streams, esmStore);
+
+        for (int i = 0; i < 4; i++) {
+            pollOnce(childPoller, esm);
+        }
+
+        assertEquals(List.of(SHARD_ID, SHARD_ID, "child"),
+                events.stream().map(event -> event.path("shardId").asString()).toList());
+        assertTrue(events.get(1).path("isFinalInvokeForWindow").asBoolean());
+        assertEquals("{}", events.get(2).path("state").toString(), "the child starts with a fresh state");
+    }
+
+    @Test
+    void aResponseWithoutAStateFailsTheBatchWhichIsRetriedWithTheStateItHad() throws Exception {
+        stubStream();
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), WINDOW_START));
+        shard.add(createdAt(ddbRecord("s2", "INSERT", "{}"), WINDOW_START));
+        List<JsonNode> events = answerWithState("{\"n\":1}", null, "{\"n\":2}");
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setBatchSize(1);
+
+        pollOnce(poller, esm);
+        pollOnce(poller, esm);
+        assertEquals("s1", checkpoint(esm));
+        advancePastRetry(poller);
+        pollOnce(poller, esm);
+
+        assertEquals("s2", checkpoint(esm));
+        assertEquals(events.get(1), events.get(2), "the retry is the same event");
+        assertEquals("{\"n\":1}", events.get(2).path("state").toString());
+        assertEquals("{\"n\":2}", esm.getShardWindows().get(SHARD_ID).getState());
+    }
+
+    @Test
+    void aPartialFailureKeepsTheStateReturnedWithItEvenWhenTheRestIsDiscarded() throws Exception {
+        stubStream();
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), WINDOW_START));
+        shard.add(createdAt(ddbRecord("s2", "INSERT", "{}"), WINDOW_START));
+        InvokeResult partial = new InvokeResult();
+        partial.setPayload("{\"state\":{\"n\":1},\"batchItemFailures\":[{\"itemIdentifier\":\"s2\"}]}".getBytes());
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse))).thenReturn(partial);
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setFunctionResponseTypes(List.of("ReportBatchItemFailures"));
+        esm.setMaximumRetryAttempts(0);
+
+        pollOnce(poller, esm);
+
+        assertEquals("s2", checkpoint(esm));
+        assertEquals("{\"n\":1}", esm.getShardWindows().get(SHARD_ID).getState());
+    }
+
+    @Test
+    void aFailedFinalInvocationHoldsTheShardUntilItsRetriesRunOut() throws Exception {
+        stubStream();
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), WINDOW_START));
+        shard.add(createdAt(ddbRecord("s2", "INSERT", "{}"), WINDOW_START + 60));
+        List<List<String>> invocations = recordInvocations(seqs -> {
+            InvokeResult result = new InvokeResult();
+            result.setPayload("{\"state\":{}}".getBytes());
+            if (seqs.isEmpty()) {
+                result.setFunctionError("Unhandled");
+            }
+            return result;
+        });
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setMaximumRetryAttempts(1);
+
+        pollOnce(poller, esm);
+        pollOnce(poller, esm);
+        pollOnce(poller, esm);
+        assertEquals(List.of(List.of("s1"), List.of()), invocations, "the final invocation waits for its backoff");
+        advancePastRetry(poller);
+        pollOnce(poller, esm);
+        pollOnce(poller, esm);
+
+        assertEquals(List.of(List.of("s1"), List.of(), List.of(), List.of("s2")), invocations);
+    }
+
+    @Test
+    void aRestartDropsTheWindowsOfAStreamThatStartsOver() throws Exception {
+        EventSourceMapping esm = windowedEsm(60);
+        esm.getShardWindows().put(SHARD_ID,
+                new EventSourceMapping.ShardWindow(WINDOW_START * 1000, WINDOW_START * 1000 + 60_000, "{\"n\":1}", false));
+        esmStore.saveForAccount(ACCOUNT_ID, esm);
+
+        poller.startPersistedPollers();
+
+        assertTrue(esmStore.getForAccount(ACCOUNT_ID, esm.getUuid()).orElseThrow().getShardWindows().isEmpty());
+    }
+
+    private EventSourceMapping windowedEsm(int seconds) {
+        EventSourceMapping esm = filterEsm();
+        esm.setTumblingWindowInSeconds(seconds);
+        return esm;
+    }
+
+    /** Answers the invocations with these states in turn, the last one from then on; null is a response without one. */
+    private List<JsonNode> answerWithState(String... states) {
+        List<JsonNode> events = new CopyOnWriteArrayList<>();
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse))).thenAnswer(inv -> {
+            String state = states[Math.min(events.size(), states.length - 1)];
+            events.add(OBJECT_MAPPER.readTree(inv.<byte[]>getArgument(1)));
+            InvokeResult result = new InvokeResult();
+            result.setPayload((state == null ? "{}" : "{\"state\":" + state + "}").getBytes());
+            return result;
+        });
+        return events;
     }
 
     // ──────────────────── StartingPosition and mapping lifecycle (#4311) ────────────────────
@@ -2365,12 +2602,213 @@ class DynamoDbStreamsEventSourcePollerTest {
         assertEquals("s1500", checkpoint(esm));
     }
 
-    private void awaitPollCompleted(DynamoDbStreamsEventSourcePoller poller) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 3_000;
-        while (!poller.activePolls.isEmpty() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(25);
+    private void awaitPollCompleted(DynamoDbStreamsEventSourcePoller poller) {
+        polls.awaitIdle();
+        assertTrue(poller.activePolls.isEmpty(), "a finished poll must release its mapping");
+    }
+
+    // ─────────── The poll timer, backoff and record age on a controlled timeline ───────────
+
+    private static final Instant TIMELINE_START = Instant.ofEpochSecond(1_800_000_000L);
+
+    /** A poller whose timer, clock and polls all run on {@code time}: a tick returns once its poll is done. */
+    private DynamoDbStreamsEventSourcePoller timelinePoller(TestTime time) {
+        return new DynamoDbStreamsEventSourcePoller(
+                TimelineVertx.timersOn(time), reader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
+                esmStore, OBJECT_MAPPER, config, filterMatcher, batchFailures(), time::currentTimeMillis,
+                PollExecutor.inline());
+    }
+
+    /** Polls that reached the stream: each lists the shards once. */
+    private int pollsStarted() {
+        return (int) mockingDetails(reader).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("shards")).count();
+    }
+
+    private String storedCheckpoint(EventSourceMapping esm) {
+        return esmStore.getForAccount(ACCOUNT_ID, esm.getUuid()).orElseThrow().getShardSequenceNumbers().get(SHARD_ID);
+    }
+
+    // Catches: a mapping of a closed account that is still polled, and another account's that no longer is.
+    @Test
+    void aPurgeStopsThePollingOfItsAccountOnly() {
+        TestTime time = TestTime.startingAt(TIMELINE_START);
+        DynamoDbStreamsEventSourcePoller timed = timelinePoller(time);
+        for (String account : List.of(ACCOUNT_ID, "222222222222")) {
+            EventSourceMapping esm = streamsEsm("esm-" + account, "LATEST");
+            esm.setAccountId(account);
+            esmStore.saveForAccount(account, esm);
+            timed.startPolling(esm);
         }
-        assertTrue(poller.activePolls.isEmpty(), "poll did not complete before the test timeout");
+
+        timed.purgeAccount(ACCOUNT_ID);
+        assertEquals(1, time.pendingTasks());
+        timed.purgeAccount("222222222222");
+        assertEquals(0, time.pendingTasks());
+    }
+
+    @Test
+    void timerPollsAnEnabledMappingOncePerConfiguredIntervalUntilItIsStopped() {
+        TestTime time = TestTime.startingAt(TIMELINE_START);
+        stubStream();
+        EventSourceMapping esm = filterEsm();
+        DynamoDbStreamsEventSourcePoller timed = timelinePoller(time);
+
+        timed.startPolling(esm);
+        time.advance(Duration.ofMillis(999));
+        assertEquals(0, pollsStarted(), "polled before the 1 s poll interval elapsed");
+        time.advance(Duration.ofMillis(1));
+        assertEquals(1, pollsStarted(), "not polled when the poll interval elapsed");
+        time.advance(Duration.ofSeconds(9));
+        assertEquals(10, pollsStarted(), "one poll per second");
+
+        esm.setEnabled(false);
+        esmStore.saveForAccount(ACCOUNT_ID, esm);
+        time.advance(Duration.ofSeconds(5));
+        assertEquals(10, pollsStarted(), "a disabled mapping was polled");
+        esm.setEnabled(true);
+        esmStore.saveForAccount(ACCOUNT_ID, esm);
+        time.advance(Duration.ofSeconds(1));
+        assertEquals(11, pollsStarted(), "the timer must keep running while the mapping is disabled");
+
+        timed.stopPolling(esm.getUuid());
+        time.advance(Duration.ofMinutes(1));
+        assertEquals(11, pollsStarted(), "polled after stopPolling");
+        assertEquals(0, time.pendingTasks(), "stopPolling must cancel the timer");
+    }
+
+    @Test
+    void startingAMappingTwiceKeepsOneTimer() {
+        TestTime time = TestTime.startingAt(TIMELINE_START);
+        stubStream();
+        EventSourceMapping esm = filterEsm();
+        DynamoDbStreamsEventSourcePoller timed = timelinePoller(time);
+
+        timed.startPolling(esm);
+        timed.startPolling(esm);
+        time.advance(Duration.ofSeconds(3));
+
+        assertEquals(1, time.pendingTasks());
+        assertEquals(3, pollsStarted());
+    }
+
+    @Test
+    void timerRetriesAFailedBatchOnTheFirstTickAtItsBackoffAndDiscardsItAfterTheLastRetry() throws Exception {
+        TestTime time = TestTime.startingAt(TIMELINE_START);
+        stubStream("s1");
+        List<List<String>> invocations = failInvocationsContaining("s1");
+        EventSourceMapping esm = esmWithDlq(3);
+        esmStore.saveForAccount(ACCOUNT_ID, esm);
+        timelinePoller(time).startPolling(esm);
+
+        time.advance(Duration.ofSeconds(1));
+        assertEquals(1, invocations.size(), "the first tick invokes");
+        time.advanceTo(TIMELINE_START.plusMillis(2_999));
+        assertEquals(1, invocations.size(), "retried before the first backoff (2 s after the failure at 1 s)");
+        time.advance(Duration.ofMillis(1));
+        assertEquals(2, invocations.size(), "not retried on the tick at 3 s");
+
+        time.advanceTo(TIMELINE_START.plusMillis(6_999));
+        assertEquals(2, invocations.size(), "retried before the second backoff (4 s after the failure at 3 s)");
+        time.advance(Duration.ofMillis(1));
+        assertEquals(3, invocations.size(), "not retried on the tick at 7 s");
+
+        time.advanceTo(TIMELINE_START.plusMillis(14_999));
+        assertEquals(3, invocations.size(), "retried before the third backoff (8 s after the failure at 7 s)");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
+        assertNull(storedCheckpoint(esm), "a batch with retries left must not be checkpointed");
+        time.advance(Duration.ofMillis(1));
+        assertEquals(4, invocations.size(), "not retried on the tick at 15 s");
+
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(sqsService, times(1)).sendMessage(anyString(), body.capture(), isNull(), anyString());
+        JsonNode requestContext = OBJECT_MAPPER.readTree(body.getValue()).path("requestContext");
+        assertEquals("RetryAttemptsExhausted", requestContext.path("condition").asText());
+        assertEquals(4, requestContext.path("approximateInvokeCount").asInt());
+        assertEquals("s1", storedCheckpoint(esm));
+
+        time.advance(Duration.ofMinutes(5));
+        assertEquals(4, invocations.size(), "a discarded batch was invoked again");
+        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), any(), anyString());
+    }
+
+    /**
+     * The failing batch is invoked on the ticks at 1, 3, 7, 15, 31 and 63 s: each backoff doubles from twice
+     * the 1 s poll interval. Its record age is checked when an invocation fails.
+     */
+    @Test
+    void timerDiscardsAFailingBatchOnTheFailureThatFindsItAtItsMaximumRecordAge() throws Exception {
+        TestTime time = TestTime.startingAt(TIMELINE_START);
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), TIMELINE_START.getEpochSecond()));
+        stubFunction();
+        List<List<String>> invocations = failInvocationsContaining("s1");
+        EventSourceMapping esm = esmWithDlq(-1);
+        esm.setMaximumRecordAgeInSeconds(63);
+        esmStore.saveForAccount(ACCOUNT_ID, esm);
+        timelinePoller(time).startPolling(esm);
+
+        time.advance(Duration.ofMillis(62_999));
+        assertEquals(5, invocations.size());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
+        time.advance(Duration.ofMillis(1));
+
+        assertEquals(6, invocations.size());
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(sqsService, times(1)).sendMessage(anyString(), body.capture(), isNull(), anyString());
+        JsonNode requestContext = OBJECT_MAPPER.readTree(body.getValue()).path("requestContext");
+        assertEquals("MaximumRecordAgeExceeded", requestContext.path("condition").asText());
+        assertEquals(6, requestContext.path("approximateInvokeCount").asInt());
+        assertEquals("s1", storedCheckpoint(esm));
+    }
+
+    @Test
+    void timerKeepsRetryingAFailingBatchOneMillisecondShortOfItsMaximumRecordAge() throws Exception {
+        TestTime time = TestTime.startingAt(TIMELINE_START.minusMillis(1));
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), TIMELINE_START.getEpochSecond()));
+        stubFunction();
+        List<List<String>> invocations = failInvocationsContaining("s1");
+        EventSourceMapping esm = esmWithDlq(-1);
+        esm.setMaximumRecordAgeInSeconds(63);
+        esmStore.saveForAccount(ACCOUNT_ID, esm);
+        timelinePoller(time).startPolling(esm);
+
+        time.advance(Duration.ofSeconds(63));
+        assertEquals(6, invocations.size());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
+        assertNull(storedCheckpoint(esm), "a batch 62.999 s old is within its 63 s maximum age");
+
+        // The sixth backoff is capped at 60 s, so the seventh invocation runs on the tick at 123 s.
+        time.advance(Duration.ofMillis(59_999));
+        assertEquals(6, invocations.size());
+        time.advance(Duration.ofMillis(1));
+        assertEquals(7, invocations.size());
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(sqsService, times(1)).sendMessage(anyString(), body.capture(), isNull(), anyString());
+        assertEquals("MaximumRecordAgeExceeded",
+                OBJECT_MAPPER.readTree(body.getValue()).path("requestContext").path("condition").asText());
+    }
+
+    /** Wiring: the production executor and a real Vert.x timer, at the configured 1 s interval. */
+    @Test
+    void realVertxTimerPollsTheMappingAndDeliversItsRecords() {
+        stubStream("s1");
+        List<List<String>> invocations = recordInvocations(sequences -> new InvokeResult());
+        EventSourceMapping esm = filterEsm();
+        EsmStore store = spy(esmStore);
+        Vertx vertx = Vertx.vertx();
+        DynamoDbStreamsEventSourcePoller real = new DynamoDbStreamsEventSourcePoller(
+                vertx, reader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
+                store, OBJECT_MAPPER, config, filterMatcher, batchFailures(), new EventSourceMappingActivity());
+        try {
+            real.startPolling(esm);
+
+            verify(store, timeout(10_000)).saveForAccount(eq(ACCOUNT_ID), any());
+            assertEquals(List.of(List.of("s1")), invocations);
+            assertEquals("s1", storedCheckpoint(esm));
+        } finally {
+            real.shutdown();
+            vertx.close().toCompletionStage().toCompletableFuture().join();
+        }
     }
 
     private JsonNode readRecords(byte[] payload) {
