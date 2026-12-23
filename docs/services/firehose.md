@@ -88,6 +88,39 @@ Not changed yet under enforcement, as follow-ups: an SSE-KMS destination's `kms:
 destination's role; and the writes to non-S3 destinations (OpenSearch, an HTTP endpoint, Redshift's `COPY` itself)
 are not checked as a role.
 
+### Running the transform and reading the schema as their roles
+
+With [IAM enforcement](iam.md) on, a stream's [Lambda transform](#record-transformation) is invoked as the `RoleArn` of
+its processor, which is the destination's `RoleARN` when the processor names none, and the Glue table of a [format
+conversion](#data-format-conversion) is read as the `RoleARN` of its `SchemaConfiguration`. Each role must trust
+`firehose.amazonaws.com` with the same trust policy conditions as an S3 destination's role, and be a role of the
+stream's account. What it must be allowed is what [Controlling access with Amazon Data
+Firehose](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html) lists for it, as far as Floci makes
+the call:
+
+| Role | Must be allowed |
+|---|---|
+| The processor's | `lambda:InvokeFunction` on the function, version or alias `LambdaArn` names. A function of another account also has to allow the role in its own policy. |
+| The schema's | `glue:GetTable` on the catalog, the database and the table. For a table whose columns come from the Schema Registry, `glue:GetSchemaVersion` on the registry and the schema. |
+
+A batch whose role is refused is not retried and its records are not lost. The function does not run, or the table is
+not read, and every record goes to the error output, as one that AWS could not transform or convert does, with the
+error code and message of
+[Monitor Amazon Data Firehose using CloudWatch
+Logs](https://docs.aws.amazon.com/firehose/latest/dev/monitoring-with-cloudwatch-logs.html):
+
+| Error output | Code | When |
+|---|---|---|
+| `processing-failed` | `Lambda.InvokeAccessDenied` | the role may not invoke the function |
+| `processing-failed` | `Lambda.AssumeRoleAccessDenied` | Firehose cannot assume the role, or it does not exist |
+| `format-conversion-failed` | `DataFormatConversion.AccessDenied` | Firehose cannot assume the role, or it may not read the table |
+| `format-conversion-failed` | `DataFormatConversion.InvalidGlueRole` | the role does not exist |
+
+The caller of `CreateDeliveryStream` and `UpdateDestination`, a stack's role included, needs `iam:PassRole` for both
+roles, as for the destination's. Not asked, because Floci does not make the calls: the guide's
+`lambda:GetFunctionConfiguration`, `glue:GetTableVersion` and `glue:GetTableVersions`. With enforcement off neither role
+is checked.
+
 ### Reading a Kinesis stream source
 
 With [IAM enforcement](iam.md) on, a delivery stream whose source is a Kinesis data stream reads it as the source's
@@ -166,7 +199,7 @@ An omitted `Enabled` counts as enabled; `Enabled: false` stores and merges the c
 - **The Glue table is not resolved at create or update time.** Real AWS rejects a `SchemaConfiguration` naming a database or table that does not exist, with `InvalidArgumentException` wrapping a Glue `EntityNotFoundException`. Floci accepts it and only discovers the missing table at delivery, routing that batch to the error output as `DataFormatConversion.EntityNotFoundException`. Floci performs no role-assumption check either, where AWS validates the role last.
 - **Two kinds of validation are skipped**: the element constraints AWS puts on `OrcSerDe.BloomFilterColumns` and `HiveJsonSerDe.TimestampFormats` entries (the equivalent ones on `ColumnToJsonKeyMappings` are enforced), and AWS's semantic check of SerDe option values, which answers `InvalidArgumentException` ("Invalid deserializer option(s): ...") for a well-formed but unusable value.
 - A malformed but non-empty `SchemaConfiguration.RoleARN` is accepted. AWS answers `InvalidParameterValueException` ("Invalid role ARN.") before its modeled rules run; Floci validates no ARNs, so it applies only the length and pattern rules, which an empty value trips exactly as on AWS.
-- **Several stored members do not reach the conversion**: `HiveJsonSerDe.TimestampFormats`, `OpenXJsonSerDe.ConvertDotsInJsonKeysToUnderscores`, every `ParquetSerDe` member except `Compression`, and `SchemaConfiguration.Region`, `CatalogId` and `VersionId`, which are not resolved against the Glue store (Floci's catalog is neither region- nor version-partitioned) and only flow into the error-output metadata.
+- **Several stored members do not reach the conversion**: `HiveJsonSerDe.TimestampFormats`, `OpenXJsonSerDe.ConvertDotsInJsonKeysToUnderscores`, every `ParquetSerDe` member except `Compression`, and `SchemaConfiguration.CatalogId` and `VersionId`: the live table of the stream account's own catalog is always the one read, and the two only flow into the error-output metadata.
 - An epoch timestamp outside the range AWS's Parquet writer can hold wraps there into an unrelated instant (probed: `999999999999` seconds arrives as the year 2092, not 33658). Floci keeps such a value as long as it is representable as a `TIMESTAMP`, and fails only a value beyond that, as its own record's `DataFormatConversion.MalformedData` rather than as a silently corrupted row.
 - `binary` and `uniontype` columns are not convertible, nor is a type string Floci cannot parse or one nested past 32 levels; each routes the batch as `DataFormatConversion.UnsupportedSchema`.
 - A map column given an array or a scalar fails its record with Floci's own wording; real AWS fails it with a cast error naming OpenX classes Floci does not use.

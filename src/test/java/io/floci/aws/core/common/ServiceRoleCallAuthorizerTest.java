@@ -149,6 +149,24 @@ class ServiceRoleCallAuthorizerTest {
         assertTrue(sessions.isEmpty());
     }
 
+    @Test
+    void whetherAServiceMayAssumeARoleIsAnsweredFromItsTrustAlone() {
+        String stream = "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/orders";
+        Map<String, List<String>> externalId = Map.of("sts:ExternalId", List.of(ACCOUNT));
+        role.setAssumeRolePolicyDocument("""
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow",
+                "Principal":{"Service":"firehose.amazonaws.com"},"Action":"sts:AssumeRole",
+                "Condition":{"StringEquals":{"sts:ExternalId":"%s"}}}}""".formatted(ACCOUNT));
+
+        assertTrue(authorizer.mayAssume("firehose", ROLE, stream, ACCOUNT, externalId));
+        assertFalse(authorizer.mayAssume("firehose", ROLE, stream, ACCOUNT, Map.of()));
+        assertFalse(authorizer.mayAssume("lambda", ROLE, stream, ACCOUNT, externalId));
+        assertFalse(authorizer.mayAssume("firehose", ROLE + "-gone", stream, ACCOUNT, externalId));
+        assertFalse(authorizer.mayAssume("firehose", ROLE, stream.replace(ACCOUNT, OTHER), ACCOUNT, externalId));
+        assertFalse(authorizer.mayAssume("firehose", ROLE, "orders", ACCOUNT, externalId));
+        assertTrue(sessions.isEmpty());
+    }
+
     /**
      * The role is assumed for the service and the resource the call is for: a trust policy that names another service
      * principal, or conditions aws:SourceArn on another stream, refuses the write whatever the role's policies allow.

@@ -184,6 +184,19 @@ public class DeliveryStreamDescription {
         return s3 == null ? null : s3.getProcessingConfiguration();
     }
 
+    /** The role of the destination {@link #processingConfiguration} is of, which a processor without its own uses. */
+    public String processingRoleArn() {
+        if (destinations == null || destinations.isEmpty()) {
+            return null;
+        }
+        Destination first = destinations.get(0);
+        if (first.getRedshiftDestinationDescription() != null) {
+            return first.getRedshiftDestinationDescription().getRoleArn();
+        }
+        S3Destination s3 = first.getExtendedS3DestinationDescription();
+        return s3 == null ? null : s3.getRoleArn();
+    }
+
     /**
      * True when a transformation applies to deliveries: the configuration is present
      * and Enabled is explicitly true. An omitted Enabled leaves it disabled, the

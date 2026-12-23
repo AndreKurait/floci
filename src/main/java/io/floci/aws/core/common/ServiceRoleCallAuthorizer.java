@@ -274,6 +274,25 @@ public class ServiceRoleCallAuthorizer {
     }
 
     /**
+     * Whether {@code service} may assume {@code roleArn} for {@code sourceArn} at all, with {@code trustKeys} its
+     * assume request carries besides its source keys: for a caller that was refused and reports a role it cannot
+     * assume apart from one that does not allow the call.
+     */
+    public boolean mayAssume(String service, String roleArn, String sourceArn, String sourceAccount,
+                             Map<String, List<String>> trustKeys) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return true;
+        }
+        if (!AwsArnUtils.isArn(sourceArn)) {
+            return false;
+        }
+        AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
+        return source.accountId().equals(sourceAccount) && withRoleSession(service, roleArn,
+                new RoleTrustSource(sourceAccount, source.partition(), sourceArn, sourceAccount,
+                        Map.copyOf(trustKeys)), session -> true, false);
+    }
+
+    /**
      * Whether {@code roleArn} is no role IAM holds in {@code account}, the account of the resource that names it. A
      * service role it is missing for is reported apart from a role that refuses the call. A role of another account
      * is not looked up and is never reported missing, so the report does not tell whether that role exists.

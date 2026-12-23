@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -58,6 +59,7 @@ class FirehoseLambdaTransformerTest {
 
     private LambdaService lambdaService;
     private S3Service s3Service;
+    private FirehoseDeliveryAccess deliveryAccess;
     private FirehoseLambdaTransformer transformer;
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private JsonNode invocationEvent;
@@ -66,8 +68,9 @@ class FirehoseLambdaTransformerTest {
     void setUp() {
         lambdaService = mock(LambdaService.class);
         s3Service = mock(S3Service.class);
+        deliveryAccess = mock(FirehoseDeliveryAccess.class);
         transformer = new FirehoseLambdaTransformer(lambdaService, s3Service, mapper,
-                new RegionResolver("us-east-1", "000000000000"));
+                new RegionResolver("us-east-1", "000000000000"), deliveryAccess);
     }
 
     // ── fixtures ─────────────────────────────────────────────────────────────
@@ -341,6 +344,44 @@ class FirehoseLambdaTransformerTest {
         assertEquals(1, outcome.droppedRecords());
         assertEquals(0, outcome.failedRecords());
         assertNull(outcome.errorKey());
+    }
+
+    @Test
+    void aBatchWhoseRoleMayNotInvokeTheFunctionGoesToTheErrorOutputWithoutRunningIt() throws Exception {
+        String role = "arn:aws:iam::000000000000:role/transform";
+        when(deliveryAccess.transformRefusal(any(), eq(role), eq(FUNCTION_ARN))).thenReturn(Optional.of(
+                new FirehoseDeliveryAccess.Refusal("Lambda.InvokeAccessDenied", "Access was denied.")));
+
+        FirehoseLambdaTransformer.Outcome outcome =
+                transform(stream(lambdaProcessor("RoleArn", role, "NumberOfRetries", "5")), record("a"), record("b"));
+
+        verifyNoInteractions(lambdaService);
+        assertEquals(List.of(), delivered(outcome));
+        assertEquals(2, outcome.failedRecords());
+        List<JsonNode> lines = errorLines();
+        assertEquals(List.of(encode("a"), encode("b")),
+                lines.stream().map(line -> line.get("rawData").asString()).toList());
+        for (JsonNode line : lines) {
+            assertEquals("Lambda.InvokeAccessDenied", line.get("errorCode").asString());
+            assertEquals("Access was denied.", line.get("errorMessage").asString());
+            assertEquals(1, line.get("attemptsMade").asInt());
+            assertEquals(FUNCTION_ARN, line.get("lambdaARN").asString());
+        }
+    }
+
+    @Test
+    void aProcessorWithoutARoleInvokesTheFunctionAsTheRoleOfItsDestination() throws Exception {
+        replyWith(ids -> records(ok(ids.get(0), "one")));
+        DeliveryStreamDescription stream = stream(lambdaProcessor());
+        stream.s3Destination().setRoleArn("arn:aws:iam::000000000000:role/delivery");
+
+        transform(stream, record("a"));
+        DeliveryStreamDescription redshift = redshiftStream();
+        redshift.s3Destination().setRoleArn("arn:aws:iam::000000000000:role/staging");
+        transform(redshift, record("a"));
+
+        verify(deliveryAccess).transformRefusal(stream, "arn:aws:iam::000000000000:role/delivery", FUNCTION_ARN);
+        verify(deliveryAccess).transformRefusal(redshift, "arn:aws:iam::000000000000:role/firehose", FUNCTION_ARN);
     }
 
     @Test
