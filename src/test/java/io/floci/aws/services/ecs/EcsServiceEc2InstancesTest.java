@@ -6,17 +6,22 @@ import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerInstance;
+import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.RegisterContainerInstanceRequest;
+import io.floci.aws.services.ecs.model.ServiceEvent;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
@@ -249,6 +254,53 @@ class EcsServiceEc2InstancesTest {
         connect(service, first);
         service.reconcileServices();
         assertEquals(List.of("i-1", "i-2"), hostsOfRunningTasks(service));
+    }
+
+    /**
+     * The instances of a cluster often register after its services are created, both by one stack. The service then
+     * waits for them, says so in an event, and does not count as one whose tasks cannot start.
+     */
+    @Test
+    void aServiceWaitsForItsFirstInstance() {
+        EcsService service = EcsServiceFixtures.mockModeService();
+        service.createCluster(CLUSTER, REGION);
+        registerDefinition(service);
+        EcsServiceModel web = service.createService(CLUSTER, "web", "app", 2, LaunchType.EC2, List.of(), null, REGION);
+
+        service.reconcileServices();
+        service.reconcileServices();
+
+        assertFalse(service.hasLaunchFailure(web.getServiceArn()));
+        List<ServiceEvent> events = service.eventsFor(web);
+        assertEquals(List.of("(service web) was unable to place a task because no container instance met all of its requirements."
+                + " Reason: No Container Instances were found in your cluster."), events.stream().map(ServiceEvent::message).toList());
+        service.reconcileServices();
+        assertEquals(events, service.eventsFor(web), "one event for the whole wait");
+
+        connect(service, instance("i-1"));
+
+        // Nobody asks for this pass: the registration does.
+        await().until(() -> hostsOfRunningTasks(service).equals(List.of("i-1", "i-1")));
+        assertEquals(List.of("(service web) has reached a steady state."),
+                service.eventsFor(web).stream().map(ServiceEvent::message).toList());
+    }
+
+    @Test
+    void theWaitForAServiceGoesOnUntilAnInstanceTakesItsTasks() throws Exception {
+        EcsService service = EcsServiceFixtures.mockModeService();
+        service.createCluster(CLUSTER, REGION);
+        registerDefinition(service);
+        EcsServiceModel web = service.createService(CLUSTER, "web", "app", 1, LaunchType.EC2, List.of(), null, REGION);
+        String message = assertThrows(AwsException.class,
+                () -> service.awaitServiceStable(web, Duration.ofMillis(200))).getMessage();
+        assertEquals("Service " + web.getServiceArn() + " did not stabilize. (service web) was unable to place a task because no"
+                + " container instance met all of its requirements. Reason: No Container Instances were found in your cluster.", message);
+
+        CompletableFuture<Void> wait = CompletableFuture.runAsync(() -> service.awaitServiceStable(web, Duration.ofSeconds(30)));
+        connect(service, instance("i-1"));
+
+        wait.get(30, TimeUnit.SECONDS);
+        assertEquals(List.of("i-1"), hostsOfRunningTasks(service));
     }
 
     @Test

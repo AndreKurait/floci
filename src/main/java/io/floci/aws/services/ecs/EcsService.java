@@ -322,6 +322,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     // serviceArn → why the reconciler's last attempt to launch one of its tasks failed, and for which
     // deployment. Memory-only.
     private final Map<String, LaunchFailure> launchFailures = new ConcurrentHashMap<>();
+    /** The services, by ARN, that wait for a container instance to run a task on. */
+    private final Map<String, Unplaced> unplaced = new ConcurrentHashMap<>();
 
     @Inject
     public EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
@@ -643,6 +645,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // The stores hold the durable ECS state and afterReset() restarts the reconciler. The reset
         // also wipes CloudWatch, so the Container Insights samples it held must be written again.
         launchFailures.clear();
+        unplaced.clear();
         publishedInsights.clear();
         // Kept in memory only, so the storage wipe does not reach them: left here, a cluster or
         // service created again under its old name would list what the reset was to remove. The
@@ -752,7 +755,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 passes++;
             }
             if (waitTimer.nanoTime() - deadline >= 0) {
-                throw notStabilized(serviceArn, "");
+                throw notStabilized(serviceArn, unplaced.containsKey(serviceArn) ? " " + unplacedMessage(current) : "");
             }
             try {
                 waitTimer.sleepMillis(SERVICE_STABLE_POLL_MILLIS);
@@ -852,6 +855,41 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private record LaunchFailure(String deploymentId, String message) {}
+
+    /** What RunTask answers when the cluster has no container instance to run a task on. A service waits for one instead. */
+    private static final class NoContainerInstanceException extends AwsException {
+        private NoContainerInstanceException() {
+            super("InvalidParameterException", "No Container Instances were found in your cluster.", 400);
+        }
+    }
+
+    /** The deployment of a service that no container instance can take a task of, and since when. */
+    private record Unplaced(String deploymentId, Instant since) {}
+
+    /**
+     * Notes that no container instance can take a task of {@code svc} now. That is no failed launch: "The service
+     * scheduler sends this event message when it couldn't find the available resources to add another task", and tries
+     * again, at once when an instance registers ({@link #placeWaitingServices}) and with every pass.
+     */
+    private void recordUnplaced(EcsServiceModel svc, String deploymentId) {
+        Unplaced before = unplaced.get(svc.getServiceArn());
+        if (before == null || !before.deploymentId().equals(deploymentId)) {
+            unplaced.put(svc.getServiceArn(), new Unplaced(deploymentId, clock.instant()));
+            LOG.infov("{0}", unplacedMessage(svc));
+        }
+    }
+
+    private static String unplacedMessage(EcsServiceModel svc) {
+        return "(service " + svc.getServiceName() + ") was unable to place a task because no container instance met all"
+                + " of its requirements. Reason: No Container Instances were found in your cluster.";
+    }
+
+    /** Has the scheduler try again now when a service waits for a container instance, as one is there. */
+    private void placeWaitingServices() {
+        if (!unplaced.isEmpty()) {
+            reconcileNow();
+        }
+    }
 
     /** Records why the reconciler could not launch a task for {@code svc}'s {@code deploymentId}; null clears it. */
     private void recordLaunchFailure(EcsServiceModel svc, String deploymentId, String failure) {
@@ -4184,6 +4222,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 serviceRevisions.values().removeIf(r -> serviceArn.equals(r.getServiceArn()));
                 taskSets.values().removeIf(ts -> serviceArn.equals(ts.getServiceArn()));
                 launchFailures.remove(serviceArn);
+                unplaced.remove(serviceArn);
             }
             return svc;
         }
@@ -5003,6 +5042,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         containerInstances.put(key, instance);
         refreshRegisteredInstanceCount(cluster, region);
         LOG.infov("Registered container instance: {0} in cluster {1}", instanceArn, cluster.getClusterName());
+        placeWaitingServices();
         return instance;
     }
 
@@ -5054,6 +5094,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             } else if (registered.isSelfRegistered()) {
                 registered.setAgentConnected(true);
                 registered.setVersion(registered.getVersion() + 1);
+                placeWaitingServices();
             }
         }
     }
@@ -6109,19 +6150,26 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * The service's event log, derived from its current state for the same reason
      * {@link #deploymentsFor} derives its deployments: Floci applies a change in place instead of
      * running a rollout, so there is no history to replay. A converged service reports the one
-     * event tools actually poll for, "has reached a steady state"; one still converging reports
-     * none.
+     * event tools actually poll for, "has reached a steady state"; one that waits for a container
+     * instance reports that; any other one still converging reports none.
      *
      * <p>The event id is derived from the deployment it belongs to rather than minted per call,
      * so a client that persists it does not see a new event on every describe.
      */
     public List<ServiceEvent> eventsFor(EcsServiceModel svc) {
-        if (svc == null || !"ACTIVE".equals(svc.getStatus())
-                || runningOnCurrentDeployment(svc) < svc.getDesiredCount()
-                || hasProtectedStaleTask(svc)) {
+        if (svc == null || !"ACTIVE".equals(svc.getStatus())) {
             return List.of();
         }
         String deploymentId = deploymentId(svc);
+        if (runningOnCurrentDeployment(svc) < svc.getDesiredCount()) {
+            Unplaced waiting = svc.getServiceArn() == null ? null : unplaced.get(svc.getServiceArn());
+            return waiting == null || !waiting.deploymentId().equals(deploymentId) ? List.of()
+                    : List.of(new ServiceEvent(UUID.nameUUIDFromBytes((deploymentId + ":unplaced:" + waiting.since())
+                            .getBytes(StandardCharsets.UTF_8)).toString(), waiting.since(), unplacedMessage(svc)));
+        }
+        if (hasProtectedStaleTask(svc)) {
+            return List.of();
+        }
         Instant at = svc.getLastDeploymentAt() != null ? svc.getLastDeploymentAt() : svc.getCreatedAt();
         return List.of(new ServiceEvent(
                 UUID.nameUUIDFromBytes((deploymentId + ":steady-state").getBytes(StandardCharsets.UTF_8))
@@ -7595,6 +7643,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     EcsTask launched = launchServiceTask(cluster, svc, placement,
                             containerInstanceFor(cluster, placement, svc.getTaskDefinition(), region), region);
                     recordLaunchFailure(svc, null, null);
+                    unplaced.remove(svc.getServiceArn());
                     if (isUnstarted(launched)) {
                         svc.setPendingCount(svc.getPendingCount() + 1);
                     }
@@ -7603,6 +7652,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     if (countLaunch(svc, deployment, launched)) {
                         break;
                     }
+                } catch (NoContainerInstanceException e) {
+                    recordUnplaced(svc, currentDeploymentId);
+                    break;
                 } catch (Exception e) {
                     recordLaunchFailure(svc, currentDeploymentId, String.valueOf(e.getMessage()));
                     LOG.warnv("Service reconciler failed to start task for {0}: {1}",
@@ -8272,8 +8324,7 @@ private ContainerInstance placeOnContainerInstance(EcsCluster cluster, String re
                             "Container instance " + requestedArn + " is not an ACTIVE instance of this cluster.", 400));
         }
         if (active.isEmpty()) {
-            throw new AwsException("InvalidParameterException",
-                    "No Container Instances were found in your cluster.", 400);
+            throw new NoContainerInstanceException();
         }
         active = withFreePorts(active, definition);
         return active.get(Math.floorMod(placementCursor.getAndIncrement() + index, active.size()));
