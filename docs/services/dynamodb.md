@@ -267,6 +267,18 @@ records behind, for example one that starts at `LATEST` before a large seed, rai
 the shard that replaced it has closed too, so a stream that rolls over lists at most two generations
 of shards while idle, and otherwise only the shards that still hold records.
 
+### Stream labels
+
+A stream's ARN ends with its label, the time it was enabled, so it differs from the one in production. For a template
+that names a stream by its literal ARN, such as a Lambda event source mapping, give the table's stream this label:
+
+```bash
+FLOCI_SERVICES_DYNAMODB_STREAM_LABELS=111111111111/eu-west-1/orders=2024-01-04T12:39:11.252
+```
+
+The first stream of the table gets it each time the table is created. A stream that is enabled again gets a new label,
+as on AWS. The setting applies to the native backend.
+
 ## Transaction conflicts
 
 By default, transactions that touch the same items wait for each other and then all go through,
@@ -516,6 +528,7 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_STREAM_ITERATOR_EXPIRY_ENABLED` | `false` | Expire stream shard iterators 15 minutes after they are returned, as AWS does |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` | `false` | Keep stream records, and shards once closed, for 24 hours, as AWS does |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS` | `1000` | Most records each stream keeps across its shards; the oldest goes first. Must be at least `1` |
+| `FLOCI_SERVICES_DYNAMODB_STREAM_LABELS` | *(none)* | Labels for the first stream of single tables, as comma-separated `ACCOUNT/REGION/TABLE=LABEL` entries. Native backend only. See [Stream labels](#stream-labels) |
 | `FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED` | `false` | Reject requests that reach the items of a `TransactWriteItems` in flight, as AWS does, instead of making them wait. Native backend only. See [Transaction conflicts](#transaction-conflicts) |
 | `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER` | `true` | Return attributes and map keys in a random order where AWS does. Native backend only. See [Attribute order](#attribute-order) |
 | `FLOCI_SERVICES_DYNAMODB_BACKEND` | `native` | Engine behind the DynamoDB API: `native` or `local`, case-insensitive. Any other value fails startup. See [DynamoDB Local backend](#dynamodb-local-backend) |

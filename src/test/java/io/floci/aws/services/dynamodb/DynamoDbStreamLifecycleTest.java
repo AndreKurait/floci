@@ -376,7 +376,7 @@ class DynamoDbStreamLifecycleTest {
 
     @Test
     void aConfiguredRecordCapReplacesTheDefault() {
-        DynamoDbStreamService streams = streams(new Settings(1, null, false, false, 1500));
+        DynamoDbStreamService streams = streams(new Settings(1, null, false, false, 1500, Map.of()));
         String streamArn = enable(streams);
         String horizon = streams.getShardIterator(streamArn, DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null);
 
@@ -423,7 +423,7 @@ class DynamoDbStreamLifecycleTest {
 
     @Test
     void aStreamMustKeepAtLeastOneRecord() {
-        assertThrows(IllegalArgumentException.class, () -> new Settings(1, null, false, false, 0));
+        assertThrows(IllegalArgumentException.class, () -> new Settings(1, null, false, false, 0, Map.of()));
     }
 
     @Test
@@ -591,6 +591,27 @@ class DynamoDbStreamLifecycleTest {
         clock.advance(Duration.ofHours(12).plusSeconds(1));
 
         assertEquals(List.of("second"), keysAt(streams, streamArn, start));
+    }
+
+    @Test
+    void theFirstStreamOfATableHasTheLabelChosenForIt() {
+        String chosen = "2024-01-04T12:39:11.252";
+        DynamoDbStreamService streams = streams(new Settings(1, null, false, false, 100,
+                Map.of(ACCOUNT + "/" + REGION + "/Orders", chosen)));
+        String first = enable(streams);
+        assertEquals(table.getTableArn() + "/stream/" + chosen, first);
+        put(streams, "a");
+
+        // Enabled again, the table's stream is a new one, as on AWS.
+        table.setStreamArn(first);
+        streams.disableStream(table.getTableArn());
+        assertEquals(table.getTableArn() + "/stream/2026-11-17T12:00:00.001", enable(streams));
+
+        // A table created anew starts again, without the records of the one before.
+        table.setStreamArn(null);
+        streams.disableStream(table.getTableArn());
+        assertEquals(first, enable(streams));
+        assertEquals(List.of(), readAll(streams, first, streams.describeShards(first, null, null).shards().getFirst().shardId()));
     }
 
     @Test

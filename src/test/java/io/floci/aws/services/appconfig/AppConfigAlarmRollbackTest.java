@@ -187,7 +187,7 @@ class AppConfigAlarmRollbackTest {
         alarm.setAlarmRule("TRUE");
         fixture.cloudWatch().putCompositeAlarm(alarm, REGION);
         AppConfigAlarmMonitor monitor = new AppConfigAlarmMonitor(
-                fixture.cloudWatch(), fixture.authorizer(), fixture.regions());
+                fixture.cloudWatch(), fixture.authorizer(), fixture.regions(), false);
         String arn = fixture.regions().buildArn("cloudwatch", REGION, "alarm:aggregate");
         assertTrue(monitor.rollbackCause(List.of(new Monitor(arn, ROLE))).contains("ALARM"));
         verify(fixture.authorizer()).authorizeUnscopedWithoutSourceContext(
@@ -208,8 +208,26 @@ class AppConfigAlarmRollbackTest {
     void monitorCannotReadAForeignAccountRegionPartitionOrService(String arn) {
         Fixture fixture = fixture(new InMemoryStorageFactory(ACCOUNT));
         AppConfigAlarmMonitor monitor = new AppConfigAlarmMonitor(
-                fixture.cloudWatch(), fixture.authorizer(), fixture.regions());
+                fixture.cloudWatch(), fixture.authorizer(), fixture.regions(), false);
         assertThrows(AwsException.class, () -> monitor.rollbackCause(List.of(new Monitor(arn, ROLE))));
+    }
+
+    @Test
+    void aMonitorOfAnotherAlarmSystemNeverFiresWhereItIsAccepted() {
+        Fixture fixture = fixture(new InMemoryStorageFactory(ACCOUNT));
+        scope(fixture);
+        AppConfigAlarmMonitor monitor = new AppConfigAlarmMonitor(
+                fixture.cloudWatch(), fixture.authorizer(), fixture.regions(), true);
+        String arn = fixture.regions().buildArn("cloudwatch", REGION, "alarm:health");
+        List<Monitor> monitors = List.of(new Monitor("orders pager", null), new Monitor(arn, ROLE));
+
+        monitor.validateMonitors(monitors);
+        assertNull(monitor.rollbackCause(monitors));
+
+        // CloudWatch alarms count as before: one that fires stops the deployment, and a missing one is refused.
+        fixture.cloudWatch().setAlarmState("health", "ALARM", "test", null, REGION);
+        assertTrue(monitor.rollbackCause(monitors).contains(arn));
+        assertThrows(AwsException.class, () -> monitor.validateMonitors(List.of(new Monitor(arn + "-missing", ROLE))));
     }
 
     @Test
@@ -219,7 +237,7 @@ class AppConfigAlarmRollbackTest {
         String arn = fixture.regions().buildArn("cloudwatch", REGION, "alarm:health");
         fixture.cloudWatch().setAlarmState("health", "ALARM", "test", null, REGION);
         AppConfigAlarmMonitor monitor = new AppConfigAlarmMonitor(
-                fixture.cloudWatch(), fixture.authorizer(), fixture.regions());
+                fixture.cloudWatch(), fixture.authorizer(), fixture.regions(), false);
         assertTrue(monitor.rollbackCause(List.of(new Monitor(arn, ROLE))).contains(arn));
         verify(fixture.authorizer(), atLeastOnce()).authorizeWithoutSourceContext(
                 eq("appconfig"), eq(ROLE), eq("cloudwatch:DescribeAlarms"), eq(arn),
@@ -277,7 +295,7 @@ class AppConfigAlarmRollbackTest {
         CloudWatchMetricsService cloudWatch = mock(CloudWatchMetricsService.class);
         ServiceRoleCallAuthorizer authorizer = mock(ServiceRoleCallAuthorizer.class);
         AppConfigAlarmMonitor monitor = new AppConfigAlarmMonitor(
-                cloudWatch, authorizer, new RegionResolver(REGION, ACCOUNT));
+                cloudWatch, authorizer, new RegionResolver(REGION, ACCOUNT), false);
         assertNull(monitor.rollbackCause(null));
         assertNull(monitor.rollbackCause(List.of()));
         verifyNoInteractions(cloudWatch, authorizer);
@@ -301,7 +319,7 @@ class AppConfigAlarmRollbackTest {
         when(clock.instant()).thenReturn(START);
         CloudWatchMetricsService cloudWatch = new CloudWatchMetricsService(storage, regions);
         return new Fixture(new AppConfigService(storage, regions, clock,
-                new AppConfigAlarmMonitor(cloudWatch, authorizer, regions),
+                new AppConfigAlarmMonitor(cloudWatch, authorizer, regions, false),
                 mock(AppConfigS3Source.class)), cloudWatch, authorizer, regions, clock);
     }
 

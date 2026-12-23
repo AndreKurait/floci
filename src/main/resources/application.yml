@@ -610,6 +610,7 @@ floci:
       stream-iterator-expiry-enabled: false   # FLOCI_SERVICES_DYNAMODB_STREAM_ITERATOR_EXPIRY_ENABLED. 15-minute iterators.
       stream-retention-enabled: false      # FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED. 24-hour records and shards.
       stream-max-records: 1000             # FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS. Records kept per stream.
+      # stream-labels: 111111111111/eu-west-1/orders=2024-01-04T12:39:11.252   # FLOCI_SERVICES_DYNAMODB_STREAM_LABELS. Labels of first streams (native engine).
       transaction-conflicts-enabled: false # FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED. Busy items cancel overlapping transactions (native engine).
       randomize-attribute-order: true      # FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER. Shuffle attributes and map keys where AWS does (native engine).
       backend: native                      # FLOCI_SERVICES_DYNAMODB_BACKEND: native or local
@@ -1014,6 +1015,9 @@ floci:
       # (cloudformation/writable-property-gaps.tsv), reported at warn with a resource status reason
       # naming it. Set false to fail such a resource instead, which rolls the stack back.
       allow-ignored-properties: true
+      # Ids for single VPCs, subnets and security groups of a stack, for templates that name them literally.
+      # FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS
+      # physical-ids: 111111111111/eu-west-1/network/Vpc=vpc-0a1b2c3d4e5f60718
     acm-pca:
       enabled: true
     acm:
@@ -1223,6 +1227,7 @@ floci:
     appconfig:
       enabled: true
       deployment-time-scale: 1.0           # FLOCI_SERVICES_APPCONFIG_DEPLOYMENT_TIME_SCALE: opt-in local acceleration
+      accept-external-monitors: false      # FLOCI_SERVICES_APPCONFIG_ACCEPT_EXTERNAL_MONITORS: monitors that are no CloudWatch alarm never fire
     appconfigdata:
       enabled: true
     # Immutable lifecycle preview snapshots share the ECR repository metadata store.

@@ -21,6 +21,7 @@ import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -42,7 +43,7 @@ class WaitConditionCfnProvisionerTest {
                 .objectMapper(mapper)
                 .waitConditionSignals(signals)
                 .reachableEndpoint(endpoint)
-                .config(mock(EmulatorConfig.class))
+                .config(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS))
                 .build();
     }
 
