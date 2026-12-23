@@ -1221,7 +1221,7 @@ class RdsCfnProvisionerTest {
         DbSubnetGroup group = mock(DbSubnetGroup.class);
         when(group.getDbSubnetGroupName()).thenReturn("my-subnet-group");
         when(group.getDbSubnetGroupArn()).thenReturn("arn:aws:rds:us-east-1:000000000000:subgrp:my-subnet-group");
-        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any())).thenReturn(group);
+        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any(), anyMap())).thenReturn(group);
 
         StackResource r = provision("Sg", "AWS::RDS::DBSubnetGroup", """
                 {"DBSubnetGroupName":"my-subnet-group","DBSubnetGroupDescription":"db subnets",
@@ -1233,28 +1233,28 @@ class RdsCfnProvisionerTest {
         assertEquals("arn:aws:rds:us-east-1:000000000000:subgrp:my-subnet-group",
                 r.getAttributes().get("DBSubnetGroupArn"));
         verify(rdsService).createDbSubnetGroup("my-subnet-group", "db subnets",
-                List.of("subnet-a", "subnet-b"), "us-east-1");
+                List.of("subnet-a", "subnet-b"), "us-east-1", Map.of());
     }
 
     @Test
     void provisionsDbSubnetGroupInStackRegion() {
         DbSubnetGroup group = mock(DbSubnetGroup.class);
         when(group.getDbSubnetGroupName()).thenReturn("my-subnet-group");
-        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any())).thenReturn(group);
+        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any(), anyMap())).thenReturn(group);
 
         provision("Sg", "AWS::RDS::DBSubnetGroup", """
                 {"DBSubnetGroupName":"my-subnet-group","SubnetIds":["subnet-a"]}
                 """, "us-west-2");
 
         verify(rdsService).createDbSubnetGroup("my-subnet-group", "Managed by CloudFormation",
-                List.of("subnet-a"), "us-west-2");
+                List.of("subnet-a"), "us-west-2", Map.of());
     }
 
     @Test
     void renamedDbSubnetGroupDeletesItsPredecessorInTheStackRegion() {
         DbSubnetGroup group = mock(DbSubnetGroup.class);
         when(group.getDbSubnetGroupName()).thenReturn("new-subnets");
-        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any())).thenReturn(group);
+        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any(), anyMap())).thenReturn(group);
 
         StackResource r = provisionExisting("Sg", "AWS::RDS::DBSubnetGroup", """
                 {"DBSubnetGroupName":"new-subnets","SubnetIds":["subnet-a"]}
@@ -1262,7 +1262,7 @@ class RdsCfnProvisionerTest {
 
         assertEquals("new-subnets", r.getPhysicalId());
         verify(rdsService).createDbSubnetGroup("new-subnets", "Managed by CloudFormation",
-                List.of("subnet-a"), "eu-west-1");
+                List.of("subnet-a"), "eu-west-1", Map.of());
         verify(rdsService).deleteDbSubnetGroup("old-subnets", "eu-west-1");
         verify(rdsService, never()).deleteDbSubnetGroup("old-subnets", "us-east-1");
         verify(rdsService, never()).deleteDbSubnetGroup("old-subnets");
@@ -1279,7 +1279,7 @@ class RdsCfnProvisionerTest {
         importResolver = name -> "VpcPrivateSubnetIds".equals(name) ? "subnet-a,subnet-b" : null;
         DbSubnetGroup group = mock(DbSubnetGroup.class);
         when(group.getDbSubnetGroupName()).thenReturn("my-subnet-group");
-        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any())).thenReturn(group);
+        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any(), anyMap())).thenReturn(group);
 
         provision("Sg", "AWS::RDS::DBSubnetGroup", """
                 {"DBSubnetGroupName":"my-subnet-group",
@@ -1287,7 +1287,7 @@ class RdsCfnProvisionerTest {
                 """);
 
         verify(rdsService).createDbSubnetGroup("my-subnet-group", "Managed by CloudFormation",
-                List.of("subnet-a", "subnet-b"), "us-east-1");
+                List.of("subnet-a", "subnet-b"), "us-east-1", Map.of());
     }
 
     /**
@@ -1300,7 +1300,7 @@ class RdsCfnProvisionerTest {
         importResolver = name -> "VpcPrivateSubnetIds".equals(name) ? "subnet-a,subnet-b" : null;
         DbSubnetGroup group = mock(DbSubnetGroup.class);
         when(group.getDbSubnetGroupName()).thenReturn("my-subnet-group");
-        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any())).thenReturn(group);
+        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any(), anyMap())).thenReturn(group);
 
         provision("Sg", "AWS::RDS::DBSubnetGroup", """
                 {"DBSubnetGroupName":"my-subnet-group","SubnetIds":[
@@ -1309,7 +1309,7 @@ class RdsCfnProvisionerTest {
                 """);
 
         verify(rdsService).createDbSubnetGroup("my-subnet-group", "Managed by CloudFormation",
-                List.of("subnet-a"), "us-east-1");
+                List.of("subnet-a"), "us-east-1", Map.of());
     }
 
     /**
@@ -1322,7 +1322,7 @@ class RdsCfnProvisionerTest {
         importResolver = name -> "VpcPrivateSubnetIds".equals(name) ? "subnet-a,subnet-b" : null;
         DbSubnetGroup group = mock(DbSubnetGroup.class);
         when(group.getDbSubnetGroupName()).thenReturn("my-subnet-group");
-        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any())).thenReturn(group);
+        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any(), anyMap())).thenReturn(group);
 
         provision("Sg", "AWS::RDS::DBSubnetGroup", """
                 {"DBSubnetGroupName":"my-subnet-group","SubnetIds":[
@@ -1330,7 +1330,7 @@ class RdsCfnProvisionerTest {
                 """);
 
         verify(rdsService).createDbSubnetGroup("my-subnet-group", "Managed by CloudFormation",
-                List.of("subnet-a", "subnet-b"), "us-east-1");
+                List.of("subnet-a", "subnet-b"), "us-east-1", Map.of());
     }
 
     @Test
@@ -1339,7 +1339,7 @@ class RdsCfnProvisionerTest {
         conditions = Map.of("UseVpcSubnets", true);
         DbSubnetGroup group = mock(DbSubnetGroup.class);
         when(group.getDbSubnetGroupName()).thenReturn("my-subnet-group");
-        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any())).thenReturn(group);
+        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any(), anyMap())).thenReturn(group);
 
         provision("Sg", "AWS::RDS::DBSubnetGroup", """
                 {"DBSubnetGroupName":"my-subnet-group","SubnetIds":[
@@ -1347,7 +1347,7 @@ class RdsCfnProvisionerTest {
                 """);
 
         verify(rdsService).createDbSubnetGroup("my-subnet-group", "Managed by CloudFormation",
-                List.of("subnet-a", "subnet-b"), "us-east-1");
+                List.of("subnet-a", "subnet-b"), "us-east-1", Map.of());
     }
 
     @Test
@@ -1649,7 +1649,7 @@ class RdsCfnProvisionerTest {
 
         assertEquals("CREATE_COMPLETE", r.getStatus());
         assertEquals("my-subnet-group", r.getPhysicalId());
-        verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any());
+        verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any(), anyMap());
         verify(rdsService).modifyDbSubnetGroup("my-subnet-group", List.of("subnet-a", "subnet-b"), "us-east-1");
     }
 
@@ -1669,7 +1669,7 @@ class RdsCfnProvisionerTest {
                 """, "my-subnet-group");
 
         assertEquals("my-subnet-group", r.getPhysicalId());
-        verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any());
+        verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any(), anyMap());
         verify(rdsService).modifyDbSubnetGroup("my-subnet-group", List.of("subnet-a", "subnet-b"), "us-east-1");
     }
 
@@ -1685,7 +1685,7 @@ class RdsCfnProvisionerTest {
                 """, "CfnMixed");
 
         assertEquals("cfnmixed", r.getPhysicalId());
-        verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any());
+        verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any(), anyMap());
         verify(rdsService, never()).deleteDbSubnetGroup(any(), any());
     }
 

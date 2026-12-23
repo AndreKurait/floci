@@ -335,7 +335,6 @@ AWS::RDS::DBCluster	ReplicationSourceIdentifier	accepted and ignored
 AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored
 AWS::RDS::DBCluster	StorageType	accepted and ignored
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
-AWS::RDS::DBClusterParameterGroup	Parameters	accepted and ignored
 AWS::RDS::DBInstance	AdditionalStorageVolumes	accepted and ignored
 AWS::RDS::DBInstance	ApplyImmediately	accepted and ignored
 AWS::RDS::DBInstance	AutoMinorVersionUpgrade	accepted and ignored
@@ -393,9 +392,6 @@ AWS::RDS::DBInstance	StorageType	accepted and ignored
 AWS::RDS::DBInstance	Timezone	accepted and ignored
 AWS::RDS::DBInstance	UseDefaultProcessorFeatures	accepted and ignored
 AWS::RDS::DBInstance	UseLatestRestorableTime	accepted and ignored
-AWS::RDS::DBParameterGroup	Parameters	accepted and ignored
-AWS::RDS::DBProxyTargetGroup	Tags	accepted and ignored
-AWS::RDS::DBSubnetGroup	Tags	accepted and ignored
 AWS::Redshift::Cluster	AquaConfigurationStatus	accepted and ignored
 AWS::Redshift::Cluster	Classic	accepted and ignored
 AWS::Redshift::Cluster	ClusterSecurityGroups	accepted and ignored

@@ -239,6 +239,10 @@ notes:
   AWS::ApplicationAutoScaling::ScalableTarget: '`ScheduledActions` are accepted and not run; Floci has no scheduled scaling'
   AWS::RDS::DBInstance: starts a real container
   AWS::RDS::DBCluster: starts a real container
+  AWS::RDS::DBSubnetGroup: '`Tags` applied on create and update'
+  AWS::RDS::DBParameterGroup: '`Parameters` applied on create and update; an update resets the ones it drops'
+  AWS::RDS::DBClusterParameterGroup: '`Parameters` applied on create and update; an update resets the ones it drops'
+  AWS::RDS::DBProxyTargetGroup: '`Tags` applied on create and update'
   AWS::ElastiCache::CacheCluster: 'starts a real container; modifying an existing cluster in place is not supported'
   AWS::ElastiCache::ReplicationGroup: 'starts a real container; modifying an existing group in place is not supported'
   AWS::ElastiCache::User: Tags are ignored

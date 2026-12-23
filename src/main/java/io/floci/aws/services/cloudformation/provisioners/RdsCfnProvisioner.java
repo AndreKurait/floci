@@ -211,7 +211,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             case "AWS::RDS::DBInstance" -> provisionDbInstance(r, props, engine, ctx, region);
             case "AWS::RDS::DBCluster" -> provisionDbCluster(r, props, engine, ctx, region);
             case "AWS::RDS::DBProxy" -> provisionDbProxy(r, props, engine, region);
-            case "AWS::RDS::DBProxyTargetGroup" -> provisionDbProxyTargetGroup(r, props, engine, region);
+            case "AWS::RDS::DBProxyTargetGroup" -> provisionDbProxyTargetGroup(r, props, engine, ctx, region);
             default -> throw new IllegalStateException(
                     "RdsCfnProvisioner received an unsupported type: " + r.getResourceType());
         }
@@ -278,6 +278,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (RdsCfnParameters.rollback(rdsService, resource)) {
+            return true;
+        }
         if (!ReplacementCleanup.hasReplacement(resource)) {
             // Before the records go back, so that a refused restore leaves what a retry needs.
             restoreTagsOfInPlaceUpdate(resource);
@@ -310,6 +313,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DB_INSTANCE_KMS_KEY_ID.clearPrior(resource);
         DB_TAGS.clearPrior(resource);
         resource.getAttributes().remove(DB_TAGS_UNDO_ATTR);
+        resource.getAttributes().remove(RdsCfnParameters.UNDO_ATTR);
         dropInPlaceRecord(resource);
     }
 
@@ -460,8 +464,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (saved == null) {
             return;
         }
-        String arnAttribute = "AWS::RDS::DBCluster".equals(resource.getResourceType())
-                ? "DBClusterArn" : "DBInstanceArn";
+        String arnAttribute = switch (resource.getResourceType()) {
+            case "AWS::RDS::DBCluster" -> "DBClusterArn";
+            case "AWS::RDS::DBSubnetGroup" -> "DBSubnetGroupArn";
+            case "AWS::RDS::DBProxyTargetGroup" -> "TargetGroupArn";
+            default -> "DBInstanceArn";
+        };
         String arn = attributes.get(arnAttribute);
         if (arn == null) {
             throw new IllegalStateException("Could not restore the tags of " + resource.getLogicalId()
@@ -547,11 +555,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // properties actually changed, so a same-named group already on file must be reconciled in
         // place rather than re-created (createDbSubnetGroup throws DBSubnetGroupAlreadyExists).
         DbSubnetGroup existing = sameNameExistingResource(priorPhysicalId, name, n -> rdsService.getDbSubnetGroup(n, region));
+        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
+        Map<String, String> tags = declaredTags(props, engine);
         DbSubnetGroup group;
         if (existing != null) {
             group = rdsService.modifyDbSubnetGroup(name, subnetIds, region);
         } else {
-            group = rdsService.createDbSubnetGroup(name, description, subnetIds, region);
+            group = rdsService.createDbSubnetGroup(name, description, subnetIds, region, tags);
             deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbSubnetGroup(id, region), "DB subnet group");
         }
         r.setPhysicalId(group.getDbSubnetGroupName());
@@ -559,6 +569,20 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (group.getDbSubnetGroupArn() != null) {
             r.getAttributes().put("DBSubnetGroupArn", group.getDbSubnetGroupArn());
         }
+        recordTags(r, ctx, attributesBefore, tags,
+                existing == null ? null : retag(group.getDbSubnetGroupArn(), attributesBefore, tags));
+    }
+
+    /** Moves a kept resource's tags to the declared ones, or answers null when the template did not change them. */
+    private TagUndo retag(String arn, Map<String, String> attributesBefore, Map<String, String> declared) {
+        Map<String, String> before = recordedTags(DB_TAGS.read(attributesBefore));
+        return declared.equals(before) ? null : changeStoredTags(arn, before, declared);
+    }
+
+    private static void recordTags(StackResource r, ProvisionContext ctx, Map<String, String> attributesBefore,
+                                   Map<String, String> declared, TagUndo undo) {
+        recordDeclaredTags(r, ctx, attributesBefore, declared);
+        recordTagUndo(r, undo);
     }
 
     private void provisionDbParameterGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
@@ -584,9 +608,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DbParameterGroup group;
         if (existing != null) {
             group = existing;
+            updateParameters(r, props, ctx, name, region);
         } else {
             // The template's Tags are stored with the group's first write, as CreateDBParameterGroup stores them.
             group = rdsService.createDbParameterGroup(name, family, description, declaredTags(props, engine), region);
+            setParameters(r, props, engine, name, region,
+                    () -> rdsService.deleteDbParameterGroup(name, region));
             deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbParameterGroup(id, region),
                     "DB parameter group");
         }
@@ -620,14 +647,55 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DbClusterParameterGroup group;
         if (existing != null) {
             group = existing;
+            updateParameters(r, props, ctx, name, region);
         } else {
             group = rdsService.createDbClusterParameterGroup(name, family, description, declaredTags(props, engine),
                     region);
+            setParameters(r, props, engine, name, region,
+                    () -> rdsService.deleteDbClusterParameterGroup(name, region));
             deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbClusterParameterGroup(id, region),
                     "DB cluster parameter group");
         }
         r.setPhysicalId(group.getDbClusterParameterGroupName());
         r.getAttributes().put("DBClusterParameterGroupName", group.getDbClusterParameterGroupName());
+    }
+
+    private void updateParameters(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region) {
+        Map<String, String> before = ctx.priorProperties() == null ? Map.of()
+                : RdsCfnParameters.declared(ctx.priorProperties().get("Parameters"), ctx.priorEngine());
+        Map<String, String> declared = RdsCfnParameters.declared(
+                props == null ? null : props.get("Parameters"), ctx.engine());
+        try {
+            RdsCfnParameters.update(r, RdsCfnParameters.group(rdsService, r.getResourceType(), name, region),
+                    name, region, before, declared);
+        } catch (RuntimeException failure) {
+            // The engine does not roll back the resource that failed.
+            undoStep(() -> RdsCfnParameters.rollback(rdsService, r), failure);
+            throw failure;
+        }
+    }
+
+    /** Sets a new group's parameters; the group goes again when RDS refuses them, as no later step names it. */
+    private void setParameters(StackResource r, JsonNode props, CloudFormationTemplateEngine engine, String name,
+                               String region, Runnable delete) {
+        Map<String, String> declared = RdsCfnParameters.declared(props == null ? null : props.get("Parameters"), engine);
+        if (declared.isEmpty()) {
+            return;
+        }
+        try {
+            RdsCfnParameters.group(rdsService, r.getResourceType(), name, region).modify(declared, null);
+        } catch (RuntimeException failure) {
+            undoStep(delete, failure);
+            throw failure;
+        }
+    }
+
+    private static void undoStep(Runnable undo, RuntimeException cause) {
+        try {
+            undo.run();
+        } catch (RuntimeException undoFailure) {
+            cause.addSuppressed(undoFailure);
+        }
     }
 
     /**
@@ -1956,8 +2024,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 securityGroupIds, tags, region);
     }
 
-    private void provisionDbProxyTargetGroup(StackResource r, JsonNode props,
-                                             CloudFormationTemplateEngine engine, String region) {
+    private void provisionDbProxyTargetGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
+                                             ProvisionContext ctx, String region) {
+        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
+        Map<String, String> tags = declaredTags(props, engine);
         String dbProxyName = resolveOptional(props, "DBProxyName", engine);
         String targetGroupName = resolveOptional(props, "TargetGroupName", engine);
         if (!"default".equals(targetGroupName)) {
@@ -2005,6 +2075,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(tg.getTargetGroupArn());              // Ref -> TargetGroupArn
         r.getAttributes().put("TargetGroupArn", tg.getTargetGroupArn());
         r.getAttributes().put("DBProxyName", tg.getDbProxyName());
+        // The proxy's creation made the group, so its tags are always set in a call of their own.
+        recordTags(r, ctx, attributesBefore, tags, retag(tg.getTargetGroupArn(), attributesBefore, tags));
     }
 
     private List<DbProxyAuth> parseProxyAuth(JsonNode props, CloudFormationTemplateEngine engine) {
