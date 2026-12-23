@@ -70,7 +70,7 @@ final class MetadataHost extends Instance {
     }
 
     /**
-     * Reads a label's value.
+     * Reads a label's value. A host without {@code roles} is one that has none, as an instance without a profile.
      *
      * @throws IllegalArgumentException saying what is wrong with it
      */
@@ -92,8 +92,8 @@ final class MetadataHost extends Instance {
         for (JsonNode role : host.path("roles")) {
             roles.add(role(role, accountId, region, instanceId));
         }
-        if (!host.path("roles").isArray() || roles.isEmpty()) {
-            throw new IllegalArgumentException("roles must be an array with at least one role");
+        if (host.has("roles") && !host.path("roles").isArray()) {
+            throw new IllegalArgumentException("roles must be an array");
         }
         return new MetadataHost(accountId, region, instanceId, roles);
     }

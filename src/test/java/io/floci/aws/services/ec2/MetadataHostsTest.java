@@ -39,6 +39,7 @@ class MetadataHostsTest {
         assertEquals(ACCOUNT, host.getOwnerId());
         assertSame(host, hosts.at("10.0.0.9").orElseThrow());
         assertEquals(FIRST, host.getPrivateIpAddress());
+        assertEquals(MetadataHostsFixture.CREATED, host.getLaunchTime());
         assertTrue(hosts.at(SECOND).isEmpty());
         fixture.verifyAskedForTheLabel();
     }
@@ -106,7 +107,9 @@ class MetadataHostsTest {
         fixture.run("web", fixture.label("web-*"), FIRST);
         MetadataHost host = hosts.at(FIRST).orElseThrow();
         fixture.role("batch-1", MetadataHostsFixture.EC2_TRUST);
+        fixture.role("/app/web-admin/", "Other", MetadataHostsFixture.EC2_TRUST);
         assertEquals(List.of(), hosts.roleNames(host));
+        assertTrue(hosts.credentials(host, "Other", RoleDelivery.IMDS_V2).isEmpty());
 
         fixture.role("web-1", MetadataHostsFixture.EC2_TRUST);
         assertEquals(List.of("web-1"), hosts.roleNames(host));

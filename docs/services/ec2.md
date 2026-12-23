@@ -1256,7 +1256,8 @@ services:
 |---|---|
 | `accountId`, `region` | The account and Region the host is in |
 | `instanceId` | The instance ID IMDS answers with, and the name of its sessions of EC2's roles |
-| `roles[].arn` | A role of that account. The last character may be `*`, for the end a CloudFormation stack gives a role's name; it has to leave one role |
+| `roles` | The roles the container gets sessions of. Leave it out for a host that has none: IMDS then answers as for an instance without a profile |
+| `roles[].arn` | A role of that account. The last character may be `*`, for the end a CloudFormation stack gives a role's name; it stands for no `/` and has to leave one role |
 | `roles[].servicePrincipal` | The service that hands out the role's credentials: `ec2.amazonaws.com` for an instance profile, `ecs-tasks.amazonaws.com` for a task role, or another service's principal |
 | `roles[].sessionName` | The name of the role's sessions, `instanceId` when it is missing. Not for `ec2.amazonaws.com`, which names them after the instance |
 | `roles[].context` | Condition keys that service would send, such as `{"hosts.example.internal:fleet": ["blue"]}`. Each has to begin with the service principal's name and a colon |

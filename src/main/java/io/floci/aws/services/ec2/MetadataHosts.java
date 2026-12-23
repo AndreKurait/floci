@@ -121,6 +121,9 @@ public class MetadataHosts {
                 MetadataHost host = MetadataHost.parse(container.getLabels().get(LABEL));
                 host.setDockerContainerId(container.getId());
                 host.setPrivateIpAddress(address);
+                if (container.getCreated() != null) {
+                    host.setLaunchTime(Instant.ofEpochSecond(container.getCreated()));
+                }
                 return Optional.of(host);
             } catch (IllegalArgumentException e) {
                 refusal = e.getMessage();
@@ -148,7 +151,7 @@ public class MetadataHosts {
         }
         String start = declared.arn().substring(0, declared.arn().length() - 1);
         List<IamRole> found = RequestScopes.callAs(host.getOwnerId(), host.getRegion(), () -> iam.listRoles(null)).stream()
-                .filter(role -> role.getArn().startsWith(start)).toList();
+                .filter(role -> role.getArn().startsWith(start) && role.getArn().indexOf('/', start.length()) < 0).toList();
         if (found.size() > 1) {
             LOG.warnv("IMDS: {0} names {1} roles, so {2} gets none of them", declared.arn(), found.size(), host.getInstanceId());
         }

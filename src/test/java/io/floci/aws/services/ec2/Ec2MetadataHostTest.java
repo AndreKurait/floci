@@ -71,6 +71,19 @@ class Ec2MetadataHostTest {
         }
     }
 
+    @Test
+    void aHostWithoutARoleReadsWhereItIsAndIsOfferedNoCredentials() throws Exception {
+        docker.stop("web");
+        docker.run("plain", """
+                {"accountId":"111122223333","region":"eu-west-1","instanceId":"i-0123456789abcdef0"}
+                """, Ec2MetadataTestFixture.CALLER_IP);
+
+        assertEquals("eu-west-1", read("/latest/meta-data/placement/region", null));
+        assertFalse(read("/latest/meta-data/", null).contains("iam/"));
+        assertEquals(404, fixture.get(CREDENTIALS, null).statusCode());
+        assertEquals(404, fixture.get(CREDENTIALS + "web", null).statusCode());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"X-Forwarded-For", "Forwarded", "X-Real-IP", "X-Client-IP", "Client-IP", "True-Client-IP",
             "X-Cluster-Client-IP", "X-Original-Forwarded-For", "X-Forwarded-Host", "X-Forwarded", "Via", "From"})
@@ -103,6 +116,16 @@ class Ec2MetadataHostTest {
         assertEquals(401, fixture.get(CREDENTIALS, token).statusCode());
         assertEquals(401, fixture.get(CREDENTIALS + "web", token).statusCode());
         assertEquals("admin", read(CREDENTIALS, null));
+    }
+
+    @Test
+    void aTokenStaysGoodWhenTheLabelOfItsContainerIsReadAgain() throws Exception {
+        String token = fixture.putToken("60").body();
+        docker.stop("web");
+        assertEquals(404, fixture.get(CREDENTIALS, null).statusCode());
+        docker.run("web", docker.label("web"), Ec2MetadataTestFixture.CALLER_IP);
+
+        assertEquals("web", read(CREDENTIALS, token));
     }
 
     @Test
