@@ -71,25 +71,39 @@ class CloudWatchLogsServiceAccountPurgeTest {
         String closedQuery = startQuery(CLOSED, "fields @message");
         String otherQuery = startQuery(OTHER, "fields @message");
         account.set(CLOSED);
-        assertEquals("Complete", service.getQueryResults(closedQuery).status());
+        assertEquals("Complete", service.getQueryResults(closedQuery, REGION).status());
 
         service.purgeAccount(CLOSED);
 
-        AwsException gone = assertThrows(AwsException.class, () -> service.getQueryResults(closedQuery));
+        AwsException gone = assertThrows(AwsException.class, () -> service.getQueryResults(closedQuery, REGION));
         assertEquals("ResourceNotFoundException", gone.getErrorCode());
         account.set(OTHER);
-        assertEquals(1, service.getQueryResults(otherQuery).rows().size());
+        assertEquals(1, service.getQueryResults(otherQuery, REGION).rows().size());
+    }
+
+    @Test
+    void purgeAccount_queryStartedInAnotherRegion_isForgottenToo() {
+        seed(CLOSED, 1);
+        account.set(CLOSED);
+        service.createLogGroup(GROUP, null, Map.of(), "eu-west-1");
+        String regionalQuery = service.startQuery(List.of(GROUP), 0, 4_000_000_000L, "fields @message", null,
+                "eu-west-1");
+        assertEquals("Complete", service.getQueryResults(regionalQuery, "eu-west-1").status());
+
+        service.purgeAccount(CLOSED);
+
+        assertThrows(AwsException.class, () -> service.getQueryResults(regionalQuery, "eu-west-1"));
     }
 
     @Test
     void purgeAccount_failedQuery_isForgotten() {
         seed(CLOSED, 1);
         String closedQuery = startQuery(CLOSED, "fields @message | parse @message '*' as x");
-        assertEquals("Failed", service.getQueryResults(closedQuery).status());
+        assertEquals("Failed", service.getQueryResults(closedQuery, REGION).status());
 
         service.purgeAccount(CLOSED);
 
-        assertThrows(AwsException.class, () -> service.getQueryResults(closedQuery));
+        assertThrows(AwsException.class, () -> service.getQueryResults(closedQuery, REGION));
     }
 
     @Test
@@ -152,11 +166,11 @@ class CloudWatchLogsServiceAccountPurgeTest {
         String closedQuery = startQuery(CLOSED, "fields @message");
 
         service.purgeAccount("999999999999");
-        assertEquals("Complete", service.getQueryResults(closedQuery).status());
+        assertEquals("Complete", service.getQueryResults(closedQuery, REGION).status());
 
         service.purgeAccount(CLOSED);
         service.purgeAccount(CLOSED);
-        assertThrows(AwsException.class, () -> service.getQueryResults(closedQuery));
+        assertThrows(AwsException.class, () -> service.getQueryResults(closedQuery, REGION));
     }
 
     private static String policyArn(String accountId) {

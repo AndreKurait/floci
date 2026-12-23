@@ -749,7 +749,7 @@ public class CloudWatchLogsHandler {
 
     private Response handleGetQueryResults(JsonNode request, String region) {
         String queryId = JsonNodes.asText(request.path("queryId"));
-        CloudWatchLogsService.QueryState state = logsService.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = logsService.getQueryResults(queryId, region);
 
         ArrayNode results = objectMapper.createArrayNode();
         for (LinkedHashMap<String, String> row : state.rows()) {
@@ -776,7 +776,7 @@ public class CloudWatchLogsHandler {
 
     private Response handleStopQuery(JsonNode request, String region) {
         String queryId = JsonNodes.asText(request.path("queryId"));
-        boolean success = logsService.stopQuery(queryId);
+        boolean success = logsService.stopQuery(queryId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("success", success);
         return Response.ok(response).build();

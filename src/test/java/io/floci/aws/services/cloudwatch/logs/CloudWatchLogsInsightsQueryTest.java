@@ -67,7 +67,7 @@ class CloudWatchLogsInsightsQueryTest {
         long endSec = startSec + 86400;
         String queryId = service.startQuery(List.of(group), startSec, endSec, APP_QUERY, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(2, state.rows().size(), "delta + alpha survive filter/dedup");
 
@@ -94,7 +94,7 @@ class CloudWatchLogsInsightsQueryTest {
         long endSec = BASE_MS / 1000 - 100;
         String queryId = service.startQuery(List.of(group), startSec, endSec, APP_QUERY, null, REGION);
 
-        assertTrue(service.getQueryResults(queryId).rows().isEmpty());
+        assertTrue(service.getQueryResults(queryId, REGION).rows().isEmpty());
     }
 
     @Test
@@ -126,7 +126,7 @@ class CloudWatchLogsInsightsQueryTest {
         String queryId = service.startQuery(
                 List.of(reportingSpark, reportingMysql, dashboardMysql), startSec, endSec, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(3, state.rows().size(), "REQ-42 is found across all three queried groups");
 
@@ -160,7 +160,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group, group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(1, state.rows().size(), "a repeated group is scanned once, not duplicated");
         assertEquals(1, state.recordsScanned(), "scan count is not inflated by the repeated group");
@@ -188,7 +188,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(1, state.rows().size(), "the pipe-containing value matched exactly one event");
         assertEquals("REQ|42", state.rows().get(0).get("params.id"));
@@ -244,7 +244,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(1, state.rows().size(), "the value-embedded '==' did not break operator parsing");
         assertEquals("REQ==42", state.rows().get(0).get("params.id"));
@@ -270,7 +270,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(1, state.rows().size(), "only the event whose nested 'group' matches survives the deep-path filter");
 
@@ -303,7 +303,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(2, state.rows().size(), "limit 2 keeps only the top two after sort");
         assertTrue(state.rows().get(0).get("@message").contains("four"));
@@ -327,7 +327,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(3, state.rows().size());
         assertEquals("REQ-A", state.rows().get(0).get("params.id"));
@@ -359,7 +359,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(5, state.rows().size());
         // Ascending @timestamp with a sequence tie-break => strict ingestion order.
@@ -392,7 +392,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(5, state.rows().size());
         // Descending: reverse of ingestion order.
@@ -428,7 +428,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(2, state.rows().size(), "one surviving row per unique host");
 
@@ -452,7 +452,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(1, state.rows().size());
         LinkedHashMap<String, String> row = state.rows().get(0);
@@ -477,7 +477,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(1, state.rows().size(), "an event lacking the field survives a '!=' filter on it");
         assertEquals("", state.rows().get(0).get("params.absent"), "an absent field projects as an empty string");
@@ -650,7 +650,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Failed", state.status());
         assertTrue(state.rows().isEmpty(), "a failed query exposes no rows");
         assertNotNull(state.failureReason());
@@ -717,7 +717,7 @@ class CloudWatchLogsInsightsQueryTest {
                 List.of(group), startSec, startSec + 86400, "filter level >= 'ERROR'", null, REGION);
         assertNotNull(queryId);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Failed", state.status());
         assertTrue(state.rows().isEmpty());
         assertNotNull(state.failureReason());
@@ -859,7 +859,7 @@ class CloudWatchLogsInsightsQueryTest {
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, APP_QUERY, null, REGION);
 
-        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = service.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(4, state.recordsScanned(), "recordsScanned counts every event in the window");
         assertEquals(2, state.recordsMatched(), "recordsMatched counts only the rows returned after filtering");
@@ -868,7 +868,7 @@ class CloudWatchLogsInsightsQueryTest {
 
     @Test
     void getQueryResultsUnknownIdThrowsResourceNotFound() {
-        AwsException ex = assertThrows(AwsException.class, () -> service.getQueryResults("does-not-exist"));
+        AwsException ex = assertThrows(AwsException.class, () -> service.getQueryResults("does-not-exist", REGION));
         assertEquals("ResourceNotFoundException", ex.getErrorCode());
     }
 
@@ -881,15 +881,15 @@ class CloudWatchLogsInsightsQueryTest {
         put(group, stream, BASE_MS + 2000, "INFO", "JOB-1", "alpha");
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(List.of(group), startSec, startSec + 86400, APP_QUERY, null, REGION);
-        assertEquals("Complete", service.getQueryResults(queryId).status());
+        assertEquals("Complete", service.getQueryResults(queryId, REGION).status());
 
-        AwsException ex = assertThrows(AwsException.class, () -> service.stopQuery(queryId));
+        AwsException ex = assertThrows(AwsException.class, () -> service.stopQuery(queryId, REGION));
         assertEquals("InvalidParameterException", ex.getErrorCode());
     }
 
     @Test
     void stopUnknownQueryThrowsResourceNotFound() {
-        AwsException ex = assertThrows(AwsException.class, () -> service.stopQuery("does-not-exist"));
+        AwsException ex = assertThrows(AwsException.class, () -> service.stopQuery("does-not-exist", REGION));
         assertEquals("ResourceNotFoundException", ex.getErrorCode());
     }
 
@@ -902,14 +902,14 @@ class CloudWatchLogsInsightsQueryTest {
         String queryId = async.startQuery(List.of(group), BASE_MS / 1000 - 10, BASE_MS / 1000 + 86400, APP_QUERY, null, REGION);
 
         // Within the delay window: Running, with no rows exposed yet.
-        assertEquals("Running", async.getQueryResults(queryId).status());
-        assertTrue(async.getQueryResults(queryId).rows().isEmpty());
+        assertEquals("Running", async.getQueryResults(queryId, REGION).status());
+        assertTrue(async.getQueryResults(queryId, REGION).rows().isEmpty());
         // recordsMatched reports the full match count even while Running (rows masked, statistics not).
-        assertEquals(1, async.getQueryResults(queryId).recordsMatched());
+        assertEquals(1, async.getQueryResults(queryId, REGION).recordsMatched());
 
         // Advance the clock past the completion delay: Complete, rows exposed.
         now.addAndGet(1000);
-        CloudWatchLogsService.QueryState complete = async.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState complete = async.getQueryResults(queryId, REGION);
         assertEquals("Complete", complete.status());
         assertEquals(1, complete.rows().size());
     }
@@ -921,16 +921,16 @@ class CloudWatchLogsInsightsQueryTest {
         AtomicLong now = new AtomicLong(BASE_MS);
         CloudWatchLogsService async = newAsyncService(now, 1000L, group, stream);
         String queryId = async.startQuery(List.of(group), BASE_MS / 1000 - 10, BASE_MS / 1000 + 86400, APP_QUERY, null, REGION);
-        assertEquals("Running", async.getQueryResults(queryId).status());
+        assertEquals("Running", async.getQueryResults(queryId, REGION).status());
 
         // Stopping a running query succeeds and cancels it.
-        assertTrue(async.stopQuery(queryId));
-        CloudWatchLogsService.QueryState cancelled = async.getQueryResults(queryId);
+        assertTrue(async.stopQuery(queryId, REGION));
+        CloudWatchLogsService.QueryState cancelled = async.getQueryResults(queryId, REGION);
         assertEquals("Cancelled", cancelled.status());
         assertTrue(cancelled.rows().isEmpty());
 
         // Stopping again (already ended) throws InvalidParameterException.
-        AwsException ex = assertThrows(AwsException.class, () -> async.stopQuery(queryId));
+        AwsException ex = assertThrows(AwsException.class, () -> async.stopQuery(queryId, REGION));
         assertEquals("InvalidParameterException", ex.getErrorCode());
     }
 
@@ -943,7 +943,7 @@ class CloudWatchLogsInsightsQueryTest {
         String queryId = async.startQuery(List.of(group), BASE_MS / 1000 - 10, BASE_MS / 1000 + 86400, APP_QUERY, null, REGION);
 
         // A negative delay must not leave the query stuck Running — it clamps to instant completion.
-        CloudWatchLogsService.QueryState state = async.getQueryResults(queryId);
+        CloudWatchLogsService.QueryState state = async.getQueryResults(queryId, REGION);
         assertEquals("Complete", state.status());
         assertEquals(1, state.rows().size());
     }
@@ -963,7 +963,7 @@ class CloudWatchLogsInsightsQueryTest {
     private List<LinkedHashMap<String, String>> rowsFor(String group, String query) {
         long startSec = BASE_MS / 1000 - 10;
         CloudWatchLogsService.QueryState state = service.getQueryResults(
-                service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION));
+                service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION), REGION);
         assertEquals("Complete", state.status());
         return state.rows();
     }
@@ -977,7 +977,7 @@ class CloudWatchLogsInsightsQueryTest {
     private CloudWatchLogsService.QueryState startQueryFor(String group, String query) {
         long startSec = BASE_MS / 1000 - 10;
         return service.getQueryResults(
-                service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION));
+                service.startQuery(List.of(group), startSec, startSec + 86400, query, null, REGION), REGION);
     }
 
     private void createGroupStream(CloudWatchLogsService svc, String group, String stream) {

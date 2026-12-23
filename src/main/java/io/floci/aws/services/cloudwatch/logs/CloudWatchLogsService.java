@@ -121,9 +121,18 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      */
     private final ConcurrentHashMap<String, StreamPageSnapshot> streamPageSnapshots = new ConcurrentHashMap<>();
 
-    /** Cached Logs Insights queries keyed by queryId, bounded with LRU-style eviction. */
-    private static final int MAX_STORED_QUERIES = 100;
-    private final Map<String, QueryRecord> insightsQueries = BoundedMaps.leastRecentlyUsed(MAX_STORED_QUERIES);
+    /**
+     * What each account keeps of the Logs Insights queries it started in one Region. The StartQuery page gives the
+     * limit of 100 concurrent queries as a "regional concurrent query quota", so an account's queries in one Region
+     * are bounded apart from every other account's and Region's.
+     */
+    static final int MAX_STORED_QUERIES = 100;
+
+    /** Cached Logs Insights queries by the account and Region that started them, each keyed by queryId. */
+    private final Map<QueryScope, Map<String, QueryRecord>> insightsQueries = new ConcurrentHashMap<>();
+
+    /** The account and Region whose queries share one bound and in which alone they are found. */
+    private record QueryScope(String accountId, String region) { }
 
     @Inject
     public CloudWatchLogsService(StorageFactory storageFactory,
@@ -310,7 +319,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
             }
         }
         streamPageSnapshots.values().removeIf(snapshot -> accountId.equals(snapshot.accountId()));
-        insightsQueries.values().removeIf(query -> accountId.equals(query.accountId()));
+        insightsQueries.keySet().removeIf(scope -> accountId.equals(scope.accountId()));
         String revisionPrefix = revisionKey(accountId, "");
         issuedRevisionIds.removeIf(revision -> revision.startsWith(revisionPrefix));
     }
@@ -1469,7 +1478,6 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      * matches, so its {@code recordsMatched} is always zero.
      */
     private static final class QueryRecord {
-        private final String accountId;
         private List<LinkedHashMap<String, String>> rows;
         private final long recordsScanned;
         private final long recordsMatched;
@@ -1477,15 +1485,13 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         private final String failureReason;
         private boolean cancelled;
 
-        QueryRecord(String accountId, List<LinkedHashMap<String, String>> rows, long recordsScanned,
-                    long recordsMatched, long completeAtMs) {
-            this(accountId, rows, recordsScanned, recordsMatched, completeAtMs, null);
+        QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned, long recordsMatched,
+                    long completeAtMs) {
+            this(rows, recordsScanned, recordsMatched, completeAtMs, null);
         }
 
-        private QueryRecord(String accountId, List<LinkedHashMap<String, String>> rows, long recordsScanned,
-                             long recordsMatched, long completeAtMs,
-                             String failureReason) {
-            this.accountId = accountId;
+        private QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned, long recordsMatched,
+                            long completeAtMs, String failureReason) {
             this.rows = rows;
             this.recordsScanned = recordsScanned;
             this.recordsMatched = recordsMatched;
@@ -1494,13 +1500,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         }
 
         /** A query whose string could not be fully evaluated: it never produces rows and ends up {@code Failed}. */
-        static QueryRecord failed(String accountId, long recordsScanned, long completeAtMs, String failureReason) {
-            return new QueryRecord(accountId, List.of(), recordsScanned, 0, completeAtMs, failureReason);
-        }
-
-        /** The account that started the query, whose log events its rows copy. */
-        String accountId() {
-            return accountId;
+        static QueryRecord failed(long recordsScanned, long completeAtMs, String failureReason) {
+            return new QueryRecord(List.of(), recordsScanned, 0, completeAtMs, failureReason);
         }
 
         private InsightsQueryStatus status(long nowMs) {
@@ -1597,8 +1598,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
             // A query containing syntax this engine cannot evaluate must not come back as a
             // "successful" empty or partial result set: fail it, so the caller can tell the
             // difference between "the filter matched nothing" and "the filter was never applied".
-            insightsQueries.put(queryId, QueryRecord.failed(
-                    indexAccount(null), gathered.size(), completeAtMs, parsedQuery.getUnsupportedReason()));
+            startedQueries(region).put(queryId, QueryRecord.failed(
+                    gathered.size(), completeAtMs, parsedQuery.getUnsupportedReason()));
             LOG.warnv("Logs Insights query {0} will fail: {1}", queryId, parsedQuery.getUnsupportedReason());
             return queryId;
         }
@@ -1607,8 +1608,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         LogsInsightsQuery.Evaluation evaluation = parsedQuery.evaluate(gathered, effectiveLimit);
         List<LinkedHashMap<String, String>> rows = evaluation.rows();
 
-        insightsQueries.put(queryId, new QueryRecord(
-                indexAccount(null), rows, gathered.size(), evaluation.recordsMatched(), completeAtMs));
+        startedQueries(region).put(queryId, new QueryRecord(
+                rows, gathered.size(), evaluation.recordsMatched(), completeAtMs));
         LOG.infov("Logs Insights query {0}: scanned {1} event(s) across {2} group(s) -> {3} row(s)",
                 queryId, gathered.size(), distinctGroups.size(), rows.size());
         return queryId;
@@ -1621,16 +1622,26 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      * ({@code Failed}) both the rows and {@code recordsMatched} are empty, since such a query is never
      * evaluated. Only a Complete query exposes rows. An unknown queryId is an error on real AWS, and a
      * query that has fallen out of the bounded LRU cache 404s the same way, as does a query another
-     * account started.
+     * account started or one started in another Region.
      */
-    public QueryState getQueryResults(String queryId) {
-        return requireQuery(queryId).snapshot(clock.getAsLong());
+    public QueryState getQueryResults(String queryId, String region) {
+        return requireQuery(queryId, region).snapshot(clock.getAsLong());
     }
 
-    /** The query the calling account started under {@code queryId}; any other id fails as an unknown one. */
-    private QueryRecord requireQuery(String queryId) {
-        QueryRecord rec = insightsQueries.get(queryId);
-        if (rec == null || !rec.accountId().equals(indexAccount(null))) {
+    /** The queries the calling account started in {@code region}, created empty when it has started none yet. */
+    private Map<String, QueryRecord> startedQueries(String region) {
+        return insightsQueries.computeIfAbsent(new QueryScope(indexAccount(null), region),
+                scope -> BoundedMaps.leastRecentlyUsed(MAX_STORED_QUERIES));
+    }
+
+    /**
+     * The query the calling account started in {@code region} under {@code queryId}; any other id fails as an
+     * unknown one, and a lookup never creates the account's entry for the Region.
+     */
+    private QueryRecord requireQuery(String queryId, String region) {
+        Map<String, QueryRecord> started = insightsQueries.get(new QueryScope(indexAccount(null), region));
+        QueryRecord rec = started == null ? null : started.get(queryId);
+        if (rec == null) {
             throw new AwsException("ResourceNotFoundException",
                     "The specified query does not exist.", 400);
         }
@@ -1641,10 +1652,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      * Stop an in-progress query. Mirrors AWS StopQuery: a running query is cancelled and returns
      * {@code success=true}; an already-ended query throws {@code InvalidParameterException} ("not
      * running"); an unknown queryId, or one another account started, throws
-     * {@code ResourceNotFoundException}.
+     * {@code ResourceNotFoundException}, as does one started in another Region.
      */
-    public boolean stopQuery(String queryId) {
-        QueryRecord rec = requireQuery(queryId);
+    public boolean stopQuery(String queryId, String region) {
+        QueryRecord rec = requireQuery(queryId, region);
         if (rec.stopIfRunning(clock.getAsLong())) {
             return true;
         }

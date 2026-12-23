@@ -66,7 +66,7 @@ class CloudWatchLogsTransformerStorageTest {
                     .path("changed").path("phase").asText());
             String query = second.logs.startQuery(List.of(GROUP), TIME / 1000 - 60, TIME / 1000 + 60,
                     "fields @message, parsed.phase, changed.phase, @transformationError | sort @timestamp asc", 20, REGION);
-            List<? extends Map<String, String>> rows = second.logs.getQueryResults(query).rows();
+            List<? extends Map<String, String>> rows = second.logs.getQueryResults(query, REGION).rows();
             assertEquals("configured", rows.get(1).get("parsed.phase"));
             assertEquals("updated", rows.get(3).get("changed.phase"));
             assertNotNull(rows.get(2).get("@transformationError"));
