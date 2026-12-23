@@ -310,6 +310,14 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
         calls, _ = self.shard_with_source("KinesisAnalyticsFlinkRestartNightlyIntegrationTest", source)
         self.assertIn(image, self.pulled(calls))
 
+    def test_lambda_checks_pull_the_runtime_image_with_its_digest(self):
+        source = "src/main/java/io/floci/aws/services/lambda/launcher/ImageResolver.java"
+        text = (ROOT / source).read_text()
+        image = re.search(r'"(python:3\.12@sha256:[0-9a-f]{64})"', text).group(1)
+        calls, _ = self.shard_with_source("SwfLambdaIntegrationTest", source)
+        self.assertEqual(["public.ecr.aws/lambda/" + image],
+                         [i for i in self.pulled(calls) if i.startswith("public.ecr.aws/lambda/")])
+
     def test_unrelated_shard_pulls_neither_pinned_image(self):
         calls, _ = self.shard("UnrelatedUnitTest")
         self.assertEqual([], self.pulled(calls))

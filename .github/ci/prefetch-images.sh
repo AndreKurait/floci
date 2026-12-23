@@ -211,12 +211,19 @@ starts EcsContainerManagerFirelensDockerNightlyIntegrationTest && [ -n "$FLUENT_
 # nodejs:20 is the runtime the API Gateway, ELBv2 and Lambda integration tests resolve and every
 # shard reaches it; the two Python runtimes each have one Docker-backed class; nodejs:18 was
 # pulled by every shard and started by none. A class missed here pulls inline, as before.
+# A Lambda runtime pulled as ImageResolver pins it (tag and digest), so the cached image is the one a function
+# resolves to; the bare tag, as before, when the pin cannot be read.
+IMAGE_RESOLVER="$(find src/main/java -path '*lambda/launcher/ImageResolver.java' -print -quit)"
+lambda_runtime() {
+    pinned="$(grep -ohE "\"$1@sha256:[0-9a-f]{64}\"" "${IMAGE_RESOLVER:-/dev/null}" | tr -d '"' | head -n 1)"
+    ecr "public.ecr.aws/lambda/${pinned:-$1}"
+}
 { grep -qE '/apigateway/|/apigatewayv2/|/lambda/' "$SHARD_FILE" \
     || starts EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest \
-    || starts SchedulerLambdaUniversalTargetDockerNightlyIntegrationTest; } && ecr public.ecr.aws/lambda/nodejs:20
-grep -qE '/lambdaweb/' "$SHARD_FILE" && ecr public.ecr.aws/lambda/nodejs:24
-starts SwfLambdaIntegrationTest && ecr public.ecr.aws/lambda/python:3.12
-starts ElbV2LambdaTargetDataPlaneIntegrationTest && ecr public.ecr.aws/lambda/python:3.14
+    || starts SchedulerLambdaUniversalTargetDockerNightlyIntegrationTest; } && lambda_runtime nodejs:20
+grep -qE '/lambdaweb/' "$SHARD_FILE" && lambda_runtime nodejs:24
+starts SwfLambdaIntegrationTest && lambda_runtime python:3.12
+starts ElbV2LambdaTargetDataPlaneIntegrationTest && lambda_runtime python:3.14
 # EmrDockerRunnerNightlyIntegrationTest runs EMR steps and EMR Serverless job runs in the emr-7.5.0 image the runner's
 # default template names (EmrServerlessSparkRunner), 3.5 GB, so it is queued last, behind the Lambda runtimes;
 # Of the nightly checks, EmrHiveStepsNightlyIntegrationTest runs a cluster's other steps in it,

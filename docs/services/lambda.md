@@ -2126,7 +2126,11 @@ after extraction and installs the shared delegate in `/var/runtime`. Managed
 runtimes keep their image-provided `/var/runtime` unchanged.
 
 By default, Floci builds each runtime image reference from `floci.services.lambda.ecr-base-uri`
-and the runtime tag. To pin one runtime to a full image reference, set
+and the runtime tag. With the default `public.ecr.aws` registry the reference also carries the
+multi-arch digest of that tag (`public.ecr.aws/lambda/python:3.12@sha256:...`), so a moved tag
+cannot change the image a function runs in. `java8` and `go1.x` are published for amd64 only.
+A different `ecr-base-uri` (a mirror) gets the tag alone, because a mirror may hold a re-pushed copy with another digest.
+To pin one runtime to a full image reference, set
 `floci.services.lambda.runtime-images` in the Floci configuration:
 
 ```yaml
