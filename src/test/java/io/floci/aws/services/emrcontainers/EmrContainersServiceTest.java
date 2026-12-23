@@ -907,6 +907,47 @@ class EmrContainersServiceTest {
         assertThrows(AwsException.class, () -> service.describeVirtualCluster(clusterId));
     }
 
+    // Catches: a purged run's thread writes its end, or its retry starts another driver once the backoff has passed.
+    @Test
+    void dockerRunsStopAtTheirAccountsPurgeWithoutAnotherAttempt() {
+        FakeRunner runner = new FakeRunner();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+        QueuedExecutor executor = new QueuedExecutor();
+        EmrContainersService service = dockerService(runner, executor);
+        String clusterId = virtualCluster(service, EKS_CLUSTER);
+        String waiting = startRetriedJobRun(service, clusterId, "{\"maxAttempts\": 3}");
+        executor.runAll();
+        String running = startRetriedJobRun(service, clusterId, "{\"maxAttempts\": 3}");
+        runner.whileRunning = () -> service.purgeAccount(ACCOUNT_ID);
+
+        executor.runAll();
+        delays.runAll();
+        executor.runAll();
+
+        assertEquals(List.of(waiting, running), runner.driversStarted);
+        assertEquals(1, delays.delays.size(), "no backoff after the purge");
+        assertEquals(List.of(ACCOUNT_ID), runner.purged);
+    }
+
+    // Catches: purging one account ends another account's run or its retries.
+    @Test
+    void dockerRunGoesOnWhileAnotherAccountIsPurged() {
+        FakeRunner runner = new FakeRunner();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+        QueuedExecutor executor = new QueuedExecutor();
+        EmrContainersService service = dockerService(runner, executor);
+        String clusterId = virtualCluster(service, EKS_CLUSTER);
+        String id = startRetriedJobRun(service, clusterId, "{\"maxAttempts\": 2}");
+        runner.whileRunning = () -> service.purgeAccount("111111111111");
+
+        executor.runAll();
+        delays.runAll();
+        executor.runAll();
+
+        assertEquals(List.of(id, id), runner.driversStarted);
+        assertEquals("FAILED", state(jobRun(service, clusterId, id)));
+    }
+
     @Test
     void dockerRunWhoseJobDriverNamesNoEntryPointFailsItsSubmission() {
         FakeRunner runner = new FakeRunner();
@@ -1452,6 +1493,26 @@ class EmrContainersServiceTest {
         runner.stop(otherId);
     }
 
+    // Catches: a closed account's token still reaches its endpoint's gateway, or another account's purge ends it.
+    @Test
+    void purgingAnAccountTakesItsEndpointsGatewaysAndTokens() {
+        GatewayRunner runner = new GatewayRunner();
+        EmrContainersService service = gatewayService(runner, stores());
+        String clusterId = virtualCluster(service, EKS_CLUSTER);
+        String endpointId = gatewayEndpoint(service, clusterId);
+        awaitEndpoint(service, clusterId, endpointId, "ACTIVE");
+        String token = sessionToken(service, clusterId, endpointId);
+
+        service.purgeAccount("111111111111");
+        service.gatewayRoute(endpointId, token).orElseThrow().ended().run();
+
+        service.purgeAccount(ACCOUNT_ID);
+        assertTrue(service.gatewayRoute(endpointId, token).isEmpty());
+        assertTrue(service.gatewayPreflightRoute(endpointId).isEmpty());
+        assertTrue(runner.purged.contains(ACCOUNT_ID));
+        runner.stop(endpointId);
+    }
+
     @Test
     void corsPreflightReachesAnActiveEndpointsGatewayWithoutAToken() {
         GatewayRunner runner = new GatewayRunner();
@@ -1658,6 +1719,7 @@ class EmrContainersServiceTest {
         static final int PORT = 18888;
         final List<Job> jobs = new CopyOnWriteArrayList<>();
         final Set<String> stopped = ConcurrentHashMap.newKeySet();
+        final List<String> purged = new CopyOnWriteArrayList<>();
         private final Map<String, CompletableFuture<Outcome>> ends = new ConcurrentHashMap<>();
 
         @Override
@@ -1685,6 +1747,11 @@ class EmrContainersServiceTest {
         public void removeLeftoverDrivers(String service) {
         }
 
+        @Override
+        public void purgeAccount(String accountId) {
+            purged.add(accountId);
+        }
+
         void end(String runId, Outcome outcome) {
             end(runId).complete(outcome);
         }
@@ -1708,6 +1775,7 @@ class EmrContainersServiceTest {
         final List<String> driversStarted = new ArrayList<>();
         final Set<String> stopped = new HashSet<>();
         final List<String> leftoversRemoved = new ArrayList<>();
+        final List<String> purged = new ArrayList<>();
         Outcome outcome = Outcome.exitedWith(0);
         Runnable whileRunning = () -> { };
 
@@ -1735,6 +1803,11 @@ class EmrContainersServiceTest {
         @Override
         public void removeLeftoverDriver(String service, String runId) {
             leftoversRemoved.add(runId);
+        }
+
+        @Override
+        public void purgeAccount(String accountId) {
+            purged.add(accountId);
         }
     }
 }
