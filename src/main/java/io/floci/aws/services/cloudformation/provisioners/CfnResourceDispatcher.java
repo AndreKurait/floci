@@ -49,12 +49,6 @@ public class CfnResourceDispatcher {
     private final CfnChosenIds chosenIds;
     private final CfnResourceAccess access;
 
-    /** A dispatcher that checks no role a resource is given. */
-    public CfnResourceDispatcher(ObjectMapper objectMapper, CloudFormationResourceRegistry registry,
-                                 CfnDynamicReferences dynamicReferences, EmulatorConfig config) {
-        this(objectMapper, registry, dynamicReferences, config, null);
-    }
-
     @Inject
     public CfnResourceDispatcher(ObjectMapper objectMapper, CloudFormationResourceRegistry registry,
                                  CfnDynamicReferences dynamicReferences, EmulatorConfig config,
@@ -64,7 +58,7 @@ public class CfnResourceDispatcher {
         this.dynamicReferences = dynamicReferences;
         this.config = config;
         this.chosenIds = new CfnChosenIds(config);
-        this.access = access;
+        this.access = Objects.requireNonNull(access, "access");
     }
 
     /**
@@ -279,7 +273,7 @@ public class CfnResourceDispatcher {
                 }
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
-                        updatePolicy, priorUpdatePolicy, access == null ? null : new CfnPassedRoles(access, restores));
+                        updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores));
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();

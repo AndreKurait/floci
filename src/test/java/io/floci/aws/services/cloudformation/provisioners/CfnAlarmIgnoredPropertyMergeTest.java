@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
@@ -97,6 +98,6 @@ class CfnAlarmIgnoredPropertyMergeTest {
         when(config.services().cloudformation().allowIgnoredProperties()).thenReturn(false);
         return new CfnResourceDispatcher(JSON,
                 new CloudFormationResourceRegistry(List.of(new CloudWatchCfnProvisioner(metrics))),
-                mock(CfnDynamicReferences.class), config);
+                mock(CfnDynamicReferences.class), config, CfnResourceAccesses.unchecked());
     }
 }

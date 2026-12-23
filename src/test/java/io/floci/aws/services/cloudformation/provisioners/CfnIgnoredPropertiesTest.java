@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
@@ -145,7 +146,7 @@ class CfnIgnoredPropertiesTest {
 
     private CfnResourceDispatcher dispatcher(CfnResourceProvisioner provisioner, EmulatorConfig config) {
         return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
-                mock(CfnDynamicReferences.class), config);
+                mock(CfnDynamicReferences.class), config, CfnResourceAccesses.unchecked());
     }
 
     private static EmulatorConfig config(boolean allowIgnoredProperties) {

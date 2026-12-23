@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.acmpca.AcmPcaService;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
@@ -26,7 +27,7 @@ class AcmPcaCfnProvisionerTest {
     private final AcmPcaCfnProvisioner provisioner = new AcmPcaCfnProvisioner(service, config);
     private final CloudFormationResourceRegistry registry = new CloudFormationResourceRegistry(List.of(provisioner));
     private final CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper, registry,
-            mock(CfnDynamicReferences.class), config);
+            mock(CfnDynamicReferences.class), config, CfnResourceAccesses.unchecked());
 
     @Test
     void enabledAuthorityRemainsRoutedToItsProvisioner() {

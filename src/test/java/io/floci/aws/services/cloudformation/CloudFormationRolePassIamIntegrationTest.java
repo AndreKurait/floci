@@ -16,6 +16,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -89,6 +90,10 @@ class CloudFormationRolePassIamIntegrationTest {
     void theCallerOfTheStackNeedsToPassTheRoleOfABucketsReplication() {
         try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT,
                 Region.US_EAST_1)) {
+            String replicas = name + "-replicas";
+            s3.createBucket(request -> request.bucket(replicas));
+            s3.putBucketVersioning(request -> request.bucket(replicas)
+                    .versioningConfiguration(versioning -> versioning.status(BucketVersioningStatus.ENABLED)));
             allow(STACKS + "," + pass(FIRST, "apigateway"));
             caller.createStack(request -> request.stackName(name).templateBody(replicated(FIRST)));
             CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
@@ -117,8 +122,8 @@ class CloudFormationRolePassIamIntegrationTest {
                 {"Resources": {"Bucket": {"Type": "AWS::S3::Bucket", "Properties": {"BucketName": "%s",
                  "VersioningConfiguration": {"Status": "Enabled"}, "ReplicationConfiguration": {"Role": "%s",
                  "Rules": [{"Id": "rule", "Status": "Enabled", "Prefix": "",
-                            "Destination": {"Bucket": "arn:aws:s3:::replica"}}]}}}}}
-                """.formatted(name, role);
+                            "Destination": {"Bucket": "arn:aws:s3:::%s-replicas"}}]}}}}}
+                """.formatted(name, role, name);
     }
 
     private void allow(String statements) {

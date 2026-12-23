@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.core.JacksonException;
@@ -58,7 +59,7 @@ public final class ProvisionContexts {
                                          ProvisionContext ctx) {
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
                 new CloudFormationResourceRegistry(List.of(owner)),
-                new CfnDynamicReferences(null, MAPPER), null);
+                new CfnDynamicReferences(null, MAPPER), null, CfnResourceAccesses.unchecked());
         return dispatcher.provision(previous.getLogicalId(), previous.getResourceType(), props, ctx.engine(),
                 ctx.region(), ctx.accountId(), ctx.stackName(), previous.getPhysicalId(), previous.getAttributes(),
                 ctx.progress(), ctx.priorProperties(), ctx.changes(), ctx.delegatedRoleBoundaryArn(),

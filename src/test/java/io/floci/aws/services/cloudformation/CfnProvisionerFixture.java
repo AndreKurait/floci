@@ -1303,7 +1303,7 @@ final class CfnProvisionerFixture {
                     objectMapper,
                     resourceRegistry,
                     dynamicReferences,
-                    config);
+                    config, CfnResourceAccesses.unchecked());
         }
     }
 

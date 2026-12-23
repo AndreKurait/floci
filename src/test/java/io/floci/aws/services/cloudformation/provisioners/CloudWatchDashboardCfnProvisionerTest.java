@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
@@ -338,7 +339,7 @@ class CloudWatchDashboardCfnProvisionerTest {
     @Test
     void aDashboardMigratedFromAStubIsOwedItsDeleteWhenALaterUpdateRenamesIt() {
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
-                new CloudFormationResourceRegistry(List.of(provisioner)), null, null);
+                new CloudFormationResourceRegistry(List.of(provisioner)), null, null, CfnResourceAccesses.unchecked());
         StackResource migrated = dispatcher.provision("Dashboard", TYPE, props("""
                 {"DashboardBody": "{}"}
                 """), engine, REGION, ACCOUNT_ID, STACK, "Dashboard-1a2b3c4d",
@@ -364,7 +365,7 @@ class CloudWatchDashboardCfnProvisionerTest {
     @Test
     void rollingBackAnUnnamedStubMigrationDeletesTheDashboardItCreatedAndRestoresTheStub() {
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
-                new CloudFormationResourceRegistry(List.of(provisioner)), null, null);
+                new CloudFormationResourceRegistry(List.of(provisioner)), null, null, CfnResourceAccesses.unchecked());
         when(dashboards.getDashboard("Dashboard-1a2b3c4d", REGION))
                 .thenThrow(new AwsException("ResourceNotFound", "Dashboard does not exist: Dashboard-1a2b3c4d", 404));
         StackResource migrated = dispatcher.provision("Dashboard", TYPE, props("""

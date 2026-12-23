@@ -453,7 +453,7 @@ class CloudFormationServiceRollbackTest {
                         real(S3CfnProvisioner.class), real(SecretTargetAttachmentCfnProvisioner.class),
                         real(LambdaAddressingCfnProvisioner.class), real(EcsCapacityCfnProvisioner.class),
                         real(WafV2CfnProvisioner.class), real(CodePipelineCfnProvisioner.class))),
-                null, null);
+                null, null, CfnResourceAccesses.unchecked());
         when(provisioner.isCustomResourceType(any()))
                 .thenAnswer(invocation -> routing.isCustomResourceType(invocation.getArgument(0)));
         when(provisioner.takesParentPhysicalId(any()))

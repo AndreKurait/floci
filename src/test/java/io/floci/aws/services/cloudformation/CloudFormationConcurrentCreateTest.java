@@ -80,7 +80,8 @@ class CloudFormationConcurrentCreateTest {
         List<CfnResourceProvisioner> provisioners =
                 List.of(new TestProvisioner(), waits, new WaitConditionHandleCfnProvisioner(waits));
         service = CloudFormationServiceFixture.create(new CfnResourceDispatcher(mapper,
-                new CloudFormationResourceRegistry(provisioners), null, null), maxConcurrentResources, signals);
+                new CloudFormationResourceRegistry(provisioners), null, null,
+                CfnResourceAccesses.unchecked()), maxConcurrentResources, signals);
     }
 
     @AfterEach

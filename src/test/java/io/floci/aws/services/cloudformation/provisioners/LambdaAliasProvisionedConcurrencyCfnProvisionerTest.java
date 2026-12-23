@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
@@ -219,7 +220,8 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         previous.getAttributes().put("AliasArn", priorArn);
         CloudFormationResourceRegistry registry = mock(CloudFormationResourceRegistry.class);
         when(registry.forType("AWS::Lambda::Alias")).thenReturn(Optional.of(provisioner));
-        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper, registry, null, null);
+        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper, registry, null, null,
+                CfnResourceAccesses.unchecked());
 
         dispatcher.mergeFailedUpdateResourceTracking(previous, attempted);
 

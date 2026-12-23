@@ -72,7 +72,8 @@ class CloudFormationAppConfigLifecycleTest {
         appConfig = spy(new AppConfigService(storage, new RegionResolver("us-east-1", ACCOUNT), mock(AppConfigAlarmMonitor.class),
                 mock(AppConfigS3Source.class)));
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
-                new CloudFormationResourceRegistry(List.of(new AppConfigCfnProvisioner(appConfig))), null, null);
+                new CloudFormationResourceRegistry(List.of(new AppConfigCfnProvisioner(appConfig))), null, null,
+                CfnResourceAccesses.unchecked());
         cfn = CloudFormationServiceFixture.create(dispatcher);
     }
 
