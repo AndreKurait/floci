@@ -20,12 +20,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Supplies the AWS/ApiGateway metrics of every REST and HTTP API stage that served a request in the minute to the
- * minute publisher, shaped as API Gateway sends them: a sample per request for each metric it has. A REST stage's are
- * under the dimensions {@code ApiName}, {@code ApiName} and {@code Stage}, and, where the method has detailed metrics
- * on, {@code ApiName}, {@code Method}, {@code Resource} and {@code Stage}. An HTTP stage's are under {@code ApiId},
- * {@code ApiId} and {@code Stage}, and, where the route has detailed metrics on, {@code ApiId}, {@code Method},
- * {@code Resource} and {@code Stage}. Nothing is sent for a stage with no request in the minute.
+ * Supplies the AWS/ApiGateway metrics of every REST, HTTP and WebSocket API stage that served a request or an event in
+ * the minute to the minute publisher, shaped as API Gateway sends them: a sample per request for each metric it has. A
+ * REST stage's are under the dimensions {@code ApiName}, {@code ApiName} and {@code Stage}, and, where the method has
+ * detailed metrics on, {@code ApiName}, {@code Method}, {@code Resource} and {@code Stage}. An HTTP stage's are under
+ * {@code ApiId}, {@code ApiId} and {@code Stage}, and, where the route has detailed metrics on, {@code ApiId},
+ * {@code Method}, {@code Resource} and {@code Stage}. A WebSocket stage's, a sample each time one of its events
+ * happened, are under {@code ApiId} and {@code ApiId} and {@code Stage}. Nothing is sent for a stage with no request or
+ * event in the minute.
  */
 @ApplicationScoped
 public class ApiGatewayMetricsPublisher {
@@ -77,7 +79,7 @@ public class ApiGatewayMetricsPublisher {
 
             @Override
             protected VendedResource resource(ApiGatewayMetricsActivity.Drained target) {
-                return new VendedResource(target.stage().http() ? HTTP_RESOURCE_TYPE : RESOURCE_TYPE,
+                return new VendedResource(target.stage().identifiedById() ? HTTP_RESOURCE_TYPE : RESOURCE_TYPE,
                         stageArn(target.stage()), Map.of());
             }
         };
@@ -96,14 +98,16 @@ public class ApiGatewayMetricsPublisher {
     }
 
     private static String stageArn(ApiGatewayMetricsActivity.Stage stage) {
-        ApiGatewayResourceType api = stage.http() ? ApiGatewayResourceType.API : ApiGatewayResourceType.REST_API;
+        ApiGatewayResourceType api = stage.identifiedById() ? ApiGatewayResourceType.API
+                : ApiGatewayResourceType.REST_API;
         return AwsArnUtils.Arn.of("apigateway", stage.region(), "",
                 api.prefix() + stage.apiId() + ApiGatewayResourceType.STAGE.prefix() + stage.stageName()).toString();
     }
 
     private static List<MetricDatum> datums(ApiGatewayMetricsActivity.Drained drained, long timestamp) {
         ApiGatewayMetricsActivity.Stage stage = drained.stage();
-        Dimension api = stage.http() ? new Dimension("ApiId", stage.apiId()) : new Dimension("ApiName", apiName(stage));
+        Dimension api = stage.identifiedById() ? new Dimension("ApiId", stage.apiId())
+                : new Dimension("ApiName", apiName(stage));
         List<MetricDatum> datums = new ArrayList<>();
         for (Map.Entry<ApiGatewayMetricsActivity.Series, Map<String, ApiGatewayMetricsActivity.Samples>> series
                 : drained.series().entrySet()) {

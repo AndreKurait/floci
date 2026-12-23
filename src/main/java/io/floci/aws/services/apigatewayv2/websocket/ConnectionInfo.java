@@ -28,6 +28,13 @@ public class ConnectionInfo {
 
     CallerIdentity callerIdentity() { return callerIdentity; }
     void callerIdentity(CallerIdentity identity) { this.callerIdentity = identity; }
+
+    /** The account of the API the connection is to, which its events are counted under in its metrics. */
+    @JsonIgnore
+    private String accountId;
+
+    String accountId() { return accountId; }
+    void accountId(String accountId) { this.accountId = accountId; }
     private Map<String, String> authorizer;
     private String domainName;
 

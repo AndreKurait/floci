@@ -13,6 +13,9 @@ import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity;
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.WebSocketMetric;
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.WebSocketStage;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.ExecuteApiResourcePolicy;
 import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer;
@@ -54,6 +57,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Vert.x-based WebSocket handler for API Gateway v2 WebSocket APIs.
@@ -89,6 +93,8 @@ public class WebSocketHandler {
     private final Clock clock;
     private final ProxyPeerAddresses proxyPeers;
     private final ExecuteApiResourcePolicy resourcePolicy;
+    /** Counts the events of a WebSocket stage into its CloudWatch metrics; null where a test has none. */
+    private final ApiGatewayMetricsActivity metrics;
 
     public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
                             WebSocketConnectionManager connectionManager,
@@ -154,7 +160,6 @@ public class WebSocketHandler {
                 objectMapper, vertx, sigV4Authorizer, null, Clock.systemUTC());
     }
 
-    @Inject
     public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
                             ApiGatewayService apiGatewayService,
                             WebSocketConnectionManager connectionManager,
@@ -168,6 +173,26 @@ public class WebSocketHandler {
                             Vertx vertx, ExecuteApiSigV4Authorizer sigV4Authorizer,
                             ExecuteApiResourcePolicy resourcePolicy,
                             Clock clock, ProxyPeerAddresses proxyPeers) {
+        this(apiGatewayV2Service, apiGatewayService, connectionManager, routeSelectionEvaluator, proxyEventBuilder,
+                integrationInvoker, authorizerService, regionResolver, config, objectMapper, vertx, sigV4Authorizer,
+                resourcePolicy, clock, proxyPeers, null);
+    }
+
+    @Inject
+    public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
+                            ApiGatewayService apiGatewayService,
+                            WebSocketConnectionManager connectionManager,
+                            RouteSelectionEvaluator routeSelectionEvaluator,
+                            WebSocketProxyEventBuilder proxyEventBuilder,
+                            WebSocketIntegrationInvoker integrationInvoker,
+                            WebSocketAuthorizerService authorizerService,
+                            RegionResolver regionResolver,
+                            EmulatorConfig config,
+                            ObjectMapper objectMapper,
+                            Vertx vertx, ExecuteApiSigV4Authorizer sigV4Authorizer,
+                            ExecuteApiResourcePolicy resourcePolicy,
+                            Clock clock, ProxyPeerAddresses proxyPeers, ApiGatewayMetricsActivity metrics) {
+        this.metrics = metrics;
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.apiGatewayService = apiGatewayService;
         this.connectionManager = connectionManager;
@@ -400,6 +425,9 @@ public class WebSocketHandler {
         ConnectionInfo connection = new ConnectionInfo(connectionId, apiId, stageName, region,
                 connectedAt, connectedAt, sourceIp, userAgent);
         connection.setDomainName(domainName);
+        if (metrics != null) {
+            connection.accountId(accountOf(apiId));
+        }
 
         // Load stage variables (default to empty map if null)
         Map<String, String> stageVariables = stage.getStageVariables() != null
@@ -417,6 +445,7 @@ public class WebSocketHandler {
                         if (check.refusal() != null) {
                             LOG.debugv("WebSocket upgrade refused by AWS_IAM on API {0}: {1}", apiId,
                                     check.refusal());
+                            count(connection, WebSocketMetric.CLIENT_ERROR);
                             ctx.response().setStatusCode(403).end();
                             return;
                         }
@@ -517,10 +546,14 @@ public class WebSocketHandler {
                             headers, queryParams, upgrade, finalStageVariables);
                 }).onSuccess(authResult -> {
                     if (!authResult.allowed()) {
+                        if (authResult.statusCode() / 100 == 4) {
+                            count(connection, WebSocketMetric.CLIENT_ERROR);
+                        }
                         ctx.response().setStatusCode(authResult.statusCode()).end();
                         return;
                     }
                     if (lacksRequiredApiKey(ctx, connectRoute, connection, authResult.usageIdentifierKey())) {
+                        count(connection, WebSocketMetric.CLIENT_ERROR);
                         ctx.response().setStatusCode(403).end();
                         return;
                     }
@@ -538,6 +571,7 @@ public class WebSocketHandler {
                     ctx.response().setStatusCode(500).end();
                 });
             } else if (lacksRequiredApiKey(ctx, connectRoute, connection, null)) {
+                count(connection, WebSocketMetric.CLIENT_ERROR);
                 ctx.response().setStatusCode(403).end();
             } else if (connectRoute.getTarget() == null) {
                 // No authorizer and no integration
@@ -605,6 +639,7 @@ public class WebSocketHandler {
             integration = apiGatewayV2Service.getIntegration(region, apiId, integrationId);
         } catch (AwsException e) {
             LOG.warnv("$connect integration {0} not found for API {1}", integrationId, apiId);
+            count(connection, WebSocketMetric.EXECUTION_ERROR);
             ctx.response().setStatusCode(500).end();
             return;
         }
@@ -616,11 +651,13 @@ public class WebSocketHandler {
         // Execute the blocking Lambda invocation on a worker thread
         final Integration finalIntegration = integration;
         final Map<String, String> finalStageVariables = stageVariables;
+        count(connection, WebSocketMetric.CONNECT_COUNT);
         vertx.<WebSocketIntegrationInvoker.IntegrationResult>executeBlocking(() -> {
-            return invokeRouteIntegration(region, apiId, stageName, "$connect", finalIntegration, eventJson,
-                    finalStageVariables, ctx.get(VERIFIED_CALLER),
-                    !Boolean.FALSE.equals(ctx.get(CALLER_IDENTITY_REQUIRED)));
+            return timed(connection, finalIntegration, () -> invokeRouteIntegration(region, apiId, stageName,
+                    "$connect", finalIntegration, eventJson, finalStageVariables, ctx.get(VERIFIED_CALLER),
+                    !Boolean.FALSE.equals(ctx.get(CALLER_IDENTITY_REQUIRED))));
         }).onSuccess(result -> {
+            countAnswer(connection, result);
             // Check for function error (Lambda invocation error)
             if (result.functionError() != null) {
                 logFunctionError("$connect", connectionId, result.functionError());
@@ -642,6 +679,7 @@ public class WebSocketHandler {
             }
         }).onFailure(e -> {
             LOG.warnv(e, "$connect integration invocation failed for API {0}: {1}", apiId, e.getMessage());
+            count(connection, WebSocketMetric.EXECUTION_ERROR);
             ctx.response().setStatusCode(500).end();
         });
     }
@@ -820,6 +858,7 @@ public class WebSocketHandler {
 
         // Update lastActiveAt timestamp (Requirement 9.1)
         connectionManager.updateLastActiveAt(connectionId);
+        count(connection, WebSocketMetric.MESSAGE_COUNT);
 
         // Load the API to get routeSelectionExpression
         Api api;
@@ -848,6 +887,7 @@ public class WebSocketHandler {
 
         // If no route found (no match and no $default)
         if (route == null) {
+            count(connection, WebSocketMetric.CLIENT_ERROR);
             String requestId = UUID.randomUUID().toString();
             if (routeKey == null) {
                 // Message is non-JSON or field not found, and no $default
@@ -881,6 +921,7 @@ public class WebSocketHandler {
         } catch (AwsException e) {
             LOG.warnv("Integration {0} not found for route {1}: {2}",
                     integrationId, route.getRouteKey(), e.getMessage());
+            count(connection, WebSocketMetric.EXECUTION_ERROR);
             String requestId = UUID.randomUUID().toString();
             String errorFrame = String.format(
                     "{\"message\":\"Internal server error\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
@@ -915,10 +956,12 @@ public class WebSocketHandler {
         final String finalConnectionId = connectionId;
         boolean twoWay = answersClient(region, apiId, route);
         vertx.executeBlocking(() -> {
-            return invokeRouteIntegration(region, apiId, stageName, finalRoute.getRouteKey(), finalIntegration,
-                    eventJson, finalStageVariables, connectionInfo == null ? null : connectionInfo.callerIdentity(),
-                    connectionInfo == null || connectionInfo.callerIdentityRequired());
+            return timed(connection, finalIntegration, () -> invokeRouteIntegration(region, apiId, stageName,
+                    finalRoute.getRouteKey(), finalIntegration, eventJson, finalStageVariables,
+                    connectionInfo == null ? null : connectionInfo.callerIdentity(),
+                    connectionInfo == null || connectionInfo.callerIdentityRequired()));
         }).onSuccess(result -> {
+            countAnswer(connection, result);
             if (result.functionError() != null) {
                 logFunctionError(finalRoute.getRouteKey(), finalConnectionId, result.functionError());
             }
@@ -929,6 +972,7 @@ public class WebSocketHandler {
             }
             // Route response handling uses the stored route response.
             if (twoWay && result.body() != null) {
+                count(connection, WebSocketMetric.MESSAGE_COUNT);
                 try {
                     JsonNode responseJson = objectMapper.readTree(result.body());
                     if (responseJson.has("body")) {
@@ -947,6 +991,7 @@ public class WebSocketHandler {
             }
         }).onFailure(e -> {
             warnIntegrationFailed(finalRoute.getRouteKey(), finalConnectionId, e);
+            count(connection, WebSocketMetric.EXECUTION_ERROR);
             sendIntegrationError(ws, finalConnectionId);
         });
     }
@@ -960,6 +1005,51 @@ public class WebSocketHandler {
         }
         return integrationInvoker.invoke(region, apiId, stageName, routeKey, integration, eventJson,
                 stageVariables, Collections.emptyMap(), Collections.emptyMap());
+    }
+
+    /**
+     * Runs an integration call, recording how long it took to answer as the stage's {@code IntegrationLatency}, which
+     * AWS suppresses for a mock integration.
+     */
+    private WebSocketIntegrationInvoker.IntegrationResult timed(ConnectionInfo connection, Integration integration,
+            Supplier<WebSocketIntegrationInvoker.IntegrationResult> call) {
+        if (metrics == null || connection.accountId() == null || "MOCK".equals(integration.getIntegrationType())) {
+            return call.get();
+        }
+        long startedAt = metrics.webSocketIntegrationStarted();
+        WebSocketIntegrationInvoker.IntegrationResult result = call.get();
+        metrics.webSocketIntegrationFinished(metricsStage(connection), startedAt);
+        return result;
+    }
+
+    /** Counts one occurrence of {@code metric} for the stage the connection is to, where its metrics are kept. */
+    private void count(ConnectionInfo connection, WebSocketMetric metric) {
+        if (metrics != null && connection.accountId() != null) {
+            metrics.webSocketEvent(metricsStage(connection), metric);
+        }
+    }
+
+    /** What an integration answered: an {@code IntegrationError} where it reported a function error or a 4XX or 5XX. */
+    private void countAnswer(ConnectionInfo connection, WebSocketIntegrationInvoker.IntegrationResult result) {
+        if (result.functionError() != null || result.statusCode() >= 400) {
+            count(connection, WebSocketMetric.INTEGRATION_ERROR);
+        }
+    }
+
+    private static WebSocketStage metricsStage(ConnectionInfo connection) {
+        return new WebSocketStage(connection.accountId(), connection.getRegion(), connection.getApiId(),
+                connection.getStageName());
+    }
+
+    /** The account that owns the API, which its events are counted under; the request's own where none holds it. */
+    private String accountOf(String apiId) {
+        try {
+            return apiGatewayV2Service.findApiOwner(apiId).map(ApiGatewayV2Service.ApiOwner::accountId)
+                    .orElseGet(regionResolver::getAccountId);
+        } catch (AwsException e) {
+            LOG.debugv("Could not tell which account owns API {0} for its metrics: {1}", apiId, e.getMessage());
+            return regionResolver.getAccountId();
+        }
     }
 
     private void sendIntegrationError(ServerWebSocket ws, String connectionId) {
@@ -1035,6 +1125,7 @@ public class WebSocketHandler {
             } catch (AwsException e) {
                 LOG.warnv("$disconnect integration {0} not found for connection {1}: {2}",
                         integrationId, connectionId, e.getMessage());
+                count(connection, WebSocketMetric.EXECUTION_ERROR);
                 return;
             }
 
@@ -1045,16 +1136,21 @@ public class WebSocketHandler {
             final Integration finalIntegration = integration;
             final Map<String, String> finalStageVariables = stageVariables;
             vertx.<WebSocketIntegrationInvoker.IntegrationResult>executeBlocking(() -> {
-                return invokeRouteIntegration(region, apiId, stageName, "$disconnect", finalIntegration, eventJson,
-                        finalStageVariables, connectionInfo == null ? null : connectionInfo.callerIdentity(),
-                        connectionInfo == null || connectionInfo.callerIdentityRequired());
+                return timed(connection, finalIntegration, () -> invokeRouteIntegration(region, apiId, stageName,
+                        "$disconnect", finalIntegration, eventJson, finalStageVariables,
+                        connectionInfo == null ? null : connectionInfo.callerIdentity(),
+                        connectionInfo == null || connectionInfo.callerIdentityRequired()));
             }).onComplete(ar -> {
                 // $disconnect errors must never prevent cleanup: log and continue
                 if (ar.failed()) {
                     LOG.warnv(ar.cause(), "Error invoking $disconnect route for connection {0}: {1}",
                             connectionId, ar.cause().getMessage());
-                } else if (ar.result().functionError() != null) {
-                    logFunctionError("$disconnect", connectionId, ar.result().functionError());
+                    count(connection, WebSocketMetric.EXECUTION_ERROR);
+                } else {
+                    countAnswer(connection, ar.result());
+                    if (ar.result().functionError() != null) {
+                        logFunctionError("$disconnect", connectionId, ar.result().functionError());
+                    }
                 }
             });
         }

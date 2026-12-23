@@ -10,13 +10,16 @@ import java.util.Map;
 import java.util.function.LongSupplier;
 
 /**
- * What the requests of REST and HTTP API stages did since the last AWS/ApiGateway metrics tick, as the samples of each
- * metric per stage and dimension set. A request on the thread that serves it is observed from its start to its
- * response by {@link #begin}, {@link #stage} or {@link #httpStage}, {@link #method}, {@link #cache},
- * {@link #integrationStarted}, {@link #integrationFinished} and {@link #finish}. A REST stage's metrics are
- * {@code 4XXError}, {@code 5XXError}, {@code Count}, {@code Latency}, {@code IntegrationLatency} and the cache
- * counts; an HTTP stage's are {@code 4xx}, {@code 5xx}, {@code Count}, {@code Latency}, {@code IntegrationLatency}
- * and {@code DataProcessed}.
+ * What the requests of REST and HTTP API stages and the events of WebSocket API stages did since the last
+ * AWS/ApiGateway metrics tick, as the samples of each metric per stage and dimension set. A request on the thread that
+ * serves it is observed from its start to its response by {@link #begin}, {@link #stage} or {@link #httpStage},
+ * {@link #method}, {@link #cache}, {@link #integrationStarted}, {@link #integrationFinished} and {@link #finish}. A
+ * REST stage's metrics are {@code 4XXError}, {@code 5XXError}, {@code Count}, {@code Latency},
+ * {@code IntegrationLatency} and the cache counts; an HTTP stage's are {@code 4xx}, {@code 5xx}, {@code Count},
+ * {@code Latency}, {@code IntegrationLatency} and {@code DataProcessed}. A WebSocket stage's events happen on no one
+ * thread, so each is recorded as it happens by {@link #webSocketEvent} and {@link #webSocketIntegrationFinished}: its
+ * metrics are {@code ConnectCount}, {@code MessageCount}, {@code ClientError}, {@code IntegrationError},
+ * {@code ExecutionError} and {@code IntegrationLatency}.
  */
 @ApplicationScoped
 public class ApiGatewayMetricsActivity {
@@ -48,13 +51,47 @@ public class ApiGatewayMetricsActivity {
     }
 
     /**
-     * A REST or HTTP API's stage, which the metrics it vends are attached to; an HTTP API's has no name to carry, the
-     * dimension is its id.
+     * A REST, HTTP or WebSocket API's stage, which the metrics it vends are attached to; an HTTP or WebSocket API's has
+     * no name to carry, the dimension is its id.
      */
-    record Stage(String accountId, String region, String apiId, String apiName, String stageName, boolean http) {
+    record Stage(String accountId, String region, String apiId, String apiName, String stageName, boolean http,
+                 boolean webSocket) {
 
         Stage(String accountId, String region, String apiId, String apiName, String stageName) {
-            this(accountId, region, apiId, apiName, stageName, false);
+            this(accountId, region, apiId, apiName, stageName, false, false);
+        }
+
+        Stage(String accountId, String region, String apiId, String apiName, String stageName, boolean http) {
+            this(accountId, region, apiId, apiName, stageName, http, false);
+        }
+
+        /** Whether the stage's API is told apart by its id, as every API of API Gateway version 2 is. */
+        boolean identifiedById() {
+            return http || webSocket;
+        }
+    }
+
+    /** The WebSocket API stage an event belongs to. */
+    public record WebSocketStage(String accountId, String region, String apiId, String stageName) {
+    }
+
+    /** What a WebSocket API stage counts, one for each time it happens. */
+    public enum WebSocketMetric {
+        /** A message sent to the integration of the {@code $connect} route. */
+        CONNECT_COUNT("ConnectCount"),
+        /** A message sent to the API from a client, or from the API to one. */
+        MESSAGE_COUNT("MessageCount"),
+        /** A request answered with a 4XX before its integration was called. */
+        CLIENT_ERROR("ClientError"),
+        /** A request whose integration answered with a 4XX or a 5XX, or reported a function error. */
+        INTEGRATION_ERROR("IntegrationError"),
+        /** A failure to call the integration at all. */
+        EXECUTION_ERROR("ExecutionError");
+
+        private final String metricName;
+
+        WebSocketMetric(String metricName) {
+            this.metricName = metricName;
         }
     }
 
@@ -187,6 +224,31 @@ public class ApiGatewayMetricsActivity {
         add(series, new Series(Scope.STAGE, null, null), request);
         if (request.httpMethod() != null && request.resource() != null) {
             add(series, new Series(Scope.METHOD, request.httpMethod(), request.resource()), request);
+        }
+    }
+
+    /** Counts one occurrence of {@code metric} for a WebSocket API stage, under its API and under its stage. */
+    public void webSocketEvent(WebSocketStage stage, WebSocketMetric metric) {
+        recordWebSocket(stage, metric.metricName, 1);
+    }
+
+    /** The moment an integration is called, for {@link #webSocketIntegrationFinished}. */
+    public long webSocketIntegrationStarted() {
+        return nanoClock.getAsLong();
+    }
+
+    /** Records how long the integration called at {@code startedAt} took to answer, as its {@code IntegrationLatency}. */
+    public void webSocketIntegrationFinished(WebSocketStage stage, long startedAt) {
+        recordWebSocket(stage, INTEGRATION_LATENCY, (nanoClock.getAsLong() - startedAt) / NANOS_PER_MILLI);
+    }
+
+    private synchronized void recordWebSocket(WebSocketStage webSocketStage, String metric, double value) {
+        Stage stage = new Stage(webSocketStage.accountId(), webSocketStage.region(), webSocketStage.apiId(), null,
+                webSocketStage.stageName(), false, true);
+        Map<Series, Map<String, Samples>> series = pending.computeIfAbsent(stage, key -> new HashMap<>());
+        for (Scope scope : List.of(Scope.API, Scope.STAGE)) {
+            add(series.computeIfAbsent(new Series(scope, null, null), ignored -> new LinkedHashMap<>()), metric,
+                    value);
         }
     }
 
