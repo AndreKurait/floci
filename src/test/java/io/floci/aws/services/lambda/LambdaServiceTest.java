@@ -3108,6 +3108,10 @@ class LambdaServiceTest {
         AwsException empty = assertThrows(AwsException.class,
                 () -> s3Backed.updateFunctionCode(REGION, name, s3CodeVersion("", false)));
         assertEquals("ValidationException", empty.getErrorCode());
+
+        // A later upload to the key is another version.
+        s3Backed.onS3ObjectUpdated(new S3ObjectUpdatedEvent("code-bucket", "function.zip"));
+        assertEquals("v2", Files.readString(Path.of(fn.getCodeLocalPath()).resolve("index.js")).trim());
         verify(s3, never()).openObject("code-bucket", "function.zip", null);
     }
 

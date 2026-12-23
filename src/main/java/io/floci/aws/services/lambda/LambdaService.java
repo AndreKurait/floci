@@ -5038,11 +5038,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             extractZipCodePackage(fn, zip, region);
         }
         // The reactive sync reads the bucket the name is in the function's account. Where another account's caller read
-        // a bucket of its own, that is one nobody has been checked for.
-        boolean functionsBucket = Objects.equals(bucketOwner(s3Bucket),
+        // a bucket of its own, that is one nobody has been checked for. It also follows each upload to the key, which
+        // leaves the version a function names as it is.
+        boolean followed = s3ObjectVersion == null && Objects.equals(bucketOwner(s3Bucket),
                 reads.inCallersAccount(() -> bucketOwner(s3Bucket)));
-        fn.setS3Bucket(functionsBucket ? s3Bucket : null);
-        fn.setS3Key(functionsBucket ? s3Key : null);
+        fn.setS3Bucket(followed ? s3Bucket : null);
+        fn.setS3Key(followed ? s3Key : null);
     }
 
     /** Reads the code a request names in S3 for its caller, refusing what the caller or nobody can read. */

@@ -574,6 +574,8 @@ The sync reads the object as it is after the upload, also for a function that wa
 asks no caller for permission: who linked the function to the object was checked then. A function that a caller of
 another account updated is linked only when the bucket name is the same bucket in the function's account.
 
+A function deployed with an `S3ObjectVersion` keeps that version: it is not linked to its object, and later uploads leave it alone.
+
 Published versions retain their own code snapshots. Reactive sync updates only `$LATEST`;
 publication and extraction share the per-function lock so a version cannot capture a partial update.
 
@@ -896,8 +898,11 @@ no layer version; its message is the refusal of S3 or KMS, as AWS documents none
 
 **Function code in S3 under IAM enforcement:** `CreateFunction` and `UpdateFunctionCode` with `S3Bucket`
 and `S3Key` read the object as their caller too, with the same permissions and the same refusal, and so
-does an `UpdateFunctionCode` with `DryRun`, which changes nothing. AWS documents no principal for a
-function's code, so Floci holds it to the rule for layers. `S3ObjectVersion` is the version that is read.
+does an `UpdateFunctionCode` with `DryRun`, which changes nothing. The developer guide names no principal
+for this copy of a function's code, so Floci holds it to the rule for layers. (For the `REFERENCE` storage
+mode, which Floci does not implement, it asks for a bucket policy that grants the
+[Lambda service principal](https://docs.aws.amazon.com/lambda/latest/dg/configuration-self-managed-storage.html).)
+`S3ObjectVersion` is the version that is read.
 A caller that updates another account's function needs the permissions of its own account on the object,
 whatever the function's owner may read.
 
