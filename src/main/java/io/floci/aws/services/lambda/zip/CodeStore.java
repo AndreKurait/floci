@@ -79,12 +79,16 @@ public class CodeStore implements AccountPurgeable {
 
     private final Path baseDir;
     /**
-     * How many functions and versions lead to each package, and how many starts hold it. Guarded by itself, as every
-     * change of a link is. Those of an earlier run are missing until one of them is needed ({@link #usersOf}).
+     * How many functions and versions lead to each package. Guarded by itself, as every change of a link is. Those of an
+     * earlier run are missing until one of them is needed ({@link #usersOf}).
      */
     private final Map<Path, Integer> users = new HashMap<>();
     /** The directories of the accounts whose packages of an earlier run are among the {@link #users}. */
     private final Set<Path> countedAccounts = new HashSet<>();
+    /** How often each package is held now. Guarded by {@link #users}, as {@link #unused} is. */
+    private final Map<Path, Integer> holds = new HashMap<>();
+    /** The packages nobody has any more, which stay until the last one who holds them is done. */
+    private final Set<Path> unused = new HashSet<>();
 
     @Inject
     public CodeStore(EmulatorConfig config) {
@@ -220,9 +224,19 @@ public class CodeStore implements AccountPurgeable {
             if (directory == null) {
                 return new Held(files, () -> { });
             }
-            users.put(directory, usersOf(directory) + 1);
-            return new Held(files, () -> release(directory));
+            holds.merge(directory, 1, Integer::sum);
+            return new Held(files, () -> endHold(directory));
         }
+    }
+
+    private void endHold(Path directory) {
+        synchronized (users) {
+            Integer others = holds.computeIfPresent(directory, (held, times) -> times == 1 ? null : times - 1);
+            if (others != null || !unused.remove(directory)) {
+                return;
+            }
+        }
+        deletePackage(directory);
     }
 
     /** The directory of the package that {@code codePath} leads to, or null when the files are there itself, or none. */
@@ -269,7 +283,7 @@ public class CodeStore implements AccountPurgeable {
         return true;
     }
 
-    /** Takes one user from a package, and deletes it with the last one. */
+    /** Takes one user from a package, and deletes it with the last one, or leaves that to the last one who holds it. */
     private void release(Path directory) {
         synchronized (users) {
             if (users.merge(directory, -1, Integer::sum) > 0) {
@@ -277,7 +291,15 @@ public class CodeStore implements AccountPurgeable {
             }
             // Nobody gets a link to it from now on.
             users.remove(directory);
+            if (holds.containsKey(directory)) {
+                unused.add(directory);
+                return;
+            }
         }
+        deletePackage(directory);
+    }
+
+    private static void deletePackage(Path directory) {
         try {
             FileTrees.delete(directory);
         } catch (IOException e) {
@@ -285,7 +307,7 @@ public class CodeStore implements AccountPurgeable {
         }
     }
 
-    /** How many have or hold a package, 0 when it is gone. Called with {@link #users} locked. */
+    /** How many functions and versions lead to a package, 0 when it is gone. Called with {@link #users} locked. */
     private int usersOf(Path directory) throws IOException {
         Path account = directory.getParent().getParent();
         if (!users.containsKey(directory) && !countedAccounts.contains(account)) {
