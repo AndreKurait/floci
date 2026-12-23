@@ -26,6 +26,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -59,6 +60,12 @@ class SamTransformProcessor {
 
     /** A parameter in the path of a route, such as {@code {id}} or {@code {proxy+}}. */
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{[a-zA-Z0-9._-]+\\+?}");
+
+    /** The key of an HTTP API's catch-all route, and the name of the stage SAM gives it by default. */
+    private static final String DEFAULT_ROUTE = "$default";
+    private static final String ANY_METHOD = "x-amazon-apigateway-any-method";
+    private static final Set<String> CORS_PROPERTIES = Set.of("AllowCredentials", "AllowHeaders", "AllowMethods",
+            "AllowOrigins", "ExposeHeaders", "MaxAge");
 
     /** What SAM accepts as a logical id. */
     private static final Pattern ALPHANUMERIC = Pattern.compile("[A-Za-z0-9]+");
@@ -143,7 +150,8 @@ class SamTransformProcessor {
         // Collect explicit HttpApi routes (Function Events of Type HttpApi bound to an
         // AWS::Serverless::HttpApi via ApiId: {Ref: <logicalId>}) before either side is expanded,
         // so expansion order between the Function and the HttpApi resource doesn't matter.
-        List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(samLogicalIds, resources);
+        UnaryOperator<JsonNode> parameters = node -> resolveParameterRefs(node, expanded, parameterValues);
+        List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(samLogicalIds, resources, parameters);
         Map<String, String> generatedReferences = new LinkedHashMap<>();
         SamDeploymentPreferences deployments = new SamDeploymentPreferences(objectMapper, expanded);
         Map<String, List<String>> apiStageDependencies = new LinkedHashMap<>();
@@ -181,9 +189,9 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::HttpApi" -> {
-                    expandServerlessHttpApi(logicalId, mergeGlobals(globals, "HttpApi", properties),
-                            httpApiRoutes, expandedResources,
-                            node -> resolveParameterRefs(node, expanded, parameterValues));
+                    String stageId = expandServerlessHttpApi(logicalId, mergeGlobals(globals, "HttpApi", properties),
+                            httpApiRoutes, expandedResources, parameters, apiStageDependencies);
+                    generatedReferences.put(logicalId + ".Stage", stageId);
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::StateMachine" ->
@@ -210,6 +218,11 @@ class SamTransformProcessor {
         }
 
         apiStageDependencies.keySet().removeIf(template.path("Resources")::has);
+        apiStageDependencies.forEach((samStageId, stageIds) -> {
+            if (stageIds.size() == 1) {
+                generatedReferences.putIfAbsent(samStageId, stageIds.getFirst());
+            }
+        });
         if (!apiStageDependencies.isEmpty()) {
             rewriteResourceDependencies(expandedResources, id -> resolveApiStageDependency(id, apiStageDependencies));
         }
@@ -451,9 +464,17 @@ class SamTransformProcessor {
         return routes;
     }
 
-    /** @param event the properties of the event that declares the route */
+    /**
+     * @param path  {@link #DEFAULT_ROUTE} for the route of an event without a path and a method
+     * @param event the properties of the event that declares the route
+     */
     private record HttpApiRoute(String functionLogicalId, String eventId, String apiLogicalId, String path,
-                                String httpMethod, JsonNode event) {}
+                                String httpMethod, JsonNode event) {
+
+        String key() {
+            return DEFAULT_ROUTE.equals(path) ? path : httpMethod.toUpperCase(Locale.ROOT) + " " + path;
+        }
+    }
 
     /**
      * Collects HttpApi-typed Function events bound to an explicit {@code AWS::Serverless::HttpApi}
@@ -463,7 +484,8 @@ class SamTransformProcessor {
      * {@link #generateImplicitApi} are already split out from {@link #expandServerlessApi}'s
      * explicit-REST-API handling.
      */
-    private List<HttpApiRoute> collectHttpApiRoutes(List<String> samLogicalIds, JsonNode resources) {
+    private List<HttpApiRoute> collectHttpApiRoutes(List<String> samLogicalIds, JsonNode resources,
+                                                    UnaryOperator<JsonNode> parameters) {
         List<HttpApiRoute> routes = new ArrayList<>();
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
@@ -486,23 +508,29 @@ class SamTransformProcessor {
                 if (apiLogicalId == null) {
                     continue; // no explicit ApiId (implicit HttpApi) — not handled by this path
                 }
-                JsonNode pathNode = p.path("Path");
-                if (!pathNode.isString()) {
-                    continue; // needs a literal path; skip intrinsics (Ref/Fn::Sub)
+                JsonNode path = parameters.apply(p.path("Path"));
+                JsonNode method = parameters.apply(p.path("Method"));
+                if (!isTruthy(path) && !isTruthy(method)) {
+                    path = StringNode.valueOf(DEFAULT_ROUTE);
+                } else if (!path.isString()) {
+                    throw invalidResource(logicalId, "Event with id [" + entry.getKey()
+                            + "] is invalid. Property 'Path' should be a string.");
                 }
-                JsonNode methodNode = p.path("Method");
-                String method = methodNode.isString() ? JsonNodes.asText(methodNode) : "ANY";
-                routes.add(new HttpApiRoute(logicalId, entry.getKey(), apiLogicalId, JsonNodes.asText(pathNode),
-                        method, p));
+                String httpMethod = method.isString() && !ANY_METHOD.equalsIgnoreCase(JsonNodes.asText(method))
+                        ? JsonNodes.asText(method) : "ANY";
+                routes.add(new HttpApiRoute(logicalId, entry.getKey(), apiLogicalId, JsonNodes.asText(path),
+                        httpMethod, p));
             }
         }
         return routes;
     }
 
-    private void expandServerlessHttpApi(String logicalId, JsonNode properties,
-                                         List<HttpApiRoute> allRoutes, ObjectNode resources,
-                                         UnaryOperator<JsonNode> parameters) {
+    private String expandServerlessHttpApi(String logicalId, JsonNode properties, List<HttpApiRoute> allRoutes,
+                                           ObjectNode resources, UnaryOperator<JsonNode> parameters,
+                                           Map<String, List<String>> stageDependencies) {
         resources.remove(logicalId);
+        List<HttpApiRoute> routes = allRoutes.stream()
+                .filter(route -> logicalId.equals(route.apiLogicalId())).toList();
 
         ObjectNode apiDef = objectMapper.createObjectNode();
         apiDef.put("Type", "AWS::ApiGatewayV2::Api");
@@ -518,6 +546,7 @@ class SamTransformProcessor {
         // real AWS, us-east-1, create-change-set, it still expands to a bare
         // AWS::ApiGatewayV2::Api and its default stage, carrying no Body and no BodyS3Location.
         applyDefinitionSource(logicalId, properties, apiProps);
+        applyHttpApiSettings(logicalId, properties, parameters, apiProps);
         apiDef.set("Properties", apiProps);
         resources.set(logicalId, apiDef);
 
@@ -540,16 +569,26 @@ class SamTransformProcessor {
         stageDef.put("Type", "AWS::ApiGatewayV2::Stage");
         ObjectNode stageProps = objectMapper.createObjectNode();
         stageProps.set("ApiId", ref(logicalId));
-        stageProps.put("StageName", "$default");
+        JsonNode stageName = isTruthy(properties.path("StageName"))
+                ? properties.path("StageName").deepCopy() : StringNode.valueOf(DEFAULT_ROUTE);
+        stageProps.set("StageName", stageName);
         stageProps.put("AutoDeploy", true);
+        for (String field : List.of("AccessLogSettings", "DefaultRouteSettings", "StageVariables")) {
+            copyIfPresent(properties, field, stageProps);
+        }
+        JsonNode routeSettings = httpApiRouteSettings(logicalId, properties.path("RouteSettings"), routes);
+        if (isPropertyPresent(routeSettings)) {
+            stageProps.set("RouteSettings", routeSettings);
+        }
+        copyIfPresent(apiProps, "Tags", stageProps);
         stageDef.set("Properties", stageProps);
         resources.set(stageLogicalId, stageDef);
+        // Keep the deployed stage's identity while accepting the name SAM templates use for it.
+        stageDependencies.computeIfAbsent(samHttpApiStageId(logicalId, parameters.apply(stageName)),
+                ignored -> new ArrayList<>()).add(stageLogicalId);
 
         Set<JsonNode> opened = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (HttpApiRoute route : allRoutes) {
-            if (!logicalId.equals(route.apiLogicalId())) {
-                continue;
-            }
+        for (HttpApiRoute route : routes) {
             SamHttpApiAuth.Guard guard = auth.ofEvent(route.functionLogicalId(), route.eventId(), route.httpMethod(),
                     route.event().path("Auth"));
             JsonNode operation = httpApiOperation(body, route);
@@ -573,6 +612,100 @@ class SamTransformProcessor {
                     ref(route.functionLogicalId()), logicalId, invokedRoute(route), resources);
         }
         auth.guardOthers(body, opened);
+        return stageLogicalId;
+    }
+
+    /**
+     * The settings of the API besides its definition. SAM writes these into the definition in the template or the one
+     * it generates, and so refuses them for one in S3.
+     */
+    private void applyHttpApiSettings(String logicalId, JsonNode properties, UnaryOperator<JsonNode> parameters,
+                                      ObjectNode apiProps) {
+        copyIfPresent(properties, "FailOnWarnings", apiProps);
+        if (apiProps.has("BodyS3Location")) {
+            for (String property : List.of("CorsConfiguration", "DisableExecuteApiEndpoint", "Tags")) {
+                if (isTruthy(properties.path(property))) {
+                    throw invalidResource(logicalId, property
+                            + " works only with inline OpenApi specified in the 'DefinitionBody' property.");
+                }
+            }
+            return;
+        }
+        copyIfPresent(properties, "DisableExecuteApiEndpoint", apiProps);
+        if (isTruthy(properties.path("CorsConfiguration"))) {
+            apiProps.set("CorsConfiguration",
+                    httpApiCors(logicalId, properties.path("CorsConfiguration"), parameters));
+        }
+        JsonNode tags = properties.path("Tags");
+        if (isIntrinsicObject(tags)) {
+            apiProps.set("Tags", tags.deepCopy());
+        } else {
+            ObjectNode allTags = tags.isObject() ? (ObjectNode) tags.deepCopy() : objectMapper.createObjectNode();
+            apiProps.set("Tags", allTags.put("httpapi:createdBy", "SAM"));
+        }
+    }
+
+    /** SAM takes {@code true} for every origin, a string for the one allowed origin, or the settings themselves. */
+    private JsonNode httpApiCors(String logicalId, JsonNode cors, UnaryOperator<JsonNode> parameters) {
+        JsonNode value = parameters.apply(cors);
+        boolean origin = value.isString() || isIntrinsicObject(value) && !value.has("Fn::If");
+        if (origin || value.isBoolean()) {
+            ObjectNode settings = objectMapper.createObjectNode();
+            settings.putArray("AllowOrigins").add(origin ? cors.deepCopy() : StringNode.valueOf("*"));
+            return settings;
+        }
+        if (!value.isObject()) {
+            throw invalidResource(logicalId, "Invalid value for 'Cors' property.");
+        }
+        for (String key : value.has("Fn::If") ? List.<String>of() : value.propertyNames()) {
+            if (!CORS_PROPERTIES.contains(key)) {
+                throw invalidResource(logicalId, "Invalid key '" + key + "' for 'Cors' property.");
+            }
+        }
+        if (value.path("AllowCredentials").asBoolean(false) && value.path("AllowOrigins").size() == 1
+                && "*".equals(JsonNodes.asText(value.path("AllowOrigins").get(0)))) {
+            throw invalidResource(logicalId, "Unable to add Cors configuration because 'AllowCredentials' can not be "
+                    + "true when 'AllowOrigin' is \"'*'\" or not set.");
+        }
+        return cors.deepCopy();
+    }
+
+    /** The stage's settings of single routes, in which those of an event take precedence over the API's. */
+    private JsonNode httpApiRouteSettings(String logicalId, JsonNode declared, List<HttpApiRoute> routes) {
+        JsonNode settings = declared.deepCopy();
+        for (HttpApiRoute route : routes) {
+            JsonNode own = route.event().path("RouteSettings");
+            if (!isPropertyPresent(own)) {
+                continue;
+            }
+            if (!isPropertyPresent(settings)) {
+                settings = objectMapper.createObjectNode();
+            }
+            if (!own.isObject() || isIntrinsicObject(own)) {
+                throw invalidResource(route.functionLogicalId(), "Event with id [" + route.eventId()
+                        + "] is invalid. Property 'RouteSettings' should be a map.");
+            }
+            if (!settings.isObject() || isIntrinsicObject(settings)) {
+                throw invalidResource(logicalId, "Property 'RouteSettings' should be a map.");
+            }
+            ObjectNode target = settings.path(route.key()) instanceof ObjectNode existing
+                    ? existing : ((ObjectNode) settings).putObject(route.key());
+            own.properties().forEach(entry -> target.set(entry.getKey(), entry.getValue().deepCopy()));
+        }
+        return settings;
+    }
+
+    /** The logical ID SAM gives the stage, from its name once parameters are resolved. */
+    private static String samHttpApiStageId(String logicalId, JsonNode stageName) {
+        if (!stageName.isString()) {
+            return logicalId + "Stage";
+        }
+        String name = JsonNodes.asText(stageName);
+        if (DEFAULT_ROUTE.equals(name)) {
+            return logicalId + "ApiGatewayDefaultStage";
+        }
+        return ALPHANUMERIC.matcher(name).matches() ? logicalId + name + "Stage"
+                : logicalId + "Stage" + Digests.sha1Hex(name).substring(0, 10);
     }
 
     /** The logical ID of the authorizer resource called {@code name}, which is added when it isn't there yet. */
@@ -588,8 +721,7 @@ class SamTransformProcessor {
     /** The operation of a {@code DefinitionBody} that an event declares as well, or a node that is no object. */
     private JsonNode httpApiOperation(JsonNode definitionBody, HttpApiRoute route) {
         JsonNode pathItem = definitionBody.path("paths").path(route.path());
-        String operationName = "ANY".equalsIgnoreCase(route.httpMethod())
-                ? "x-amazon-apigateway-any-method" : route.httpMethod();
+        String operationName = "ANY".equalsIgnoreCase(route.httpMethod()) ? ANY_METHOD : route.httpMethod();
         return pathItem.isObject() ? fieldIgnoreCase(pathItem, operationName) : objectMapper.missingNode();
     }
 
@@ -599,15 +731,26 @@ class SamTransformProcessor {
      * Lambda integration only when the body does not already provide one.
      */
     private void mergeHttpApiRoute(ObjectNode operation, HttpApiRoute route) {
-        if (operation.path("x-amazon-apigateway-integration").isObject()) {
-            return;
+        JsonNode existing = operation.path("x-amazon-apigateway-integration");
+        ObjectNode integration;
+        if (existing.isObject()) {
+            integration = (ObjectNode) existing;
+        } else {
+            integration = operation.putObject("x-amazon-apigateway-integration");
+            integration.put("type", "aws_proxy");
+            integration.put("httpMethod", "POST");
+            integration.put("payloadFormatVersion", "2.0");
+            integration.set("uri", lambdaInvokeUri(route.functionLogicalId()));
         }
-        ObjectNode integration = objectMapper.createObjectNode();
-        integration.put("type", "aws_proxy");
-        integration.put("httpMethod", "POST");
-        integration.put("payloadFormatVersion", "2.0");
-        integration.set("uri", lambdaInvokeUri(route.functionLogicalId()));
-        operation.set("x-amazon-apigateway-integration", integration);
+        copyRenamed(route.event(), "TimeoutInMillis", integration, "timeoutInMillis");
+        if (isTruthy(route.event().path("PayloadFormatVersion"))) {
+            integration.set("payloadFormatVersion", versionText(route.event().path("PayloadFormatVersion")));
+        }
+    }
+
+    /** A version such as {@code 2.0}, which YAML reads as a number unless it is quoted, as text. */
+    static JsonNode versionText(JsonNode version) {
+        return version.isNumber() ? StringNode.valueOf(JsonNodes.asText(version)) : version.deepCopy();
     }
 
     private JsonNode fieldIgnoreCase(JsonNode node, String fieldName) {
@@ -629,18 +772,19 @@ class SamTransformProcessor {
         integProps.set("ApiId", ref(apiLogicalId));
         integProps.put("IntegrationType", "AWS_PROXY");
         integProps.set("IntegrationUri", lambdaInvokeUri(route.functionLogicalId()));
-        integProps.put("PayloadFormatVersion", "2.0");
+        JsonNode version = route.event().path("PayloadFormatVersion");
+        integProps.set("PayloadFormatVersion", isTruthy(version) ? versionText(version) : StringNode.valueOf("2.0"));
+        copyIfPresent(route.event(), "TimeoutInMillis", integProps);
         integDef.set("Properties", integProps);
         resources.set(integrationLogicalId, integDef);
 
-        String routeKey = route.httpMethod().toUpperCase() + " " + route.path();
         String routeLogicalId = uniqueId(
                 apiLogicalId + "Route" + sanitize(route.functionLogicalId()) + sanitize(route.path()), resources);
         ObjectNode routeDef = objectMapper.createObjectNode();
         routeDef.put("Type", "AWS::ApiGatewayV2::Route");
         ObjectNode routeProps = objectMapper.createObjectNode();
         routeProps.set("ApiId", ref(apiLogicalId));
-        routeProps.put("RouteKey", routeKey);
+        routeProps.put("RouteKey", route.key());
         ObjectNode join = objectMapper.createObjectNode();
         ArrayNode joinArgs = objectMapper.createArrayNode();
         joinArgs.add("/");
@@ -657,7 +801,10 @@ class SamTransformProcessor {
 
     /** What a route is called in the source ARN of its Lambda calls: any stage, and {@code *} for a path parameter. */
     private static String invokedRoute(HttpApiRoute route) {
-        String method = "ANY".equalsIgnoreCase(route.httpMethod()) ? "*" : route.httpMethod().toUpperCase();
+        if (DEFAULT_ROUTE.equals(route.path())) {
+            return "/*/*";
+        }
+        String method = "ANY".equalsIgnoreCase(route.httpMethod()) ? "*" : route.httpMethod().toUpperCase(Locale.ROOT);
         String path = route.path().length() > 1 && route.path().endsWith("/")
                 ? route.path().substring(0, route.path().length() - 1) : route.path();
         return "/*/" + method + PATH_PARAMETER.matcher(path).replaceAll("*");

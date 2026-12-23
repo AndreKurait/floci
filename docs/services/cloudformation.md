@@ -2072,6 +2072,20 @@ names, or else for the API's `DefaultAuthorizer`:
   `DefinitionUri` fail the template, as in SAM.
 - A Lambda authorizer needs a permission on its function. `EnableFunctionDefaultPermissions: true` adds it.
 
+The other [settings of the API](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-httpapi.html)
+apply as well:
+
+- `StageName` (`$default` without one), `StageVariables`, `AccessLogSettings`, `DefaultRouteSettings` and `RouteSettings`
+  go to the stage. The `RouteSettings` of an event take precedence over those of the API for its route.
+- `CorsConfiguration` takes the settings, one origin as a string, or `true` for every origin. Like `Tags` and
+  `DisableExecuteApiEndpoint`, it fails the template next to a `DefinitionUri`.
+- An event sets the `TimeoutInMillis` and `PayloadFormatVersion` of its integration. One without `Path` and `Method` is
+  the `$default` route.
+- `!Ref <ApiLogicalId>.Stage` and SAM's own
+  [logical ID of the stage](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-httpapi.html),
+  such as `<ApiLogicalId>ApiGatewayDefaultStage`, stand for the stage in `Ref` and `DependsOn`. The processed template
+  calls it `<ApiLogicalId>ApiDefaultStage`.
+
 ## Conditions
 
 Template `Conditions` are evaluated before provisioning. A resource whose `Condition` evaluates to

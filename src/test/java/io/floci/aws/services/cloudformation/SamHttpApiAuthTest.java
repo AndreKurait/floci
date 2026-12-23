@@ -49,7 +49,8 @@ class SamHttpApiAuthTest {
         assertEquals("AWS_IAM", route(resources, "GET /iam").path("AuthorizationType").asString());
         assertFalse(route(resources, "GET /iam").has("AuthorizerId"));
         assertEquals("CUSTOM", route(resources, "GET /custom").path("AuthorizationType").asString());
-        assertEquals("ApiLambdaAuthorizer", route(resources, "GET /custom").path("AuthorizerId").path("Ref").asString());
+        assertEquals("ApiLambdaAuthorizer",
+                route(resources, "GET /custom").path("AuthorizerId").path("Ref").asString());
         assertEquals("NONE", route(resources, "GET /open").path("AuthorizationType").asString());
     }
 

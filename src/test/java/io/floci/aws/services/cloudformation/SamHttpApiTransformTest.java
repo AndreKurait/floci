@@ -1,0 +1,156 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** What the settings of an {@code AWS::Serverless::HttpApi} and of the events bound to it expand into. */
+class SamHttpApiTransformTest {
+
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final SamTransformProcessor processor = new SamTransformProcessor(mapper);
+
+    @Test
+    void settingsReachTheApiAndItsStage() throws Exception {
+        JsonNode resources = expand("""
+                "StageName":{"Ref":"Name"},"StageVariables":{"table":{"Ref":"Name"}},
+                "AccessLogSettings":{"DestinationArn":"arn","Format":"$context.requestId"},
+                "DefaultRouteSettings":{"ThrottlingBurstLimit":5},"FailOnWarnings":true,
+                "RouteSettings":{"GET /a":{"ThrottlingBurstLimit":1,"ThrottlingRateLimit":2}},
+                "DisableExecuteApiEndpoint":true,"Tags":{"team":"api"},
+                "CorsConfiguration":{"AllowOrigins":["https://a.test"],"MaxAge":9}""", """
+                "A":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Api"},"Path":"/a","Method":"get",
+                  "TimeoutInMillis":900,"PayloadFormatVersion":1.0,"RouteSettings":{"ThrottlingBurstLimit":3}}},
+                "Rest":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Api"},
+                  "RouteSettings":{"DetailedMetricsEnabled":true}}}""");
+
+        JsonNode api = resources.at("/Api/Properties");
+        assertTrue(api.path("DisableExecuteApiEndpoint").asBoolean());
+        assertTrue(api.path("FailOnWarnings").asBoolean());
+        assertEquals("{\"team\":\"api\",\"httpapi:createdBy\":\"SAM\"}", api.path("Tags").toString());
+        assertEquals("{\"AllowOrigins\":[\"https://a.test\"],\"MaxAge\":9}", api.path("CorsConfiguration").toString());
+
+        JsonNode stage = resources.at("/ApiApiDefaultStage/Properties");
+        assertEquals("{\"Ref\":\"Name\"}", stage.path("StageName").toString());
+        assertEquals("{\"table\":{\"Ref\":\"Name\"}}", stage.path("StageVariables").toString());
+        assertEquals("$context.requestId", stage.at("/AccessLogSettings/Format").asString());
+        assertEquals(5, stage.at("/DefaultRouteSettings/ThrottlingBurstLimit").asInt());
+        assertEquals("{\"GET /a\":{\"ThrottlingBurstLimit\":3,\"ThrottlingRateLimit\":2},"
+                + "\"$default\":{\"DetailedMetricsEnabled\":true}}", stage.path("RouteSettings").toString());
+        assertEquals(api.path("Tags"), stage.path("Tags"));
+
+        assertEquals(900, resources.at("/ApiIntegrationFn/Properties/TimeoutInMillis").asInt());
+        assertEquals("\"1.0\"", resources.at("/ApiIntegrationFn/Properties/PayloadFormatVersion").toString());
+        assertEquals("\"2.0\"", resources.at("/ApiIntegrationFn2/Properties/PayloadFormatVersion").toString());
+        assertEquals("GET /a", resources.at("/ApiRouteFnA/Properties/RouteKey").asString());
+        assertEquals("$default", resources.at("/ApiRouteFnDefault/Properties/RouteKey").asString());
+        assertTrue(resources.at("/FnHttpApiPermissionApi2/Properties/SourceArn/Fn::Sub/0").asString()
+                .endsWith("${__ApiId__}/*/*"));
+    }
+
+    @Test
+    void anApiWithoutSettingsKeepsTheDefaultStage() throws Exception {
+        JsonNode resources = expand("\"Name\":\"api\"", "");
+
+        JsonNode stage = resources.at("/ApiApiDefaultStage/Properties");
+        assertEquals("$default", stage.path("StageName").asString());
+        assertEquals("[\"ApiId\",\"StageName\",\"AutoDeploy\",\"Tags\"]",
+                mapper.valueToTree(stage.propertyNames()).toString());
+        assertEquals("{\"httpapi:createdBy\":\"SAM\"}", resources.at("/Api/Properties/Tags").toString());
+        assertFalse(resources.at("/Api/Properties").has("CorsConfiguration"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "\"StageName\":\"prod\" | ApiprodStage",
+        "\"StageName\":{\"Ref\":\"Name\"} | ApiliveStage",
+        "\"StageName\":\"my-stage\" | ApiStagea9d64949ee",
+        "\"StageName\":{\"Fn::Sub\":\"${AWS::StackName}\"} | ApiStage",
+        "\"Name\":\"api\" | ApiApiGatewayDefaultStage",
+    })
+    void theStageAnswersToTheNamesSamGivesIt(String properties, String samId) throws Exception {
+        JsonNode resources = processor.expandSamTemplate(mapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Parameters":{"Name":{"Type":"String"}},"Resources":{
+                  "Api":{"Type":"AWS::Serverless::HttpApi","Properties":{%s}},
+                  "Mapping":{"Type":"AWS::ApiGatewayV2::ApiMapping","DependsOn":"%s","Properties":{
+                    "Stage":{"Ref":"Api.Stage"},"ApiMappingKey":{"Ref":"%s"}}}}}
+                """.formatted(properties, samId, samId)), Map.of("Name", "live")).path("Resources");
+
+        assertEquals("ApiApiDefaultStage", resources.at("/Mapping/DependsOn").asString());
+        assertEquals("ApiApiDefaultStage", resources.at("/Mapping/Properties/Stage/Ref").asString());
+        assertEquals("ApiApiDefaultStage", resources.at("/Mapping/Properties/ApiMappingKey/Ref").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "true | {\"AllowOrigins\":[\"*\"]}",
+        "\"https://a.test\" | {\"AllowOrigins\":[\"https://a.test\"]}",
+        "{\"Ref\":\"Name\"} | {\"AllowOrigins\":[{\"Ref\":\"Name\"}]}",
+        "{\"Fn::If\":[\"On\",{\"MaxAge\":1},{\"MaxAge\":2}]} | {\"Fn::If\":[\"On\",{\"MaxAge\":1},{\"MaxAge\":2}]}",
+    })
+    void corsTakesTheShortForms(String cors, String expected) throws Exception {
+        assertEquals(expected, expand("\"CorsConfiguration\":" + cors, "")
+                .at("/Api/Properties/CorsConfiguration").toString());
+    }
+
+    @Test
+    void anEventSetsWhatItAsksForOnTheOperationItIsMergedInto() throws Exception {
+        JsonNode resources = expand("""
+                "DefinitionBody":{"openapi":"3.0.1","paths":{"/a":{"get":{}},
+                  "$default":{"x-amazon-apigateway-any-method":{}}}}""", """
+                "A":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Api"},"Path":"/a","Method":"GET",
+                  "TimeoutInMillis":{"Ref":"Name"},"PayloadFormatVersion":"1.0"}},
+                "Rest":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Api"}}}""");
+
+        JsonNode paths = resources.at("/Api/Properties/Body/paths");
+        JsonNode integration = paths.at("/~1a/get/x-amazon-apigateway-integration");
+        assertEquals("Name", integration.at("/timeoutInMillis/Ref").asString());
+        assertEquals("1.0", integration.path("payloadFormatVersion").asString());
+        assertEquals("aws_proxy", paths.path("$default").path("x-amazon-apigateway-any-method")
+                .path("x-amazon-apigateway-integration").path("type").asString());
+        assertFalse(resources.has("ApiRouteFnDefault"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "\"DefinitionUri\":\"s3://b/k\",\"CorsConfiguration\":true | | CorsConfiguration works only with inline",
+        "\"DefinitionUri\":\"s3://b/k\",\"Tags\":{\"a\":\"b\"} | | Tags works only with inline",
+        "\"DefinitionUri\":\"s3://b/k\",\"DisableExecuteApiEndpoint\":true | | DisableExecuteApiEndpoint works only",
+        "\"CorsConfiguration\":{\"AllowOrigin\":\"*\"} | | Invalid key 'AllowOrigin' for 'Cors'",
+        "\"CorsConfiguration\":[\"*\"] | | Invalid value for 'Cors'",
+        "\"CorsConfiguration\":{\"AllowOrigins\":[\"*\"],\"AllowCredentials\":true} | | 'AllowCredentials' can not be",
+        "\"RouteSettings\":{\"Fn::If\":[\"On\",{},{}]} | \"RouteSettings\":{\"ThrottlingBurstLimit\":1} "
+                + "| Property 'RouteSettings' should be a map",
+        "\"Name\":\"a\" | \"RouteSettings\":\"none\" | [E] is invalid. Property 'RouteSettings' should be a map",
+        "\"Name\":\"a\" | \"Path\":{\"Fn::Sub\":\"/${AWS::Region}\"} | [E] is invalid. Property 'Path' should be a",
+    })
+    void whatSamCannotApplyIsRefused(String api, String event, String message) {
+        String properties = event == null ? "\"Path\":\"/e\"" : event.contains("Path") ? event
+                : "\"Path\":\"/e\"," + event;
+        AwsException refused = assertThrows(AwsException.class, () -> expand(api,
+                "\"E\":{\"Type\":\"HttpApi\",\"Properties\":{\"ApiId\":{\"Ref\":\"Api\"},\"Method\":\"GET\","
+                        + properties + "}}"));
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains(message), refused.getMessage());
+    }
+
+    private JsonNode expand(String apiProperties, String events) throws Exception {
+        return processor.expandSamTemplate(mapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Parameters":{"Name":{"Type":"String"}},"Resources":{
+                  "Api":{"Type":"AWS::Serverless::HttpApi","Properties":{%s}},
+                  "Fn":{"Type":"AWS::Serverless::Function","Properties":{"Runtime":"python3.12",
+                    "Handler":"index.handler","InlineCode":"def handler(e,c): return {}","Events":{%s}}}}}
+                """.formatted(apiProperties, events)), Map.of("Name", "live")).path("Resources");
+    }
+}

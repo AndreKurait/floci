@@ -253,9 +253,8 @@ final class SamHttpApiAuth {
         Map<String, JsonNode> settings = new LinkedHashMap<>();
         settings.put("authorizerUri", SamTransformProcessor.lambdaInvokeUri(mapper, "AuthorizerArn",
                 authorizer.path("FunctionArn").deepCopy()));
-        JsonNode version = authorizer.path("AuthorizerPayloadFormatVersion");
-        settings.put("authorizerPayloadFormatVersion", version.isNumber()
-                ? mapper.getNodeFactory().stringNode(JsonNodes.asText(version)) : version.deepCopy());
+        settings.put("authorizerPayloadFormatVersion",
+                SamTransformProcessor.versionText(authorizer.path("AuthorizerPayloadFormatVersion")));
         if (SamTransformProcessor.isTruthy(authorizer.path("EnableSimpleResponses"))) {
             settings.put("enableSimpleResponses", authorizer.path("EnableSimpleResponses").deepCopy());
         }

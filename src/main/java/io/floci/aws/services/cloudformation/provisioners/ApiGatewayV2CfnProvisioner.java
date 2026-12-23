@@ -62,6 +62,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String STAGE = "AWS::ApiGatewayV2::Stage";
     private static final String DEPLOYMENT = "AWS::ApiGatewayV2::Deployment";
     private static final String VPC_LINK = "AWS::ApiGatewayV2::VpcLink";
+    private static final String DEFAULT_ROUTE = "$default";
 
     private static final String AUTHORIZER_SNAPSHOT = CfnRollback.API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
     private static final String API_SNAPSHOT = CfnRollback.API_GATEWAY_V2_API_UPDATE_SNAPSHOT_ATTR;
@@ -658,7 +659,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     }
 
                     Map<String, Object> routeRequest = new HashMap<>();
-                    routeRequest.put("routeKey", openApiRouteKey(method, routePrefix + pathEntry.getKey()));
+                    routeRequest.put("routeKey", DEFAULT_ROUTE.equals(pathEntry.getKey()) ? DEFAULT_ROUTE
+                            : openApiRouteKey(method, routePrefix + pathEntry.getKey()));
                     applyOpenApiRouteSecurity(body, operation.getValue(), pathEntry.getKey(), method,
                             authorizers, routeRequest);
                     JsonNode integration = operation.getValue().path("x-amazon-apigateway-integration");
@@ -675,6 +677,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                                     "payloadFormatVersion");
                             putOpenApiIntegrationValue(integrationRequest, "integrationSubtype", integration,
                                     "integrationSubtype");
+                            JsonNode timeout = integration.path("timeoutInMillis");
+                            if (!timeout.isMissingNode() && !timeout.isNull()) {
+                                integrationRequest.put("timeoutInMillis", openApiTimeout(timeout));
+                            }
                             JsonNode requestParameters = integration.path("requestParameters");
                             if (requestParameters.isObject() && !requestParameters.isEmpty()) {
                                 integrationRequest.put("requestParameters",
@@ -1120,6 +1126,14 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         String routeMethod = "x-amazon-apigateway-any-method".equals(method) ? "ANY"
                 : method.toUpperCase(Locale.ROOT);
         return routeMethod + " " + path;
+    }
+
+    private static int openApiTimeout(JsonNode timeout) {
+        try {
+            return Integer.parseInt(JsonNodes.asText(timeout));
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", "timeoutInMillis must be an integer", 400);
+        }
     }
 
     private static void putOpenApiIntegrationValue(Map<String, Object> request, String requestKey,

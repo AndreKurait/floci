@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -111,6 +112,76 @@ class SamHttpApiIntegrationTest {
         given().get("/execute-api/" + apiId + "/$default/scoped").then().statusCode(401);
         given().get("/execute-api/" + apiId + "/$default/signed").then().statusCode(403);
         given().get("/execute-api/" + apiId + "/$default/signed-too").then().statusCode(403);
+    }
+
+    @Test
+    void settingsFollowTheTemplate() {
+        deploy("CreateStack", settingsTemplate("https://a.test", 900, true), "CREATE_COMPLETE");
+        String apiId = apiId();
+        assertSettings(apiId, "https://a.test", 900, true);
+
+        deploy("UpdateStack", settingsTemplate("https://b.test", 1200, false), "UPDATE_COMPLETE");
+        assertSettings(apiId, "https://b.test", 1200, false);
+    }
+
+    private String settingsTemplate(String origin, int number, boolean disabled) {
+        return """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Api:
+                    Type: AWS::Serverless::HttpApi
+                    Properties:
+                      Name: %1$s
+                      StageName: live
+                      StageVariables: {number: '%3$d'}
+                      DefaultRouteSettings: {ThrottlingBurstLimit: %3$d}
+                      RouteSettings: {GET /items: {ThrottlingRateLimit: 5}}
+                      CorsConfiguration: {AllowOrigins: ['%2$s'], AllowMethods: [GET], MaxAge: %3$d}
+                      DisableExecuteApiEndpoint: %4$s
+                      Tags: {number: '%3$d'}
+                      DefinitionBody:
+                        openapi: 3.0.1
+                        info: {title: api, version: '1.0'}
+                        paths: {/documented: {get: {}}}
+                  Handler:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      Runtime: python3.12
+                      Handler: index.handler
+                      InlineCode: 'def handler(e,c): return {}'
+                      Events:
+                        Documented: {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: /documented, Method: GET,
+                          TimeoutInMillis: %3$d, PayloadFormatVersion: 1.0}}
+                        Item: {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: /items, Method: GET,
+                          TimeoutInMillis: %3$d, PayloadFormatVersion: 1.0,
+                          RouteSettings: {ThrottlingBurstLimit: %3$d}}}
+                        Rest: {Type: HttpApi, Properties: {ApiId: !Ref Api}}
+                Outputs:
+                  Stage: {Value: !Ref Api.Stage}
+                """.formatted(stackName, origin, number, disabled);
+    }
+
+    private static void assertSettings(String apiId, String origin, int number, boolean disabled) {
+        JsonPath api = get("/v2/apis/" + apiId);
+        assertEquals(List.of(origin), api.getList("corsConfiguration.allowOrigins"));
+        assertEquals(number, api.getInt("corsConfiguration.maxAge"));
+        assertEquals(disabled, api.getBoolean("disableExecuteApiEndpoint"));
+        assertEquals(Map.of("number", "" + number, "httpapi:createdBy", "SAM"), api.getMap("tags"));
+
+        JsonPath stage = get("/v2/apis/" + apiId + "/stages/live");
+        assertEquals(Map.of("number", "" + number), stage.getMap("stageVariables"));
+        assertEquals(number, stage.getInt("defaultRouteSettings.throttlingBurstLimit"));
+        assertEquals(number, stage.getInt("routeSettings.'GET /items'.throttlingBurstLimit"));
+        assertEquals(5, stage.getInt("routeSettings.'GET /items'.throttlingRateLimit"));
+        assertEquals(api.getMap("tags"), stage.getMap("tags"));
+
+        for (String routeKey : List.of("GET /documented", "GET /items")) {
+            JsonPath integration = get("/v2/apis/" + apiId + "/" + routeValue(apiId, routeKey, "target"));
+            assertEquals(number, integration.getInt("timeoutInMillis"), routeKey);
+            assertEquals("1.0", integration.getString("payloadFormatVersion"), routeKey);
+        }
+        assertNotNull(routeValue(apiId, "$default", "target"));
     }
 
     private void deploy(String action, String template, String status) {
