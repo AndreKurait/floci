@@ -35,11 +35,6 @@ final class DynamoDbS3InputReader {
     private final S3Service s3Service;
     private final DynamoDbS3Access.Requests access;
 
-    /** Reads the caller's own buckets, and checks no permission of the caller's. */
-    DynamoDbS3InputReader(S3Service s3Service) {
-        this(s3Service, DynamoDbS3Access.unchecked(s3Service));
-    }
-
     DynamoDbS3InputReader(S3Service s3Service, DynamoDbS3Access.Requests access) {
         this.s3Service = s3Service;
         this.access = access;

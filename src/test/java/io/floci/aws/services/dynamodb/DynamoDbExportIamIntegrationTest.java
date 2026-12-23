@@ -183,11 +183,6 @@ class DynamoDbExportIamIntegrationTest extends DynamoDbS3IamTestSupport {
                 description -> description.exportStatus() != ExportStatus.IN_PROGRESS);
     }
 
-    private List<String> keys(String account, String bucket) {
-        return s3(account, s3 -> s3.listObjectsV2(r -> r.bucket(bucket))).contents().stream()
-                .map(object -> object.key()).toList();
-    }
-
     private String grants(AwsCredentials caller, String bucket) {
         return ACTIONS.stream().map(action -> grant(caller, "Allow", action, bucket)).collect(Collectors.joining(","));
     }

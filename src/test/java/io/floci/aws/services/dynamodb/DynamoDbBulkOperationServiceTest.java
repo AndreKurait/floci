@@ -50,7 +50,8 @@ class DynamoDbBulkOperationServiceTest {
     void listReturnsTheMostRecentFirstInPages() {
         List<String> started = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
-            started.add(service.start(startRequest("Ordered" + i), REGION, record -> { }).getBulkOperationArn());
+            started.add(service.start(startRequest("Ordered" + i), REGION, record -> { },
+                    DynamoDbS3Access.unchecked(null)).getBulkOperationArn());
             clock.advance(Duration.ofMillis(1));
         }
 

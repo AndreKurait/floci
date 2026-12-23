@@ -32,7 +32,7 @@ import java.util.Map;
  *   accounts, so finding the bucket does not depend on the ambient account.
  *   {@code S3PresignedPostBucketPolicyAccountContextIntegrationTest},
  *   {@code LambdaLayerS3ReadIamIntegrationTest}, {@code DynamoDbImportIamIntegrationTest},
- *   {@code DynamoDbExportIamIntegrationTest} and
+ *   {@code DynamoDbExportIamIntegrationTest}, {@code DynamoDbBulkOperationIamIntegrationTest} and
  *   {@code AccountRootAcrossAccountsEnforcementIntegrationTest}, which use another account's bucket, rely on
  *   it.</li>
  *   <li>{@code floci.services.ec2.image-catalog-path} names
@@ -48,7 +48,7 @@ import java.util.Map;
  * </ul>
  *
  * <p>Each service setting is inert for the other classes: none of them calls RDS, DocumentDB or DSQL
- * or runs a function, the only S3 call outside the S3, layer, import and export classes is the function's ListBuckets in
+ * or runs a function, the only S3 call outside the S3, layer, import, export and bulk classes is the function's ListBuckets in
  * {@code LambdaExecutionRoleDockerIntegrationTest}, which its execution role denies whichever way
  * bucket names resolve, and only the kubelet class launches an instance or looks up an image.
  *

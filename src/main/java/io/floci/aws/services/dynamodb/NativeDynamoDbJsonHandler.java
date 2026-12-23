@@ -319,7 +319,7 @@ public class NativeDynamoDbJsonHandler {
             case "DescribeImport" -> handleDescribeImport(request, region);
             case "ListImports" -> handleListImports(request, region);
             case "StartBulkPutItems" -> bulkOperationResponse(
-                    bulkOperations.start(request, region, this::requireValidBulkRecord));
+                    bulkOperations.start(request, region, this::requireValidBulkRecord, s3Access.as(caller, region)));
             case "DescribeBulkOperation" -> bulkOperationResponse(bulkOperations.describe(request, region));
             case "ListBulkOperations" -> handleListBulkOperations(request, region);
             case "CancelBulkOperation" -> handleCancelBulkOperation(request, region);

@@ -13,10 +13,12 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
 
 import java.net.URI;
+import java.util.List;
 import java.util.function.Function;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -42,6 +44,11 @@ abstract class DynamoDbS3IamTestSupport {
         s3(account, s3 -> s3.createBucket(r -> r.bucket(bucket)));
         cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), auth(account, "s3"), bucket));
         return bucket;
+    }
+
+    List<String> keys(String account, String bucket) {
+        return s3(account, s3 -> s3.listObjectsV2(r -> r.bucket(bucket))).contents().stream()
+                .map(S3Object::key).toList();
     }
 
     /** The ARN of a customer managed key of the account. */

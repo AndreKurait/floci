@@ -25,9 +25,12 @@ import java.util.function.Supplier;
  * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html).
  * ExportTableToPointInTime writes: "You can export your table data to any Amazon S3 bucket you have permission to write
  * to", for which the caller's policy "needs to allow" {@link #EXPORT}
- * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html). Both take the use of
- * the AWS KMS key an object is encrypted with. The caller's policies and the bucket's decide together, as they do for
- * the caller's own request. With IAM enforcement off nothing is checked.
+ * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html). StartBulkPutItems
+ * reads as an import does and writes its output with {@link #BULK_OUTPUT}, all "with the credentials of the IAM principal
+ * that calls StartBulkPutItems"
+ * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Output.html). Each takes the use of the
+ * AWS KMS key an object is encrypted with. The caller's policies and the bucket's decide together, as they do for the
+ * caller's own request. With IAM enforcement off nothing is checked.
  */
 @ApplicationScoped
 public class DynamoDbS3Access {
@@ -37,6 +40,8 @@ public class DynamoDbS3Access {
     private static final String GET_OBJECT = "s3:GetObject";
     /** The actions an export needs on each object it writes. */
     static final List<String> EXPORT = List.of("s3:PutObject", "s3:AbortMultipartUpload", "s3:PutObjectAcl");
+    /** The actions a bulk operation needs on its manifest and its reports. */
+    static final List<String> BULK_OUTPUT = List.of("s3:PutObject", "s3:AbortMultipartUpload");
 
     private final IamEnforcementFilter enforcement;
     private final RoleResourceAccessAuthorizer roleAccess;

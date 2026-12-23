@@ -855,6 +855,14 @@ input object (`inputSourceArn`, `fileProcessingStatus`, `processedRanges` of rec
 gzipped JSON Lines under `<account>:<operation id>-0/output/errors/` and `.../condition-check-failures/`, written only
 when they hold a record.
 
+With IAM enforcement on, the operation uses S3
+["with the credentials of the IAM principal"](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Output.html)
+that started it, which needs [`s3:ListBucket` and `s3:GetObject`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
+on the input, `s3:PutObject` and `s3:AbortMultipartUpload` on the output, and the use of the KMS keys the objects are
+encrypted with. Its policies and the buckets' decide together, and another account's bucket needs a grant in both and
+`S3BucketOwner` naming that account. A refusal ends the operation as `FAILED` with the code `S3AccessDenied`, and what was
+written to the table before it stays.
+
 A table takes one operation at a time (`ResourceInUseException`), and an account runs at most five per performance
 tier in a Region (`LimitExceededException`). A `ClientToken` reused within 8 hours returns the same operation, or
 `IdempotentParameterMismatchException` with other parameters. `CancelBulkOperation` answers `CANCELLING`; the
@@ -869,8 +877,7 @@ operations before it clears them.
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted;
 `ION` and `ZSTD` are rejected with a `ValidationException`. `MaxWriteRequestUnits` and `PerformanceTier` are stored
 and reported but do not change how fast Floci writes. `BulkOperationUsage` is not reported. The object count, object
-size and total size quotas are not enforced, and global tables are not refused. With IAM enforcement on, the caller's
-own `s3:GetObject`, `s3:ListBucket` and `s3:PutObject` permissions are not checked. Reports are written once, when the
+size and total size quotas are not enforced, and global tables are not refused. Reports are written once, when the
 operation ends, instead of while it runs.
 
 ## Replica auto scaling
