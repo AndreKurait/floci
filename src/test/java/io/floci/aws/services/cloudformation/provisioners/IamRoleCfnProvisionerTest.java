@@ -1005,29 +1005,39 @@ class IamRoleCfnProvisionerTest {
         verify(iam, never()).putRolePermissionsBoundary(anyString(), anyString(), any());
     }
 
-    // {"Fn::If": [cond, arn, {"Ref": "AWS::NoValue"}]} resolves to "" (CDK bootstrap's
-    // CloudFormationExecutionRole), which must mean "no boundary", not a policy named "".
+    // {"Fn::If": [cond, arn, {"Ref": "AWS::NoValue"}]}, as in CDK bootstrap's CloudFormationExecutionRole.
     @Test
-    void createTreatsABlankPermissionsBoundaryAsAbsent() {
+    void createWithoutAValueForThePermissionsBoundarySetsNone() {
         stubCreate("app-role");
 
         provisioner.provision(resource(), props("""
-                {"RoleName": "app-role", "PermissionsBoundary": ""}
-                """), ctx());
+                {"RoleName": "app-role", "PermissionsBoundary": {"Ref": "AWS::NoValue"}}
+                """), ProvisionContexts.standalone(null, null));
 
         verify(iam).createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), isNull());
     }
 
     @Test
-    void updateTreatsABlankPermissionsBoundaryAsDropped() {
+    void updateWithoutAValueForThePermissionsBoundaryRemovesIt() {
         StackResource r = adoptExistingRole(BOUNDARY_OLD);
 
         provisioner.provision(r, props("""
-                {"RoleName": "app-role", "PermissionsBoundary": ""}
-                """), ctx());
+                {"RoleName": "app-role", "PermissionsBoundary": {"Ref": "AWS::NoValue"}}
+                """), ProvisionContexts.standalone(null, null));
 
         verify(iam).deleteRolePermissionsBoundary("app-role", "AROAapp-role");
         verify(iam, never()).putRolePermissionsBoundary(anyString(), anyString(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"\"", "\" \"", "null"})
+    void anEmptyPermissionsBoundaryIsRefusedBeforeTouchingIam(String boundary) {
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
+                props("{\"RoleName\":\"app-role\",\"PermissionsBoundary\":" + boundary + "}"),
+                ProvisionContexts.standalone(null, null)));
+
+        assertEquals("AWS::IAM::Role PermissionsBoundary must not be empty.", failure.getMessage());
+        verifyNoInteractions(iam);
     }
 
     @Test

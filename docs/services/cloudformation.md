@@ -73,6 +73,11 @@ Generated Ed25519 keys and PPK output are currently rejected before any resource
 created. The CloudFormation strict unsupported-resource policy remains enabled by
 callers that require it.
 
+## IAM permissions boundary
+
+A `PermissionsBoundary` of an `AWS::IAM::Role` or `AWS::IAM::User` that resolves to an empty value, such as a `Ref` to
+a parameter without one, fails the resource instead of making it without its boundary. `AWS::NoValue` means none.
+
 ## IAM role session duration
 
 `AWS::IAM::Role` applies `MaxSessionDuration` on creation and update, including

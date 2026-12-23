@@ -93,8 +93,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         }
         IamRequestShapes.check("UpdateRole", durationParams);
         List<String> managedPolicyArns = ctx.resolveStringList(props, "ManagedPolicyArns");
-        // Blank means absent: Fn::If with Ref AWS::NoValue resolves to "" (CDK bootstrap does this).
-        String templateBoundary = ctx.resolveOrDefault(props, "PermissionsBoundary", null);
+        String templateBoundary = ctx.resolveOptionalLimit(props, "PermissionsBoundary", "AWS::IAM::Role");
         // A stack a delegation created caps every role it provisions, the guide limiting roles
         // "created or managed through temporary access". The cap is the customer's registration
         // rather than a choice of the template, so it wins over a boundary the template names, the
