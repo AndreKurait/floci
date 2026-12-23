@@ -19,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -47,6 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
@@ -1736,6 +1738,55 @@ class WarmPoolTest {
         } finally {
             pool.shutdown();
         }
+    }
+
+    /** Such a start lets every other launch go first, so the one a call makes for itself is there sooner. */
+    @Test
+    void aCallDoesNotWaitForAnEnvironmentThatStartsInTheBackground() throws Exception {
+        WarmPool pool = buildPool();
+        pool.init();
+        CountDownLatch initialized = new CountDownLatch(1);
+        ContainerHandle background = initializing("cid-background", initialized);
+        ContainerHandle own = new ContainerHandle("cid-own", "snap-fn", null, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(background, own);
+        LambdaFunction version = scopedFunction("111111111111", "us-east-1", "7");
+        try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Boolean> start = threads.submit(() -> pool.initializeInBackground(version, 5000));
+            verify(background.getRuntimeApiServer(), timeout(5000)).awaitInitialization(5000);
+
+            assertSame(own, threads.submit(() -> pool.acquire(version)).get(5, TimeUnit.SECONDS));
+            pool.keepOwn(own);
+            assertFalse(pool.startsInBackground());
+
+            initialized.countDown();
+            assertTrue(start.get(5, TimeUnit.SECONDS));
+            assertEquals(ContainerState.WARM, background.getState());
+        } finally {
+            initialized.countDown();
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void whatStartsInTheBackgroundIsDroppedOnceNobodyWantsItOrThePoolStops() {
+        ProvisionedConcurrencyPool provisioned = mock(ProvisionedConcurrencyPool.class);
+        BackgroundLaunches background = mock(BackgroundLaunches.class);
+        when(provisioned.background()).thenReturn(background);
+        WarmPool pool = buildPool(Optional.empty(), 0, provisioned, 15);
+        pool.init();
+        AtomicBoolean unwanted = new AtomicBoolean();
+        assertTrue(pool.startsInBackground());
+
+        pool.inBackground(() -> { }, unwanted::get);
+
+        ArgumentCaptor<BooleanSupplier> outdated = ArgumentCaptor.forClass(BooleanSupplier.class);
+        verify(background).submit(any(), outdated.capture(), any());
+        assertFalse(outdated.getValue().getAsBoolean());
+        unwanted.set(true);
+        assertTrue(outdated.getValue().getAsBoolean());
+        unwanted.set(false);
+        pool.shutdown();
+        assertTrue(outdated.getValue().getAsBoolean());
     }
 
     @Test

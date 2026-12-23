@@ -16,6 +16,8 @@ import io.floci.core.storage.InMemoryStorage;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.file.Path;
@@ -26,13 +28,17 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -154,6 +160,36 @@ class LambdaSnapStartInitTest {
         assertEquals("1", environment.getValue().getVersion());
         assertEquals("snap-pending", environment.getValue().getFunctionName());
         assertEquals(130_000L, timeoutMs.getValue());
+    }
+
+    /** With provisioned-concurrency-in-background nobody waits for the environment, however its init ends. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void versionIsActiveAtOnceWhenItsEnvironmentStartsInTheBackground(boolean initializes) throws Exception {
+        when(warmPool.startsInBackground()).thenReturn(true);
+        if (!initializes) {
+            when(warmPool.initializeInBackground(any(), anyLong()))
+                    .thenThrow(new ExecutionException(new IllegalStateException("Lambda runtime initialization failed")));
+        }
+        service.createFunction(REGION, request("snap-background", true));
+
+        LambdaFunction published = service.publishVersion(REGION, "snap-background", null);
+
+        assertEquals("Active", published.getState());
+        ArgumentCaptor<Runnable> start = ArgumentCaptor.forClass(Runnable.class);
+        ArgumentCaptor<BooleanSupplier> outdated = ArgumentCaptor.forClass(BooleanSupplier.class);
+        verify(warmPool).inBackground(start.capture(), outdated.capture());
+        verify(warmPool, never()).initializeInBackground(any(), anyLong());
+        assertFalse(outdated.getValue().getAsBoolean());
+
+        start.getValue().run();
+
+        verify(warmPool).initializeInBackground(argThat(fn -> "1".equals(fn.getVersion())), eq(130_000L));
+        verify(warmPool, never()).initializeEnvironment(any(), anyLong());
+        assertEquals("Active", stored("snap-background", "1").getState());
+        assertNull(stored("snap-background", "1").getStateReasonCode());
+        service.deleteFunction(REGION, "snap-background");
+        assertTrue(outdated.getValue().getAsBoolean());
     }
 
     @Test

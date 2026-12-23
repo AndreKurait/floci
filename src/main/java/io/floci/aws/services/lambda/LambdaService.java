@@ -3622,7 +3622,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setRuntimeVersionArn(runtimeConfiguration.runtimeVersionArn());
 
             boolean initializesEnvironment = snapStartInitializesEnvironment(snapshot);
-            if (initializesEnvironment) {
+            // Nobody waits for an environment that starts in the background, so its version is Active at once.
+            boolean inBackground = initializesEnvironment && warmPool.startsInBackground();
+            if (initializesEnvironment && !inBackground) {
                 snapshot.setState(STATE_PENDING);
                 snapshot.setStateReasonCode("Creating");
                 snapshot.setStateReason("The function is being created.");
@@ -3635,7 +3637,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             LOG.infov("Published version {0} for function {1}", version, functionName);
             if (initializesEnvironment) {
                 String lockKey = fn.getFunctionArn();
-                SNAP_START_INIT_THREADS.execute(() -> initializeSnapStartVersion(region, snapshot, lockKey));
+                Runnable initialization = () -> initializeSnapStartVersion(region, snapshot, lockKey);
+                if (inBackground) {
+                    warmPool.inBackground(initialization, () -> functionStore.getForAccount(ownerAccount(snapshot), region,
+                            snapshot.getFunctionName(), snapshot.getVersion()).isEmpty());
+                } else {
+                    SNAP_START_INIT_THREADS.execute(initialization);
+                }
             }
             warmPool.deployed(snapshot, snapshot.getVersion());
             return snapshot;
@@ -3660,16 +3668,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * Runs the init of a freshly published SnapStart version and settles its state: Active when the
      * init finished or when this emulator could not start an environment (the Docker budget for
      * Lambda is full, Docker is unreachable), Failed when the function's own init failed or timed
-     * out. The environment stays idle in the warm pool for the version's first invocation.
+     * out. The environment stays idle in the warm pool for the version's first invocation. A version that is Active
+     * already, because its environment starts in the background, stays so.
      */
     private void initializeSnapStartVersion(String region, LambdaFunction version, String lockKey) {
         String accountId = ownerAccount(version);
         long timeoutMs = Math.max(SNAP_START_MIN_INIT_WAIT_SECONDS, version.getTimeout()) * 1000L;
+        boolean pending = STATE_PENDING.equals(version.getState());
         String state = STATE_ACTIVE;
         String reasonCode = null;
         String reason = null;
         try {
-            RequestScopes.callAsChecked(accountId, region, () -> warmPool.initializeEnvironment(version, timeoutMs));
+            RequestScopes.callAsChecked(accountId, region, () -> pending
+                    ? warmPool.initializeEnvironment(version, timeoutMs)
+                    : warmPool.initializeInBackground(version, timeoutMs));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             LOG.infov("Interrupted while initializing version {0} of function {1}",
@@ -3702,6 +3714,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 LOG.warnv(e, "Could not start an environment for version {0} of function {1}",
                         version.getVersion(), version.getFunctionName());
             }
+        }
+        if (!pending && STATE_FAILED.equals(state)) {
+            LOG.warnv("The environment that started ahead for version {0} of function {1} did not initialize: {2}",
+                    version.getVersion(), version.getFunctionName(), reason);
         }
         if (!settleSnapStartVersion(lockKey, accountId, region, version, state, reasonCode, reason)) {
             warmPool.drainEnvironment(version);
