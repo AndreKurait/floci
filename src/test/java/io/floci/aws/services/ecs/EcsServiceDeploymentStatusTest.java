@@ -11,6 +11,7 @@ import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.exec.EcsExecSessionRegistry;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
+import io.floci.aws.services.ecs.model.Deployment;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
@@ -181,12 +182,14 @@ class EcsServiceDeploymentStatusTest {
                 "a deployment with none of its own tasks running is not finished");
         assertNull(rolling.getFinishedAt(), "and carries no finishedAt");
 
-        // One tick launches the new revision's task; now the deployment really has converged,
-        // even though the old task is still draining beside it.
+        // One tick launches the new revision's task, and the next one stops the old task: AWS completes a deployment
+        // once the service has reached a steady state, "at the desired number of tasks".
+        service.reconcileServices();
+        assertEquals("IN_PROGRESS", deploymentOf(service, "dupd-svc", "dupd-cluster", rolled).getStatus(),
+                "its own task is running, and the old one still is");
         service.reconcileServices();
         ServiceDeployment settled = deploymentOf(service, "dupd-svc", "dupd-cluster", rolled);
-        assertEquals("SUCCESSFUL", settled.getStatus(),
-                "its own task is running, so it is finished even while the old one drains");
+        assertEquals("SUCCESSFUL", settled.getStatus());
         assertNotNull(settled.getFinishedAt());
     }
 
@@ -275,9 +278,10 @@ class EcsServiceDeploymentStatusTest {
                 "the second never had a task of its own");
 
         service.reconcileServices();
+        service.reconcileServices();
         assertEquals("SUCCESSFUL",
                 deploymentOf(service, "drapid-svc", "drapid-cluster", newest).getStatus(),
-                "and converges once its own task is up");
+                "and converges once its own task is up and the first one's is gone");
     }
 
     /**
@@ -315,9 +319,87 @@ class EcsServiceDeploymentStatusTest {
                 "no steady-state event while the rollout is in flight");
 
         service.reconcileServices();
+        assertEquals("IN_PROGRESS", service.deploymentsFor(svc).getFirst().getRolloutState(),
+                "the new revision's task is up, and so is the old one's");
+        assertEquals("IN_PROGRESS",
+                deploymentOf(service, "dboth-svc", "dboth-cluster", rolled).getStatus());
+
+        service.reconcileServices();
         assertEquals("COMPLETED", service.deploymentsFor(svc).getFirst().getRolloutState());
         assertEquals("SUCCESSFUL",
                 deploymentOf(service, "dboth-svc", "dboth-cluster", rolled).getStatus());
+    }
+
+    /**
+     * AWS lists a deployment as ACTIVE while it "still has running tasks, but [is] in the process of being replaced". Its
+     * ServicesStable waiter wants one deployment only, so without that entry it ends before the new tasks have started.
+     */
+    @Test
+    void theDeploymentThatIsReplacedStaysListedUntilItsTasksHaveStopped() {
+        TestTime time = TestTime.create();
+        EcsService service = newMockModeService(time.clock());
+        service.createCluster("dold-cluster", REGION);
+        TaskDefinition rev1 = registerTaskDef(service, "dold-fam", "app:1");
+        Instant started = time.now();
+        EcsServiceModel svc = service.createService("dold-cluster", "dold-svc", "dold-fam", 2,
+                LaunchType.FARGATE, List.of(), null, REGION);
+        String first = svc.getDeploymentId();
+        service.reconcileServices();
+        service.reconcileServices();
+        assertEquals(List.of("PRIMARY"), statuses(service, svc));
+        List<EcsTask> oldTasks = runningTasks(service);
+
+        time.advance(Duration.ofSeconds(1));
+        TaskDefinition rev2 = registerTaskDef(service, "dold-fam", "app:2");
+        service.updateService("dold-cluster", "dold-svc", rev2.getTaskDefinitionArn(), null, null, REGION);
+
+        assertEquals(List.of("PRIMARY", "ACTIVE"), statuses(service, svc), "no new task has started yet");
+        assertEquals(0, service.deploymentsFor(svc).getFirst().getRunningCount());
+        Deployment replaced = service.deploymentsFor(svc).getLast();
+        assertEquals(first, replaced.getId());
+        assertEquals(rev1.getTaskDefinitionArn(), replaced.getTaskDefinition());
+        assertEquals(LaunchType.FARGATE, replaced.getLaunchType());
+        assertEquals(2, replaced.getDesiredCount());
+        assertEquals(2, replaced.getRunningCount());
+        assertEquals("COMPLETED", replaced.getRolloutState(), "it had finished before the update");
+        assertEquals("ECS deployment " + first + " completed.", replaced.getRolloutStateReason());
+        assertEquals(started, replaced.getCreatedAt());
+
+        service.reconcileServices();
+        assertEquals(List.of("PRIMARY", "ACTIVE"), statuses(service, svc), "the new tasks run beside the old ones");
+        assertEquals(2, service.deploymentsFor(svc).getFirst().getRunningCount());
+
+        service.reconcileServices();
+        assertEquals(List.of("PRIMARY"), statuses(service, svc));
+        assertEquals("COMPLETED", service.deploymentsFor(svc).getFirst().getRolloutState());
+
+        // A container takes its time to shut down.
+        oldTasks.getFirst().setLastStatus("STOPPING");
+        assertEquals(List.of("PRIMARY", "ACTIVE"), statuses(service, svc));
+        Deployment draining = service.deploymentsFor(svc).getLast();
+        assertEquals(0, draining.getDesiredCount());
+        assertEquals(0, draining.getRunningCount());
+        assertEquals("IN_PROGRESS", service.deploymentsFor(svc).getFirst().getRolloutState());
+        assertTrue(service.eventsFor(svc).isEmpty(), "no steady state before the last old task is gone");
+    }
+
+    /** The same task definition again: the deployments differ by their ids only. */
+    @Test
+    void aForcedDeploymentListsTheOneItReplaces() {
+        EcsService service = EcsServiceFixtures.mockModeService();
+        service.createCluster("dforce-cluster", REGION);
+        registerTaskDef(service, "dforce-fam", "app:1");
+        EcsServiceModel svc = service.createService("dforce-cluster", "dforce-svc", "dforce-fam", 1,
+                LaunchType.FARGATE, List.of(), null, REGION);
+        String first = svc.getDeploymentId();
+        service.reconcileServices();
+        service.reconcileServices();
+
+        service.updateService("dforce-cluster", "dforce-svc", null, null, null, null, true, REGION);
+
+        List<Deployment> deployments = service.deploymentsFor(svc);
+        assertEquals(List.of(svc.getDeploymentId(), first), deployments.stream().map(Deployment::getId).toList());
+        assertEquals(deployments.getFirst().getTaskDefinition(), deployments.getLast().getTaskDefinition());
     }
 
     /**
@@ -528,6 +610,10 @@ class EcsServiceDeploymentStatusTest {
                 service.listServiceDeploymentsDetailed(name, cluster, null, REGION);
         assertEquals(1, deployments.size(), "one create, one deployment");
         return deployments.getFirst();
+    }
+
+    private static List<String> statuses(EcsService service, EcsServiceModel svc) {
+        return service.deploymentsFor(svc).stream().map(Deployment::getStatus).toList();
     }
 
     private static List<EcsTask> runningTasks(EcsService service) {
