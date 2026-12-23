@@ -168,6 +168,8 @@ Set the lowercase query parameter `failonwarnings=true` (SDK: `failOnWarnings`) 
 a warning-bearing definition with `BadRequestException` before creating or changing
 the API. The default is `false`. A successful import with no warnings clears any prior
 warnings; malformed definitions and fatal import errors remain errors in either mode.
+In a Swagger 2.0 definition, a body parameter without a `name` and a property whose value is
+no schema object, such as `"id": "string"`, give no warning, as on AWS.
 
 `PutRestApi` defaults to `mode=merge`. Merge keeps paths, methods, models, authorizers,
 request validators, and gateway responses omitted from the incoming definition. An incoming
