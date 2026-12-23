@@ -251,7 +251,9 @@ public final class AmiImageTool {
     }
 
     private static boolean isDockerLibraryUbuntu2404(String image) {
-        return switch (image) {
+        int digestAt = image.indexOf('@');
+        String tagReference = digestAt < 0 ? image : image.substring(0, digestAt);
+        return switch (tagReference) {
             case "ubuntu:24.04",
                     "library/ubuntu:24.04",
                     "docker.io/ubuntu:24.04",

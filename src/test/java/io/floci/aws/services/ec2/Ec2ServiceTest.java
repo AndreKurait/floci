@@ -6893,7 +6893,8 @@ class Ec2ServiceTest {
 
         assertTrue(service.describeImages("us-east-1", List.of(), List.of()).stream()
                 .anyMatch(image -> "ami-ubuntu2404-cloud-arm64".equals(image.getImageId())));
-        assertEquals("public.ecr.aws/docker/library/ubuntu:24.04", amiImageResolver.resolve("ami-ubuntu2404"));
+        assertTrue(amiImageResolver.resolve("ami-ubuntu2404")
+                .matches("public\\.ecr\\.aws/docker/library/ubuntu:24\\.04@sha256:[0-9a-f]{64}"));
 
         ResolvedAmiImage resolved = amiImageResolver.resolveImage("ami-ubuntu2404-cloud");
         assertEquals("floci/ami-ubuntu:24.04-arm64", resolved.dockerImage());

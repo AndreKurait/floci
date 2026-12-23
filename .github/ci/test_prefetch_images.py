@@ -21,7 +21,7 @@ def configured_image(text):
 
 
 def run_shard(root: Path, class_name: str) -> tuple[list[str], str]:
-    (root / "src/main/resources").mkdir(parents=True)
+    (root / "src/main/resources").mkdir(parents=True, exist_ok=True)
     (root / "src/main/java").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT / "src/main/resources/application.yml", root / "src/main/resources/application.yml")
     (root / ".github/ci").mkdir(parents=True)
@@ -317,6 +317,17 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
         calls, _ = self.shard_with_source("SwfLambdaIntegrationTest", source)
         self.assertEqual(["public.ecr.aws/lambda/" + image],
                          [i for i in self.pulled(calls) if i.startswith("public.ecr.aws/lambda/")])
+
+    def test_ec2_checks_pull_the_alpine_image_with_the_digest_the_catalog_pins(self):
+        source = "src/main/resources/ec2/image-catalog.yaml"
+        text = (ROOT / source).read_text()
+        image = re.search(r"dockerImage: (public\.ecr\.aws/docker/library/alpine:latest@sha256:[0-9a-f]{64})",
+                          text).group(1)
+        for check in ("Ec2PublishedConnectionNightlyIntegrationTest",
+                      "Ec2GuestShutdownDockerNightlyIntegrationTest",
+                      "Ec2SshdRestartDockerNightlyIntegrationTest"):
+            calls, _ = self.shard_with_source(check, source)
+            self.assertIn(image, self.pulled(calls), check)
 
     def test_unrelated_shard_pulls_neither_pinned_image(self):
         calls, _ = self.shard("UnrelatedUnitTest")

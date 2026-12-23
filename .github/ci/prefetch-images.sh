@@ -42,6 +42,13 @@ pull() {
 # and pulled one after another, a second apart, in a single background job instead of all at once.
 ECR_PUBLIC_IMAGES=""
 ecr() { ECR_PUBLIC_IMAGES="$ECR_PUBLIC_IMAGES $1"; }
+# An EC2 catalog image as the catalog pins it (tag and digest), so the cached image is the one an instance starts
+# from; the bare tag, as before, when the pin cannot be read.
+EC2_IMAGE_CATALOG=src/main/resources/ec2/image-catalog.yaml
+catalog_image() {
+    pinned="$(grep -ohE "dockerImage: $1@sha256:[0-9a-f]{64}" "$EC2_IMAGE_CATALOG" 2>/dev/null | head -n 1 | cut -d ' ' -f 2)"
+    echo "${pinned:-$1}"
+}
 # True when the shard runs any of the named classes. A name with no source file is a stale key,
 # recorded in the log so the next reader can see why an image stopped being prefetched.
 starts() {
@@ -87,7 +94,7 @@ if starts RdsPostgresReplicationSlotsDockerNightlyIntegrationTest; then
     done
 fi
 if starts Ec2PublishedConnectionNightlyIntegrationTest; then
-    ecr public.ecr.aws/docker/library/alpine:latest
+    ecr "$(catalog_image public.ecr.aws/docker/library/alpine:latest)"
     SOCAT_IMAGE="$(bash .github/ci/service-image.sh ec2 socat-image)"
     if [ -n "$SOCAT_IMAGE" ]; then
         pull "$SOCAT_IMAGE"
@@ -98,11 +105,11 @@ fi
 # Ec2GuestShutdownDockerNightlyIntegrationTest launches ami-alpine and attaches a volume through the
 # volume helper, which is pulled with the other images Floci pins by digest, below.
 if starts Ec2GuestShutdownDockerNightlyIntegrationTest; then
-    ecr public.ecr.aws/docker/library/alpine:latest
+    ecr "$(catalog_image public.ecr.aws/docker/library/alpine:latest)"
 fi
 # Ec2SshdRestartDockerNightlyIntegrationTest launches ami-alpine with a key pair.
 if starts Ec2SshdRestartDockerNightlyIntegrationTest; then
-    ecr public.ecr.aws/docker/library/alpine:latest
+    ecr "$(catalog_image public.ecr.aws/docker/library/alpine:latest)"
 fi
 # EksNodeRestartDockerNightlyIntegrationTest attaches a volume to a k3s node through the same volume helper; the k3s
 # image is pulled for the /eks/ package below.

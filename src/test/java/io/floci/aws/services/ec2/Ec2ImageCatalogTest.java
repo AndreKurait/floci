@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -215,6 +216,26 @@ class Ec2ImageCatalogTest {
         assertFalse(imageCatalog.findByIdOrAlias("ami-unknown").isPresent());
         assertEquals(imageCatalog.defaultDockerImage(), amiImageResolver.resolve("ami-unknown"));
     }
+
+    @Test
+    void bundledDockerImagesNameATagAndADigestExceptTheAmiToolsOwnImage() {
+        Pattern tagAndDigest = Pattern.compile(
+                "[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_][A-Za-z0-9._-]*@sha256:[0-9a-f]{64}");
+        List<String> images = new ArrayList<>();
+        images.add(imageCatalog.defaultDockerImage());
+        imageCatalog.images().stream()
+                .map(image -> image.dockerImage)
+                .filter(dockerImage -> dockerImage != null)
+                .forEach(images::add);
+
+        List<String> unpinned = images.stream()
+                .filter(dockerImage -> !tagAndDigest.matcher(dockerImage).matches())
+                .distinct()
+                .toList();
+
+        assertEquals(List.of("floci/ami-ubuntu:24.04-arm64"), unpinned);
+    }
+
     @Test
     void imageMountsNormalizeDevicesAndSurviveResolution(@TempDir Path directory) throws Exception {
         for (String architecture : List.of("x86_64", "arm64")) {

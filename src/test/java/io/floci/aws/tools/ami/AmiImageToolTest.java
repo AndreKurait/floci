@@ -151,6 +151,12 @@ class AmiImageToolTest {
                 """);
 
         assertThrows(IllegalArgumentException.class, () -> AmiImageTool.loadMetadata(badDockerMetadata));
+
+        Path pinnedDockerMetadata = tempDir.resolve("pinned-docker.yaml");
+        Files.writeString(pinnedDockerMetadata, Files.readString(badDockerMetadata).replace(
+                "ubuntu:24.04 }", "ubuntu:24.04@sha256:" + "0".repeat(64) + " }"));
+
+        assertThrows(IllegalArgumentException.class, () -> AmiImageTool.loadMetadata(pinnedDockerMetadata));
     }
 
     @Test

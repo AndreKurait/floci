@@ -560,6 +560,12 @@ metadata.
 
 Any unrecognized AMI ID (including real AWS AMI IDs like `ami-0abc12345678`) falls back to the catalog `defaultDockerImage` (`public.ecr.aws/amazonlinux/amazonlinux:2023` by default).
 
+The table shows each image by tag. In the bundled catalog every entry also carries the digest of that tag's
+multi-arch index (`<image>:<tag>@sha256:...`), so a tag a publisher moves later does not change what an instance starts
+from and a local copy of another build of the tag is not reused. The exception is `floci/ami-ubuntu:24.04-arm64`, the
+image the AMI tool produces, which has no published digest. An image an external or overlay catalog names is used as
+written.
+
 The Ubuntu entries belong to Canonical's account, `099720109477`, with the `amazon` image owner alias AWS gives
 verified publishers, so `DescribeImages` finds them with `Owners=099720109477` or `Owners=amazon`, as the Amazon Linux
 entries are found with `Owners=amazon`. The SUSE and Red Hat entries carry the `amazon` alias too, and the SUSE
