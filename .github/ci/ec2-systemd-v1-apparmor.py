@@ -42,8 +42,12 @@ def containers(namespace, service=None, resource_id=None):
 
 def diagnostics(namespace, output):
     for identifier in containers(namespace):
-        current = inspect(identifier)
-        (output / (identifier + "-inspect.json")).write_text(json.dumps(current, indent=2))
+        # A short-lived container can be removed between the listing and this call.
+        current = docker("inspect", identifier, check=False)
+        if current.returncode != 0:
+            print("no diagnostics for " + identifier + ": " + current.stderr.strip())
+            continue
+        (output / (identifier + "-inspect.json")).write_text(json.dumps(json.loads(current.stdout)[0], indent=2))
         logs = docker("logs", identifier, check=False)
         (output / (identifier + ".log")).write_text(logs.stdout + logs.stderr)
 

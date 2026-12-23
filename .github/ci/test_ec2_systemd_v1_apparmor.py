@@ -105,5 +105,21 @@ class NativeCleanupTest(unittest.TestCase):
                 self.assertIn(("volume", "rm", "second-volume"), self.calls)
 
 
+class DiagnosticsTest(unittest.TestCase):
+    def test_a_container_that_is_gone_does_not_stop_the_others(self):
+        def docker(*args, check=True):
+            if args[1] == "gone":
+                self.assertFalse(check)
+                return subprocess.CompletedProcess(args, 1, "[]", "Error: No such object: gone")
+            return subprocess.CompletedProcess(args, 0, '[{"Id": "here"}]' if args[0] == "inspect" else "log", "")
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(driver, "docker", docker), \
+                patch.object(driver, "containers", lambda namespace: ["gone", "here"]):
+            output = Path(temporary)
+            driver.diagnostics("owned", output)
+            self.assertEqual(["here-inspect.json", "here.log"], sorted(path.name for path in output.iterdir()))
+            self.assertEqual({"Id": "here"}, json.loads((output / "here-inspect.json").read_text()))
+
+
 if __name__ == "__main__":
     unittest.main()
