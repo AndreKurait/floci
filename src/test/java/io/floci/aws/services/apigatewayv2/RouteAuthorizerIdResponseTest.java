@@ -450,4 +450,84 @@ class RouteAuthorizerIdResponseTest {
                 .then().statusCode(200)
                 .body("authorizationType", equalTo("NONE"));
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"COGNITO_USER_POOLS", "custom", "NONSENSE"})
+    void createRouteOnHttpApiRefusesAnAuthorizationTypeItDoesNotHave(String authorizationType) {
+        String apiId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"authz-route-http-type","protocolType":"HTTP"}
+                        """)
+                .when().post("/v2/apis")
+                .then().statusCode(201)
+                .extract().path("apiId");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"GET /typed","authorizationType":"%s","authorizerId":"auth-1"}
+                        """.formatted(authorizationType))
+                .when().post("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(400);
+
+        given()
+                .when().get("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(200)
+                .body("items.size()", equalTo(0));
+    }
+
+    @Test
+    void createRouteOnWebSocketApiRefusesJwt() {
+        String apiId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"authz-route-ws-jwt","protocolType":"WEBSOCKET",
+                         "routeSelectionExpression":"$request.body.action"}
+                        """)
+                .when().post("/v2/apis")
+                .then().statusCode(201)
+                .extract().path("apiId");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"$connect","authorizationType":"JWT","authorizerId":"auth-1"}
+                        """)
+                .when().post("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(400);
+    }
+
+    @Test
+    void updateRouteRefusesAnAuthorizationTypeTheRouteDoesNotHave() {
+        String apiId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"authz-route-update-type","protocolType":"HTTP"}
+                        """)
+                .when().post("/v2/apis")
+                .then().statusCode(201)
+                .extract().path("apiId");
+        String routeId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"GET /kept","authorizationType":"NONE"}
+                        """)
+                .when().post("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(201)
+                .extract().path("routeId");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"authorizationType":"COGNITO_USER_POOLS"}
+                        """)
+                .when().patch("/v2/apis/" + apiId + "/routes/" + routeId)
+                .then().statusCode(400);
+
+        given()
+                .when().get("/v2/apis/" + apiId + "/routes/" + routeId)
+                .then().statusCode(200)
+                .body("authorizationType", equalTo("NONE"));
+    }
 }

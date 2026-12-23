@@ -3,6 +3,8 @@ package io.floci.aws.services.apigateway;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
@@ -277,5 +279,27 @@ class ApiGatewayUpdateMethodIntegrationTest {
         patch(url, "{\"op\":\"remove\",\"path\":\"/authorizerId\"}").statusCode(400)
                 .body("message", containsString("Invalid authorizer ID specified"));
         given().get(url).then().body("authorizerId", equalTo(authorizerId));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"JWT", "custom", "NONSENSE"})
+    void putMethodRefusesAnAuthorizationTypeAMethodDoesNotHave(String authorizationType) {
+        String apiId = given().contentType("application/json").body("{\"name\":\"method-type-put\"}")
+                .post("/restapis").then().statusCode(201).extract().path("id");
+        String rootId = given().get("/restapis/" + apiId + "/resources").then().extract().path("item[0].id");
+        given().contentType("application/json")
+                .body("{\"authorizationType\":\"" + authorizationType + "\"}")
+                .put("/restapis/" + apiId + "/resources/" + rootId + "/methods/GET")
+                .then().statusCode(400);
+        given().get("/restapis/" + apiId + "/resources/" + rootId + "/methods/GET").then().statusCode(404);
+    }
+
+    @Test
+    void patchRefusesAnAuthorizationTypeAMethodDoesNotHaveAndLeavesTheMethodAsItWas() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"JWT\"}")
+                .statusCode(400);
+        given().get(url).then().body("authorizationType", equalTo("NONE"));
     }
 }

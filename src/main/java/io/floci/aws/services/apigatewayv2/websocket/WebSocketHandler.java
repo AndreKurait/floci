@@ -522,6 +522,13 @@ public class WebSocketHandler {
                  RequestConnection upgrade, Map<String, String> stageVariables) {
         String apiId = connection.getApiId();
         if (connectRoute != null) {
+            if (!ApiGatewayV2Service.routeAuthorizationTypeAllowed("WEBSOCKET", connectRoute.getAuthorizationType())) {
+                // A WebSocket route has no other authorization type: one stored as another is refused, not served.
+                LOG.warnv("$connect route of WebSocket API {0} names authorization type {1}, which a WebSocket route "
+                        + "does not have; refusing the connection", apiId, connectRoute.getAuthorizationType());
+                ctx.response().setStatusCode(500).end();
+                return;
+            }
             if ("CUSTOM".equals(connectRoute.getAuthorizationType())
                     && (connectRoute.getAuthorizerId() == null || connectRoute.getAuthorizerId().isEmpty())) {
                 // A route under CUSTOM authorization connects only on its authorizer's decision, and it names none.

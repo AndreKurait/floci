@@ -653,7 +653,7 @@ public class ApiGatewayV2Service {
     // ──────────────────────────── Route CRUD ────────────────────────────
 
     public Route createRoute(String region, String apiId, Map<String, Object> request) {
-        getApi(region, apiId);
+        Api api = getApi(region, apiId);
         String requestedRouteKey = (String) request.get("routeKey");
         ensureRouteKeyAvailable(region, apiId, requestedRouteKey, null);
         Route route = new Route();
@@ -664,6 +664,7 @@ public class ApiGatewayV2Service {
         route.setAuthorizationScopes(toStringList(request.get("authorizationScopes")));
         requireScopesAllowed(route.getAuthorizationType(), route.getAuthorizationScopes());
         requireAuthorizerFor(route.getAuthorizationType(), route.getAuthorizerId());
+        requireRouteAuthorizationType(api.getProtocolType(), route.getAuthorizationType());
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
         setRequestSettings(route, request);
@@ -694,6 +695,29 @@ public class ApiGatewayV2Service {
             throw new AwsException("BadRequestException",
                     "Invalid Route: a " + authorizationType.toUpperCase(Locale.ROOT)
                             + " route needs an authorizerId, the authorizer that checks its requests", 400);
+        }
+    }
+
+    /** The authorization types AWS gives a route of an HTTP API, and of a WebSocket API. */
+    private static final Set<String> HTTP_ROUTE_AUTHORIZATION_TYPES = Set.of("NONE", "AWS_IAM", "CUSTOM", "JWT");
+    private static final Set<String> WEBSOCKET_ROUTE_AUTHORIZATION_TYPES = Set.of("NONE", "AWS_IAM", "CUSTOM");
+
+    /**
+     * Whether a route of an API of {@code protocolType} may carry {@code authorizationType}, as AWS gives them: a route
+     * without one is NONE. The values are exact, as AWS compares them.
+     */
+    public static boolean routeAuthorizationTypeAllowed(String protocolType, String authorizationType) {
+        String type = authorizationType == null ? "NONE" : authorizationType;
+        return ("WEBSOCKET".equals(protocolType) ? WEBSOCKET_ROUTE_AUTHORIZATION_TYPES : HTTP_ROUTE_AUTHORIZATION_TYPES)
+                .contains(type);
+    }
+
+    /** Refuses an authorization type a route of that API cannot have, so none is stored to be served as NONE. */
+    static void requireRouteAuthorizationType(String protocolType, String authorizationType) {
+        if (!routeAuthorizationTypeAllowed(protocolType, authorizationType)) {
+            throw new AwsException("BadRequestException", "Invalid Route authorization type specified. A route of this "
+                    + "API takes " + ("WEBSOCKET".equals(protocolType)
+                    ? "NONE, AWS_IAM or CUSTOM" : "NONE, AWS_IAM, CUSTOM or JWT") + " as its authorization type", 400);
         }
     }
 
@@ -785,6 +809,10 @@ public class ApiGatewayV2Service {
 
     public Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request) {
         Route route = getRoute(region, apiId, routeId);
+        if (request.get("authorizationType") != null) {
+            requireRouteAuthorizationType(getApi(region, apiId).getProtocolType(),
+                    (String) request.get("authorizationType"));
+        }
         // Checked on the route the update leaves, before any of it is applied.
         String authorizationType = request.containsKey("authorizationType") && request.get("authorizationType") != null
                 ? (String) request.get("authorizationType") : route.getAuthorizationType();

@@ -644,6 +644,40 @@ class ApiGatewayExecuteControllerTest {
     }
 
     @Test
+    void aStoredHttpRouteWithAnAuthorizationTypeAnHttpApiDoesNotHaveIsRefusedNotServed() {
+        RegionResolver regionResolver = mock(RegionResolver.class);
+        ApiGatewayV2Service apiGatewayV2Service = mock(ApiGatewayV2Service.class);
+        ApiGatewayService apiGatewayService = mock(ApiGatewayService.class);
+        HttpHeaders headers = mock(HttpHeaders.class);
+
+        when(regionResolver.resolveRegion(headers)).thenReturn("us-east-1");
+        when(apiGatewayService.resolveRestApiRegion("us-east-1", "abc123")).thenReturn("us-east-1");
+        when(apiGatewayService.getRestApi("us-east-1", "abc123")).thenThrow(
+                new AwsException("NotFoundException", "Invalid REST API id specified", 404));
+        when(apiGatewayV2Service.resolveApiRegion("us-east-1", "abc123")).thenReturn("us-east-1");
+        when(apiGatewayV2Service.getApi("us-east-1", "abc123")).thenReturn(new Api());
+        Route route = new Route();
+        route.setRouteKey("GET /hello");
+        route.setAuthorizationType("COGNITO_USER_POOLS");
+        route.setTarget("integrations/i1");
+        when(apiGatewayV2Service.findMatchingRoute("us-east-1", "abc123", "GET", "/hello")).thenReturn(route);
+
+        ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
+                apiGatewayService, null, apiGatewayV2Service, null,
+                regionResolver, JacksonConfig.jsonMapper(), null,
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null,
+                mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
+
+        Response response = controller.dispatch("GET", "abc123", "prod", "hello", headers, null, null);
+
+        assertEquals(500, response.getStatus());
+        verify(apiGatewayV2Service, never()).getIntegration(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void signedV2RequestDoesNotConsultRegionFallback() {
         RegionResolver regionResolver = mock(RegionResolver.class);
         RequestContext requestContext = new RequestContext();

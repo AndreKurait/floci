@@ -936,6 +936,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return putMethod(region, apiId, resourceId, httpMethod, request, true);
     }
 
+    /**
+     * The authorization types a REST method can have here; a method without one is NONE. The values are exact.
+     * AWS lists JWT as well, but Floci has no JWT authorizer for a REST API, so a method that asks for one is refused.
+     */
+    private static final Set<String> METHOD_AUTHORIZATION_TYPES =
+            Set.of("NONE", "AWS_IAM", "CUSTOM", "COGNITO_USER_POOLS");
+
+    public static boolean methodAuthorizationTypeAllowed(String authorizationType) {
+        return authorizationType == null || METHOD_AUTHORIZATION_TYPES.contains(authorizationType);
+    }
+
+    private static void requireMethodAuthorizationType(String authorizationType) {
+        if (!methodAuthorizationTypeAllowed(authorizationType)) {
+            throw new AwsException("BadRequestException", "Invalid authorization type: " + authorizationType
+                    + ". Valid values are NONE, AWS_IAM, CUSTOM or COGNITO_USER_POOLS", 400);
+        }
+    }
+
     private synchronized MethodConfig putMethod(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request, boolean replace) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         if (!replace && resource.getResourceMethods().containsKey(httpMethod.toUpperCase())) {
@@ -949,6 +967,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         method.setOperationName((String) operationName);
         method.setHttpMethod(httpMethod.toUpperCase());
         method.setAuthorizationType((String) request.getOrDefault("authorizationType", "NONE"));
+        requireMethodAuthorizationType(method.getAuthorizationType());
         method.setAuthorizerId((String) request.get("authorizerId"));
         Object authorizationScopes = request.get("authorizationScopes");
         if (authorizationScopes instanceof List<?> scopes) {
@@ -5695,6 +5714,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                         method.setAuthorizationScopes(parseAuthorizationScopes(value));
                     }
                 } else if ("/authorizationType".equals(path)) {
+                    requireMethodAuthorizationType(value);
                     method.setAuthorizationType(value);
                 } else if ("/apiKeyRequired".equals(path)) {
                     method.setApiKeyRequired(Boolean.parseBoolean(value));
