@@ -76,7 +76,9 @@ public class CloudWatchMetricsJsonHandler {
             "DeleteAlarms", Set.of("AlarmNames"));
 
     private static final Set<String> CONSOLE_METRIC_DATUM_MEMBERS = Set.of(
-            "MetricName", "Dimensions", "Timestamp", "Unit", "Value", "StatisticValues", "Values", "Counts");
+            "MetricName", "Namespace", "Dimensions", "Timestamp", "Unit", "Value", "StatisticValues", "Values", "Counts",
+            "StorageResolution");
+    private static final Set<String> CONSOLE_STORAGE_RESOLUTIONS = Set.of("1", "60");
     private static final Set<String> CONSOLE_STATISTIC_MEMBERS = Set.of(
             "SampleCount", "Sum", "Minimum", "Maximum");
     private static final Set<String> CONSOLE_DIMENSION_MEMBERS = Set.of("Name", "Value");
@@ -188,7 +190,8 @@ public class CloudWatchMetricsJsonHandler {
      * to a value other than {@code null} or {@code false}, is refused rather than answered as if it
      * were unset, and a top-level {@code null} member is dropped. {@code PutMetricData} also checks
      * each datum against {@code CONSOLE_METRIC_DATUM_MEMBERS} before storing any metrics;
-     * {@code Values} and {@code Counts} use the shared weighted-sample parser and validation. Other
+     * {@code Values} and {@code Counts} use the shared weighted-sample parser and validation. A datum there
+     * can name its own {@code Namespace}, which is served when it repeats the request's. Other
      * nested members are passed on unchecked, nulls included. A {@code DescribeAlarms} answer that would list
      * an alarm defined with {@code Metrics} is refused too, since the console's API gives those
      * items its own shape, with {@code Alias} instead of {@code Id} and {@code MetricStat}. The
@@ -218,7 +221,7 @@ public class CloudWatchMetricsJsonHandler {
                 return unsupportedWithConsoleTarget("PutMetricData request shape");
             }
             for (JsonNode datum : served.path("MetricData")) {
-                if (!isSupportedConsoleMetricDatum(datum)) {
+                if (!isSupportedConsoleMetricDatum(datum, served.path("Namespace"))) {
                     return unsupportedWithConsoleTarget("PutMetricData datum shape");
                 }
             }
@@ -235,9 +238,15 @@ public class CloudWatchMetricsJsonHandler {
         return response;
     }
 
-    private boolean isSupportedConsoleMetricDatum(JsonNode datum) {
+    private boolean isSupportedConsoleMetricDatum(JsonNode datum, JsonNode namespace) {
         if (!hasOnlyConsoleMembers(datum, CONSOLE_METRIC_DATUM_MEMBERS)
-                || !datum.path("MetricName").isString()) {
+                || !datum.path("MetricName").isString()
+                || datum.hasNonNull("Namespace") && !namespace.equals(datum.path("Namespace"))) {
+            return false;
+        }
+        // Every datum keeps its own second, which both of CloudWatch's resolutions can be read from.
+        if (datum.hasNonNull("StorageResolution")
+                && !CONSOLE_STORAGE_RESOLUTIONS.contains(datum.path("StorageResolution").toString())) {
             return false;
         }
         boolean scalar = datum.hasNonNull("Value");
