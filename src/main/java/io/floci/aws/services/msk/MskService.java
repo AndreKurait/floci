@@ -119,6 +119,15 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         this.regionResolver = regionResolver;
         this.redpandaManager = redpandaManager;
         this.brokerAddresses = brokerAddresses;
+        registerLegacyOwners();
+    }
+
+    /** A cluster or configuration saved before accounts goes to the account its ARN names, and to no other. */
+    private void registerLegacyOwners() {
+        AccountAwareStorageBackend.registerLegacyOwner(storage,
+                cluster -> AwsArnUtils.accountOrDefault(cluster.getClusterArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(configurationStorage,
+                configuration -> AwsArnUtils.accountOrDefault(configuration.getArn(), null));
     }
 
     @PostConstruct

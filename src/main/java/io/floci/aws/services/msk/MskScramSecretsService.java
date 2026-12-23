@@ -88,6 +88,8 @@ public class MskScramSecretsService {
                            ScheduledExecutorService reconciler, ExecutorService reconciliationWorkers) {
         this.storage = storageFactory.create("msk", "msk-scram-associations.json",
                 new TypeReference<Map<String, MskScramAssociations>>() {});
+        AccountAwareStorageBackend.registerLegacyOwnerByKey(storage,
+                clusterArn -> AwsArnUtils.accountOrDefault(clusterArn, null));
         this.config = config;
         this.mskService = mskService;
         this.redpandaManager = redpandaManager;
