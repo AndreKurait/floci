@@ -1,6 +1,9 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -12,6 +15,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -19,6 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Which security groups a rule change has to refresh policies for: those a protected interface holds. */
 class SecurityGroupFirewallEnforcedGroupsTest extends SecurityGroupFirewallPeerFixture {
@@ -73,6 +81,50 @@ class SecurityGroupFirewallEnforcedGroupsTest extends SecurityGroupFirewallPeerF
         }
         assertTrue(manager.enforcesAny(OTHER_ACCOUNT, REGION, Set.of("sg-b")));
         assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    /** The launch read its prefix lists before it waited, and the pass of the rule change can end before it is let in. */
+    @Test
+    void aRegistrationThatWaitedEnforcesTheRangesOfAPrefixListItsRulesNameByThen() throws Exception {
+        SecurityGroupFirewallManager manager = manager();
+        Ec2Service ec2 = mock(Ec2Service.class);
+        when(ec2.policyPrefixLists(anyString(), anyString(), anyList())).thenAnswer(invocation -> {
+            List<SecurityGroup> groups = invocation.getArgument(2);
+            return groups.stream().flatMap(group -> group.getIpPermissions().stream())
+                    .flatMap(permission -> permission.getPrefixListIds().stream())
+                    .collect(Collectors.toMap(PrefixListId::getPrefixListId, list -> List.of("203.0.113.0/24")));
+        });
+        @SuppressWarnings("unchecked")
+        Instance<Ec2Service> reference = mock(Instance.class);
+        when(reference.get()).thenReturn(ec2);
+        manager.ec2 = reference;
+        SecurityGroupNftCompiler.Endpoint waiting = peer(1, OTHER_ACCOUNT, "sg-b");
+        CountDownLatch installing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        beforeInstall = (helper, script) -> {
+            installing.countDown();
+            awaitUninterruptibly(release);
+        };
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> first = workers.submit(() -> manager.register(endpoint(0), helper(0), Map.of()));
+            awaitUninterruptibly(installing);
+            Future<?> second = workers.submit(() -> manager.register(waiting, helper(1), Map.of()));
+            try {
+                await().atMost(5, TimeUnit.SECONDS)
+                        .until(() -> manager.enforcesAny(OTHER_ACCOUNT, REGION, Set.of("sg-b")));
+                IpPermission clients = new IpPermission();
+                clients.setIpProtocol("tcp");
+                clients.setFromPort(443);
+                clients.setToPort(443);
+                clients.setPrefixListIds(List.of(new PrefixListId("pl-clients", "clients")));
+                waiting.groups().getFirst().setIpPermissions(List.of(clients));
+            } finally {
+                release.countDown();
+            }
+            first.get(10, TimeUnit.SECONDS);
+            second.get(10, TimeUnit.SECONDS);
+        }
+        assertTrue(installed.get(helper(1)).contains("203.0.113.0/24"), installed.get(helper(1)));
     }
 
     @Test

@@ -146,6 +146,9 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     private final Executor peerRefresh;
     @Inject
     Instance<VpcRoutingManager> vpcRouting;
+    /** Null in unit tests, whose callers give every prefix list. */
+    @Inject
+    Instance<Ec2Service> ec2;
     @Inject
     Instance<EmulatorOriginSource> emulatorOriginSources;
     /** Null in unit tests, which model Floci in a container. */
@@ -1104,7 +1107,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             }
             addresses = List.of(endpoint.transportAddress());
         }
-        ProtectedEndpoint registered = new ProtectedEndpoint(endpoint, helperId, Map.copyOf(prefixLists),
+        ProtectedEndpoint registered = new ProtectedEndpoint(endpoint, helperId, prefixListsNow(endpoint, prefixLists),
                 new DnsOrigin(endpoint.eniId(), helperId,
                         new ClientVpc(endpoint.accountId(), endpoint.region(), endpoint.vpcId()),
                         addresses, nativeNetwork, endpoint.transportAddress(), routeAddresses(endpoint)));
@@ -1782,7 +1785,8 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                 && !policy.device().eniId().equals(attached.eniId()))) {
             throw new IllegalStateException("Device " + device + " already carries another interface");
         }
-        AttachedPolicy previous = held.put(attached.eniId(), new AttachedPolicy(attached, handle, Map.copyOf(prefixLists)));
+        AttachedPolicy previous = held.put(attached.eniId(),
+                new AttachedPolicy(attached, handle, prefixListsNow(attached, prefixLists)));
         try {
             reconcileAll();
         } catch (RuntimeException failure) {
@@ -1876,9 +1880,20 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             throw new IllegalArgumentException("Protected endpoint needs valid security groups");
         }
         SecurityGroupNftCompiler.Endpoint updated = identity.withPolicy(Set.copyOf(groupIds), attached);
-        endpoints.put(eniId, new ProtectedEndpoint(updated, current.helperId(), Map.copyOf(prefixLists),
+        endpoints.put(eniId, new ProtectedEndpoint(updated, current.helperId(), prefixListsNow(updated, prefixLists),
                 current.dnsOrigin()));
         reconcileAll();
+    }
+
+    /**
+     * The prefix lists that the rules of {@code endpoint} name now. The caller read {@code given} before it waited for
+     * this monitor. A rule added since then can name another list, and that change's refresh ran without this endpoint
+     * and is not repeated.
+     */
+    private Map<String, List<String>> prefixListsNow(SecurityGroupNftCompiler.Endpoint endpoint,
+                                                     Map<String, List<String>> given) {
+        return ec2 == null || ec2.isUnsatisfied() ? Map.copyOf(given)
+                : Map.copyOf(ec2.get().policyPrefixLists(endpoint.accountId(), endpoint.region(), endpoint.groups()));
     }
 
     private void updateAttachedGroups(String eniId, Set<String> groupIds, Map<String, SecurityGroup> groups,
@@ -1893,8 +1908,8 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                 quarantine(endpoints.get(entry.getKey()).helperId());
                 throw new IllegalArgumentException("Protected endpoint needs valid security groups");
             }
-            entry.getValue().put(eniId, new AttachedPolicy(withGroups(policy.endpoint(), Set.copyOf(groupIds), resolved),
-                    policy.device(), Map.copyOf(prefixLists)));
+            SecurityGroupNftCompiler.Endpoint updated = withGroups(policy.endpoint(), Set.copyOf(groupIds), resolved);
+            entry.getValue().put(eniId, new AttachedPolicy(updated, policy.device(), prefixListsNow(updated, prefixLists)));
             reconcileAll();
             return;
         }
