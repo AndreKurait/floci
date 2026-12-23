@@ -1381,6 +1381,38 @@ class RedshiftServerlessServiceTest {
         assertEquals("127.0.0.1", createWorkgroup("late-wg", "late-ns").getRuntimeHost());
     }
 
+    // Catches: a restart that brings the closed account's workgroup up again while the sweep purges it.
+    @Test
+    void aPurgeWaitsForTheRecoveryAtStartup() throws Exception {
+        create("boot-ns");
+        Workgroup workgroup = createWorkgroup("boot-wg", "boot-ns");
+        when(endpoints.restore(any(Endpoint.class))).thenAnswer(call -> call.getArgument(0));
+        CountDownLatch recovering = new CountDownLatch(1);
+        CountDownLatch recovered = new CountDownLatch(1);
+        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), eq(true), any()))
+                .thenAnswer(invocation -> {
+                    recovering.countDown();
+                    assertTrue(recovered.await(10, TimeUnit.SECONDS));
+                    return new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432);
+                });
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> starting = executor.submit(() -> service.onStart(null));
+            assertTrue(recovering.await(5, TimeUnit.SECONDS));
+            Future<?> purge = executor.submit(() -> service.purgeAccount(ACCOUNT_ID));
+            assertThrows(TimeoutException.class, () -> purge.get(200, TimeUnit.MILLISECONDS));
+            recovered.countDown();
+            starting.get(5, TimeUnit.SECONDS);
+            purge.get(5, TimeUnit.SECONDS);
+        } finally {
+            recovered.countDown();
+            executor.shutdownNow();
+        }
+        verify(runtime).stop(ACCOUNT_ID, REGION, "boot-wg");
+        verify(endpoints).release(workgroup.getEndpoint());
+        assertTrue(service.findWorkgroup("boot-wg", REGION).isEmpty());
+    }
+
     // Catches: a purge that takes every account's dumps for one whose id names no directory of its own.
     @Test
     void aPurgeOfWhatIsNoAccountIdDeletesNoDump() throws Exception {

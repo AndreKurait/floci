@@ -174,9 +174,10 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * shared pool; if a provisioned cluster already took it, the workgroup gets a new endpoint and the
      * change is stored. The priority places this after the default-priority observers, which includes
      * {@code RedshiftService}, so every persisted cluster has reserved its own port by then and the
-     * two services cannot be handed the same one.
+     * two services cannot be handed the same one. The monitor makes a purge of an account wait for the recovery,
+     * which would otherwise start and store a workgroup again that the purge has just removed.
      */
-    void onStart(@Observes @Priority(Interceptor.Priority.APPLICATION + 600) StartupEvent event) {
+    synchronized void onStart(@Observes @Priority(Interceptor.Priority.APPLICATION + 600) StartupEvent event) {
         for (AccountAwareStorageBackend.AccountEntry<Workgroup> entry : workgroups.scanAllAccountEntries(key -> true)) {
             Workgroup workgroup = new Workgroup(entry.value());
             workgroup.setEndpoint(endpoints.restore(workgroup.getEndpoint()));
