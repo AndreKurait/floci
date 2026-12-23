@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
@@ -76,6 +78,38 @@ class StepFunctionsStoredTagsTest {
         service.untagResource(arn, List.of("team"));
 
         assertEquals(Map.of("stage", "prod"), service.storedTags(version.getStateMachineVersionArn()));
+    }
+
+    // Catches: the child of a deleted state machine stays readable, and one made again under its name lends it its tags.
+    @Test
+    void aChildOfAMapHasTheTagsOfTheStateMachineThatRanItAndNoneOnceItIsDeletedOrMadeAgain() {
+        StateMachine machine = service.createStateMachine("orders", DEFINITION, ROLE, "STANDARD", REGION,
+                Map.of("team", "data"));
+        String mapRun = "arn:aws:states:" + REGION + ":" + ACCOUNT + ":mapRun:orders/fan:run-1";
+        Execution child = new Execution();
+        child.setExecutionArn("arn:aws:states:" + REGION + ":" + ACCOUNT + ":execution:orders/fan:child-1");
+        child.setStateMachineArn("arn:aws:states:" + REGION + ":" + ACCOUNT + ":stateMachine:orders/fan");
+        child.setName("child-1");
+        child.setStatus("RUNNING");
+        child.setMapRunArn(mapRun);
+        service.openMapRun(mapRun);
+        service.startMapRunChild(mapRun, child, machine, false);
+
+        assertEquals(Map.of("team", "data"), service.storedTags(child.getExecutionArn()));
+        assertEquals(child.getExecutionArn(), service.describeExecution(child.getExecutionArn()).getExecutionArn());
+        assertEquals(child.getExecutionArn(), service.describeExecutionForApi(child.getExecutionArn())
+                .getExecutionArn());
+
+        service.deleteStateMachine(machine.getStateMachineArn());
+
+        assertEquals(Map.of(), service.storedTags(child.getExecutionArn()));
+        assertThrows(AwsException.class, () -> service.describeExecution(child.getExecutionArn()));
+
+        service.createStateMachine("orders", DEFINITION, ROLE, "STANDARD", REGION, Map.of("team", "other"));
+
+        assertEquals(Map.of(), service.storedTags(child.getExecutionArn()));
+        assertThrows(AwsException.class, () -> service.describeExecution(child.getExecutionArn()));
+        assertThrows(AwsException.class, () -> service.describeExecutionForApi(child.getExecutionArn()));
     }
 
     @Test

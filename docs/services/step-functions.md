@@ -407,6 +407,8 @@ child that is running.
 - An IAM policy decides on a child as on `execution:<state machine>/<label>:<name>`, and a grant on the parent's own
   executions (`execution:<state machine>:*`) does not reach it. It has the tags of the state machine whose Map ran it,
   which `aws:ResourceTag` conditions read.
+- A child belongs to the state machine that ran it, not to its name: once that state machine is deleted, or made again
+  under the same name, its children are found by none of these operations and give no tags to a policy.
 
 Stopping the parent stops the tasks its children wait on, and a child still running when its Map Run ends is aborted.
 
