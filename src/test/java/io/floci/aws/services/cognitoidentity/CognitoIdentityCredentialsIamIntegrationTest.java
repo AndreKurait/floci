@@ -121,7 +121,9 @@ class CognitoIdentityCredentialsIamIntegrationTest {
                         "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::"
                         + bucket + "/allowed\",\"Condition\":{\"StringEquals\":{\"" + PRINCIPAL + ":aud\":\"" + pool
                         + "\"},\"ForAnyValue:StringEquals\":{\"" + PRINCIPAL + ":amr\":\"unauthenticated\"}}},"
-                        + "{\"Effect\":\"Allow\",\"Action\":\"iam:GetRole\",\"Resource\":\"" + exactRoleArn + "\"}]}"));
+                        // Catches: a pool identity's session whose requests do not carry the provider it came from.
+                        + "{\"Effect\":\"Allow\",\"Action\":\"iam:GetRole\",\"Resource\":\"" + exactRoleArn
+                        + "\",\"Condition\":{\"StringEquals\":{\"aws:FederatedProvider\":\"" + PRINCIPAL + "\"}}}]}"));
                 admin.setIdentityPoolRoles(r -> r.identityPoolId(pool).roles(Map.of("unauthenticated", exactRoleArn)));
                 rootS3.createBucket(r -> r.bucket(bucket));
                 rootS3.putObject(r -> r.bucket(bucket).key("allowed"), RequestBody.fromString("allowed-content"));
