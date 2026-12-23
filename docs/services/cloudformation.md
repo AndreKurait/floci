@@ -2132,6 +2132,10 @@ apply as follows:
 - `EndpointConfiguration` takes the endpoint type alone or with `VPCEndpointIds` and `IpAddressType`.
 - `Tags` go to the stage, and with `PropagateTags: true` to the API as well.
 - The deployment and the stage have the `Condition`, `DeletionPolicy` and `UpdateReplacePolicy` of the API.
+- [`Cors`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-api-corsconfiguration.html)
+  adds an `OPTIONS` operation with a mock integration to every path without one. A `DefaultAuthorizer` guards it too,
+  unless `Auth.AddDefaultAuthorizerToCorsPreflight` is `false`.
+- `GatewayResponses` and `Models` go to the definition. As in SAM, the name of a model is written in lower case.
 
 An [`Api` event](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-api.html)
 that names the API in `RestApiId` gives API Gateway the permission to call the function for its method and path. The
@@ -2143,6 +2147,8 @@ into the `DefinitionBody`, and take precedence over it. Any other definition has
 `PropagateTags: true`. Two events for one operation fail the template, as in SAM.
 
 - `RequestParameters`, `ResponseTransferMode` and `TimeoutInMillis` of the event apply to its operation.
+- [`RequestModel`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-requestmodel.html)
+  names one of the API's `Models`, and has API Gateway validate the body and the parameters of a request when it says so.
 - The event's [`Auth`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-apifunctionauth.html)
   takes the `Authorizer` `AWS_IAM`, one of the API's `Authorizers`, or `NONE` to leave the default of the API out,
   `AuthorizationScopes` in place of those of the authorizer, `ApiKeyRequired` and `ResourcePolicy`. For an operation of

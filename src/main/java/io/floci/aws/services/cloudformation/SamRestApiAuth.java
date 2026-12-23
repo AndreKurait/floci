@@ -511,7 +511,7 @@ final class SamRestApiAuth {
      * SAM's get_conditional_contents: both branches of an {@code Fn::If} other than
      * {@code AWS::NoValue}, or the node itself.
      */
-    private List<JsonNode> conditionalContents(JsonNode node) {
+    static List<JsonNode> conditionalContents(JsonNode node) {
         if (!node.has("Fn::If")) {
             return List.of(node);
         }

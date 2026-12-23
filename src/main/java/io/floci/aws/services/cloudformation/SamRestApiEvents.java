@@ -107,7 +107,7 @@ final class SamRestApiEvents {
                     ? "Cannot set 'MergeDefinitions' to True when using `DefinitionUri`."
                     : "Type of property 'MergeDefinitions' is invalid.");
         }
-        if (generated && (!routes.isEmpty() || SamTransformProcessor.isTruthy(api.path("Auth")))) {
+        if (generated && (!routes.isEmpty() || SamRestApiDocument.isNeededBy(api))) {
             restApi.set("Body", skeleton());
         }
         for (Route route : routes) {
@@ -161,7 +161,9 @@ final class SamRestApiEvents {
         ObjectNode integration = integration(route, eventAuth, api.path("Auth"), auth);
         operation.set("x-amazon-apigateway-integration", integration);
         operation.putObject("responses");
-        addParameters(route.event(), operation, integration);
+        new SamRestApiDocument(mapper, apiId, document, parameters)
+                .addRequestModel(route.event(), api.path("Models"), operation);
+        addParameters(route.event(), operation, integration, SamRestApiDocument.isSwagger(document));
         if (SamTransformProcessor.isTruthy(eventAuth)) {
             auth.guard(route.event(), eventAuth, document, operation);
         }
@@ -260,7 +262,8 @@ final class SamRestApiEvents {
                 ? mapper.missingNode() : role.deepCopy();
     }
 
-    private void addParameters(SamFunctionEvent event, ObjectNode operation, ObjectNode integration) {
+    private void addParameters(SamFunctionEvent event, ObjectNode operation, ObjectNode integration,
+                               boolean swagger) {
         JsonNode declared = event.properties().path("RequestParameters");
         if (!SamTransformProcessor.isTruthy(declared)) {
             return;
@@ -287,7 +290,8 @@ final class SamRestApiEvents {
             String[] name = entry.getKey().split("\\.", 4);
             ObjectNode written = operationParameters.addObject()
                     .put("in", "querystring".equals(name[2]) ? "query" : name[2]).put("name", name[3]);
-            written.put("type", "string").put("required", false);
+            (swagger ? written : written.putObject("schema")).put("type", "string");
+            written.put("required", false);
             if (settings.has("Required")) {
                 written.set("required", settings.path("Required").deepCopy());
             }

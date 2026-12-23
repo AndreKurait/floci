@@ -261,6 +261,51 @@ class SamRestApiIntegrationTest {
                 """.formatted(disabled, path, auth);
     }
 
+    @Test
+    void corsGatewayResponsesAndModelsAnswerWithoutTheFunction() {
+        deploy("CreateStack", answersTemplate("https://a.test", 418), "CREATE_COMPLETE");
+        String apiId = physicalId("Api");
+        assertAnswers(apiId, "https://a.test", 418);
+
+        deploy("UpdateStack", answersTemplate("https://b.test", 451), "UPDATE_COMPLETE");
+        assertEquals(apiId, physicalId("Api"));
+        assertAnswers(apiId, "https://b.test", 451);
+    }
+
+    private static void assertAnswers(String apiId, String origin, int status) {
+        String url = "/execute-api/" + apiId + "/live/users";
+        given().header("Origin", origin).options(url).then().statusCode(200)
+                .header("Access-Control-Allow-Origin", origin).header("Access-Control-Allow-Methods", "OPTIONS,POST");
+        given().contentType("application/json").body("{}").post(url).then().statusCode(status)
+                .header("X-Reason", "body");
+    }
+
+    private static String answersTemplate(String origin, int status) {
+        return """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Api:
+                    Type: AWS::Serverless::Api
+                    Properties:
+                      StageName: live
+                      Cors: "'%s'"
+                      GatewayResponses:
+                        BAD_REQUEST_BODY: {StatusCode: %d, ResponseParameters: {Headers: {X-Reason: "'body'"}}}
+                      Models:
+                        User: {type: object, required: [name], properties: {name: {type: string}}}
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      Runtime: python3.12
+                      Handler: index.handler
+                      InlineCode: 'def handler(e, c): return {}'
+                      Events:
+                        Add: {Type: Api, Properties: {RestApiId: !Ref Api, Path: /users, Method: POST,
+                          RequestModel: {Model: User, Required: true, ValidateBody: true}}}
+                """.formatted(origin, status);
+    }
+
     private static void assertMethod(String apiId, String path, String authorizationType, boolean apiKeyRequired) {
         JsonPath method = method(apiId, path);
         assertEquals(authorizationType, method.getString("authorizationType"));
