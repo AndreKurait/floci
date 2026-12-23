@@ -30,8 +30,7 @@ import java.util.Map;
  *   relies on it.</li>
  *   <li>{@code floci.services.s3.global-bucket-namespace=true} resolves a bucket name across
  *   accounts, so finding the bucket does not depend on the ambient account.
- *   {@code S3PresignedPostBucketPolicyAccountContextIntegrationTest} and
- *   {@code LambdaLayerS3ReadIamIntegrationTest}, which reads another account's bucket, rely on it.</li>
+ *   {@code S3PresignedPostBucketPolicyAccountContextIntegrationTest} relies on it.</li>
  *   <li>{@code floci.services.ec2.image-catalog-path} names
  *   {@code src/test/resources/ec2/kubelet-image-catalog.yaml}, a full EC2 image catalog in place of
  *   the built-in one, whose kubelet worker image registers its node itself.
@@ -44,8 +43,8 @@ import java.util.Map;
  *   port RestAssured or the test-port setting reports, which is the same one.</li>
  * </ul>
  *
- * <p>Each service setting is inert for the other classes: none of them calls RDS, DocumentDB or DSQL
- * or runs a function, the only S3 call outside the S3 and layer classes is the function's ListBuckets in
+ * <p>Each service setting is inert for the other classes: none of them calls RDS, DocumentDB, DSQL
+ * or Lambda, the only S3 call outside the S3 class is the function's ListBuckets in
  * {@code LambdaExecutionRoleDockerIntegrationTest}, which its execution role denies whichever way
  * bucket names resolve, and only the kubelet class launches an instance or looks up an image.
  *

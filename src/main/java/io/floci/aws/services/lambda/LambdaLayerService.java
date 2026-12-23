@@ -8,7 +8,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
@@ -81,21 +80,18 @@ public class LambdaLayerService {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
-    private final LambdaPackageAccess packageAccess;
 
     @Inject
     public LambdaLayerService(LambdaLayerStore layerStore,
                               ZipExtractor zipExtractor,
                               EmulatorConfig config,
                               RegionResolver regionResolver,
-                              S3Service s3Service,
-                              LambdaPackageAccess packageAccess) {
+                              S3Service s3Service) {
         this.layerStore = layerStore;
         this.zipExtractor = zipExtractor;
         this.config = config;
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
-        this.packageAccess = packageAccess;
     }
 
     /** The caller's stored layer version a layer version ARN selects; empty for another ARN or no such version. */
@@ -108,12 +104,10 @@ public class LambdaLayerService {
     }
 
     /**
-     * Publishes a new layer version. Each call with the same layer name creates a new version. {@code caller}, null
-     * only with IAM enforcement off, is who Lambda reads an archive in S3 as ({@link LambdaPackageAccess}).
+     * Publishes a new layer version. Each call with the same layer name creates a new version.
      */
     @SuppressWarnings("unchecked")
-    public LambdaLayerVersion publishLayerVersion(String region, String layerName, Map<String, Object> request,
-                                                  Caller caller) {
+    public LambdaLayerVersion publishLayerVersion(String region, String layerName, Map<String, Object> request) {
         if (layerName == null || layerName.isBlank()) {
             throw new AwsException("InvalidParameterValueException", "LayerName is required", 400);
         }
@@ -137,7 +131,7 @@ public class LambdaLayerService {
                 ? (List<String>) request.get("CompatibleArchitectures") : null;
 
         // Resolve the zip content
-        try (DeploymentPackage zip = resolveLayerContent(content, layersRoot(), region, caller)) {
+        try (DeploymentPackage zip = resolveLayerContent(content, layersRoot())) {
             if (content.get("ZipFile") != null
                     && zip.size() > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
                 throw new AwsException("RequestEntityTooLargeException",
@@ -530,8 +524,7 @@ public class LambdaLayerService {
                 || AwsArnUtils.isForeignAccount(arn, regionResolver.getAccountId());
     }
 
-    private DeploymentPackage resolveLayerContent(Map<String, Object> content, Path stagingDir, String region,
-                                                  Caller caller) {
+    private DeploymentPackage resolveLayerContent(Map<String, Object> content, Path stagingDir) {
         String zipFileBase64 = (String) content.get("ZipFile");
         if (zipFileBase64 != null) {
             return DeploymentPackage.of(Base64.getDecoder().decode(zipFileBase64));
@@ -543,9 +536,13 @@ public class LambdaLayerService {
             if (s3Service == null) {
                 throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
             }
-            return packageAccess.read(caller, "layer content", s3Bucket, s3Key,
-                    (String) content.get("S3ObjectVersion"), region,
-                    object -> DeploymentPackage.read(object, stagingDir));
+            String s3ObjectVersion = (String) content.get("S3ObjectVersion");
+            try {
+                return DeploymentPackage.read(s3Service.openObject(s3Bucket, s3Key, s3ObjectVersion), stagingDir);
+            } catch (Exception e) {
+                throw new AwsException("InvalidParameterValueException",
+                        "Unable to fetch layer content from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
+            }
         }
 
         throw new AwsException("InvalidParameterValueException",

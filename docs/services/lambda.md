@@ -880,16 +880,6 @@ that layer. A request giving no `Layers` is not checked as it. Another account's
 checked on its own ARN alone, against its owner's policy, never as a same-named layer of the
 caller's, as Lambda never substitutes one.
 
-**Layer archives in S3 under IAM enforcement:** `PublishLayerVersion` with `S3Bucket` and `S3Key` reads
-the object as the caller, who needs `s3:GetObject` on it, and `s3:GetObjectVersion` too when the request
-gives an `S3ObjectVersion`, as the developer guide says ("Lambda reads the object with the principal's
-credentials", [Controlling access to Lambda layers](https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html)).
-The caller's own policies, its session's and the bucket's decide as they do for the caller's own
-`GetObject`, so an object of another account needs both sides to allow it, and an object encrypted with
-a KMS key needs `kms:Decrypt` on the key. A CloudFormation stack reads the object as its role or, without
-one, as whoever runs the stack operation. A caller refused the read gets an `AccessDeniedException` and
-no layer version; its message is the refusal of S3 or KMS, as AWS documents none.
-
 **GetFunction's tags under IAM enforcement:** `GetFunction` returns `Tags` only to a caller allowed
 `lambda:ListTags` on the function, as the API reference says ("Lambda returns tag data only if you
 have explicit allow permissions for lambda:ListTags"); a caller allowed `GetFunction` alone, or

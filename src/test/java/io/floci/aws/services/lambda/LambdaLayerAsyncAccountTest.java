@@ -53,7 +53,7 @@ class LambdaLayerAsyncAccountTest {
         String region = "xx-nowhere-9";
         AccountAwareStorageBackend<LambdaLayerVersion> storage = AccountAwareStorageBackend.inMemory(DEFAULT_ACCOUNT);
         LambdaLayerService service = new LambdaLayerService(new LambdaLayerStore(storage), null, null,
-                new RegionResolver("cn-north-1", DEFAULT_ACCOUNT), null, null);
+                new RegionResolver("cn-north-1", DEFAULT_ACCOUNT), null);
         LambdaLayerVersion ownerLayer = layer("arn:aws-cn:lambda:" + region + ":" + OWNER + ":layer:shared:1");
         storage.putForAccount(OWNER, "layer::" + region + "::shared::1", ownerLayer);
 
@@ -75,7 +75,7 @@ class LambdaLayerAsyncAccountTest {
 
     private static LambdaLayerService service(AccountAwareStorageBackend<LambdaLayerVersion> storage) {
         return new LambdaLayerService(new LambdaLayerStore(storage), null, null,
-                new RegionResolver("us-east-1", DEFAULT_ACCOUNT), null, null);
+                new RegionResolver("us-east-1", DEFAULT_ACCOUNT), null);
     }
 
     private static LambdaLayerVersion layer(String arn) {

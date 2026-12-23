@@ -43,7 +43,7 @@ class LambdaLayerPolicyServiceTest {
         storage.putForAccount(ACCOUNT, "layer::" + REGION + "::" + NAME + "::1", layer(ACCOUNT, REGION, NAME, 1));
         store = new LambdaLayerStore(storage);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        layers = new LambdaLayerService(store, null, null, regionResolver, null, null);
+        layers = new LambdaLayerService(store, null, null, regionResolver, null);
         policies = new LambdaLayerPolicyService(layers, store, regionResolver, JacksonConfig.jsonMapper());
     }
 

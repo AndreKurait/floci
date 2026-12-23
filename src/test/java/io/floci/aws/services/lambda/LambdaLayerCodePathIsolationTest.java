@@ -2,11 +2,8 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamConditionContextResolver;
-import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
@@ -27,25 +24,21 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class LambdaLayerCodePathIsolationTest {
 
     private static final String LAYER_NAME = "shared-layer";
-    private static final Caller CALLER = Caller.signer("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE");
 
     @Test
     void sameLayerVersionInDifferentRegionsUsesDifferentCodePaths(@TempDir Path baseDir) throws Exception {
         LambdaLayerStore store = new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111"));
         LambdaLayerService service = serviceFor(baseDir, "111111111111", store);
 
-        LambdaLayerVersion east = service.publishLayerVersion("us-east-1", LAYER_NAME, request("east"), null);
-        LambdaLayerVersion west = service.publishLayerVersion("eu-west-1", LAYER_NAME, request("west"), null);
+        LambdaLayerVersion east = service.publishLayerVersion("us-east-1", LAYER_NAME, request("east"));
+        LambdaLayerVersion west = service.publishLayerVersion("eu-west-1", LAYER_NAME, request("west"));
 
         assertNotEquals(east.getCodeLocalPath(), west.getCodeLocalPath());
         assertEqualsContent(east.getCodeLocalPath(), "east");
@@ -66,7 +59,7 @@ class LambdaLayerCodePathIsolationTest {
     void dotSegmentsInAccountAndRegionCannotEscapeTheirDirectories(@TempDir Path baseDir) throws Exception {
         LambdaLayerStore store = new LambdaLayerStore(AccountAwareStorageBackend.inMemory(".."));
         LambdaLayerVersion layer = serviceFor(baseDir, "..", store)
-                .publishLayerVersion("..", "../" + LAYER_NAME, request("dots"), null);
+                .publishLayerVersion("..", "../" + LAYER_NAME, request("dots"));
 
         Path layerRoot = baseDir.resolve("layers").toAbsolutePath().normalize();
         Path extracted = Path.of(layer.getCodeLocalPath()).toAbsolutePath().normalize();
@@ -80,7 +73,7 @@ class LambdaLayerCodePathIsolationTest {
     @Test
     void allDotPathSegmentsUseTheSameSafePlaceholderAsCodeStore(@TempDir Path baseDir) throws Exception {
         LambdaLayerVersion layer = serviceFor(baseDir, "...")
-                .publishLayerVersion("...", "...", request("dots"), null);
+                .publishLayerVersion("...", "...", request("dots"));
 
         assertEquals(baseDir.resolve("layers/_/_/_/1").toAbsolutePath().normalize(),
                 Path.of(layer.getCodeLocalPath()).toAbsolutePath().normalize());
@@ -90,8 +83,8 @@ class LambdaLayerCodePathIsolationTest {
     void deletingLayerVersionInOneRegionKeepsTheOtherRegionsCode(@TempDir Path baseDir) throws Exception {
         LambdaLayerStore store = new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111"));
         LambdaLayerService service = serviceFor(baseDir, "111111111111", store);
-        LambdaLayerVersion east = service.publishLayerVersion("us-east-1", LAYER_NAME, request("east"), null);
-        LambdaLayerVersion west = service.publishLayerVersion("eu-west-1", LAYER_NAME, request("west"), null);
+        LambdaLayerVersion east = service.publishLayerVersion("us-east-1", LAYER_NAME, request("east"));
+        LambdaLayerVersion west = service.publishLayerVersion("eu-west-1", LAYER_NAME, request("west"));
 
         service.deleteLayerVersion("us-east-1", LAYER_NAME, east.getVersion());
 
@@ -134,16 +127,16 @@ class LambdaLayerCodePathIsolationTest {
                 "CompatibleArchitectures", "x86_64");
 
         AwsException badRuntimes = assertThrows(AwsException.class,
-                () -> service.publishLayerVersion("us-east-1", LAYER_NAME, runtimes, null));
+                () -> service.publishLayerVersion("us-east-1", LAYER_NAME, runtimes));
         AwsException badArchitectures = assertThrows(AwsException.class,
-                () -> service.publishLayerVersion("us-east-1", LAYER_NAME, architectures, null));
+                () -> service.publishLayerVersion("us-east-1", LAYER_NAME, architectures));
 
         assertEquals("SerializationException", badRuntimes.getErrorCode());
         assertEquals("SerializationException", badArchitectures.getErrorCode());
     }
 
     private static LambdaLayerVersion publish(LambdaLayerService service, String content) throws Exception {
-        return service.publishLayerVersion("us-east-1", LAYER_NAME, request(content), null);
+        return service.publishLayerVersion("us-east-1", LAYER_NAME, request(content));
     }
 
     private static LambdaLayerService serviceFor(Path baseDir, String account) {
@@ -159,7 +152,7 @@ class LambdaLayerCodePathIsolationTest {
                 "LicenseInfo", "l".repeat(513));
 
         AwsException error = assertThrows(AwsException.class,
-                () -> service.publishLayerVersion("us-east-1", LAYER_NAME, request, null));
+                () -> service.publishLayerVersion("us-east-1", LAYER_NAME, request));
 
         assertEquals("ValidationException", error.getErrorCode());
         assertEquals("1 validation error detected: Value at 'licenseInfo' failed to satisfy constraint: "
@@ -167,47 +160,47 @@ class LambdaLayerCodePathIsolationTest {
     }
 
     @Test
-    void anArchiveInS3IsReadInTheVersionTheRequestNamesAsItsCaller(@TempDir Path baseDir) throws Exception {
-        // Catches: resolveLayerContent ignoring S3ObjectVersion and fetching the latest object, or its caller.
+    void pinnedS3ObjectVersionIsReadInsteadOfTheLatest(@TempDir Path baseDir) throws Exception {
+        // Catches: resolveLayerContent ignoring S3ObjectVersion and fetching the latest object.
         S3Service s3Service = mock(S3Service.class);
-        byte[] zip = zipBytes("archive");
-        when(s3Service.openObject(eq("layers"), eq("code.zip"), any())).thenAnswer(call ->
-                new S3Service.ObjectRead(inMemoryObject(zip), new ByteArrayInputStream(zip)));
-        IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
-        when(enforcement.enforces()).thenReturn(true);
-        when(s3Service.bucketPartition("layers")).thenReturn("aws");
+        byte[] zip = zipBytes("pinned");
+        S3Service.ObjectRead read = new S3Service.ObjectRead(inMemoryObject(zip), new ByteArrayInputStream(zip));
+        when(s3Service.openObject("layers", "code.zip", "v1")).thenReturn(read);
+
         LambdaLayerService service = serviceFor(baseDir, "111111111111",
-                new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111")), s3Service, enforcement);
-        Map<String, Object> pinned = Map.of("Content",
-                Map.of("S3Bucket", "layers", "S3Key", "code.zip", "S3ObjectVersion", "v1"));
-        Map<String, Object> latest = Map.of("Content", Map.of("S3Bucket", "layers", "S3Key", "code.zip"));
+                new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111")), s3Service);
+        service.publishLayerVersion("us-east-1", LAYER_NAME, Map.of("Content",
+                Map.of("S3Bucket", "layers", "S3Key", "code.zip", "S3ObjectVersion", "v1")));
 
-        assertEqualsContent(service.publishLayerVersion("us-east-1", LAYER_NAME, pinned, CALLER).getCodeLocalPath(),
-                "archive");
         verify(s3Service).openObject("layers", "code.zip", "v1");
-        verify(enforcement).authorizeDelegatedResource(eq("s3:GetObjectVersion"), any(), any());
+    }
 
-        service.publishLayerVersion("us-east-1", LAYER_NAME, latest, CALLER);
+    @Test
+    void unpinnedS3ContentReadsTheLatestObjectVersion(@TempDir Path baseDir) throws Exception {
+        S3Service s3Service = mock(S3Service.class);
+        byte[] zip = zipBytes("latest");
+        S3Service.ObjectRead read = new S3Service.ObjectRead(inMemoryObject(zip), new ByteArrayInputStream(zip));
+        when(s3Service.openObject("layers", "code.zip", null)).thenReturn(read);
+
+        LambdaLayerService service = serviceFor(baseDir, "111111111111",
+                new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111")), s3Service);
+        service.publishLayerVersion("us-east-1", LAYER_NAME, Map.of("Content",
+                Map.of("S3Bucket", "layers", "S3Key", "code.zip")));
+
         verify(s3Service).openObject("layers", "code.zip", null);
-        verify(enforcement, times(2)).authorizeDelegatedResource(eq("s3:GetObject"), any(), any());
-
-        assertThrows(AwsException.class, () -> service.publishLayerVersion("us-east-1", LAYER_NAME, latest, null));
-        verify(s3Service, times(2)).openObject(any(), any(), any());
     }
 
     private static LambdaLayerService serviceFor(Path baseDir, String account, LambdaLayerStore store) {
-        return serviceFor(baseDir, account, store, null, null);
+        return serviceFor(baseDir, account, store, null);
     }
 
-    private static LambdaLayerService serviceFor(Path baseDir, String account, LambdaLayerStore store,
-                                                 S3Service s3Service, IamEnforcementFilter enforcement) {
+    private static LambdaLayerService serviceFor(Path baseDir, String account, LambdaLayerStore store, S3Service s3Service) {
         EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
         when(config.services().lambda().codePath()).thenReturn(baseDir.toString());
         when(config.services().lambda().zipMaxEntries()).thenReturn(100_000);
         when(config.services().lambda().executor()).thenReturn("docker");
         return new LambdaLayerService(store, new ZipExtractor(), config,
-                new RegionResolver("us-east-1", account), s3Service,
-                new LambdaPackageAccess(enforcement, null, mock(IamConditionContextResolver.class), s3Service));
+                new RegionResolver("us-east-1", account), s3Service);
     }
 
     private static S3Object inMemoryObject(byte[] data) {

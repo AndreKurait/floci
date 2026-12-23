@@ -51,7 +51,7 @@ public final class LambdaLayerFixtures {
         layersByAccount.forEach((account, layer) -> storage.putForAccount(account,
                 "layer::" + region + "::" + layer.getLayerName() + "::" + layer.getVersion(), layer));
         return new LambdaLayerService(new LambdaLayerStore(storage), null, null,
-                new RegionResolver("us-east-1", defaultAccount), null, null);
+                new RegionResolver("us-east-1", defaultAccount), null);
     }
 
     public static LambdaLayerVersion layer(String account, String region, String name, long version) {
