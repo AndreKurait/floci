@@ -28,8 +28,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -68,6 +70,8 @@ public class WarmPool implements ContainerTeardown, Resettable {
     private final ConcurrentHashMap<ContainerHandle, String> owned = new ConcurrentHashMap<>();
     private final Set<ContainerHandle> pendingTeardown = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<ContainerHandle, CountDownLatch> stoppingHandles = new ConcurrentHashMap<>();
+    /** Environments whose first init {@link #initializeEnvironment} is running, by environment key. */
+    private final ConcurrentHashMap<String, CompletableFuture<Void>> initializing = new ConcurrentHashMap<>();
     private LifecycleState lifecycleState = new LifecycleState();
     /**
      * Serialises the return-to-pool step of {@link #release} so the global idle count is
@@ -267,9 +271,65 @@ public class WarmPool implements ContainerTeardown, Resettable {
     /**
      * Acquires a container for the given function.
      * In ephemeral mode always cold-starts a new container.
-     * Otherwise returns a warm container from the pool, or cold-starts a new one.
+     * Otherwise returns a warm container from the pool, or cold-starts a new one. When
+     * {@link #initializeEnvironment} is running the init of this function's environment, the
+     * call waits for it and takes that environment instead of starting a second one.
      */
     public ContainerHandle acquire(LambdaFunction fn) {
+        awaitEnvironmentInit(fn);
+        return acquireEnvironment(fn);
+    }
+
+    /**
+     * Starts one execution environment of a published version, waits for its init to finish and
+     * leaves it idle in the pool, so the version's first invocation finds it warm. The start goes
+     * through the same admission, Docker budget and idle limits as an invocation's cold start.
+     *
+     * @return false when nothing was started: ephemeral mode keeps no environment, and an init of
+     *         the same environment may already be running
+     * @throws Exception what the launcher threw, or the init failure or timeout of the runtime;
+     *         the environment is stopped first
+     */
+    public boolean initializeEnvironment(LambdaFunction fn, long timeoutMs) throws Exception {
+        if (config != null && config.services().lambda().ephemeral()) {
+            return false;
+        }
+        String environmentKey = executionEnvironmentKey(fn);
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        if (initializing.putIfAbsent(environmentKey, done) != null) {
+            return false;
+        }
+        try {
+            ContainerHandle handle = acquireEnvironment(fn);
+            try {
+                handle.getRuntimeApiServer().awaitInitialization(timeoutMs);
+            } catch (Exception | Error e) {
+                destroyHandle(handle);
+                throw e;
+            }
+            release(handle);
+            return true;
+        } finally {
+            initializing.remove(environmentKey, done);
+            done.complete(null);
+        }
+    }
+
+    private void awaitEnvironmentInit(LambdaFunction fn) {
+        CompletableFuture<Void> pending = initializing.get(executionEnvironmentKey(fn));
+        if (pending == null) {
+            return;
+        }
+        try {
+            pending.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException ignored) {
+            // The init future only ever completes normally; the invocation falls through to its own launch.
+        }
+    }
+
+    private ContainerHandle acquireEnvironment(LambdaFunction fn) {
         LifecycleState admission;
         synchronized (capLock) {
             admission = lifecycleState;

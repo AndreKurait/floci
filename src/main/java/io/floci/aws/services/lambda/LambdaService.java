@@ -17,6 +17,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -41,6 +42,7 @@ import io.floci.aws.services.lambda.durable.DurableWire;
 import io.floci.aws.services.lambda.durable.model.DurableErrorObject;
 import io.floci.aws.services.lambda.durable.model.DurableExecution;
 import io.floci.aws.services.lambda.durable.model.DurableExecutionStatus;
+import io.floci.aws.services.lambda.launcher.LambdaInitException;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -179,6 +181,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final Pattern SNAP_START_JAVA_RUNTIME = Pattern.compile("java(\\d+)(?:\\.al2023)?");
     private static final Pattern SNAP_START_PYTHON_RUNTIME = Pattern.compile("python3\\.(\\d+)");
     private static final Pattern SNAP_START_DOTNET_RUNTIME = Pattern.compile("dotnet(\\d+)");
+    /** A SnapStart init may run this long, or as long as the function's timeout when that is longer. */
+    private static final int SNAP_START_MIN_INIT_WAIT_SECONDS = 130;
+    private static final String STATE_PENDING = "Pending";
+    private static final String STATE_ACTIVE = "Active";
+    private static final String STATE_FAILED = "Failed";
     private static final Pattern DURABLE_EXECUTION_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9-_]+");
     private static final Pattern LAYER_VERSION_ARN_PATTERN = Pattern.compile(
             "^" + LambdaArnUtils.LAYER_VERSION_ARN_PATTERN + "$");
@@ -229,6 +236,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private static final Executor REACTIVE_SYNC_THREADS =
             task -> Thread.ofVirtual().name("lambda-reactive-s3-sync").start(task);
+
+    private static final Executor SNAP_START_INIT_THREADS =
+            task -> Thread.ofVirtual().name("lambda-snapstart-init").start(task);
 
     private final LambdaFunctionStore functionStore;
     private final LambdaExecutorService executorService;
@@ -634,6 +644,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     void init() {
         initializeStorage();
         rehydrateConcurrency();
+        settlePendingVersions();
     }
 
     /**
@@ -3366,14 +3377,137 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setUpdateRuntimeOn(runtimeConfiguration.updateRuntimeOn());
             snapshot.setRuntimeVersionArn(runtimeConfiguration.runtimeVersionArn());
 
+            boolean initializesEnvironment = snapStartInitializesEnvironment(snapshot);
+            if (initializesEnvironment) {
+                snapshot.setState(STATE_PENDING);
+                snapshot.setStateReasonCode("Creating");
+                snapshot.setStateReason("The function is being created.");
+            }
             functionStore.save(region, snapshot);
             versionCounters.put(counterKey, version);
             if (migrateLegacyCounter) {
                 versionCounters.remove(legacyCounterKey);
             }
             LOG.infov("Published version {0} for function {1}", version, functionName);
+            if (initializesEnvironment) {
+                String lockKey = fn.getFunctionArn();
+                SNAP_START_INIT_THREADS.execute(() -> initializeSnapStartVersion(region, snapshot, lockKey));
+            }
             return snapshot;
         }
+    }
+
+    /**
+     * Whether publishing this version also starts its first execution environment: Lambda runs a
+     * SnapStart function's init once when it publishes the version, to take the snapshot. The
+     * ephemeral executor keeps no environment, and a hot-reload function runs from the developer's
+     * working tree, so neither has anything to start.
+     */
+    private boolean snapStartInitializesEnvironment(LambdaFunction version) {
+        return "PublishedVersions".equals(version.getSnapStartApplyOn())
+                && warmPool != null
+                && !version.isHotReload()
+                && config != null
+                && !config.services().lambda().ephemeral();
+    }
+
+    /**
+     * Runs the init of a freshly published SnapStart version and settles its state: Active when the
+     * init finished or when this emulator could not start an environment (the Docker budget for
+     * Lambda is full, Docker is unreachable), Failed when the function's own init failed or timed
+     * out. The environment stays idle in the warm pool for the version's first invocation.
+     */
+    private void initializeSnapStartVersion(String region, LambdaFunction version, String lockKey) {
+        String accountId = ownerAccount(version);
+        long timeoutMs = Math.max(SNAP_START_MIN_INIT_WAIT_SECONDS, version.getTimeout()) * 1000L;
+        String state = STATE_ACTIVE;
+        String reasonCode = null;
+        String reason = null;
+        try {
+            RequestScopes.callAsChecked(accountId, region, () -> warmPool.initializeEnvironment(version, timeoutMs));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.infov("Interrupted while initializing version {0} of function {1}",
+                    version.getVersion(), version.getFunctionName());
+        } catch (Exception e) {
+            LambdaInitException initFailure = causeOfType(e, LambdaInitException.class);
+            if (DockerCapacityExceededException.findIn(e) != null) {
+                LOG.infov("Not keeping an environment for version {0} of function {1}: "
+                        + "the Docker budget for Lambda is full", version.getVersion(), version.getFunctionName());
+            } else if (e instanceof TimeoutException) {
+                state = STATE_FAILED;
+                reasonCode = "FunctionError.InitTimeout";
+                reason = "The function's init did not finish within " + timeoutMs / 1000 + " seconds.";
+            } else if (initFailure != null) {
+                state = STATE_FAILED;
+                reasonCode = "Runtime.InvalidEntrypoint".equals(initFailure.errorType())
+                        ? "FunctionError.InvalidEntryPoint" : "FunctionError";
+                reason = initFailure.getMessage();
+            } else if (e instanceof ExecutionException && e.getCause() != null) {
+                state = STATE_FAILED;
+                reasonCode = "FunctionError";
+                reason = "The function's init failed: " + e.getCause().getMessage();
+            } else {
+                LOG.warnv(e, "Could not start an environment for version {0} of function {1}",
+                        version.getVersion(), version.getFunctionName());
+            }
+        }
+        if (!settleSnapStartVersion(lockKey, accountId, region, version, state, reasonCode, reason)) {
+            warmPool.drainEnvironment(version);
+        }
+    }
+
+    /**
+     * Moves a version out of Pending. False when it no longer exists, which tells the caller to
+     * stop the environment it started for a version that was deleted meanwhile.
+     */
+    private boolean settleSnapStartVersion(String lockKey, String accountId, String region, LambdaFunction version,
+                                           String state, String reasonCode, String reason) {
+        synchronized (lockForConcurrencyOp(lockKey)) {
+            Optional<LambdaFunction> stored = functionStore.getForAccount(
+                    accountId, region, version.getFunctionName(), version.getVersion());
+            if (stored.isEmpty()) {
+                return false;
+            }
+            LambdaFunction current = stored.get();
+            if (STATE_PENDING.equals(current.getState())) {
+                current.setState(state);
+                current.setStateReasonCode(reasonCode);
+                current.setStateReason(reason);
+                functionStore.saveForAccount(accountId, region, current);
+            }
+            return true;
+        }
+    }
+
+    /**
+     * A version still Pending after a restart lost the environment its init was starting, and nothing
+     * will finish that init, so it is Active: the first invocation starts an environment as usual.
+     */
+    void settlePendingVersions() {
+        for (LambdaFunction fn : functionStore.listAll()) {
+            if ("$LATEST".equals(fn.getVersion()) || !STATE_PENDING.equals(fn.getState())) {
+                continue;
+            }
+            try {
+                fn.setState(STATE_ACTIVE);
+                fn.setStateReasonCode(null);
+                fn.setStateReason(null);
+                functionStore.saveForAccount(ownerAccount(fn), AwsArnUtils.parse(fn.getFunctionArn()).region(), fn);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not settle the state of version {0} of function {1}",
+                        fn.getVersion(), fn.getFunctionName());
+            }
+        }
+    }
+
+    private static <T extends Throwable> T causeOfType(Throwable error, Class<T> type) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (type.isInstance(cause)) {
+                return type.cast(cause);
+            }
+        }
+        return null;
     }
 
     private static List<LambdaFileSystemConfig> parseFileSystemConfigs(Object value) {

@@ -1636,6 +1636,23 @@ concurrency on a SnapStart version is refused where it is configured, as describ
 `SnapStartResponse.ApplyOn` and `SnapStartResponse.OptimizationStatus` (`Off`, as the resource
 is the unpublished function).
 
+Publishing a version of a SnapStart function starts its first execution environment at once and
+runs the function's init, as Lambda does when it takes the snapshot. The version reads
+`State=Pending` (`StateReasonCode=Creating`) until the init has finished, then `Active`, and the
+environment stays idle in the warm pool for the version's first invocation. A version whose init
+fails reads `State=Failed` with `StateReasonCode=FunctionError`, or `FunctionError.InitTimeout`
+when the init does not finish within 130 seconds or the function's timeout, whichever is longer.
+The environment is started through the warm pool, so it counts against the same limits as an
+invocation's cold start: the Docker budget for Lambda, `warm-pool-max-per-function` and
+`warm-pool-max-total`. When the budget is full, or Docker cannot start the container, the
+version turns `Active` without an environment and its first invocation starts one. Nothing is
+started for a function without SnapStart, for `$LATEST`, for a hot-reload function, or when
+`floci.services.lambda.ephemeral` is on. The kept environment is evicted when it is idle for
+`container-idle-timeout-seconds`, like any other, and a version still `Pending` when Floci
+restarts reads `Active`. Lambda answers an `Invoke` of a `Pending` version with
+`ResourceConflictException`; Floci makes the call wait for the environment being initialized and
+runs on it.
+
 A function's execution environments write their logs, `START`, `END` and `REPORT`
 included, to the `LogGroup` its `LoggingConfig` names, creating the group when it does not
 exist, and `AWS_LAMBDA_LOG_GROUP_NAME` names that group. Once a group is named, which several

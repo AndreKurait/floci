@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -1633,6 +1634,182 @@ class WarmPoolTest {
             verify(containerLauncher).stop(first);
             verify(containerLauncher, never()).stop(second);
         } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void initializeEnvironment_keepsTheInitializedEnvironmentForTheNextAcquire() throws Exception {
+        WarmPool pool = buildPool();
+        pool.init();
+        RuntimeApiServer server = mock(RuntimeApiServer.class);
+        ContainerHandle environment = new ContainerHandle("cid-init", "snap-fn", server, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(environment);
+        when(containerLauncher.isAlive(environment)).thenReturn(true);
+        LambdaFunction version = scopedFunction("111111111111", "us-east-1", "7");
+        try {
+            assertTrue(pool.initializeEnvironment(version, 5000));
+
+            verify(server).awaitInitialization(5000);
+            verify(containerLauncher, never()).stop(environment);
+            assertSame(environment, pool.acquire(version));
+            verify(containerLauncher, times(1)).launch(any());
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void initializeEnvironment_keepsTheEnvironmentOfOneVersionApartFromTheOthers() throws Exception {
+        WarmPool pool = buildPool();
+        pool.init();
+        ContainerHandle initialized = new ContainerHandle("cid-v7", "snap-fn", mock(RuntimeApiServer.class),
+                ContainerState.WARM);
+        ContainerHandle other = new ContainerHandle("cid-v8", "snap-fn", null, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(initialized, other);
+        try {
+            assertTrue(pool.initializeEnvironment(scopedFunction("111111111111", "us-east-1", "7"), 5000));
+
+            assertSame(other, pool.acquire(scopedFunction("111111111111", "us-east-1", "8")));
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void initializeEnvironment_stopsTheEnvironmentWhoseInitFailedAndRethrows() throws Exception {
+        WarmPool pool = buildPool();
+        pool.init();
+        RuntimeApiServer server = mock(RuntimeApiServer.class);
+        ExecutionException failure = new ExecutionException(
+                new IllegalStateException("Lambda runtime initialization failed"));
+        doThrow(failure).when(server).awaitInitialization(anyLong());
+        ContainerHandle broken = new ContainerHandle("cid-broken", "snap-fn", server, ContainerState.WARM);
+        ContainerHandle fresh = new ContainerHandle("cid-fresh", "snap-fn", null, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(broken, fresh);
+        LambdaFunction version = scopedFunction("111111111111", "us-east-1", "7");
+        try {
+            assertSame(failure, assertThrows(ExecutionException.class,
+                    () -> pool.initializeEnvironment(version, 5000)));
+
+            verify(containerLauncher).stop(broken);
+            assertSame(fresh, pool.acquire(version));
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void initializeEnvironment_leavesNothingBehindWhenTheDockerBudgetIsFull() throws Exception {
+        WarmPool pool = buildPool();
+        pool.init();
+        DockerCapacityExceededException full = new DockerCapacityExceededException("lambda", 2);
+        ContainerHandle later = new ContainerHandle("cid-later", "snap-fn", null, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenThrow(full).thenReturn(later);
+        LambdaFunction version = scopedFunction("111111111111", "us-east-1", "7");
+        try {
+            assertSame(full, assertThrows(DockerCapacityExceededException.class,
+                    () -> pool.initializeEnvironment(version, 5000)));
+
+            assertSame(later, pool.acquire(version));
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void initializeEnvironment_startsNothingInEphemeralMode() throws Exception {
+        WarmPool pool = buildPool();
+        when(config.services().lambda().ephemeral()).thenReturn(true);
+        pool.init();
+        try {
+            assertFalse(pool.initializeEnvironment(scopedFunction("111111111111", "us-east-1", "7"), 5000));
+
+            verify(containerLauncher, never()).launch(any());
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void initializeEnvironment_refusesToStartWhileTheExecutorIsStopping() {
+        WarmPool pool = buildPool();
+        pool.init();
+        pool.beginTeardown();
+        try {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> pool.initializeEnvironment(scopedFunction("111111111111", "us-east-1", "7"), 5000));
+
+            assertEquals(409, refused.getHttpStatus());
+            verify(containerLauncher, never()).launch(any());
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void acquireDuringAnEnvironmentInitWaitsForItAndTakesItInsteadOfStartingAnother() throws Exception {
+        WarmPool pool = buildPool();
+        pool.init();
+        RuntimeApiServer server = mock(RuntimeApiServer.class);
+        ContainerHandle environment = new ContainerHandle("cid-init", "snap-fn", server, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(environment);
+        when(containerLauncher.isAlive(environment)).thenReturn(true);
+        CountDownLatch initStarted = new CountDownLatch(1);
+        CountDownLatch finishInit = new CountDownLatch(1);
+        doAnswer(call -> {
+            initStarted.countDown();
+            assertTrue(finishInit.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(server).awaitInitialization(anyLong());
+        LambdaFunction version = scopedFunction("111111111111", "us-east-1", "7");
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Boolean> init = executor.submit(() -> pool.initializeEnvironment(version, 5000));
+            assertTrue(initStarted.await(10, TimeUnit.SECONDS));
+            Future<ContainerHandle> invocation = executor.submit(() -> pool.acquire(version));
+
+            assertThrows(TimeoutException.class, () -> invocation.get(200, TimeUnit.MILLISECONDS));
+            finishInit.countDown();
+
+            assertTrue(init.get(10, TimeUnit.SECONDS));
+            assertSame(environment, invocation.get(10, TimeUnit.SECONDS));
+            verify(containerLauncher, times(1)).launch(any());
+        } finally {
+            finishInit.countDown();
+            executor.shutdownNow();
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void initializeEnvironment_doesNotStartASecondInitOfTheSameEnvironment() throws Exception {
+        WarmPool pool = buildPool();
+        pool.init();
+        RuntimeApiServer server = mock(RuntimeApiServer.class);
+        ContainerHandle environment = new ContainerHandle("cid-init", "snap-fn", server, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(environment);
+        CountDownLatch initStarted = new CountDownLatch(1);
+        CountDownLatch finishInit = new CountDownLatch(1);
+        doAnswer(call -> {
+            initStarted.countDown();
+            assertTrue(finishInit.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(server).awaitInitialization(anyLong());
+        LambdaFunction version = scopedFunction("111111111111", "us-east-1", "7");
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Boolean> first = executor.submit(() -> pool.initializeEnvironment(version, 5000));
+            assertTrue(initStarted.await(10, TimeUnit.SECONDS));
+
+            assertFalse(pool.initializeEnvironment(version, 5000));
+            finishInit.countDown();
+
+            assertTrue(first.get(10, TimeUnit.SECONDS));
+            verify(containerLauncher, times(1)).launch(any());
+        } finally {
+            finishInit.countDown();
+            executor.shutdownNow();
             pool.shutdown();
         }
     }
