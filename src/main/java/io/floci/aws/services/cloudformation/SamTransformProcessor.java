@@ -22,6 +22,7 @@ import tools.jackson.databind.node.StringNode;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -208,8 +209,10 @@ class SamTransformProcessor {
             switch (type) {
                 case "AWS::Serverless::Function" -> {
                     JsonNode functionProperties = mergeGlobals(globals, "Function", properties);
-                    String aliasId = expandServerlessFunction(logicalId, functionProperties,
-                            resDef, expanded, expandedResources, parameterValues, deployedAliases);
+                    Set<String> others = new HashSet<>(expandedResources.propertyNames());
+                    ExpandedFunction function = expandServerlessFunction(logicalId, functionProperties,
+                            resDef, expanded, expandedResources, conditions, parameterValues, deployedAliases);
+                    String aliasId = function.aliasId();
                     deployments.add(logicalId, aliasId, resDef, functionProperties,
                             value -> resolveParameterRefs(value, expanded, parameterValues));
                     if (aliasId != null) {
@@ -219,10 +222,14 @@ class SamTransformProcessor {
                                 .path("Properties").path("FunctionVersion").path("Fn::GetAtt").path(0)));
                     }
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
+                    new SamFunctionUrl(objectMapper, expandedResources, targets, logicalId, resDef)
+                            .add(functionProperties.path("FunctionUrlConfig"));
                     SamFunctionEvents added = new SamFunctionEvents(objectMapper, expandedResources, targets,
-                            conditions, parameters, logicalId, resDef, functionProperties.hasNonNull("Role") ? null
-                                    : (ObjectNode) expandedResources.path(logicalId + "Role"));
+                            conditions, parameters, logicalId, resDef, function.role());
                     events.stream().filter(event -> logicalId.equals(event.functionId())).forEach(added::add);
+                    if (JsonNodes.asBoolean(parameters.apply(functionProperties.path("PropagateTags")), false)) {
+                        propagateTags(functionProperties.path("Tags"), others, expandedResources);
+                    }
                 }
                 case "AWS::Serverless::WebFunction" ->
                         expandWebFunction(logicalId, resDef, mergeGlobals(globals, "WebFunction", properties),
@@ -992,8 +999,13 @@ class SamTransformProcessor {
     }
 
     static String awsServiceRolePolicyArn(String name) {
+        return awsManagedPolicyArn("/service-role/" + name);
+    }
+
+    /** The ARN of the AWS managed policy with this path and name, for {@code Fn::Sub} to complete. */
+    static String awsManagedPolicyArn(String policy) {
         return AwsArnUtils.Arn.global("${AWS::Partition}", "iam", "aws",
-                IamResourceType.POLICY.resource("/service-role/", name)).toString();
+                IamResourceType.POLICY.stem() + policy).toString();
     }
 
     private String sanitize(String s) {
@@ -1067,7 +1079,7 @@ class SamTransformProcessor {
         return base;
     }
 
-    private static boolean isIntrinsicObject(JsonNode value) {
+    static boolean isIntrinsicObject(JsonNode value) {
         if (!value.isObject() || value.size() != 1) {
             return false;
         }
@@ -1075,18 +1087,21 @@ class SamTransformProcessor {
         return key.equals("Ref") || key.startsWith("Fn::");
     }
 
-    private String expandServerlessFunction(String logicalId, JsonNode properties, JsonNode source,
-                                          ObjectNode template, ObjectNode resources,
-                                          Map<String, String> parameterValues, DeployedAliases deployedAliases) {
+    /** The alias of a function's {@code AutoPublishAlias} and the role generated for it, each {@code null} without. */
+    private record ExpandedFunction(String aliasId, ObjectNode role) {
+    }
+
+    private ExpandedFunction expandServerlessFunction(String logicalId, JsonNode properties, JsonNode source,
+                                                      ObjectNode template, ObjectNode resources,
+                                                      SamConditions conditions,
+                                                      Map<String, String> parameterValues,
+                                                      DeployedAliases deployedAliases) {
         resources.remove(logicalId);
         ObjectNode passthrough = passthroughAttributes(source);
 
-        boolean hasExplicitRole = !properties.path("Role").isMissingNode()
-                && !properties.path("Role").isNull();
-        String roleLogicalId = logicalId + "Role";
-
-        ObjectNode lambdaResource = createLambdaFunction(logicalId, roleLogicalId, properties, hasExplicitRole,
-                template, parameterValues);
+        SamFunctionRole role = new SamFunctionRole(objectMapper, conditions,
+                node -> resolveParameterRefs(node, template, parameterValues), logicalId, source, properties);
+        ObjectNode lambdaResource = createLambdaFunction(logicalId, role, properties, template, parameterValues);
         resources.set(logicalId, lambdaResource);
 
         String aliasLogicalId = expandAutoPublishAlias(logicalId, properties,
@@ -1095,13 +1110,12 @@ class SamTransformProcessor {
         List<ObjectNode> eventInvokePolicies = expandEventInvokeConfig(
                 logicalId, properties, aliasLogicalId, passthrough, template, resources, parameterValues);
 
-        if (!hasExplicitRole) {
-            ObjectNode roleResource = createExecutionRole(properties, eventInvokePolicies);
-            roleResource.setAll(passthrough.deepCopy());
-            resources.set(roleLogicalId, roleResource);
+        ObjectNode roleResource = role.generate(eventInvokePolicies).orElse(null);
+        if (roleResource != null) {
+            requireUnused(resources, logicalId, logicalId + "Role", "AWS::IAM::Role");
+            resources.set(logicalId + "Role", roleResource);
         }
-
-        return aliasLogicalId;
+        return new ExpandedFunction(aliasLogicalId, roleResource);
     }
 
     /**
@@ -1750,9 +1764,10 @@ class SamTransformProcessor {
         JsonNode roleArn = properties.get("ExecutionRoleArn");
         if (roleArn == null || roleArn.isNull()) {
             requireUnused(resources, id, roleId, "AWS::IAM::Role");
-            ObjectNode role = createExecutionRole(objectMapper.createObjectNode(), List.of());
-            role.setAll(passthroughAttributes(source));
-            resources.set(roleId, role);
+            ObjectNode own = objectMapper.createObjectNode();
+            copyIfPresent(properties, "Tags", own);
+            resources.set(roleId, new SamFunctionRole(objectMapper, null, UnaryOperator.identity(), id, source, own)
+                    .generate(List.of()).orElseThrow());
             roleArn = getAtt(roleId, "Arn");
         }
 
@@ -1885,55 +1900,8 @@ class SamTransformProcessor {
         return objectMapper.valueToTree(Map.of("Fn::Join", List.of("-", List.of(prefix, suffix))));
     }
 
-    private ObjectNode createExecutionRole(JsonNode properties, List<ObjectNode> inlinePolicies) {
-        ObjectNode roleDef = objectMapper.createObjectNode();
-        roleDef.put("Type", "AWS::IAM::Role");
-
-        ObjectNode roleProps = objectMapper.createObjectNode();
-
-        ObjectNode assumePolicy = objectMapper.createObjectNode();
-        assumePolicy.put("Version", "2012-10-17");
-        ArrayNode statements = objectMapper.createArrayNode();
-        ObjectNode stmt = objectMapper.createObjectNode();
-        stmt.put("Effect", "Allow");
-        ObjectNode principal = objectMapper.createObjectNode();
-        principal.put("Service", ServicePrincipals.of("lambda"));
-        stmt.set("Principal", principal);
-        stmt.put("Action", "sts:AssumeRole");
-        statements.add(stmt);
-        assumePolicy.set("Statement", statements);
-        roleProps.set("AssumeRolePolicyDocument", assumePolicy);
-
-        ArrayNode managedPolicies = objectMapper.createArrayNode();
-        JsonNode durableConfig = properties.path("DurableConfig");
-        String basicPolicyArn = awsServiceRolePolicyArn(durableConfig.isObject() && !durableConfig.isEmpty()
-                ? "AWSLambdaBasicDurableExecutionRolePolicy" : "AWSLambdaBasicExecutionRole");
-        ObjectNode basicExecutionRole = objectMapper.createObjectNode();
-        basicExecutionRole.put("Fn::Sub", basicPolicyArn);
-        managedPolicies.add(basicExecutionRole);
-
-        JsonNode userPolicies = properties.path("Policies");
-        if (userPolicies.isArray()) {
-            for (JsonNode policy : userPolicies) {
-                if (policy.isString()) {
-                    managedPolicies.add(JsonNodes.asText(policy));
-                }
-            }
-        } else if (userPolicies.isString()) {
-            managedPolicies.add(JsonNodes.asText(userPolicies));
-        }
-        roleProps.set("ManagedPolicyArns", managedPolicies);
-        if (!inlinePolicies.isEmpty()) {
-            roleProps.set("Policies", objectMapper.createArrayNode().addAll(inlinePolicies));
-        }
-
-        roleDef.set("Properties", roleProps);
-        return roleDef;
-    }
-
-    private ObjectNode createLambdaFunction(String logicalId, String roleLogicalId,
-                                            JsonNode properties, boolean hasExplicitRole, JsonNode template,
-                                            Map<String, String> parameterValues) {
+    private ObjectNode createLambdaFunction(String logicalId, SamFunctionRole role, JsonNode properties,
+                                            JsonNode template, Map<String, String> parameterValues) {
         ObjectNode lambdaDef = objectMapper.createObjectNode();
         lambdaDef.put("Type", "AWS::Lambda::Function");
 
@@ -1946,24 +1914,19 @@ class SamTransformProcessor {
         copyIfPresent(properties, "Description", lambdaProps);
         copyIfPresent(properties, "ImageConfig", lambdaProps);
 
-        lambdaProps.set("Code", buildLambdaCode(logicalId, properties, template, parameterValues));
-
-        if (hasExplicitRole) {
-            lambdaProps.set("Role", properties.get("Role").deepCopy());
-        } else {
-            ObjectNode roleRef = objectMapper.createObjectNode();
-            ArrayNode getAtt = objectMapper.createArrayNode();
-            getAtt.add(roleLogicalId);
-            getAtt.add("Arn");
-            roleRef.set("Fn::GetAtt", getAtt);
-            lambdaProps.set("Role", roleRef);
+        ObjectNode code = buildLambdaCode(logicalId, properties, template, parameterValues);
+        if (!"Image".equals(JsonNodes.asText(properties.path("PackageType"), ""))) {
+            copyIfPresent(properties, "SourceKMSKeyArn", code);
         }
+        lambdaProps.set("Code", code);
+
+        lambdaProps.set("Role", role.arn());
 
         copyIfPresent(properties, "Timeout", lambdaProps);
         copyIfPresent(properties, "MemorySize", lambdaProps);
         copyIfPresent(properties, "Environment", lambdaProps);
         copyIfPresent(properties, "Layers", lambdaProps);
-        copyIfPresent(properties, "Tags", lambdaProps);
+        lambdaProps.set("Tags", functionTags(objectMapper, logicalId, properties.path("Tags")));
         copyIfPresent(properties, "Architectures", lambdaProps);
         copyIfPresent(properties, "ReservedConcurrentExecutions", lambdaProps);
         copyIfPresent(properties, "EphemeralStorage", lambdaProps);
@@ -1971,12 +1934,23 @@ class SamTransformProcessor {
         copyIfPresent(properties, "FileSystemConfigs", lambdaProps);
         copyIfPresent(properties, "LoggingConfig", lambdaProps);
         copyIfPresent(properties, "DurableConfig", lambdaProps);
-
-        JsonNode tracing = properties.path("Tracing");
-        if (!tracing.isMissingNode()) {
-            ObjectNode tracingConfig = objectMapper.createObjectNode();
-            tracingConfig.set("Mode", tracing.deepCopy());
-            lambdaProps.set("TracingConfig", tracingConfig);
+        for (String property : List.of("KmsKeyArn", "CodeSigningConfigArn", "SnapStart", "RuntimeManagementConfig",
+                "RecursiveLoop", "RuntimeConfig", "TenancyConfig", "AcceleratorConfig", "FunctionScalingConfig",
+                "PublishToLatestPublished")) {
+            copyRenamed(properties, property, lambdaProps, property);
+        }
+        JsonNode capacity = properties.path("CapacityProviderConfig");
+        if (isTruthy(capacity)) {
+            ObjectNode instances = lambdaProps.putObject("CapacityProviderConfig")
+                    .putObject("LambdaManagedInstancesCapacityProviderConfig");
+            copyRenamed(capacity, "Arn", instances, "CapacityProviderArn");
+            copyIfPresent(capacity, "PerExecutionEnvironmentMaxConcurrency", instances);
+            copyIfPresent(capacity, "ExecutionEnvironmentMemoryGiBPerVCpu", instances);
+        }
+        role.deadLetterArn().ifPresent(target ->
+                lambdaProps.putObject("DeadLetterConfig").set("TargetArn", target.deepCopy()));
+        if (SamFunctionRole.traces(properties, node -> resolveParameterRefs(node, template, parameterValues))) {
+            lambdaProps.putObject("TracingConfig").set("Mode", properties.get("Tracing").deepCopy());
         }
 
         lambdaDef.set("Properties", lambdaProps);
@@ -2149,7 +2123,7 @@ class SamTransformProcessor {
             copyIfPresent(properties, field, stageProps);
         }
         if (properties.hasNonNull("Tags")) {
-            stageProps.set("Tags", tagList(properties.path("Tags")));
+            stageProps.set("Tags", tagList(objectMapper, properties.path("Tags")));
         }
         stageDef.set("Properties", stageProps);
         ArrayNode stageDeps = objectMapper.createArrayNode();
@@ -2196,7 +2170,7 @@ class SamTransformProcessor {
         }
         JsonNode propagate = properties.path("PropagateTags");
         if (isTruthy(properties.path("Tags")) && propagate.isBoolean() && propagate.booleanValue()) {
-            apiProps.set("Tags", tagList(properties.path("Tags")));
+            apiProps.set("Tags", tagList(objectMapper, properties.path("Tags")));
         }
     }
 
@@ -2313,18 +2287,45 @@ class SamTransformProcessor {
         samTag.put("Key", "stateMachine:createdBy");
         samTag.put("Value", "SAM");
         tags.add(samTag);
-        tags.addAll(tagList(tagsMap));
+        tags.addAll(tagList(objectMapper, tagsMap));
         return tags;
     }
 
+    /** The tags of a function and of its generated role: SAM's own, and those the template gives the function. */
+    static JsonNode functionTags(ObjectMapper mapper, String functionId, JsonNode declared) {
+        if (isIntrinsicObject(declared)) {
+            return declared.deepCopy();
+        }
+        String reserved = "lambda:createdBy";
+        if (declared.has(reserved)) {
+            throw invalidResource(functionId, reserved + " is a reserved Tag key name and cannot be set on your "
+                    + "resource. Please change the tag key in the input.");
+        }
+        ArrayNode tags = mapper.createArrayNode();
+        tags.addObject().put("Key", reserved).put("Value", "SAM");
+        return tags.addAll(tagList(mapper, declared));
+    }
+
+    /** Gives the queues and topics that a function generated its tags. The function and its role have them. */
+    private void propagateTags(JsonNode tags, Set<String> others, ObjectNode resources) {
+        resources.properties().forEach(resource -> {
+            String type = JsonNodes.asText(resource.getValue().path("Type"), "");
+            if (!others.contains(resource.getKey()) && isTruthy(tags)
+                    && ("AWS::SQS::Queue".equals(type) || "AWS::SNS::Topic".equals(type))) {
+                ((ObjectNode) resource.getValue()).withObjectProperty("Properties")
+                        .set("Tags", isIntrinsicObject(tags) ? tags.deepCopy() : tagList(objectMapper, tags));
+            }
+        });
+    }
+
     /** SAM's map of tags as the list of keys and values that CloudFormation's own types take. */
-    private ArrayNode tagList(JsonNode tagsMap) {
-        ArrayNode tags = objectMapper.createArrayNode();
+    private static ArrayNode tagList(ObjectMapper mapper, JsonNode tagsMap) {
+        ArrayNode tags = mapper.createArrayNode();
         if (tagsMap.isObject()) {
             Iterator<Map.Entry<String, JsonNode>> fields = tagsMap.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
-                ObjectNode tag = objectMapper.createObjectNode();
+                ObjectNode tag = mapper.createObjectNode();
                 tag.put("Key", entry.getKey());
                 tag.set("Value", entry.getValue().deepCopy());
                 tags.add(tag);

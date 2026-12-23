@@ -626,12 +626,12 @@ class SamTransformProcessorTest {
         String allProperties = ", \"AutoPublishAliasAllProperties\": true";
         // The SHA-1 of the properties the transform gives the function, as sorted compact JSON:
         // {"Code":{"ZipFile":"..."},"Handler":"index.handler","Role":{"Fn::GetAtt":["MyFuncRole","Arn"]},
-        // "Runtime":"java21"}
-        assertEquals("MyFuncVersionef5795a086", publishedVersionId(template.formatted(allProperties)));
-        assertEquals("MyFuncVersion60f02511cd",
+        // "Runtime":"java21","Tags":[{"Key":"lambda:createdBy","Value":"SAM"}]}
+        assertEquals("MyFuncVersiond341bb9465", publishedVersionId(template.formatted(allProperties)));
+        assertEquals("MyFuncVersion6746e8c31a",
                 publishedVersionId(template.formatted(allProperties + ", \"Timeout\": 9")),
                 "every property is hashed, Timeout included");
-        assertEquals("MyFuncVersion6c94e3ab8d",
+        assertEquals("MyFuncVersion8afb9169b1",
                 publishedVersionId(template.formatted(allProperties + ", \"SnapStart\": {\"ApplyOn\": \"None\"}")),
                 "SnapStart is hashed whatever its ApplyOn");
         assertEquals("MyFuncVersion102360dfc3",
@@ -956,9 +956,9 @@ class SamTransformProcessorTest {
             """)).path("Resources");
 
         // Without AutoPublishAliasAllProperties the id is MyFuncVersion102360dfc3.
-        assertEquals("[\"MyFuncVersionb6788accf2\",\"Version\"]", resources.path("MyFuncAliaslive")
+        assertEquals("[\"MyFuncVersion47bfbbdee0\",\"Version\"]", resources.path("MyFuncAliaslive")
                 .path("Properties").path("FunctionVersion").path("Fn::GetAtt").toString());
-        assertEquals("Delete", resources.path("MyFuncVersionb6788accf2").path("DeletionPolicy").asString());
+        assertEquals("Delete", resources.path("MyFuncVersion47bfbbdee0").path("DeletionPolicy").asString());
     }
 
     /** SAM's Globals do not take AutoPublishCodeSha256, which would name every function's version. */

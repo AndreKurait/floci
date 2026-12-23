@@ -21,6 +21,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
@@ -64,7 +65,7 @@ import java.util.stream.Collectors;
  * documents differ in content beyond that is not known; see the open questions in
  * {@code docs/configuration/partitions.md}.
  */
-final class AwsManagedPolicies {
+public final class AwsManagedPolicies {
 
     private static final Logger LOG = Logger.getLogger(AwsManagedPolicies.class);
 
@@ -114,9 +115,17 @@ final class AwsManagedPolicies {
     private static final Set<String> NOT_ATTACHABLE = POLICIES.stream()
             .filter(def -> !def.attachable()).map(ManagedPolicyDef::name).collect(Collectors.toUnmodifiableSet());
 
+    private static final Map<String, String> PATHS = POLICIES.stream()
+            .collect(Collectors.toUnmodifiableMap(ManagedPolicyDef::name, ManagedPolicyDef::path));
+
     private static final Map<String, List<ManagedPolicyDef>> BY_PARTITION = new ConcurrentHashMap<>();
 
     private AwsManagedPolicies() {
+    }
+
+    /** The path of the AWS managed policy {@code name}, the same in every partition; empty for no such policy. */
+    public static Optional<String> path(String name) {
+        return Optional.ofNullable(PATHS.get(name));
     }
 
     /** {@code arn:<partition>:iam::aws:policy}, without the trailing slash of the path. */

@@ -250,7 +250,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             // because rollback only deletes resources that reached CREATE_COMPLETE.
             Map<String, String> desiredInlinePolicies = new LinkedHashMap<>();
             if (props != null && props.has("Policies")) {
-                for (JsonNode policy : props.get("Policies")) {
+                for (JsonNode policy : ctx.engine().resolvePropertyShape(props.get("Policies"))) {
                     String declaredName = ctx.resolveOptional(policy, "PolicyName");
                     if (declaredName == null || declaredName.isBlank()) {
                         // PolicyName is a required property of AWS::IAM::Role Policies. Generating
