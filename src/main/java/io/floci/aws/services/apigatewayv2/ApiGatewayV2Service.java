@@ -790,6 +790,10 @@ public class ApiGatewayV2Service {
                 ? (String) request.get("authorizationType") : route.getAuthorizationType();
         String authorizerId = request.containsKey("authorizerId") && request.get("authorizerId") != null
                 ? (String) request.get("authorizerId") : route.getAuthorizerId();
+        List<String> authorizationScopes = request.containsKey("authorizationScopes")
+                && request.get("authorizationScopes") != null
+                ? toStringList(request.get("authorizationScopes")) : route.getAuthorizationScopes();
+        requireScopesAllowed(authorizationType, authorizationScopes);
         requireAuthorizerFor(authorizationType, authorizerId);
 
         if (request.containsKey("routeKey") && request.get("routeKey") != null) {
@@ -804,7 +808,7 @@ public class ApiGatewayV2Service {
             route.setAuthorizerId((String) request.get("authorizerId"));
         }
         if (request.containsKey("authorizationScopes") && request.get("authorizationScopes") != null) {
-            route.setAuthorizationScopes(toStringList(request.get("authorizationScopes")));
+            route.setAuthorizationScopes(authorizationScopes);
         }
         if (request.containsKey("target") && request.get("target") != null) {
             route.setTarget((String) request.get("target"));
