@@ -142,6 +142,7 @@ class SamTransformProcessor {
         }
 
         ObjectNode expandedResources = (ObjectNode) resources;
+        SamConnectors connectors = new SamConnectors(objectMapper, expandedResources);
         List<String> samLogicalIds = new ArrayList<>();
         resources.propertyNames().iterator().forEachRemaining(logicalId -> {
             String type = JsonNodes.asText(resources.path(logicalId).path("Type"), "");
@@ -300,6 +301,7 @@ class SamTransformProcessor {
 
         usagePlans.finish();
         deployments.finish();
+        connectors.expand();
         apiStageDependencies.keySet().removeIf(template.path("Resources")::has);
         apiStageDependencies.forEach((samStageId, stageIds) -> {
             if (stageIds.size() == 1) {
