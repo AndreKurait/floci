@@ -5081,10 +5081,6 @@ public class AslExecutor {
     }
 
     /**
-     * Runs the states of one Parallel branch or one Map iteration. Their events count against the
-     * execution's history-event limit, as on AWS.
-     */
-    /**
      * Runs a child execution of a Distributed Map, whose history begins and ends as that of any execution does. One
      * its Map cuts records no end.
      */
@@ -5112,6 +5108,10 @@ public class AslExecutor {
         }
     }
 
+    /**
+     * Runs the states of one Parallel branch or one Map iteration. Their events count against the
+     * execution's history-event limit, as on AWS.
+     */
     private JsonNode executeBranch(String startAt, JsonNode states, JsonNode input, HistoryChain chain,
                                    StateMachine sm, String topLevelQueryLanguage, JsonNode context,
                                    ObjectNode variables) throws Exception {

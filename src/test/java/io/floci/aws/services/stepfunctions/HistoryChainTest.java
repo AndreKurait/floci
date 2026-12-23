@@ -265,21 +265,14 @@ class HistoryChainTest {
         assertEquals(List.of(), parent);
     }
 
-    /** A child its Map cuts, or is interrupting because its time is up, has no end to record. */
+    /** A child its Map cuts has no end to record, whatever the interrupt makes of its task. */
     @Test
     void aCutChildExecutionRecordsNoEnd() {
         List<HistoryEvent> logged = new ArrayList<>();
         HistoryChain cut = HistoryChain.of(new ArrayList<>()).childExecution(logged::add);
-        HistoryChain interrupted = HistoryChain.of(new ArrayList<>()).childExecution(logged::add);
 
         cut.abandonIteration();
         cut.endChild("ExecutionFailed", Map.of());
-        Thread.currentThread().interrupt();
-        try {
-            interrupted.endChild("ExecutionFailed", Map.of());
-        } finally {
-            assertTrue(Thread.interrupted());
-        }
 
         assertEquals(List.of(), logged);
     }

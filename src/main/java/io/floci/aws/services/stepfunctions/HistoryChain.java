@@ -89,9 +89,9 @@ final class HistoryChain {
         }
     }
 
-    /** Ends a child execution, unless the Map that started it has cut it or is interrupting it. */
+    /** Ends a child execution, unless the Map that started it has cut it. */
     synchronized void endChild(String type, Map<String, Object> details) {
-        if (!isAbandoned() && !Thread.currentThread().isInterrupted()) {
+        if (!isAbandoned()) {
             end(type, details);
         }
     }

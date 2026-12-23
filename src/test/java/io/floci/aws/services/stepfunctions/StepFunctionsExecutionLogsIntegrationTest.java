@@ -201,6 +201,21 @@ class StepFunctionsExecutionLogsIntegrationTest {
         assertEquals("Orders.Rejected", failed.getLast().path("details").path("error").asString());
     }
 
+    /** A child still running when its parent's time is up is cut, which is no failure of its own to log. */
+    @Test
+    void anExpressChildCutByItsParentsTimeoutLogsNoEnd() {
+        String execution = states.start(ACCOUNT, machine("STANDARD", """
+                {"StartAt":"Items","TimeoutSeconds":1,"States":{"Items":{"Type":"Map","End":true,
+                 "ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"EXPRESS"},
+                  "StartAt":"Hold","States":{"Hold":{"Type":"Wait","Seconds":25,"End":true}}}}}}""", "ALL", true), "[1]");
+        assertEquals("TIMED_OUT", states.terminal(ACCOUNT, execution, SECONDS).jsonPath().getString("status"));
+
+        List<JsonNode> child = lines("ExecutionTimedOut").stream()
+                .filter(line -> !execution.equals(line.path("execution_arn").asString())).toList();
+
+        assertEquals(List.of("ExecutionStarted", "WaitStateEntered"), types(child));
+    }
+
     /** No AWS page says that a Standard child logs. Its parent's log ends once the Map Run has. */
     @Test
     void aStandardChildOfADistributedMapLogsNothing() {

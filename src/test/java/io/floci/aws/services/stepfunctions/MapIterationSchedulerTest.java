@@ -160,6 +160,7 @@ class MapIterationSchedulerTest {
         CountDownLatch neverRelease = new CountDownLatch(1);
         CountDownLatch blockedInterrupted = new CountDownLatch(inFlight);
         List<Integer> cut = new CopyOnWriteArrayList<>();
+        List<Integer> cutWhenInterrupted = new CopyOnWriteArrayList<>();
         TestTime time = TestTime.create();
         TimelineWaits waits = new TimelineWaits(time);
         long deadlineNanos = time.nanoTime() + WAIT_BUDGET.toNanos();
@@ -173,6 +174,9 @@ class MapIterationSchedulerTest {
                                     neverRelease.await();
                                     return index;
                                 } catch (InterruptedException e) {
+                                    if (cut.contains(index)) {
+                                        cutWhenInterrupted.add(index);
+                                    }
                                     blockedInterrupted.countDown();
                                     throw e;
                                 }
@@ -189,10 +193,45 @@ class MapIterationSchedulerTest {
             AslExecutorFixture.finished(run);
             assertTrue(blockedInterrupted.await(10, TimeUnit.SECONDS),
                     "every blocked iteration should be interrupted after the timed wait expires");
-            assertEquals(List.of(), cut, "deadline expiry must not name an iteration as failed");
+            assertEquals(IntStream.range(0, inFlight).boxed().toList(), cut,
+                    "every iteration in flight is cut, in start order");
+            assertEquals(cut, cutWhenInterrupted.stream().sorted().toList(), "each was cut before it was cancelled");
         } finally {
             neverRelease.countDown();
         }
+    }
+
+    @Test
+    void cutsTheIterationsInFlightBeforeCancellingThemWhenTheCallerIsInterrupted() throws Exception {
+        CountDownLatch started = new CountDownLatch(2);
+        CountDownLatch neverRelease = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(2);
+        List<Integer> cut = new CopyOnWriteArrayList<>();
+        List<Integer> cutWhenInterrupted = new CopyOnWriteArrayList<>();
+
+        try (ExecutorService driver = Executors.newSingleThreadExecutor()) {
+            driver.submit(() -> MapIterationScheduler.execute(2, 2, index -> () -> {
+                started.countDown();
+                try {
+                    neverRelease.await();
+                    return index;
+                } catch (InterruptedException e) {
+                    if (cut.contains(index)) {
+                        cutWhenInterrupted.add(index);
+                    }
+                    interrupted.countDown();
+                    throw e;
+                }
+            }, Long.MAX_VALUE, cut::add));
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+
+            driver.shutdownNow();
+
+            assertTrue(interrupted.await(10, TimeUnit.SECONDS));
+        }
+
+        assertEquals(List.of(0, 1), cut);
+        assertEquals(List.of(0, 1), cutWhenInterrupted.stream().sorted().toList());
     }
 
     @Test
