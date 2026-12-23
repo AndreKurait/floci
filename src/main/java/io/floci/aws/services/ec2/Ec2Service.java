@@ -27972,6 +27972,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (privateIpAllocationLock) {
                 requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
                 NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
+                if (goesWithItsHost(region, ni)) {
+                    // Listed as available, so accepted: the end of its instance, which is under way, deletes it.
+                    return;
+                }
                 if (isTaken(ni)) {
                     throw new AwsException("InvalidParameterValue",
                             "Network interface '" + networkInterfaceId + "' is currently in use.", 400);
@@ -28873,14 +28877,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Whether {@code ni} is attached to an instance {@code accountId} holds no live record of. */
     private boolean hostIsGone(String accountId, String region, NetworkInterface ni) {
         NetworkInterfaceAttachment attachment = ni.getAttachment();
-        if (attachment == null || attachment.getInstanceId() == null) {
+        return attachment != null && attachment.getInstanceId() != null
+                && isMissingOrTerminated(host(accountId, region, attachment));
+    }
+
+    /** The instance an interface of {@code accountId} is attached to; null when there is none any more. */
+    private Instance host(String accountId, String region, NetworkInterfaceAttachment attachment) {
+        return AccountAwareStorageBackend.getInAccount(instances, hostAccount(accountId, attachment),
+                key(region, attachment.getInstanceId())).orElse(null);
+    }
+
+    /** Whether the terminating instance of {@code ni} has freed it and deletes it at its end ({@link #isFreed}). */
+    private boolean goesWithItsHost(String region, NetworkInterface ni) {
+        NetworkInterfaceAttachment attachment = ni.getAttachment();
+        if (attachment == null || attachment.getInstanceId() == null || !attachment.isDeleteOnTermination()) {
             return false;
         }
-        Instance host = instances instanceof AccountAwareStorageBackend<Instance> aware
-                ? aware.getForAccount(hostAccount(accountId, attachment), key(region, attachment.getInstanceId()))
-                        .orElse(null)
-                : instances.get(key(region, attachment.getInstanceId())).orElse(null);
-        return isMissingOrTerminated(host);
+        Instance host = host(interfaceAccount(null, ni), region, attachment);
+        return host != null && host.isInterfacesFreed();
     }
 
     /**
