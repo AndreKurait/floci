@@ -70,8 +70,9 @@ class IamRoleDescriptionIntegrationTest {
     @Test
     void onlyTheDescriptionMoves() {
         String roleName = role("only", "before");
+        // Empty, but there: an SDK that takes the element for the result's wrapper fails without it.
         admin("UpdateRole", Map.of("RoleName", roleName, "MaxSessionDuration", "7200"))
-                .statusCode(200);
+                .statusCode(200).body("UpdateRoleResponse.UpdateRoleResult.size()", equalTo(1));
 
         update(Map.of("RoleName", roleName, "Description", "after")).statusCode(200)
                 .body(RESULT + ".Role.MaxSessionDuration", equalTo("7200"));
