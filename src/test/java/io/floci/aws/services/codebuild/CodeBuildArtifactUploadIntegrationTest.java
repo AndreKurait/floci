@@ -1,5 +1,6 @@
 package io.floci.aws.services.codebuild;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.codebuild.BuildspecParser.ParsedArtifacts;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codebuild.model.Project;
@@ -25,15 +26,25 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.StepFunctionsTestClient.allow;
+import static io.floci.aws.testing.StepFunctionsTestClient.policy;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The artifacts of a build are written to the artifact bucket of the project's own account, as the build's service
- * role, by the build's own thread, which carries no request.
+ * The artifacts of a build are written to the artifact bucket of the project's own account, by the build's own thread,
+ * which carries no request, and encrypted under the build's key as its service role. AWS asks the key of the role: "The
+ * CodeBuild service role associated with the build project requires access to a KMS key in order to encrypt its build
+ * output artifacts" (AWS CodeBuild User Guide, "Data protection in AWS CodeBuild"), and the role's permissions on it
+ * are {@code kms:Encrypt}, {@code kms:Decrypt}, {@code kms:ReEncrypt*}, {@code kms:GenerateDataKey*} and
+ * {@code kms:DescribeKey} ("Create a customer managed key to encrypt build output artifacts").
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -58,8 +69,10 @@ class CodeBuildArtifactUploadIntegrationTest {
     Path workspace;
 
     private CodeBuildRunner runner;
+    private Build build;
     private String bucket;
     private String role;
+    private String kmsKey;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -71,8 +84,13 @@ class CodeBuildArtifactUploadIntegrationTest {
         runner = new CodeBuildRunner(null, null, null, null, null, s3Service, null, null, null, null, null, null,
                 null, null);
         bucket = client().bucket(ACCOUNT, REGION, "cb-artifacts-");
+        kmsKey = client().customerManagedKey(ACCOUNT);
         role = client().role(ACCOUNT, "cb-", CODEBUILD_TRUST, allow("arn:aws:s3:::" + bucket + "/*", "s3:PutObject"));
         Files.writeString(workspace.resolve("out.txt"), "out");
+        build = new Build();
+        build.setId("p:1");
+        build.setBuildNumber(1L);
+        build.setPhases(new ArrayList<>());
     }
 
     @Test
@@ -84,6 +102,109 @@ class CodeBuildArtifactUploadIntegrationTest {
         assertEquals("out", stored.asString());
     }
 
+    @Test
+    void anArtifactIsEncryptedUnderTheProjectsKeyWhenTheServiceRoleMayUseIt() throws IOException {
+        Project project = project(ACCOUNT);
+        project.setEncryptionKey(kmsKey);
+        project.setServiceRole(roleWithTheKey());
+
+        upload(project);
+
+        Response stored = object("out.txt");
+        assertEquals(200, stored.statusCode(), stored.asString());
+        assertEquals("out", stored.asString());
+        assertEquals("aws:kms", stored.header("x-amz-server-side-encryption"));
+        assertEquals(kmsKey, stored.header("x-amz-server-side-encryption-aws-kms-key-id"));
+    }
+
+    @Test
+    void aServiceRoleThatMayNotGenerateADataKeyOnTheKeyWritesNothing() {
+        Project project = project(ACCOUNT);
+        project.setEncryptionKey(kmsKey);
+
+        AwsException refused = assertThrows(AwsException.class, () -> upload(project));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("kms:GenerateDataKey") && refused.getMessage().contains(kmsKey),
+                refused.getMessage());
+        assertEquals(404, object("out.txt").statusCode());
+    }
+
+    @Test
+    void aKeyThatIsDisabledWritesNothing() {
+        client().kms(ACCOUNT, "DisableKey", Map.of("KeyId", kmsKey));
+        Project project = project(ACCOUNT);
+        project.setEncryptionKey(kmsKey);
+        project.setServiceRole(roleWithTheKey());
+
+        AwsException refused = assertThrows(AwsException.class, () -> upload(project));
+
+        assertTrue(refused.getErrorCode().contains("DisabledException"), refused.getErrorCode());
+        assertEquals(404, object("out.txt").statusCode());
+    }
+
+    @Test
+    void aKeyPendingDeletionWritesNothing() {
+        String doomed = client().kms(ACCOUNT, "CreateKey", Map.of()).jsonPath().getString("KeyMetadata.Arn");
+        client().kms(ACCOUNT, "ScheduleKeyDeletion", Map.of("KeyId", doomed, "PendingWindowInDays", 7));
+        Project project = project(ACCOUNT);
+        project.setEncryptionKey(doomed);
+        project.setServiceRole(roleWithTheKey(doomed));
+
+        AwsException refused = assertThrows(AwsException.class, () -> upload(project));
+
+        assertTrue(refused.getErrorCode().contains("KMSInvalidStateException"), refused.getErrorCode());
+        assertEquals(404, object("out.txt").statusCode());
+    }
+
+    @Test
+    void aKeyThatDoesNotExistWritesNothing() {
+        Project project = project(ACCOUNT);
+        project.setEncryptionKey("arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/0a1b2c3d-1111-2222-3333-444455556666");
+        project.setServiceRole(roleWithTheKey());
+
+        AwsException refused = assertThrows(AwsException.class, () -> upload(project));
+
+        assertTrue(refused.getErrorCode().contains("NotFoundException"), refused.getErrorCode());
+        assertEquals(404, object("out.txt").statusCode());
+    }
+
+    @Test
+    void theKeyTheBuildStartedWithIsUsedWhenTheProjectsKeyHasChangedSince() throws IOException {
+        Project project = project(ACCOUNT);
+        project.setEncryptionKey(client().customerManagedKey(ACCOUNT));
+        project.setServiceRole(roleWithTheKey());
+        build.setEncryptionKey(kmsKey);
+        build.setServiceRole(project.getServiceRole());
+
+        upload(project);
+
+        assertEquals(kmsKey, object("out.txt").header("x-amz-server-side-encryption-aws-kms-key-id"));
+    }
+
+    @Test
+    void anArtifactOfAProjectWithEncryptionDisabledIsStoredWithoutTheKey() throws IOException {
+        Project project = project(ACCOUNT);
+        project.setEncryptionKey(kmsKey);
+        project.getArtifacts().setEncryptionDisabled(true);
+
+        upload(project);
+
+        Response stored = object("out.txt");
+        assertEquals(200, stored.statusCode(), stored.asString());
+        assertNotEquals("aws:kms", stored.header("x-amz-server-side-encryption"));
+    }
+
+    private String roleWithTheKey() {
+        return roleWithTheKey(kmsKey);
+    }
+
+    private String roleWithTheKey(String key) {
+        return client().role(ACCOUNT, "cb-", CODEBUILD_TRUST, policy(List.of(
+                Map.of("Effect", "Allow", "Action", "s3:PutObject", "Resource", "arn:aws:s3:::" + bucket + "/*"),
+                Map.of("Effect", "Allow", "Action", "kms:GenerateDataKey", "Resource", key))));
+    }
+
     private void upload(Project project) throws IOException {
         ParsedArtifacts artifacts = BuildspecParser.parse("""
                 version: 0.2
@@ -91,10 +212,6 @@ class CodeBuildArtifactUploadIntegrationTest {
                   files:
                     - out.txt
                 """).artifacts();
-        Build build = new Build();
-        build.setId("p:1");
-        build.setBuildNumber(1L);
-        build.setPhases(new ArrayList<>());
         runner.uploadArtifacts(REGION, build, project, artifacts, workspace);
     }
 

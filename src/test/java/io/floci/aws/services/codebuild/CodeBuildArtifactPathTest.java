@@ -9,6 +9,7 @@ import io.floci.aws.services.codebuild.model.BuildPhase;
 import io.floci.aws.services.codebuild.model.Project;
 import io.floci.aws.services.codebuild.model.ProjectArtifacts;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.archivers.tar.TarConstants;
@@ -47,6 +48,8 @@ import static org.mockito.Mockito.when;
  */
 class CodeBuildArtifactPathTest {
 
+    private static final String KEY = "arn:aws:kms:us-east-1:123456789012:key/0a1b2c3d-1111-2222-3333-444455556666";
+    private static final String ROLE = "arn:aws:iam::123456789012:role/codebuild";
     private static final String CONTAINER_ID = "container-1";
     private static final String CONTAINER_SRC_DIR = "/codebuild/output/src/src";
     private static final byte[] CANARY = "floci-side-secret".getBytes(StandardCharsets.UTF_8);
@@ -398,6 +401,78 @@ class CodeBuildArtifactPathTest {
         verifyNoInteractions(s3Service);
     }
 
+    @Test
+    void anArtifactIsEncryptedUnderTheProjectsKeyAsTheServiceRole() throws IOException {
+        Project project = project("NONE");
+        project.setEncryptionKey(KEY);
+        project.setServiceRole(ROLE);
+
+        runner.uploadArtifacts("us-east-1", build, project, artifacts("files:\n  - out.txt\n"), workspace);
+
+        List<PutObjectOptions> options = putOptions();
+        assertEquals(1, options.size());
+        assertEquals("aws:kms", options.getFirst().getServerSideEncryption());
+        assertEquals(KEY, options.getFirst().getSseKmsKeyId());
+        assertEquals(ROLE, options.getFirst().getCallerRole());
+    }
+
+    @Test
+    void aZippedArtifactIsEncryptedToo() throws IOException {
+        Project project = project("ZIP");
+        project.setEncryptionKey(KEY);
+        project.setServiceRole(ROLE);
+
+        runner.uploadArtifacts("us-east-1", build, project, artifacts("files:\n  - out.txt\n"), workspace);
+
+        assertEquals(KEY, putOptions().getFirst().getSseKmsKeyId());
+        assertEquals(ROLE, putOptions().getFirst().getCallerRole());
+    }
+
+    @Test
+    void theKeyAndRoleOfTheBuildTakePrecedenceOverTheProjectsLaterOnes() throws IOException {
+        Project project = project("NONE");
+        project.setEncryptionKey("arn:aws:kms:us-east-1:123456789012:key/changed-after-the-build-started");
+        project.setServiceRole("arn:aws:iam::123456789012:role/changed");
+        build.setEncryptionKey(KEY);
+        build.setServiceRole(ROLE);
+
+        runner.uploadArtifacts("us-east-1", build, project, artifacts("files:\n  - out.txt\n"), workspace);
+
+        assertEquals(KEY, putOptions().getFirst().getSseKmsKeyId());
+        assertEquals(ROLE, putOptions().getFirst().getCallerRole());
+    }
+
+    @Test
+    void anArtifactOfAProjectWithEncryptionDisabledIsNotEncryptedUnderTheKey() throws IOException {
+        Project project = project("NONE");
+        project.setEncryptionKey(KEY);
+        project.setServiceRole(ROLE);
+        project.getArtifacts().setEncryptionDisabled(true);
+
+        runner.uploadArtifacts("us-east-1", build, project, artifacts("files:\n  - out.txt\n"), workspace);
+
+        assertEquals(List.of("out.txt"), List.copyOf(uploads().keySet()));
+        assertTrue(putOptions().isEmpty());
+    }
+
+    @Test
+    void anArtifactOfAProjectWithoutAKeyIsPutAsItWas() throws IOException {
+        runner.uploadArtifacts("us-east-1", build, project("NONE"), artifacts("files:\n  - out.txt\n"), workspace);
+
+        assertEquals(List.of("out.txt"), List.copyOf(uploads().keySet()));
+        assertTrue(putOptions().isEmpty());
+    }
+
+    @Test
+    void aBlankKeyIsNoKey() throws IOException {
+        Project project = project("NONE");
+        project.setEncryptionKey(" ");
+
+        runner.uploadArtifacts("us-east-1", build, project, artifacts("files:\n  - out.txt\n"), workspace);
+
+        assertTrue(putOptions().isEmpty());
+    }
+
     private Map<String, String> upload(String packaging, String artifactsYaml) throws IOException {
         runner.uploadArtifacts("us-east-1", build, project(packaging), artifacts(artifactsYaml), workspace);
         return uploads();
@@ -441,6 +516,14 @@ class CodeBuildArtifactPathTest {
     private byte[] lastUpload() {
         List<byte[]> data = uploadedData();
         return data.get(data.size() - 1);
+    }
+
+    /** The options of the puts that carry any, which are the ones that name a key. */
+    private List<PutObjectOptions> putOptions() {
+        return puts().stream()
+                .filter(put -> put.getArguments().length > 5)
+                .map(put -> (PutObjectOptions) put.getArgument(5))
+                .toList();
     }
 
     private List<Invocation> puts() {

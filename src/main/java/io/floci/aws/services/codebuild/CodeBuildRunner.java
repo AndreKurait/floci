@@ -33,6 +33,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -1031,24 +1032,44 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 String key = prefix.isBlank() ? relative : prefix + "/" + relative;
                 byte[] data = Files.readAllBytes(file);
                 String contentType = guessContentType(file.getFileName().toString());
-                putArtifact(region, project, bucket, key, data, contentType);
+                putArtifact(region, build, project, bucket, key, data, contentType);
             }
         } else {
             String key = prefix.isBlank() ? artifactName + ".zip" : prefix + "/" + artifactName + ".zip";
             byte[] zipBytes = zipFiles(baseDir, matchedFiles, artifacts.discardPaths());
-            putArtifact(region, project, bucket, key, zipBytes, "application/zip");
+            putArtifact(region, build, project, bucket, key, zipBytes, "application/zip");
         }
     }
 
     /**
      * Writes one artifact object. The build runs on a thread of its own, which carries no request context, so the
      * write is made in the project's account: an artifact bucket is the project's own account's, whichever account
-     * the emulator falls back to.
+     * the emulator falls back to. An artifact is encrypted under the build's key as the build's service role, so a
+     * key that is missing, disabled or pending deletion, or one the role may not use, fails the upload, as it does
+     * when the role itself writes the object.
      */
-    private void putArtifact(String region, Project project, String bucket, String key, byte[] data,
+    private void putArtifact(String region, Build build, Project project, String bucket, String key, byte[] data,
                              String contentType) {
-        RequestScopes.runAs(projectAccount(project), region,
-                () -> s3Service.putObject(bucket, key, data, contentType, Map.of()));
+        String encryptionKey = artifactEncryptionKey(build, project);
+        RequestScopes.runAs(projectAccount(project), region, () -> {
+            if (encryptionKey == null) {
+                s3Service.putObject(bucket, key, data, contentType, Map.of());
+                return;
+            }
+            s3Service.putObject(bucket, key, data, contentType, Map.of(), new PutObjectOptions()
+                    .withServerSideEncryption("aws:kms")
+                    .withSseKmsKeyId(encryptionKey)
+                    .withCallerRole(serviceRoleOf(build, project)));
+        });
+    }
+
+    /** The key the build's artifacts are encrypted under, or null for a build with none or with encryption off. */
+    private static String artifactEncryptionKey(Build build, Project project) {
+        if (project.getArtifacts() != null && Boolean.TRUE.equals(project.getArtifacts().getEncryptionDisabled())) {
+            return null;
+        }
+        String key = build.getEncryptionKey() != null ? build.getEncryptionKey() : project.getEncryptionKey();
+        return key == null || key.isBlank() ? null : key;
     }
 
     /** The account in the project's ARN, or null for a project that has none. */
