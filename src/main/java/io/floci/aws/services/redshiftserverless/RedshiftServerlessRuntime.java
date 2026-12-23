@@ -38,7 +38,6 @@ public class RedshiftServerlessRuntime {
     private static final String PASSWORD_ALPHABET =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     private static final int GENERATED_PASSWORD_LENGTH = 32;
-    private static final String BACKEND_PREFIX = "serverless_";
     private static final Pattern HAS_UPPERCASE = Pattern.compile("[A-Z]");
     private static final Pattern HAS_LOWERCASE = Pattern.compile("[a-z]");
     private static final Pattern HAS_DIGIT = Pattern.compile("[0-9]");
@@ -76,7 +75,7 @@ public class RedshiftServerlessRuntime {
     }
 
     public static String backendId(String region, String workgroupName) {
-        return BACKEND_PREFIX + region + "_" + workgroupName;
+        return RedshiftContainerManager.SERVERLESS_PREFIX + region + "_" + workgroupName;
     }
 
     /**
@@ -177,7 +176,8 @@ public class RedshiftServerlessRuntime {
      */
     public void stopAll(String accountId) {
         AccountPurgeable.purgeEach(containerManager.clusterIdentifiers(accountId).stream()
-                .filter(id -> id.startsWith(BACKEND_PREFIX)).toList(), id -> stopBackend(accountId, id));
+                .filter(id -> id.startsWith(RedshiftContainerManager.SERVERLESS_PREFIX)).toList(),
+                id -> stopBackend(accountId, id));
     }
 
     private void stopBackend(String accountId, String backendId) {

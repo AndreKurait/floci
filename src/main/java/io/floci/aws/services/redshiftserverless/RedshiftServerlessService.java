@@ -17,6 +17,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.SnapshotDumpCopier;
+import io.floci.aws.services.redshift.SnapshotDumpDirectories;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService.CopyRule;
@@ -41,14 +42,12 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,7 +62,6 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 @ApplicationScoped
 public class RedshiftServerlessService implements Resettable, AccountPurgeable, StoredResourceArns,
@@ -1890,7 +1888,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         // Reset empties the stores before it calls this, so no snapshot is left to name a dump.
         Path root = dumpRoot();
         try {
-            deleteTree(root);
+            SnapshotDumpDirectories.delete(root);
         } catch (IOException e) {
             LOG.warnv(e, "Could not delete the snapshot dump directory {0} while clearing state", root);
         }
@@ -1910,7 +1908,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
                 .filter(entry -> accountId.equals(entry.accountId()))
                 .forEach(entry -> owned.add(() -> purge(entry)));
         owned.add(() -> runtime.stopAll(accountId));
-        owned.add(() -> deleteDumps(accountId));
+        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(dumpRoot(), accountId));
         AccountPurgeable.purgeEach(owned, Runnable::run);
     }
 
@@ -1919,31 +1917,6 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         // Off the record before its port is free, so that a purge that runs again frees no port that is taken anew.
         workgroups.deleteForAccount(entry.accountId(), entry.key());
         endpoints.release(entry.value().getEndpoint());
-    }
-
-    /** Every dump of the account lies under this one directory, copies in other Regions included. */
-    private void deleteDumps(String accountId) {
-        Path root = dumpRoot();
-        Path directory = root.resolve(accountId).normalize();
-        if (!root.equals(directory.getParent())) {
-            throw new IllegalArgumentException("Not the dump directory of an account: " + directory);
-        }
-        try {
-            deleteTree(directory);
-        } catch (IOException e) {
-            throw new UncheckedIOException("Could not delete the snapshot dump directory " + directory, e);
-        }
-    }
-
-    private static void deleteTree(Path root) throws IOException {
-        if (!Files.isDirectory(root)) {
-            return;
-        }
-        try (Stream<Path> paths = Files.walk(root)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(path);
-            }
-        }
     }
 
     private static void requireSnapshotName(String snapshotName) {

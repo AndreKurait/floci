@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -52,6 +53,7 @@ import io.floci.aws.services.secretsmanager.RandomPasswordGenerator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageJson;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
@@ -96,7 +98,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class RedshiftService implements ManagedSecretRotator {
+public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, Resettable {
     private static final Logger LOG = Logger.getLogger(RedshiftService.class);
 
     // The group every cluster starts on until one is named.
@@ -149,6 +151,8 @@ public class RedshiftService implements ManagedSecretRotator {
     private final ConcurrentHashMap<ResourceKey, ResourceLock> resourceLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ResourceKey> managedRotationReservations = new ConcurrentHashMap<>();
     private final List<BiConsumer<String, String>> clusterRemovalListeners = new CopyOnWriteArrayList<>();
+    // The accounts closed since the last reset: nothing takes a lock of theirs to change a resource any more.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     private record ResourceKey(String accountId, String kind, String identifier) { }
 
@@ -162,7 +166,17 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     <T> T withResourceLock(String accountId, String kind, String identifier, Supplier<T> work) {
-        ResourceKey key = new ResourceKey(accountId, kind, identifier);
+        return withLockEvenIfPurged(new ResourceKey(accountId, kind, identifier), () -> {
+            if (purgedAccounts.contains(accountId)) {
+                boolean snapshot = RedshiftResourceType.SNAPSHOT.stem().equals(kind);
+                throw new AwsException(snapshot ? "ClusterSnapshotNotFound" : "ClusterNotFound",
+                        (snapshot ? "Snapshot " : "Cluster ") + identifier + " not found: its account is closed", 404);
+            }
+            return work.get();
+        });
+    }
+
+    private <T> T withLockEvenIfPurged(ResourceKey key, Supplier<T> work) {
         ResourceLock scoped = resourceLocks.compute(key, (ignored, existing) -> {
             ResourceLock selected = existing == null ? new ResourceLock() : existing;
             selected.users++;
@@ -378,6 +392,60 @@ public class RedshiftService implements ManagedSecretRotator {
                 AwsArnUtils.accountOrDefault(integration.getIntegrationArn(), integration.getAccountId()));
     }
 
+    /** Lets an account that was closed before the reset have clusters again. */
+    @Override
+    public void clear() {
+        purgedAccounts.clear();
+    }
+
+    /**
+     * Removes the account's clusters with their containers, proxies and ports, and the dumps of its snapshots. A
+     * cluster whose proxy or container could not be stopped stays on record with its port and fails the purge, which
+     * then runs again.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        // What has one of the account's locks began before and ends first; what takes one from here on is refused.
+        for (ResourceKey key : List.copyOf(resourceLocks.keySet())) {
+            if (accountId.equals(key.accountId())) {
+                withLockEvenIfPurged(key, () -> null);
+            }
+        }
+        List<Runnable> owned = new ArrayList<>();
+        clusters.scanAllAccountEntries(key -> true).stream()
+                .filter(entry -> accountId.equals(entry.accountId()))
+                .forEach(entry -> owned.add(() -> purgeCluster(entry)));
+        owned.add(() -> purgeUnrecordedBackends(accountId));
+        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(dumpRoot(), accountId));
+        AccountPurgeable.purgeEach(owned, Runnable::run);
+    }
+
+    private void purgeCluster(AccountAwareStorageBackend.AccountEntry<Cluster> entry) {
+        String identifier = entry.value().getClusterIdentifier();
+        stopBackend(entry.accountId(), identifier);
+        if (auditLogPublisher != null) {
+            auditLogPublisher.unregister(entry.accountId(), identifier);
+        }
+        // Off the record before its port is free, so that a purge that runs again frees no port that is taken anew.
+        clusters.deleteForAccount(entry.accountId(), entry.key());
+        clusters.flush();
+        releaseProxyPort(entry.value().getProxyPort());
+    }
+
+    /** Stops what a failed create could not, for which no cluster is on record. Workgroups are Serverless's to stop. */
+    private void purgeUnrecordedBackends(String accountId) {
+        AccountPurgeable.purgeEach(containerManager.clusterIdentifiers(accountId).stream()
+                .filter(identifier -> !identifier.startsWith(RedshiftContainerManager.SERVERLESS_PREFIX)).toList(),
+                identifier -> stopBackend(accountId, identifier));
+    }
+
+    private void stopBackend(String accountId, String identifier) {
+        proxyManager.stopProxy(relayKey(accountId, identifier));
+        containerManager.stop(accountId, identifier);
+        proxyManager.forgetSpectrumRuntime(relayKey(accountId, identifier));
+    }
+
     // Recreate Docker containers for persisted clusters on app restart (across every account, not just default)
     void onStart(@Observes StartupEvent event) {
         List<AccountAwareStorageBackend.AccountEntry<Cluster>> persistedClusters =
@@ -392,53 +460,64 @@ public class RedshiftService implements ManagedSecretRotator {
                         .filter(entry -> "available".equals(entry.value().getClusterStatus()))
                         .toList();
         for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : availableClusters) {
-            Cluster cluster = entry.value();
-            registerAuditLogging(entry.accountId(), cluster);
-            if (containerManager.getContainer(entry.accountId(), cluster.getClusterIdentifier()).isPresent()) {
-                continue;
-            }
-            String password = cluster.getMasterPassword() != null ? cluster.getMasterPassword() : "admin";
-            try {
-                LOG.infov("Recovering container for persisted cluster: {0}", cluster.getClusterIdentifier());
-                RedshiftContainerHandle handle = containerManager.adoptOrStart(
-                        entry.accountId(), cluster.getClusterIdentifier(), cluster.getMasterUsername(), password,
-                        CLUSTER_DB_NAME, cluster.getNodeType());
-
-                // A cluster persisted before the auth proxy existed has proxyPort == 0. Allocate one
-                // now; its endpoint changes exactly once after this upgrade. Existing clusters keep
-                // their stored port so the endpoint is stable across restarts.
-                int proxyPort = cluster.getProxyPort() > 0 ? cluster.getProxyPort() : allocateProxyPort();
-                usedPorts.add(proxyPort);
-                Endpoint endpoint = proxyEndpoint(proxyPort);
-                cluster.setProxyPort(proxyPort);
-                proxyManager.startProxy(
-                        relayKey(entry.accountId(), cluster.getClusterIdentifier()), proxyPort,
-                        handle.getHost(), handle.getPort(), endpoint.getAddress(),
-                        cluster.getMasterUsername(), password, CLUSTER_DB_NAME,
-                        passwordValidatorFor(entry.accountId(), cluster.getClusterIdentifier()),
-                        cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
-                cluster.setContainerHost(handle.getHost());
-                cluster.setContainerPort(handle.getPort());
-                cluster.setEndpoint(endpoint);
-                clusters.putForAccount(entry.accountId(), entry.key(), cluster);
-            } catch (Exception e) {
-                LOG.warnv(e, "Failed to recover container for cluster {0}, marking as unavailable",
-                        cluster.getClusterIdentifier());
-                try {
-                    proxyManager.stopProxy(relayKey(entry.accountId(), cluster.getClusterIdentifier()));
-                } catch (Exception ex) {
-                    LOG.warnv(ex, "Failed to stop proxy during recovery rollback for cluster {0}", cluster.getClusterIdentifier());
-                }
-                try {
-                    containerManager.rollbackStartup(entry.accountId(), cluster.getClusterIdentifier());
-                } catch (Exception ex) {
-                    LOG.warnv(ex, "Failed to stop container during recovery rollback for cluster {0}", cluster.getClusterIdentifier());
-                }
-                cluster.setClusterStatus("unavailable");
-                clusters.putForAccount(entry.accountId(), entry.key(), cluster);
-            }
+            // Under the cluster's lock, which a purge of its account waits for before it looks for containers.
+            withLockEvenIfPurged(new ResourceKey(entry.accountId(), RedshiftResourceType.CLUSTER.stem(), entry.key()),
+                    () -> {
+                        if (!purgedAccounts.contains(entry.accountId())) {
+                            recoverCluster(entry);
+                        }
+                        return null;
+                    });
         }
         clusters.flush();
+    }
+
+    private void recoverCluster(AccountAwareStorageBackend.AccountEntry<Cluster> entry) {
+        Cluster cluster = entry.value();
+        registerAuditLogging(entry.accountId(), cluster);
+        if (containerManager.getContainer(entry.accountId(), cluster.getClusterIdentifier()).isPresent()) {
+            return;
+        }
+        String password = cluster.getMasterPassword() != null ? cluster.getMasterPassword() : "admin";
+        try {
+            LOG.infov("Recovering container for persisted cluster: {0}", cluster.getClusterIdentifier());
+            RedshiftContainerHandle handle = containerManager.adoptOrStart(
+                    entry.accountId(), cluster.getClusterIdentifier(), cluster.getMasterUsername(), password,
+                    CLUSTER_DB_NAME, cluster.getNodeType());
+
+            // A cluster persisted before the auth proxy existed has proxyPort == 0. Allocate one
+            // now; its endpoint changes exactly once after this upgrade. Existing clusters keep
+            // their stored port so the endpoint is stable across restarts.
+            int proxyPort = cluster.getProxyPort() > 0 ? cluster.getProxyPort() : allocateProxyPort();
+            usedPorts.add(proxyPort);
+            Endpoint endpoint = proxyEndpoint(proxyPort);
+            cluster.setProxyPort(proxyPort);
+            proxyManager.startProxy(
+                    relayKey(entry.accountId(), cluster.getClusterIdentifier()), proxyPort,
+                    handle.getHost(), handle.getPort(), endpoint.getAddress(),
+                    cluster.getMasterUsername(), password, CLUSTER_DB_NAME,
+                    passwordValidatorFor(entry.accountId(), cluster.getClusterIdentifier()),
+                    cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+            cluster.setContainerHost(handle.getHost());
+            cluster.setContainerPort(handle.getPort());
+            cluster.setEndpoint(endpoint);
+            clusters.putForAccount(entry.accountId(), entry.key(), cluster);
+        } catch (Exception e) {
+            LOG.warnv(e, "Failed to recover container for cluster {0}, marking as unavailable",
+                    cluster.getClusterIdentifier());
+            try {
+                proxyManager.stopProxy(relayKey(entry.accountId(), cluster.getClusterIdentifier()));
+            } catch (Exception ex) {
+                LOG.warnv(ex, "Failed to stop proxy during recovery rollback for cluster {0}", cluster.getClusterIdentifier());
+            }
+            try {
+                containerManager.rollbackStartup(entry.accountId(), cluster.getClusterIdentifier());
+            } catch (Exception ex) {
+                LOG.warnv(ex, "Failed to stop container during recovery rollback for cluster {0}", cluster.getClusterIdentifier());
+            }
+            cluster.setClusterStatus("unavailable");
+            clusters.putForAccount(entry.accountId(), entry.key(), cluster);
+        }
     }
 
     public Cluster createCluster(String identifier, String nodeType, String username, String password) {
@@ -1735,7 +1814,7 @@ public class RedshiftService implements ManagedSecretRotator {
     public void release(String secretArn, String region) {
         ResourceKey key = managedRotationReservations.get(secretArn);
         if (key != null) {
-            withResourceLock(key.accountId(), key.kind(), key.identifier(), () -> {
+            withLockEvenIfPurged(key, () -> {
                 managedRotationReservations.remove(secretArn, key);
                 return null;
             });
@@ -2131,11 +2210,11 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     private Path accountDumpDir(String accountId) {
-        return Paths.get(config.storage().persistentPath())
-                .resolve("redshift-dumps")
-                .resolve(accountId)
-                .toAbsolutePath()
-                .normalize();
+        return dumpRoot().resolve(accountId).normalize();
+    }
+
+    private Path dumpRoot() {
+        return Paths.get(config.storage().persistentPath()).resolve("redshift-dumps").toAbsolutePath().normalize();
     }
 
     /**

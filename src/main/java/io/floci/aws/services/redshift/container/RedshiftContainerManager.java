@@ -39,6 +39,8 @@ public class RedshiftContainerManager {
 
     private static final Logger LOG = Logger.getLogger(RedshiftContainerManager.class);
     private static final String DEFAULT_DATABASE = "dev";
+    /** What the identifier of a Redshift Serverless workgroup's container starts with, unlike a cluster's. */
+    public static final String SERVERLESS_PREFIX = "serverless_";
     static final int DEFAULT_MAX_CONNECTIONS = 500;
     static final int LARGE_CLUSTER_MAX_CONNECTIONS = 2000;
     private static final long READINESS_TIMEOUT_SECONDS = 60;
