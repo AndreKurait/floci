@@ -355,6 +355,7 @@ floci:
     cloudwatchmetrics:
       enabled: true
       pack-weighted-values: false
+      stored-insight-rule-schemas: ExampleServiceRule
     paymentcryptography:
       enabled: true
     secretsmanager:

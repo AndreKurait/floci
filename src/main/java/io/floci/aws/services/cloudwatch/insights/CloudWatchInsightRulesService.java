@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.insights;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -36,12 +37,14 @@ public class CloudWatchInsightRulesService implements Resettable {
     private final StorageBackend<String, InsightRule> rules;
     private final RegionResolver regions;
     private final LongSupplier clock;
+    private final List<String> storedSchemas;
     private boolean paused;
 
     @Inject
-    public CloudWatchInsightRulesService(StorageFactory storageFactory, RegionResolver regions) {
+    public CloudWatchInsightRulesService(StorageFactory storageFactory, RegionResolver regions, EmulatorConfig config) {
         this(storageFactory.create("cloudwatchmetrics", "cwinsightrules.json",
-                new TypeReference<Map<String, InsightRule>>() {}), regions);
+                new TypeReference<Map<String, InsightRule>>() {}), regions, System::currentTimeMillis,
+                config.services().cloudwatchmetrics().storedInsightRuleSchemas().orElse(List.of()));
     }
 
     public CloudWatchInsightRulesService(StorageBackend<String, InsightRule> rules, RegionResolver regions) {
@@ -50,9 +53,15 @@ public class CloudWatchInsightRulesService implements Resettable {
 
     public CloudWatchInsightRulesService(StorageBackend<String, InsightRule> rules, RegionResolver regions,
                                         LongSupplier clock) {
+        this(rules, regions, clock, List.of());
+    }
+
+    CloudWatchInsightRulesService(StorageBackend<String, InsightRule> rules, RegionResolver regions,
+                                  LongSupplier clock, List<String> storedSchemas) {
         this.rules = rules;
         this.regions = regions;
         this.clock = clock;
+        this.storedSchemas = storedSchemas.stream().map(String::strip).toList();
     }
 
     public synchronized InsightRule put(String name, String definition, String state, Boolean transformed,
@@ -139,6 +148,10 @@ public class CloudWatchInsightRulesService implements Resettable {
         validateName(name);
         InsightRule rule = rules.get(key(region, name))
                 .orElseThrow(() -> invalid("RULE_NAME: " + name));
+        if (!InsightRuleDefinition.isEvaluated(rule.definition())) {
+            throw unsupported("Rules of the schema " + InsightRuleDefinition.schemaOf(rule.definition())
+                    + " are stored but not evaluated.");
+        }
         return InsightRuleReport.create(rule, start, end, period, maximum, order, metrics,
                 Instant.ofEpochMilli(clock.getAsLong()));
     }
@@ -159,7 +172,7 @@ public class CloudWatchInsightRulesService implements Resettable {
         Map<String, InsightRule> changes = new LinkedHashMap<>();
         long oldest = clock.getAsLong() - 15 * 86400000L;
         for (InsightRule rule : candidates) {
-            if (!"ENABLED".equals(rule.state())) {
+            if (!"ENABLED".equals(rule.state()) || !InsightRuleDefinition.isEvaluated(rule.definition())) {
                 continue;
             }
             InsightRuleDefinition definition = InsightRuleDefinition.parse(rule.definition());
@@ -253,8 +266,9 @@ public class CloudWatchInsightRulesService implements Resettable {
 
     private static void validateHistoryKeys(InsightRule previous, String definition) {
         if (previous != null && !previous.history().isEmpty()
-                && !InsightRuleDefinition.parse(previous.definition()).keys()
-                        .equals(InsightRuleDefinition.parse(definition).keys())) {
+                && (!InsightRuleDefinition.isEvaluated(definition)
+                        || !InsightRuleDefinition.parse(previous.definition()).keys()
+                                .equals(InsightRuleDefinition.parse(definition).keys()))) {
             throw unsupported("Changing contributor key paths after ingestion is not supported.");
         }
     }
@@ -293,9 +307,9 @@ public class CloudWatchInsightRulesService implements Resettable {
         return region + "::" + name;
     }
 
-    private static void validate(String name, String definition, String state, Boolean transformed) {
+    private void validate(String name, String definition, String state, Boolean transformed) {
         validateName(name);
-        InsightRuleDefinition.parse(definition);
+        InsightRuleDefinition.check(definition, storedSchemas);
         if (state != null && !"ENABLED".equals(state) && !"DISABLED".equals(state)) {
             throw invalid("RuleState must be ENABLED or DISABLED.");
         }

@@ -3379,6 +3379,16 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         @WithDefault("false")
         boolean packWeightedValues();
+
+        /**
+         * Schema names other than {@code CloudWatchLogRule} that PutInsightRule and
+         * {@code AWS::CloudWatch::InsightRule} accept, for templates whose Contributor Insights rules
+         * read a source Floci does not have. Such a rule is stored and described, but never evaluated,
+         * so it has no report. Unset accepts none.
+         *
+         * Env var: FLOCI_SERVICES_CLOUDWATCHMETRICS_STORED_INSIGHT_RULE_SCHEMAS (comma-separated)
+         */
+        Optional<List<String>> storedInsightRuleSchemas();
     }
 
     interface PaymentCryptographyServiceConfig {
