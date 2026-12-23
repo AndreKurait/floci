@@ -2,6 +2,7 @@ package io.floci.aws.services.lakeformation;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.lakeformation.model.ColumnWildcard;
 import io.floci.aws.services.lakeformation.model.DataLakePrincipal;
 import io.floci.aws.services.lakeformation.model.PrincipalResourcePermissions;
@@ -100,7 +101,7 @@ public class LakeFormationAuthorizer {
 
     /** Glue resolves database and table names ignoring case, so a grant written in another case still applies. */
     private static boolean sameName(String left, String right) {
-        return left != null && left.equalsIgnoreCase(right);
+        return left != null && right != null && GlueService.normalizeName(left).equals(GlueService.normalizeName(right));
     }
 
     private static boolean sameCatalog(String grantCatalogId, String catalogId) {
