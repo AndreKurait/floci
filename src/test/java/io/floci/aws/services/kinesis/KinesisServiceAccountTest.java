@@ -119,4 +119,23 @@ class KinesisServiceAccountTest {
                 svc.findStreamKey("arn:aws:kinesis:us-east-1:111111111111:stream/s2").orElseThrow());
         assertTrue(svc.findStreamKey("arn:aws:kinesis:us-east-1:222222222222:stream/s2").isEmpty());
     }
+
+    @Test
+    void findStreamKeyLeavesAnUnmigratedLegacyStreamWhereItIsWhicheverAccountAsksForIt() {
+        InMemoryStorage<String, KinesisStream> raw = new InMemoryStorage<>();
+        AccountAwareStorageBackend<KinesisStream> streams = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        KinesisService svc = serviceOver(streams);
+        KinesisStream legacy = cloneStream(svc.createStream("tmpl", 1, "us-east-1"));
+        legacy.setStreamArn("arn:aws:kinesis:us-east-1:111111111111:stream/s2");
+        legacy.setEncryptionType("KMS");
+        legacy.setKeyId("alias/stream-key");
+        raw.put("us-east-1::s2", legacy);
+
+        svc.findStreamKey("arn:aws:kinesis:us-east-1:111111111111:stream/s2");
+        svc.findStreamKey("arn:aws:kinesis:us-east-1:222222222222:stream/s2");
+
+        assertTrue(raw.get("us-east-1::s2").isPresent());
+        assertTrue(streams.getForAccount("111111111111", "us-east-1::s2").isEmpty());
+        assertTrue(streams.getForAccount("222222222222", "us-east-1::s2").isEmpty());
+    }
 }
