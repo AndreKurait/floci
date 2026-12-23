@@ -204,7 +204,7 @@ class DerivedSigningKeyServiceTest {
         return new IssuedSessionVerifier.Snapshot("ASSUMED_ROLE", "ASIAAAAAAAAAAAAAAAAA", "secret", "t", account,
                 account, "arn:aws:iam::" + account + ":role/r", "AROAEXAMPLE", "s",
                 "arn:aws:sts::" + account + ":assumed-role/r/s", "AROAEXAMPLE:s",
-                Instant.parse("2026-11-06T13:00:00Z"), false, null);
+                Instant.parse("2026-11-06T13:00:00Z"), false, null, null, List.of());
     }
 
     private static DerivedSigningKeyService serviceReturning(List<IssuedSessionVerifier.Snapshot> sessions) {

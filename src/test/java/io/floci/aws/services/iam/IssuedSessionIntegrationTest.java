@@ -152,6 +152,32 @@ class IssuedSessionIntegrationTest {
         }
     }
 
+    /** Only the session's own proof gets its policies, not a lookup by a management caller. */
+    @Test
+    void verifyNamesThePoliciesThatRestrictTheSession() throws Exception {
+        String inline = "{\"Version\":\"2012-10-17\", \"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\","
+                + "\"Resource\":\"*\"}]}";
+        for (String policy : new String[] {inline, null}) {
+            for (boolean managed : List.of(true, false)) {
+                ValidatableResponse assumed = assume(policy, managed);
+                String key = field(assumed, "Credentials.AccessKeyId");
+                Map<String, Object> verified = given().contentType("application/json")
+                        .body(proof(key, field(assumed, "Credentials.SessionToken"),
+                                field(assumed, "Credentials.SecretAccessKey"))).post(BASE + "verify")
+                        .then().statusCode(200).body("sessionPolicyPresent", equalTo(policy != null || managed))
+                        .extract().as(Map.class);
+                assertEquals(policy != null, verified.containsKey("sessionPolicy"));
+                assertEquals(policy, verified.get("sessionPolicy"));
+                assertEquals(managed ? List.of(policyArns.getLast()) : null, verified.get("sessionPolicyArns"));
+
+                Map<String, Object> found = given().filter(signed(assumed)).contentType("application/json")
+                        .body(Map.of("correlationId", "restricted", "accessKeyId", key)).post(BASE + "lookup")
+                        .then().statusCode(200).extract().as(Map.class);
+                assertFalse(found.containsKey("sessionPolicy") || found.containsKey("sessionPolicyArns"), found::toString);
+            }
+        }
+    }
+
     @Test
     void lookupRequiresKnownSignedCredentialsEvenWhenGlobalValidationIsOff() {
         ValidatableResponse assumed = assume(null, false);
