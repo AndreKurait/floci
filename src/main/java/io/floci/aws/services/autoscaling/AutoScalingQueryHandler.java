@@ -316,6 +316,7 @@ public class AutoScalingQueryHandler {
                 p.getFirst("HealthCheckGracePeriod") != null ? Integer.parseInt(p.getFirst("HealthCheckGracePeriod")) : null,
                 tps.isEmpty() ? null : tps,
                 parseAsgOptionalFields(p));
+        service.awaitUpdatedInstances(region, p.getFirst("AutoScalingGroupName"));
         return ok(new XmlBuilder()
                 .start("UpdateAutoScalingGroupResponse", NS)
                   .raw(AwsQueryResponse.responseMetadata())
