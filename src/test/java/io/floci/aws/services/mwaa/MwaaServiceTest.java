@@ -922,7 +922,8 @@ class MwaaServiceTest {
         @Test
         void aDeleteWaitsForAnUpdateInFlightSoTheUpdateCannotPutTheEnvironmentBack() throws Exception {
             environmentWithTags("resurrect-env");
-            parkingRealEnvironments.parkNextRead();
+            // The update's first read is before it takes the lock, so what is held is its write.
+            parkingRealEnvironments.parkNextWrite();
             UpdateEnvironmentRequest update = new UpdateEnvironmentRequest();
             update.setMaxWorkers(7);
 
