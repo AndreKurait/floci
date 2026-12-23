@@ -185,6 +185,22 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         deploy("CreateStack", caller(STACKS_ONLY, pass(first, "ec2")), instance, "CREATE_COMPLETE");
     }
 
+    /**
+     * The delivery role of a flow log goes to the flow log service, and a stack creating one is asked for it. Its
+     * cross-account role is assumed from the source account and passed to nobody, as CreateFlowLogs has it.
+     */
+    @Test
+    void aFlowLogIsGivenItsDeliveryRoleOnlyByWhoMayPassIt() {
+        String flowLog = resource("AWS::EC2::FlowLog", "\"ResourceId\":\"vpc-12345678\",\"ResourceType\":\"VPC\","
+                + "\"TrafficType\":\"ALL\",\"LogDestinationType\":\"cloud-watch-logs\",\"LogGroupName\":\"flow-"
+                + suffix + "\",\"DeliverLogsPermissionArn\":\"" + first + "\","
+                + "\"DeliverCrossAccountRole\":\"" + second + "\"");
+
+        assertCreateRefused(caller(STACKS_ONLY, pass(first, "glue")), flowLog, "iam:PassRole", first);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, pass(first, "vpc-flow-logs")), flowLog, "CREATE_COMPLETE");
+    }
+
     @Test
     void theStacksServiceRolePassesTheRole() {
         String able = serviceRole("able", pass(first, "states"));
@@ -258,7 +274,7 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
                 + "\"pipes.amazonaws.com\",\"events.amazonaws.com\",\"codebuild.amazonaws.com\","
                 + "\"codepipeline.amazonaws.com\",\"firehose.amazonaws.com\",\"sns.amazonaws.com\","
                 + "\"iot.amazonaws.com\",\"ssm.amazonaws.com\",\"apigateway.amazonaws.com\",\"transfer.amazonaws.com\","
-                + "\"elasticfilesystem.amazonaws.com\"]");
+                + "\"elasticfilesystem.amazonaws.com\",\"vpc-flow-logs.amazonaws.com\"]");
         String named = name + "-" + suffix;
         String arn = EnforcementFixtures.createRole(cleanup, port(), account, "/", named, trust, NOTHING);
         iam("CreateInstanceProfile", "InstanceProfileName", named).statusCode(200);

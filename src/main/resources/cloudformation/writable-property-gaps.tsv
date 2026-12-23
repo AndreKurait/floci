@@ -33,8 +33,6 @@ AWS::EC2::EIP	Address	accepted and ignored
 AWS::EC2::EIP	Domain	accepted and ignored
 AWS::EC2::EIP	IpamPoolId	accepted and ignored
 AWS::EC2::EIP	TransferAddress	accepted and ignored
-AWS::EC2::FlowLog	DeliverCrossAccountRole	accepted and ignored
-AWS::EC2::FlowLog	TagFieldSpecifications	accepted and ignored
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored
 AWS::EC2::Instance	Affinity	accepted and ignored
 AWS::EC2::Instance	CpuOptions	accepted and ignored

@@ -2745,7 +2745,7 @@ Snapshot creation requires an available or in-use volume and stores independent 
 
 | Action | Description |
 |--------|-------------|
-| CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. `DestinationOptions` (`FileFormat`, `HiveCompatiblePartitions`, `PerHourPartition`) are stored and returned by `DescribeFlowLogs`; an `s3` flow log created without them reports `plain-text`, `false`, `false`, and a `cloud-watch-logs` flow log omits the element. A partition flag that is not a boolean is refused. A request naming a VPC, subnet, network interface, transit gateway or transit gateway attachment that does not exist is refused whole (`InvalidVpcId.NotFound`, `InvalidSubnetId.NotFound`, `InvalidNetworkInterfaceId.NotFound`, `InvalidTransitGatewayID.NotFound`, `InvalidTransitGatewayAttachmentID.NotFound`), dry run or not, and nothing is created, as AWS answers it. `DryRun=true` is answered with `DryRunOperation` once the request is one Floci would carry out, and nothing is created. |
+| CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. `DestinationOptions` (`FileFormat`, `HiveCompatiblePartitions`, `PerHourPartition`) are stored and returned by `DescribeFlowLogs`; an `s3` flow log created without them reports `plain-text`, `false`, `false`, and a `cloud-watch-logs` flow log omits the element. A partition flag that is not a boolean is refused. `DeliverCrossAccountRole` and `TagFieldSpecification` (one to three entries, each a resource type of `network-interface`, `instance` or `auto-scaling-group` with one or two tag keys of 1 to 128 characters) are stored and returned by `DescribeFlowLogs`; no role is looked up and records do not carry the tag values. A request naming a VPC, subnet, network interface, transit gateway or transit gateway attachment that does not exist is refused whole (`InvalidVpcId.NotFound`, `InvalidSubnetId.NotFound`, `InvalidNetworkInterfaceId.NotFound`, `InvalidTransitGatewayID.NotFound`, `InvalidTransitGatewayAttachmentID.NotFound`), dry run or not, and nothing is created, as AWS answers it. `DryRun=true` is answered with `DryRunOperation` once the request is one Floci would carry out, and nothing is created. |
 | DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. `deliver-log-status`, `flow-log-id`, `log-destination-type`, `log-group-name`, `resource-id`, `traffic-type`, `tag-key` and `tag:<key>` filters are answered from the flow log, and a filter with no values matches nothing. A name AWS does not document is refused with `InvalidParameterValue` instead of listing every flow log. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteFlowLogs | Deletes the named flow logs. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
@@ -2753,8 +2753,10 @@ CloudFormation `AWS::EC2::FlowLog` accepts `LogGroupName`, including a `Ref`
 to an `AWS::Logs::LogGroup`, and infers `cloud-watch-logs` when the destination
 type is omitted. A CloudWatch Logs ARN in `LogDestination` also supplies the
 group name. Tag updates preserve the flow log ID when its destination is
-unchanged. Changing or removing the group requires replacement, which Floci
-currently rejects with `ValidationError`.
+unchanged. Changing or removing the group, `DeliverCrossAccountRole` or
+`TagFieldSpecifications` requires replacement, which Floci currently rejects with
+`ValidationError`. With IAM enforcement on, creating the flow log from a template
+needs `iam:PassRole` on `DeliverLogsPermissionArn`, as `CreateFlowLogs` does.
 
 ### Spot Instances
 

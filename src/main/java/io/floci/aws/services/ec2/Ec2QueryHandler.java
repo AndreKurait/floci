@@ -23,6 +23,8 @@ import io.floci.aws.services.ec2.model.EbsBlockDevice;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGatewayListResult;
 import io.floci.aws.services.ec2.model.FlowLog;
+import io.floci.aws.services.ec2.model.FlowLogExtras;
+import io.floci.aws.services.ec2.model.FlowLogTagFieldSpecification;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Host;
 import io.floci.aws.services.ec2.model.IamInstanceProfileAssociation;
@@ -2754,6 +2756,8 @@ public class Ec2QueryHandler {
         }
 
         List<Tag> flowLogTags = parseTagsForResource(p, "vpc-flow-log");
+        FlowLogExtras flowLogExtras = new FlowLogExtras(p.getFirst("DeliverCrossAccountRole"),
+                parseFlowLogTagFieldSpecifications(p));
         // A batch naming a resource that doesn't exist is refused whole, before any flow log is created, dry run or
         // not, as AWS refuses it.
         service.requireFlowLogResources(region, resourceType, resourceIds);
@@ -2766,7 +2770,7 @@ public class Ec2QueryHandler {
         for (String resourceId : resourceIds) {
             FlowLog fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
                     logDestinationType, logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAgg,
-                    fileFormat, hive, perHour);
+                    fileFormat, hive, perHour, flowLogExtras);
             if (!flowLogTags.isEmpty()) {
                 service.createTags(region, List.of(fl.getFlowLogId()), flowLogTags);
             }
@@ -2776,6 +2780,20 @@ public class Ec2QueryHandler {
                 .start("unsuccessful").end("unsuccessful")
                 .end("CreateFlowLogsResponse");
         return xmlResponse(xml.build());
+    }
+
+    private static List<FlowLogTagFieldSpecification> parseFlowLogTagFieldSpecifications(
+            MultivaluedMap<String, String> p) {
+        List<FlowLogTagFieldSpecification> specifications = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            String prefix = "TagFieldSpecification." + i;
+            String resourceType = p.getFirst(prefix + ".ResourceType");
+            List<String> tagKeys = getList(p, prefix + ".TagKey");
+            if (resourceType == null && tagKeys.isEmpty()) {
+                return specifications;
+            }
+            specifications.add(new FlowLogTagFieldSpecification(resourceType, tagKeys));
+        }
     }
 
     private Response handleDescribeFlowLogs(MultivaluedMap<String, String> p, String region) {
@@ -2810,6 +2828,20 @@ public class Ec2QueryHandler {
                         .elem("hiveCompatiblePartitions", String.valueOf(fl.getHiveCompatiblePartitions()))
                         .elem("perHourPartition", String.valueOf(fl.getPerHourPartition()))
                         .end("destinationOptions");
+            }
+            if (fl.getDeliverCrossAccountRole() != null) {
+                xml.elem("deliverCrossAccountRole", fl.getDeliverCrossAccountRole());
+            }
+            if (fl.getTagFieldSpecifications() != null && !fl.getTagFieldSpecifications().isEmpty()) {
+                xml.start("tagFieldSpecificationSet");
+                for (FlowLogTagFieldSpecification specification : fl.getTagFieldSpecifications()) {
+                    xml.start("item").elem("resourceType", specification.getResourceType()).start("tagKeySet");
+                    for (String tagKey : specification.getTagKeys()) {
+                        xml.elem("item", tagKey);
+                    }
+                    xml.end("tagKeySet").end("item");
+                }
+                xml.end("tagFieldSpecificationSet");
             }
             xml.raw(tagSetXml(service.resourceTags(region, fl.getFlowLogId())))
                     .end("item");

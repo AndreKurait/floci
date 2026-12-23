@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Represents a VPC Flow Log configuration created via {@code CreateFlowLogs}.
@@ -33,6 +35,8 @@ public class FlowLog {
     private Boolean hiveCompatiblePartitions;
     private Boolean perHourPartition;
     private int maxAggregationInterval = 600; // seconds (60 or 600)
+    private String deliverCrossAccountRole;  // IAM role ARN that publishes the logs across accounts
+    private List<FlowLogTagFieldSpecification> tagFieldSpecifications = new ArrayList<>();
     private String region;
     private String accountId;
     private String flowLogStatus = "ACTIVE";
@@ -82,6 +86,16 @@ public class FlowLog {
 
     public int getMaxAggregationInterval() { return maxAggregationInterval; }
     public void setMaxAggregationInterval(int maxAggregationInterval) { this.maxAggregationInterval = maxAggregationInterval; }
+
+    public String getDeliverCrossAccountRole() { return deliverCrossAccountRole; }
+    public void setDeliverCrossAccountRole(String deliverCrossAccountRole) {
+        this.deliverCrossAccountRole = deliverCrossAccountRole;
+    }
+
+    public List<FlowLogTagFieldSpecification> getTagFieldSpecifications() { return tagFieldSpecifications; }
+    public void setTagFieldSpecifications(List<FlowLogTagFieldSpecification> tagFieldSpecifications) {
+        this.tagFieldSpecifications = tagFieldSpecifications;
+    }
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }

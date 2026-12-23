@@ -8,6 +8,8 @@ import io.floci.aws.core.common.Gzip;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.ec2.model.FlowLog;
+import io.floci.aws.services.ec2.model.FlowLogExtras;
+import io.floci.aws.services.ec2.model.FlowLogTagFieldSpecification;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterface;
@@ -178,6 +180,41 @@ public class FlowLogService {
         return fileFormat != null && !fileFormat.isBlank() ? fileFormat : "plain-text";
     }
 
+    private static void validateTagFieldSpecifications(List<FlowLogTagFieldSpecification> specifications) {
+        if (specifications.isEmpty()) {
+            return;
+        }
+        if (specifications.size() > 3) {
+            throw new AwsException("InvalidParameterValue",
+                    "TagFieldSpecification accepts at most 3 entries, but " + specifications.size() + " were given.", 400);
+        }
+        for (FlowLogTagFieldSpecification specification : specifications) {
+            if (specification.getResourceType() == null
+                    || !TAG_FIELD_RESOURCE_TYPES.contains(specification.getResourceType())) {
+                throw new AwsException("InvalidParameterValue", "Value (" + specification.getResourceType()
+                        + ") for parameter TagFieldSpecification.ResourceType is invalid.", 400);
+            }
+            if (specification.getTagKeys().isEmpty() || specification.getTagKeys().size() > 2) {
+                throw new AwsException("InvalidParameterValue",
+                        "TagFieldSpecification.TagKey accepts 1 or 2 keys for each resource type.", 400);
+            }
+            for (String tagKey : specification.getTagKeys()) {
+                if (tagKey == null || tagKey.isEmpty() || tagKey.length() > 128) {
+                    throw new AwsException("InvalidParameterValue",
+                            "Value (" + tagKey + ") for parameter TagFieldSpecification.TagKey is invalid.", 400);
+                }
+            }
+        }
+    }
+
+    private static List<FlowLogTagFieldSpecification> copyOf(List<FlowLogTagFieldSpecification> specifications) {
+        List<FlowLogTagFieldSpecification> copy = new ArrayList<>();
+        for (FlowLogTagFieldSpecification specification : specifications) {
+            copy.add(new FlowLogTagFieldSpecification(specification.getResourceType(), specification.getTagKeys()));
+        }
+        return copy;
+    }
+
     public FlowLog createFlowLog(String region, String resourceId, String resourceType,
                                  String trafficType, String logDestinationType,
                                  String logDestination, String logGroupName,
@@ -185,6 +222,26 @@ public class FlowLogService {
                                  String logFormat, int maxAggregationInterval,
                                  String fileFormat, Boolean hiveCompatiblePartitions,
                                  Boolean perHourPartition) {
+        return createFlowLog(region, resourceId, resourceType, trafficType, logDestinationType,
+                logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAggregationInterval,
+                fileFormat, hiveCompatiblePartitions, perHourPartition, FlowLogExtras.NONE);
+    }
+
+    private static final Set<String> TAG_FIELD_RESOURCE_TYPES = Set.of("network-interface", "instance", "auto-scaling-group");
+
+    /**
+     * As above, with the members a flow log keeps only to report them back. The tag field specifications are
+     * checked against the limits the TagFieldSpecification reference lists: one to three of them, each naming a
+     * resource type the list allows and one or two keys of 1 to 128 characters.
+     */
+    public FlowLog createFlowLog(String region, String resourceId, String resourceType,
+                                 String trafficType, String logDestinationType,
+                                 String logDestination, String logGroupName,
+                                 String deliverLogsPermissionArn,
+                                 String logFormat, int maxAggregationInterval,
+                                 String fileFormat, Boolean hiveCompatiblePartitions,
+                                 Boolean perHourPartition, FlowLogExtras extras) {
+        validateTagFieldSpecifications(extras.tagFieldSpecifications());
         String groupName = effectiveLogGroupName(logDestination, logGroupName);
         FlowLog fl = new FlowLog();
         fl.setFlowLogId("fl-" + randomHex(17));
@@ -198,6 +255,8 @@ public class FlowLogService {
         fl.setBucketName(bucketFromArn(logDestination));
         fl.setLogFormat(logFormat);
         fl.setMaxAggregationInterval(maxAggregationInterval);
+        fl.setDeliverCrossAccountRole(extras.deliverCrossAccountRole());
+        fl.setTagFieldSpecifications(copyOf(extras.tagFieldSpecifications()));
         // AWS reports options only for an s3 destination, with plain-text/false/false when none were sent.
         boolean s3 = "s3".equals(fl.getLogDestinationType());
         if (s3 || fileFormat != null || hiveCompatiblePartitions != null || perHourPartition != null) {
