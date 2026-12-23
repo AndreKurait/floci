@@ -304,7 +304,7 @@ notes:
   AWS::CloudFront::Function: '`KeyValueStoreAssociations` is ignored'
   AWS::GuardDuty::MalwareProtectionPlan: 'management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected'
   AWS::Bedrock::ApplicationInferenceProfile: 'Ref returns the profile id; InferenceProfileArn and InferenceProfileId are available through GetAtt'
-  AWS::BedrockAgentCore::Runtime: 'Ref returns the AgentRuntimeId; CapacityProviderConfiguration, FilesystemConfigurations, LifecycleConfiguration, PlatformVersion and RequestHeaderConfiguration are accepted and not stored'
+  AWS::BedrockAgentCore::Runtime: 'Ref returns the AgentRuntimeId; CapacityProviderConfiguration and PlatformVersion are accepted and not stored; LifecycleConfiguration, RequestHeaderConfiguration and FilesystemConfigurations are stored and returned by GetAgentRuntime'
   AWS::BedrockAgentCore::RuntimeEndpoint: 'Ref returns the endpoint ARN'
   AWS::BedrockAgentCore::Memory: 'Ref returns the memory ARN; MemoryStrategies, IndexedKeys, NamespaceKeys and StreamDeliveryResources are accepted and not stored'
   AWS::Kinesis::Stream: 'an update that drops `RetentionPeriodHours` sets it back to the [default](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-stream.html) of 24, and one that drops `MaxRecordSizeInKiB` to the [default](https://docs.aws.amazon.com/streams/latest/dev/large-records.html) of 1 MiB; it turns off the `DesiredShardLevelMetrics` it drops; `RecordDistributionStrategy` and `WarmThroughputMiBps` are ignored'

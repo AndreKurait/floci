@@ -278,9 +278,15 @@ does for any custom-named resource that would need replacing. Deleting the stack
 
 Properties the emulated control plane has no model for are accepted rather than failing the stack,
 logged at `WARN` and named in the resource's stack event: the runtime's `CapacityProviderConfiguration`, `CpuConfigurations`,
-`FilesystemConfigurations`, `HooksConfiguration`, `LifecycleConfiguration`, `PlatformVersion`,
-`RequestHeaderConfiguration`, `ResourceConfigurations` and `WorkloadIdentityTemplateArn`; and the memory's `MemoryStrategies`,
-`IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources`.
+`HooksConfiguration`, `PlatformVersion`, `ResourceConfigurations` and `WorkloadIdentityTemplateArn`; and the memory's
+`MemoryStrategies`, `IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources`.
+
+A runtime's `LifecycleConfiguration`, `RequestHeaderConfiguration` and `FilesystemConfigurations` are stored in the API's
+camelCase shape and returned by `GetAgentRuntime`, per version, like the other configuration. `CreateAgentRuntime` and
+`UpdateAgentRuntime` accept the same three members and refuse a value outside the API's limits with a
+`ValidationException` (a lifetime or idle timeout of 60 to 1209600 seconds, 1 to 20 header names, at most 5 filesystems
+with a `/mnt/<name>` mount path). An update that omits them clears them, and a template's string-typed
+lifecycle numbers are stored as numbers. The filesystem's access point or volume is stored as given: nothing is mounted.
 
 ## Examples
 

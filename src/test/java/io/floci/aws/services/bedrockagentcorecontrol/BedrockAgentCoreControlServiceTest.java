@@ -124,6 +124,51 @@ class BedrockAgentCoreControlServiceTest {
     }
 
     @Test
+    void lifecycleRequestHeadersAndFilesystemsAreKeptPerVersionAndClearedByAnUpdateThatOmitsThem() {
+        AgentRuntimeSettings settings = new AgentRuntimeSettings(
+                mapper.createObjectNode().put("maxLifetime", 3600),
+                mapper.createObjectNode().set("requestHeaderAllowlist", mapper.createArrayNode().add("X-Tenant")),
+                mapper.createArrayNode().add(mapper.createObjectNode()
+                        .set("sessionStorage", mapper.createObjectNode().put("mountPath", "/mnt/work"))));
+        AgentRuntime rt = service.createAgentRuntime("myAgent", artifact(), network(),
+                "arn:aws:iam::000000000000:role/agent", null, null, null, null, settings, null, null, REGION);
+        String id = rt.getAgentRuntimeId();
+
+        AgentRuntimeVersion first = service.resolveVersion(service.getAgentRuntime(id, REGION), "1");
+        assertEquals(settings.lifecycleConfiguration(), first.getLifecycleConfiguration());
+        assertEquals(settings.requestHeaderConfiguration(), first.getRequestHeaderConfiguration());
+        assertEquals(settings.filesystemConfigurations(), first.getFilesystemConfigurations());
+
+        service.updateAgentRuntime(id, artifact(), network(), "arn:aws:iam::000000000000:role/agent", null, null,
+                null, null, AgentRuntimeSettings.NONE, REGION);
+
+        AgentRuntime fresh = service.getAgentRuntime(id, REGION);
+        AgentRuntimeVersion latest = service.resolveVersion(fresh, null);
+        assertNull(latest.getLifecycleConfiguration());
+        assertNull(latest.getRequestHeaderConfiguration());
+        assertNull(latest.getFilesystemConfigurations());
+        assertEquals(settings.lifecycleConfiguration(), service.resolveVersion(fresh, "1").getLifecycleConfiguration(),
+                "the first version keeps what it was published with");
+    }
+
+    @Test
+    void aSettingOutsideTheApiLimitsIsRejectedAndPublishesNothing() {
+        String id = create("myAgent").getAgentRuntimeId();
+        AgentRuntimeSettings tooShort = new AgentRuntimeSettings(
+                mapper.createObjectNode().put("maxLifetime", 59), null, null);
+
+        AwsException onCreate = assertThrows(AwsException.class, () -> service.createAgentRuntime("other", artifact(),
+                network(), "arn:aws:iam::000000000000:role/agent", null, null, null, null, tooShort, null, null,
+                REGION));
+        AwsException onUpdate = assertThrows(AwsException.class, () -> service.updateAgentRuntime(id, artifact(),
+                network(), "arn:aws:iam::000000000000:role/agent", null, null, null, null, tooShort, REGION));
+
+        assertEquals("ValidationException", onCreate.getErrorCode());
+        assertEquals(400, onUpdate.getHttpStatus());
+        assertEquals(1, service.getAgentRuntime(id, REGION).getLatestVersion());
+    }
+
+    @Test
     void createAndUpdateRejectUnknownNetworkModeAndServerProtocol() {
         ObjectNode privateNetwork = mapper.createObjectNode().put("networkMode", "PRIVATE");
         AwsException badMode = assertThrows(AwsException.class, () -> service.createAgentRuntime("myAgent",

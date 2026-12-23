@@ -73,6 +73,7 @@ public class BedrockAgentCoreControlController {
                     stringMap(req.get("environmentVariables")),
                     obj(req, "authorizerConfiguration"),
                     obj(req, "protocolConfiguration"),
+                    settings(req),
                     stringMap(req.get("tags")),
                     text(req, "clientToken"),
                     region);
@@ -142,6 +143,15 @@ public class BedrockAgentCoreControlController {
             if (snap.getProtocolConfiguration() != null) {
                 out.set("protocolConfiguration", snap.getProtocolConfiguration());
             }
+            if (snap.getLifecycleConfiguration() != null) {
+                out.set("lifecycleConfiguration", snap.getLifecycleConfiguration());
+            }
+            if (snap.getRequestHeaderConfiguration() != null) {
+                out.set("requestHeaderConfiguration", snap.getRequestHeaderConfiguration());
+            }
+            if (snap.getFilesystemConfigurations() != null) {
+                out.set("filesystemConfigurations", snap.getFilesystemConfigurations());
+            }
             if (snap.getRoleArn() != null) {
                 out.put("roleArn", snap.getRoleArn());
             }
@@ -178,6 +188,7 @@ public class BedrockAgentCoreControlController {
                     stringMap(req.get("environmentVariables")),
                     obj(req, "authorizerConfiguration"),
                     obj(req, "protocolConfiguration"),
+                    settings(req),
                     region);
             String version = String.valueOf(runtime.getLatestVersion());
 
@@ -408,6 +419,11 @@ public class BedrockAgentCoreControlController {
 
     private static String text(JsonNode node, String field) {
         return BedrockAgentCoreControllerSupport.text(node, field);
+    }
+
+    private static AgentRuntimeSettings settings(JsonNode req) {
+        return new AgentRuntimeSettings(obj(req, "lifecycleConfiguration"),
+                obj(req, "requestHeaderConfiguration"), obj(req, "filesystemConfigurations"));
     }
 
     private static JsonNode obj(JsonNode node, String field) {

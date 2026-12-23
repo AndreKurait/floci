@@ -7,10 +7,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 
 @QuarkusTest
@@ -128,5 +131,60 @@ class BedrockAgentCoreControlIntegrationTest {
                 .body("{\"agentRuntimeName\":\"1bad\",\"agentRuntimeArtifact\":{},\"networkConfiguration\":{},\"roleArn\":\"r\"}")
                 .when().put("/runtimes/")
                 .then().statusCode(400);
+    }
+
+    private static String settingsBody(int maxLifetime) {
+        return """
+                {
+                  "agentRuntimeName": "itSettings",
+                  "agentRuntimeArtifact": {"containerConfiguration": {"containerUri": "x:latest"}},
+                  "networkConfiguration": {"networkMode": "PUBLIC"},
+                  "roleArn": "arn:aws:iam::000000000000:role/agent",
+                  "lifecycleConfiguration": {"idleRuntimeSessionTimeout": 900, "maxLifetime": %d},
+                  "requestHeaderConfiguration": {"requestHeaderAllowlist": ["X-Tenant"]},
+                  "filesystemConfigurations": [{"sessionStorage": {"mountPath": "/mnt/work"}}]
+                }""".formatted(maxLifetime);
+    }
+
+    @Test
+    @Order(10)
+    void lifecycleRequestHeadersAndFilesystemsAreReturnedAndClearedByAnUpdateThatOmitsThem() {
+        String id = given().contentType("application/json").body(settingsBody(3600))
+                .when().put("/runtimes/")
+                .then().statusCode(202)
+                .extract().path("agentRuntimeId");
+
+        given().contentType("application/json")
+                .when().get("/runtimes/" + id + "/")
+                .then().statusCode(200)
+                .body("lifecycleConfiguration.idleRuntimeSessionTimeout", equalTo(900))
+                .body("lifecycleConfiguration.maxLifetime", equalTo(3600))
+                .body("requestHeaderConfiguration.requestHeaderAllowlist", contains("X-Tenant"))
+                .body("filesystemConfigurations[0].sessionStorage.mountPath", equalTo("/mnt/work"));
+
+        given().contentType("application/json").body(UPDATE_BODY)
+                .when().put("/runtimes/" + id + "/")
+                .then().statusCode(202);
+
+        given().contentType("application/json")
+                .when().get("/runtimes/" + id + "/")
+                .then().statusCode(200)
+                .body("$", not(hasKey("lifecycleConfiguration")))
+                .body("$", not(hasKey("requestHeaderConfiguration")))
+                .body("$", not(hasKey("filesystemConfigurations")));
+        given().contentType("application/json")
+                .when().get("/runtimes/" + id + "/?version=1")
+                .then().statusCode(200)
+                .body("lifecycleConfiguration.maxLifetime", equalTo(3600));
+    }
+
+    @Test
+    @Order(11)
+    void aLifetimeBelowSixtySecondsIsRejected() {
+        given().contentType("application/json").body(settingsBody(59))
+                .when().put("/runtimes/")
+                .then().statusCode(400)
+                .header("X-Amzn-Errortype", containsString("ValidationException"))
+                .body("message", containsString("'lifecycleConfiguration.maxLifetime'"));
     }
 }

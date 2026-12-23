@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
@@ -31,6 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>The third stack changes only the runtime's create-only {@code CpuConfigurations}, which
  * AWS refuses because the replacement would reuse the custom runtime name.
+ *
+ * <p>The fourth stack carries a runtime's lifecycle, request header and filesystem settings through
+ * create, an in-place change, a refused value that rolls back, and an update that drops them.
  */
 @QuarkusTest
 class CloudFormationBedrockAgentCoreIntegrationTest {
@@ -42,6 +46,7 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
     private static final String STACK = "cfn-bedrock-agentcore-integration";
     private static final String ROLLBACK_STACK = "cfn-bedrock-agentcore-rollback";
     private static final String CREATE_ONLY_STACK = "cfn-bedrock-agentcore-create-only";
+    private static final String SETTINGS_STACK = "cfn-bedrock-agentcore-settings";
     private static final String CONTAINER_URI = "000000000000.dkr.ecr.us-east-1.amazonaws.com/cfn-agent:latest";
 
     private static final String TEMPLATE = """
@@ -225,6 +230,46 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
                 """.formatted(CONTAINER_URI, architecture);
     }
 
+    /** A runtime whose lifecycle, header allowlist and filesystems are the given property lines, or none. */
+    private static String settingsTemplate(String settingProperties) {
+        return """
+                {
+                  "Resources": {
+                    "Role": {
+                      "Type": "AWS::IAM::Role",
+                      "Properties": {
+                        "AssumeRolePolicyDocument": {
+                          "Version": "2012-10-17",
+                          "Statement": [{"Effect": "Allow",
+                            "Principal": {"Service": "bedrock-agentcore.amazonaws.com"}, "Action": "sts:AssumeRole"}]
+                        }
+                      }
+                    },
+                    "Runtime": {
+                      "Type": "AWS::BedrockAgentCore::Runtime",
+                      "Properties": {
+                        "AgentRuntimeName": "cfn_settings_runtime",
+                        "AgentRuntimeArtifact": {"ContainerConfiguration": {"ContainerUri": "%s"}},
+                        "RoleArn": {"Fn::GetAtt": ["Role", "Arn"]}%s
+                      }
+                    }
+                  },
+                  "Outputs": {
+                    "RuntimeId": {"Value": {"Fn::GetAtt": ["Runtime", "AgentRuntimeId"]}}
+                  }
+                }
+                """.formatted(CONTAINER_URI, settingProperties);
+    }
+
+    private static String settingProperties(int maxLifetime) {
+        return """
+                ,
+                "LifecycleConfiguration": {"IdleRuntimeSessionTimeout": "900", "MaxLifetime": %d},
+                "RequestHeaderConfiguration": {"RequestHeaderAllowlist": ["X-Tenant", "X-Trace"]},
+                "FilesystemConfigurations": [{"SessionStorage": {"MountPath": "/mnt/work"}}]
+                """.formatted(maxLifetime);
+    }
+
     private static String descriptionProperty(String description) {
         return description == null ? "" : ",\n\"Description\": \"" + description + "\"";
     }
@@ -403,6 +448,48 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
 
         cloudFormation(CREATE_ONLY_STACK, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(CREATE_ONLY_STACK);
+        describeRuntime(runtimeId).statusCode(404);
+    }
+
+    @Test
+    void lifecycleRequestHeadersAndFilesystemsAreStoredChangedRolledBackAndCleared() {
+        cloudFormation(SETTINGS_STACK, "CreateStack", settingsTemplate(settingProperties(3600)));
+        String runtimeId = outputs(SETTINGS_STACK, "CREATE_COMPLETE").get("RuntimeId");
+        describeRuntime(runtimeId).statusCode(200)
+                .body("lifecycleConfiguration.idleRuntimeSessionTimeout", equalTo(900))
+                .body("lifecycleConfiguration.maxLifetime", equalTo(3600))
+                .body("requestHeaderConfiguration.requestHeaderAllowlist", contains("X-Tenant", "X-Trace"))
+                .body("filesystemConfigurations[0].sessionStorage.mountPath", equalTo("/mnt/work"));
+
+        // A changed member updates the runtime in place and publishes a version; the first keeps its own.
+        cloudFormation(SETTINGS_STACK, "UpdateStack", settingsTemplate(settingProperties(7200)));
+        assertEquals(runtimeId, outputs(SETTINGS_STACK, "UPDATE_COMPLETE").get("RuntimeId"));
+        describeRuntime(runtimeId).statusCode(200)
+                .body("agentRuntimeVersion", equalTo("2"))
+                .body("lifecycleConfiguration.maxLifetime", equalTo(7200));
+        given().when().get("/runtimes/" + runtimeId + "/?version=1").then().statusCode(200)
+                .body("lifecycleConfiguration.maxLifetime", equalTo(3600));
+
+        // A value the API refuses fails the update, and the runtime keeps the settings it had.
+        cloudFormation(SETTINGS_STACK, "UpdateStack", settingsTemplate(settingProperties(59)));
+        outputs(SETTINGS_STACK, "UPDATE_ROLLBACK_COMPLETE");
+        String reason = CfnStackWaits.failedResourceReason(SETTINGS_STACK, CFN_AUTH);
+        assertTrue(reason.contains("lifecycleConfiguration.maxLifetime"), reason);
+        describeRuntime(runtimeId).statusCode(200)
+                .body("lifecycleConfiguration.maxLifetime", equalTo(7200))
+                .body("requestHeaderConfiguration.requestHeaderAllowlist", contains("X-Tenant", "X-Trace"))
+                .body("filesystemConfigurations[0].sessionStorage.mountPath", equalTo("/mnt/work"));
+
+        // The template is the whole declared configuration, so dropping the properties clears them.
+        cloudFormation(SETTINGS_STACK, "UpdateStack", settingsTemplate(""));
+        outputs(SETTINGS_STACK, "UPDATE_COMPLETE");
+        describeRuntime(runtimeId).statusCode(200)
+                .body("$", not(hasKey("lifecycleConfiguration")))
+                .body("$", not(hasKey("requestHeaderConfiguration")))
+                .body("$", not(hasKey("filesystemConfigurations")));
+
+        cloudFormation(SETTINGS_STACK, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(SETTINGS_STACK);
         describeRuntime(runtimeId).statusCode(404);
     }
 

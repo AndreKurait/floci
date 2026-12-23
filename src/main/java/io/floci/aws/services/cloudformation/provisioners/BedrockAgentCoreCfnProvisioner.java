@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.bedrockagentcorecontrol.AgentRuntimeSettings;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService.EndpointLocation;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
@@ -51,6 +52,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * commits. A runtime's name is always custom, so a replacement that keeps it fails the update, as on
  * AWS.
  *
+ * <p>A runtime's {@code LifecycleConfiguration}, {@code RequestHeaderConfiguration} and
+ * {@code FilesystemConfigurations} are converted to the API's camelCase shape and stored with the
+ * runtime and each version, through the same service call as the API; a value the API refuses fails
+ * the resource.
+ *
  * <p>Template properties the emulated service has no model for are accepted and warned about by
  * name, rather than failing the stack; the template is still valid CloudFormation.
  */
@@ -64,15 +70,17 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     private static final String MEMORY = "AWS::BedrockAgentCore::Memory";
 
     /**
-     * Template properties the backing service does not store. The runtime's capacity provider,
-     * filesystems, hooks, lifecycle, platform version, request-header allowlist and resource
-     * configurations, and the memory's strategies, indexed keys, namespace keys and stream delivery
+     * Template properties the backing service does not store. The runtime's capacity provider, CPU
+     * configurations, hooks, platform version, resource configurations and workload identity
+     * template, and the memory's strategies, indexed keys, namespace keys and stream delivery
      * have no representation in the emulated control plane.
      */
     private static final Set<String> RUNTIME_NOT_STORED = Set.of("CapacityProviderConfiguration",
-            "CpuConfigurations", "FilesystemConfigurations", "HooksConfiguration", "LifecycleConfiguration",
-            "PlatformVersion", "RequestHeaderConfiguration", "ResourceConfigurations",
+            "CpuConfigurations", "HooksConfiguration", "PlatformVersion", "ResourceConfigurations",
             "WorkloadIdentityTemplateArn");
+    /** The lifecycle timeouts are integers, which a template may write as text or resolve from a parameter. */
+    private static final ApiShapeConverter.Rules LIFECYCLE_RULES = new ApiShapeConverter.Rules(Map.of(), Set.of(),
+            Set.of("IdleRuntimeSessionTimeout", "MaxLifetime"), true);
     private static final Set<String> MEMORY_NOT_STORED = Set.of("IndexedKeys", "MemoryStrategies",
             "NamespaceKeys", "StreamDeliveryResources");
     private static final Set<String> WARNED_NOT_STORED = ConcurrentHashMap.newKeySet();
@@ -142,6 +150,10 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         String protocol = ctx.resolveOrDefault(props, "ProtocolConfiguration", null);
         JsonNode protocolConfiguration = protocol == null ? null
                 : JsonNodeFactory.instance.objectNode().put("serverProtocol", protocol);
+        AgentRuntimeSettings settings = new AgentRuntimeSettings(
+                apiShape(props, "LifecycleConfiguration", ctx, LIFECYCLE_RULES),
+                apiShape(props, "RequestHeaderConfiguration", ctx, ApiShapeConverter.OMIT_NULL_PROPERTIES),
+                apiList(props, "FilesystemConfigurations", ctx));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         AgentRuntime prior = ctx.isUpdate() ? findRuntime(ctx.priorPhysicalId(), region) : null;
@@ -159,6 +171,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     && network.equals(prior.getNetworkConfiguration())
                     && Objects.equals(authorizer, prior.getAuthorizerConfiguration())
                     && Objects.equals(protocolConfiguration, prior.getProtocolConfiguration())
+                    && Objects.equals(settings.lifecycleConfiguration(), prior.getLifecycleConfiguration())
+                    && Objects.equals(settings.requestHeaderConfiguration(), prior.getRequestHeaderConfiguration())
+                    && Objects.equals(settings.filesystemConfigurations(), prior.getFilesystemConfigurations())
                     && environment.equals(prior.getEnvironmentVariables()));
             String arn = runtimeService.arn(prior, region);
             Map<String, String> priorTags = runtimeService.getTagsByArn(region, arn);
@@ -172,6 +187,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     configuration.set("network", prior.getNetworkConfiguration());
                     configuration.set("authorizer", prior.getAuthorizerConfiguration());
                     configuration.set("protocol", prior.getProtocolConfiguration());
+                    configuration.set("lifecycle", prior.getLifecycleConfiguration());
+                    configuration.set("requestHeaders", prior.getRequestHeaderConfiguration());
+                    configuration.set("filesystems", prior.getFilesystemConfigurations());
                     configuration.set("environment", MAPPER.valueToTree(prior.getEnvironmentVariables()));
                 }
                 snapshot.set("tags", MAPPER.valueToTree(priorTags));
@@ -181,14 +199,14 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
                 AgentRuntime runtime = configurationChanged
                         ? runtimeService.updateAgentRuntime(prior.getAgentRuntimeId(), artifact, finalNetwork, roleArn,
-                                description, environment, authorizer, protocolConfiguration, region)
+                                description, environment, authorizer, protocolConfiguration, settings, region)
                         : prior;
                 reconcileRuntimeTags(arn, tags, region);
                 publishRuntime(r, runtime, region);
             });
         } else {
             AgentRuntime runtime = runtimeService.createAgentRuntime(name, artifact, network, roleArn, description,
-                    environment, authorizer, protocolConfiguration, null, region);
+                    environment, authorizer, protocolConfiguration, settings, null, null, region);
             publishRuntime(r, runtime, region);
             CfnRollback.guarded(r, ctx, true,
                     () -> runtimeService.deleteAgentRuntime(runtime.getAgentRuntimeId(), null, region),
@@ -501,7 +519,10 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     runtime = runtimeService.updateAgentRuntime(entityId, configuration.get("artifact"),
                             configuration.get("network"), text(configuration, "roleArn"),
                             text(configuration, "description"), stringMap(configuration.get("environment")),
-                            node(configuration, "authorizer"), node(configuration, "protocol"), region);
+                            node(configuration, "authorizer"), node(configuration, "protocol"),
+                            new AgentRuntimeSettings(node(configuration, "lifecycle"),
+                                    node(configuration, "requestHeaders"), node(configuration, "filesystems")),
+                            region);
                 }
                 if (prior.has("tags")) {
                     reconcileRuntimeTags(runtimeService.arn(runtime, region),
@@ -592,11 +613,25 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
      * than resolved to an empty string.
      */
     private static JsonNode apiShape(JsonNode props, String name, ProvisionContext ctx) {
+        return apiShape(props, name, ctx, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+    }
+
+    private static JsonNode apiShape(JsonNode props, String name, ProvisionContext ctx, ApiShapeConverter.Rules rules) {
         if (props == null || !props.has(name) || props.get(name).isNull()) {
             return null;
         }
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
         return resolved == null || resolved.isNull() || !resolved.isObject() ? null
+                : ApiShapeConverter.convert(resolved, rules);
+    }
+
+    /** A resolved list property in the API's camelCase, or null when absent. */
+    private static JsonNode apiList(JsonNode props, String name, ProvisionContext ctx) {
+        if (props == null || !props.has(name) || props.get(name).isNull()) {
+            return null;
+        }
+        JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
+        return resolved == null || !resolved.isArray() ? null
                 : ApiShapeConverter.convert(resolved, ApiShapeConverter.OMIT_NULL_PROPERTIES);
     }
 

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.bedrockagentcorecontrol.AgentRuntimeSettings;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
@@ -174,7 +175,8 @@ class BedrockAgentCoreCfnProvisionerTest {
 
     @Test
     void unsupportedRuntimeHooksAndResourcesWarnOnceWithoutLoggingValues() {
-        when(runtimes.createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(runtimes.createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any()))
                 .thenReturn(runtime(null, Map.of()));
         when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
         ObjectNode props = runtimeProps(mapper, null, "agents");
@@ -199,7 +201,8 @@ class BedrockAgentCoreCfnProvisionerTest {
 
     @Test
     void aFnIfSelectingNoValueInsideNetworkConfigurationIsOmitted() {
-        when(runtimes.createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(runtimes.createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any()))
                 .thenReturn(runtime(null, Map.of()));
         when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
         ObjectNode props = runtimeProps(mapper, null, "agents");
@@ -213,14 +216,15 @@ class BedrockAgentCoreCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> network = ArgumentCaptor.forClass(JsonNode.class);
         verify(runtimes).createAgentRuntime(eq("agent"), any(), network.capture(), eq(ROLE_ARN), isNull(), any(),
-                isNull(), isNull(), isNull(), eq(REGION));
+                isNull(), isNull(), any(), isNull(), isNull(), eq(REGION));
         assertEquals(json("{\"networkMode\":\"PUBLIC\"}"), network.getValue(),
                 "the NoValue member must be omitted, not resolved to an empty string");
     }
 
     @Test
     void aFailedTaggingAfterCreateDeletesTheRuntimeBeforePropagating() {
-        when(runtimes.createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(runtimes.createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any()))
                 .thenReturn(runtime(null, Map.of()));
         when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
         doThrow(new AwsException("ThrottlingException", "slow down", 429))
@@ -259,21 +263,22 @@ class BedrockAgentCoreCfnProvisionerTest {
         when(runtimes.getAgentRuntime(RUNTIME_ID, REGION)).thenReturn(prior);
         when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
         when(runtimes.getTagsByArn(REGION, RUNTIME_ARN)).thenReturn(new HashMap<>(Map.of("team", "agents")));
-        when(runtimes.updateAgentRuntime(eq(RUNTIME_ID), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
+        when(runtimes.updateAgentRuntime(eq(RUNTIME_ID), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(REGION)))
                 .thenReturn(prior);
         StackResource r = resource("AWS::BedrockAgentCore::Runtime");
         r.setPhysicalId(RUNTIME_ID);
         // The update drops the environment and the description's value changes; the tag changes too.
         provisioner.provision(r, runtimeProps(mapper, "two", "ml"), ctx(RUNTIME_ID));
         verify(runtimes).updateAgentRuntime(eq(RUNTIME_ID), any(), any(), eq(ROLE_ARN), eq("two"), eq(Map.of()),
-                isNull(), isNull(), eq(REGION));
+                isNull(), isNull(), eq(AgentRuntimeSettings.NONE), eq(REGION));
         assertTrue(r.getAttributes().containsKey(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR));
 
         assertTrue(provisioner.rollbackUpdate(r));
 
         verify(runtimes).updateAgentRuntime(eq(RUNTIME_ID), eq(prior.getAgentRuntimeArtifact()),
                 eq(prior.getNetworkConfiguration()), eq(ROLE_ARN), eq("one"), eq(Map.of("K", "v")), isNull(), isNull(),
-                eq(REGION));
+                eq(AgentRuntimeSettings.NONE), eq(REGION));
         verify(runtimes).tagByArn(REGION, RUNTIME_ARN, Map.of("team", "agents"));
         assertNull(r.getAttributes().get(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR),
                 "a spent snapshot is removed so a later rollback does not restore stale state");
@@ -297,9 +302,10 @@ class BedrockAgentCoreCfnProvisionerTest {
 
         assertEquals("ValidationError", e.getErrorCode());
         assertTrue(e.getMessage().contains("custom-named resource requires replacing"), e.getMessage());
-        verify(runtimes, never()).updateAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any());
-        verify(runtimes, never()).createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+        verify(runtimes, never()).updateAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any());
+        verify(runtimes, never()).createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any());
     }
 
     @Test
@@ -313,9 +319,106 @@ class BedrockAgentCoreCfnProvisionerTest {
 
         provisioner.provision(r, runtimeProps(mapper, "one", "agents"), ctx(RUNTIME_ID));
 
-        verify(runtimes, never()).updateAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(runtimes, never()).updateAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         assertFalse(r.getAttributes().containsKey(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR));
         assertEquals("1", r.getAttributes().get("AgentRuntimeVersion"));
+    }
+
+    /** The runtime with the three stored settings, and the same three as a template writes them. */
+    private AgentRuntime runtimeWithSettings() {
+        AgentRuntime prior = runtime("one", Map.of());
+        prior.setLifecycleConfiguration(json("{\"idleRuntimeSessionTimeout\":900,\"maxLifetime\":3600}"));
+        prior.setRequestHeaderConfiguration(json("{\"requestHeaderAllowlist\":[\"X-Tenant\"]}"));
+        prior.setFilesystemConfigurations(json("[{\"sessionStorage\":{\"mountPath\":\"/mnt/work\"}}]"));
+        when(runtimes.getAgentRuntime(RUNTIME_ID, REGION)).thenReturn(prior);
+        when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
+        when(runtimes.getTagsByArn(REGION, RUNTIME_ARN)).thenReturn(new HashMap<>(Map.of("team", "agents")));
+        when(runtimes.updateAgentRuntime(eq(RUNTIME_ID), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(REGION))).thenReturn(prior);
+        return prior;
+    }
+
+    private ObjectNode runtimePropsWithSettings(int maxLifetime) {
+        ObjectNode props = runtimeProps(mapper, "one", "agents");
+        props.set("LifecycleConfiguration", json("{\"IdleRuntimeSessionTimeout\": 900, \"MaxLifetime\": "
+                + maxLifetime + "}"));
+        props.set("RequestHeaderConfiguration", json("{\"RequestHeaderAllowlist\": [\"X-Tenant\"]}"));
+        props.set("FilesystemConfigurations", json("[{\"SessionStorage\": {\"MountPath\": \"/mnt/work\"}}]"));
+        return props;
+    }
+
+    @Test
+    void lifecycleRequestHeadersAndFilesystemsAreStoredWithTheCreatedRuntime() {
+        when(runtimes.createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any())).thenReturn(runtime(null, Map.of()));
+        when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
+        ObjectNode props = runtimeProps(mapper, null, "agents");
+        props.set("LifecycleConfiguration", json("{\"IdleRuntimeSessionTimeout\": \"900\", \"MaxLifetime\": 3600}"));
+        props.set("RequestHeaderConfiguration", json("{\"RequestHeaderAllowlist\": [\"X-Tenant\", \"X-Trace\"]}"));
+        props.set("FilesystemConfigurations", json("[{\"SessionStorage\": {\"MountPath\": \"/mnt/work\"}}]"));
+
+        List<LogRecord> logs = LogCapture.capture(BedrockAgentCoreCfnProvisioner.class,
+                () -> provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null)));
+
+        ArgumentCaptor<AgentRuntimeSettings> settings = ArgumentCaptor.forClass(AgentRuntimeSettings.class);
+        verify(runtimes).createAgentRuntime(eq("agent"), any(), any(), eq(ROLE_ARN), isNull(), any(), isNull(),
+                isNull(), settings.capture(), isNull(), isNull(), eq(REGION));
+        assertEquals(json("{\"idleRuntimeSessionTimeout\":900,\"maxLifetime\":3600}"),
+                settings.getValue().lifecycleConfiguration(), "a number written as text is stored as a number");
+        assertEquals(json("{\"requestHeaderAllowlist\":[\"X-Tenant\",\"X-Trace\"]}"),
+                settings.getValue().requestHeaderConfiguration());
+        assertEquals(json("[{\"sessionStorage\":{\"mountPath\":\"/mnt/work\"}}]"),
+                settings.getValue().filesystemConfigurations());
+        assertTrue(logs.stream().noneMatch(record -> record.getLevel().intValue() >= Level.WARNING.intValue()),
+                "a stored property is not reported as dropped");
+    }
+
+    @Test
+    void aChangedSettingIsUpdatedInPlaceAndRollbackPutsThePriorSettingsBack() {
+        AgentRuntime prior = runtimeWithSettings();
+        StackResource r = resource("AWS::BedrockAgentCore::Runtime");
+        r.setPhysicalId(RUNTIME_ID);
+
+        provisioner.provision(r, runtimePropsWithSettings(7200), ctx(RUNTIME_ID));
+
+        AgentRuntimeSettings changed = new AgentRuntimeSettings(
+                json("{\"idleRuntimeSessionTimeout\":900,\"maxLifetime\":7200}"),
+                prior.getRequestHeaderConfiguration(), prior.getFilesystemConfigurations());
+        verify(runtimes).updateAgentRuntime(eq(RUNTIME_ID), any(), any(), eq(ROLE_ARN), eq("one"), any(), isNull(),
+                isNull(), eq(changed), eq(REGION));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        AgentRuntimeSettings restored = new AgentRuntimeSettings(prior.getLifecycleConfiguration(),
+                prior.getRequestHeaderConfiguration(), prior.getFilesystemConfigurations());
+        verify(runtimes).updateAgentRuntime(eq(RUNTIME_ID), any(), any(), eq(ROLE_ARN), eq("one"), any(), isNull(),
+                isNull(), eq(restored), eq(REGION));
+    }
+
+    @Test
+    void settingsTheTemplateNoLongerCarriesAreClearedOnTheRuntime() {
+        runtimeWithSettings();
+        StackResource r = resource("AWS::BedrockAgentCore::Runtime");
+        r.setPhysicalId(RUNTIME_ID);
+
+        provisioner.provision(r, runtimeProps(mapper, "one", "agents"), ctx(RUNTIME_ID));
+
+        verify(runtimes).updateAgentRuntime(eq(RUNTIME_ID), any(), any(), eq(ROLE_ARN), eq("one"), any(), isNull(),
+                isNull(), eq(AgentRuntimeSettings.NONE), eq(REGION));
+    }
+
+    @Test
+    void unchangedSettingsLeaveTheRuntimeAlone() {
+        runtimeWithSettings();
+        StackResource r = resource("AWS::BedrockAgentCore::Runtime");
+        r.setPhysicalId(RUNTIME_ID);
+
+        provisioner.provision(r, runtimePropsWithSettings(3600), ctx(RUNTIME_ID));
+
+        verify(runtimes, never()).updateAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+        assertFalse(r.getAttributes().containsKey(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR));
     }
 
     @Test

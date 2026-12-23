@@ -112,6 +112,15 @@ public class BedrockAgentCoreControlService {
                                            String roleArn, String description, Map<String, String> environmentVariables,
                                            JsonNode authorizerConfiguration, JsonNode protocolConfiguration,
                                            Map<String, String> tags, String clientToken, String region) {
+        return createAgentRuntime(name, artifact, networkConfiguration, roleArn, description, environmentVariables,
+                authorizerConfiguration, protocolConfiguration, AgentRuntimeSettings.NONE, tags, clientToken, region);
+    }
+
+    public AgentRuntime createAgentRuntime(String name, JsonNode artifact, JsonNode networkConfiguration,
+                                           String roleArn, String description, Map<String, String> environmentVariables,
+                                           JsonNode authorizerConfiguration, JsonNode protocolConfiguration,
+                                           AgentRuntimeSettings settings, Map<String, String> tags,
+                                           String clientToken, String region) {
         if (clientToken != null) {
             Optional<AgentRuntime> replay = storage.scan(k -> k.startsWith(keyPrefix(region))).stream()
                     .filter(r -> clientToken.equals(r.getClientToken()))
@@ -134,6 +143,7 @@ public class BedrockAgentCoreControlService {
             throw new AwsException("ValidationException", "roleArn is required", 400);
         }
         validateConfiguration(networkConfiguration, protocolConfiguration);
+        settings.validate();
 
         Instant now = Instant.now();
         String id = name + "-" + randomId();
@@ -154,6 +164,7 @@ public class BedrockAgentCoreControlService {
         runtime.setNetworkConfiguration(networkConfiguration);
         runtime.setAuthorizerConfiguration(authorizerConfiguration);
         runtime.setProtocolConfiguration(protocolConfiguration);
+        applySettings(runtime, settings);
         runtime.setEnvironmentVariables(environmentVariables != null ? new HashMap<>(environmentVariables) : new HashMap<>());
         runtime.setClientToken(clientToken);
         String workloadName = name + "-" + randomId();
@@ -200,6 +211,14 @@ public class BedrockAgentCoreControlService {
                                            String roleArn, String description, Map<String, String> environmentVariables,
                                            JsonNode authorizerConfiguration, JsonNode protocolConfiguration,
                                            String region) {
+        return updateAgentRuntime(id, artifact, networkConfiguration, roleArn, description, environmentVariables,
+                authorizerConfiguration, protocolConfiguration, AgentRuntimeSettings.NONE, region);
+    }
+
+    public AgentRuntime updateAgentRuntime(String id, JsonNode artifact, JsonNode networkConfiguration,
+                                           String roleArn, String description, Map<String, String> environmentVariables,
+                                           JsonNode authorizerConfiguration, JsonNode protocolConfiguration,
+                                           AgentRuntimeSettings settings, String region) {
         synchronized (runtimeLock(region, id)) {
             if (artifact == null || artifact.isNull()) {
                 throw new AwsException("ValidationException", "agentRuntimeArtifact is required", 400);
@@ -211,6 +230,7 @@ public class BedrockAgentCoreControlService {
                 throw new AwsException("ValidationException", "roleArn is required", 400);
             }
             validateConfiguration(networkConfiguration, protocolConfiguration);
+            settings.validate();
             AgentRuntime runtime = getAgentRuntime(id, region);
             Instant now = Instant.now();
 
@@ -222,6 +242,7 @@ public class BedrockAgentCoreControlService {
             runtime.setNetworkConfiguration(networkConfiguration);
             runtime.setAuthorizerConfiguration(authorizerConfiguration);
             runtime.setProtocolConfiguration(protocolConfiguration);
+            applySettings(runtime, settings);
             runtime.setEnvironmentVariables(environmentVariables != null ? new HashMap<>(environmentVariables) : new HashMap<>());
             runtime.setLastUpdatedAt(now);
             runtime.getVersions().add(snapshot(runtime, String.valueOf(newVersion), now));
@@ -230,6 +251,12 @@ public class BedrockAgentCoreControlService {
             LOG.infov("Updated AgentCore runtime {0} to version {1}", id, newVersion);
             return runtime;
         }
+    }
+
+    private static void applySettings(AgentRuntime runtime, AgentRuntimeSettings settings) {
+        runtime.setLifecycleConfiguration(settings.lifecycleConfiguration());
+        runtime.setRequestHeaderConfiguration(settings.requestHeaderConfiguration());
+        runtime.setFilesystemConfigurations(settings.filesystemConfigurations());
     }
 
     /**
@@ -668,6 +695,9 @@ public class BedrockAgentCoreControlService {
         snap.setNetworkConfiguration(runtime.getNetworkConfiguration());
         snap.setAuthorizerConfiguration(runtime.getAuthorizerConfiguration());
         snap.setProtocolConfiguration(runtime.getProtocolConfiguration());
+        snap.setLifecycleConfiguration(runtime.getLifecycleConfiguration());
+        snap.setRequestHeaderConfiguration(runtime.getRequestHeaderConfiguration());
+        snap.setFilesystemConfigurations(runtime.getFilesystemConfigurations());
         snap.setEnvironmentVariables(runtime.getEnvironmentVariables() != null
                 ? new HashMap<>(runtime.getEnvironmentVariables()) : null);
         return snap;
