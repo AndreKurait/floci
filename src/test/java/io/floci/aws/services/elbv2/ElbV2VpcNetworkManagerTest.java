@@ -22,6 +22,7 @@ import org.mockito.InOrder;
 import java.net.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -241,6 +242,32 @@ class ElbV2VpcNetworkManagerTest {
         verify(firewall, never()).unregister(anyString());
         verifyNoInteractions(ec2);
         assertTrue(manager.teardownOrder() < 0);
+    }
+
+    @Test
+    void purgingAnAccountRetiresItsHelpersAloneAndOthersCanStillStart() {
+        DockerClient docker = nativeDocker();
+        Container closed = helper("closed", "this-run/4566", "elbv2");
+        Map<String, String> labels = new HashMap<>(closed.getLabels());
+        labels.put(ContainerStorageHelper.ACCOUNT_LABEL, "123456789012");
+        when(closed.getLabels()).thenReturn(labels);
+        Container kept = helper("kept", "this-run/4566", "elbv2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(closed, kept));
+        doThrow(new IllegalStateException("Docker unavailable")).doNothing()
+                .when(lifecycle).removeIfExistsStrict("closed");
+
+        assertThrows(IllegalStateException.class, () -> manager.purgeAccount("123456789012"));
+        manager.purgeAccount("123456789012");
+
+        verify(lifecycle, times(2)).removeIfExistsStrict("closed");
+        verify(lifecycle, never()).removeIfExistsStrict("kept");
+        verify(firewall, times(2)).unregisterAll(List.of("eni-closed"));
+        LoadBalancer other = releasedBalancer();
+        other.setType("application");
+        other.setAvailabilityZones(List.of());
+        other.getBackendNetworkInterfaceIds().clear();
+        manager.reconcile(other, () -> { });
     }
 
     @Test

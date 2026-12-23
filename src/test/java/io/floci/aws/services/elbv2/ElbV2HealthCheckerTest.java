@@ -279,6 +279,25 @@ class ElbV2HealthCheckerTest {
     }
 
     @Test
+    void purgingAnAccountEndsTheHealthChecksOfItsTargetGroupsAlone() {
+        Vertx timers = mock(Vertx.class);
+        when(timers.setPeriodic(anyLong(), any())).thenReturn(1L, 2L);
+        ElbV2HealthChecker checker = new ElbV2HealthChecker(timers, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(Ec2Service.class));
+        checkers.add(checker);
+        TargetGroup closed = targetGroup(8080, "200", 1, 1);
+        TargetGroup kept = targetGroup(8080, "200", 1, 1);
+        kept.setTargetGroupArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:targetgroup/app/1234");
+        checker.startMonitoring(closed);
+        checker.startMonitoring(kept);
+
+        checker.purgeAccount("000000000000");
+
+        verify(timers).cancelTimer(1L);
+        verify(timers, never()).cancelTimer(2L);
+    }
+
+    @Test
     void successfulProbeTransitionsTargetToHealthy() throws Exception {
         HttpServer server = startServer(200);
         try {

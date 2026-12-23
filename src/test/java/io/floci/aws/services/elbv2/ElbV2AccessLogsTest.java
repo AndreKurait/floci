@@ -225,6 +225,20 @@ class ElbV2AccessLogsTest {
         verify(s3Service, never()).putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
     }
 
+    @Test
+    void purgingAnAccountDropsItsWaitingEntriesAlone() {
+        logs.record(LOG, record(NOW, "10.0.1.15", "/a"));
+
+        logs.purgeAccount("111111111111");
+        logs.deliver();
+        verify(s3Service).putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+
+        logs.record(LOG, record(NOW, "10.0.1.15", "/b"));
+        logs.purgeAccount(LOG.accountId());
+        logs.deliver();
+        verify(s3Service).putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+    }
+
     private static ElbV2AccessLogRecord record(Instant time, String nodeAddress, String path) {
         return new ElbV2AccessLogRecord("http", time, "app/my-loadbalancer/50dc6c495c0c9188", "192.0.2.1:2817",
                 "10.0.0.1:80", 0.001, 0.002, 0.0, 200, 200, 34, 366, "GET http://example.com:80" + path + " HTTP/1.1",

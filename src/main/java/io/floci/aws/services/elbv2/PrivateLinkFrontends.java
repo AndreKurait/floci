@@ -1,5 +1,6 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
@@ -21,10 +22,13 @@ import java.util.Map;
 import java.util.Optional;
 
 /** Binds accepted consumer interfaces to frontend listeners owned by the authorized NLB. */
-public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
+public class PrivateLinkFrontends implements DnsRecordSource, Resettable, AccountPurgeable {
     private final ElbV2VpcNetworkManager networks;
-    private final Map<String, List<String>> interfaces = new HashMap<>();
+    private final Map<String, Interfaces> interfaces = new HashMap<>();
     private volatile Map<String, Record> records = Map.of();
+
+    /** The interfaces of an endpoint, and the account it is in. */
+    private record Interfaces(String account, List<String> ids) {}
 
     private record Record(String endpoint, ClientVpc owner, String zone, List<String> addresses) {}
 
@@ -60,7 +64,8 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
             throw new IllegalStateException("PrivateLink endpoint lacks its subnet interfaces");
         }
         // Recorded first, so whatever a failure leaves behind is still retired by the next change or the deletion.
-        interfaces.put(id, nodes.stream().map(NetworkInterface::getNetworkInterfaceId).toList());
+        interfaces.put(id, new Interfaces(account,
+                nodes.stream().map(NetworkInterface::getNetworkInterfaceId).toList()));
         try {
             int index = 0;
             List<String> providers = service.get().getNetworkLoadBalancerArns();
@@ -98,9 +103,9 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
         Map<String, Record> next = new HashMap<>(records);
         next.values().removeIf(record -> record.endpoint().equals(id));
         records = Map.copyOf(next);
-        List<String> held = interfaces.get(id);
+        Interfaces held = interfaces.get(id);
         if (held != null) {
-            networks.detachPrivateLinks(held);
+            networks.detachPrivateLinks(held.ids());
             interfaces.remove(id);
         }
     }
@@ -109,6 +114,13 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
         for (String id : List.copyOf(interfaces.keySet())) {
             retire(id);
         }
+    }
+
+    /** Retires the interfaces and the names of the account's endpoints. */
+    @Override public synchronized void purgeAccount(String accountId) {
+        AccountPurgeable.purgeEach(interfaces.entrySet().stream()
+                .filter(endpoint -> accountId.equals(endpoint.getValue().account())).map(Map.Entry::getKey).toList(),
+                this::retire);
     }
 
     private static String nameKey(String name) {
