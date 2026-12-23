@@ -54,7 +54,7 @@ public class ContainerCredentialsEndpoint {
         }
         startServer();
         proxy.ensureProxyOn(endpointNetwork.get());
-        return Optional.of(addresses.allocate(endpointNetwork.get(), owner));
+        return Optional.of(addresses.allocate(owner));
     }
 
     /** Gives back the addresses {@code owner}'s containers held, once they are gone. */

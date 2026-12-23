@@ -40,6 +40,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -190,6 +191,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
         ClientVpc expected = new ClientVpc("000000000000", "us-east-1", "vpc-dns");
         when(lifecycleManager.createAndStartEphemeral(any(), any())).thenAnswer(invocation -> {
             assertEquals(Optional.of(expected), manager.vpcForClient("172.18.0.9"));
+            assertEquals(Set.of(TASK_ARN), manager.tasksAt("172.18.0.9"));
             return new ContainerInfo("docker-id", Map.of());
         });
         EcsTaskHandle handle = manager.startTask(awsvpcTask(), taskDef(null, container("web", 80)),
@@ -197,6 +199,26 @@ class EcsContainerManagerSharedTaskNetworkTest {
         assertEquals(Optional.of(expected), manager.vpcForClient("172.18.0.9"));
         manager.cleanupStoppedTask(handle);
         assertTrue(manager.vpcForClient("172.18.0.9").isEmpty());
+        assertEquals(Set.of(), manager.tasksAt("172.18.0.9"));
+    }
+
+    @Test
+    void aTaskIsKnownByItsCredentialAddressAndItsFirstContainerFromBeforeItStarts() {
+        when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(true);
+        List<String> firstIds = new ArrayList<>();
+        when(lifecycleManager.createAndStartEphemeral(any(), any())).thenAnswer(invocation -> {
+            assertEquals(Set.of(TASK_ARN), manager.tasksAt("169.254.170.1"));
+            firstIds.add(manager.firstMetadataIdOfLaunch(TASK_ARN).orElseThrow());
+            return new ContainerInfo("docker-id", Map.of());
+        });
+        EcsTask task = awsvpcTask();
+
+        manager.startTask(task, taskDef(ROLE_ARN, container("app", 80), container("sidecar", 9000)), List.of(),
+                "us-east-1");
+
+        String first = task.getContainers().getFirst().getMetadataId();
+        assertEquals(List.of(first, first), firstIds);
+        assertEquals(Optional.empty(), manager.firstMetadataIdOfLaunch(TASK_ARN));
     }
 
     @Test
@@ -357,7 +379,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
         manager.stopTaskAndCollectExitCodes(handle);
 
         verify(firewallManager).removeSharedNamespaceStrict("abc123");
-        assertEquals("169.254.170.1", linkLocalAddresses.allocate(NETWORK, OTHER_TASK),
+        assertEquals("169.254.170.1", linkLocalAddresses.allocate(OTHER_TASK),
                 "the stopped task's address is free again");
     }
 
@@ -394,14 +416,14 @@ class EcsContainerManagerSharedTaskNetworkTest {
         // So the ENI address it holds there is free when the task's ENI is released.
         verify(ec2Service).detachContainerFromVpc("000000000000", "us-east-1", "vpc-1", "floci-aws-netns-abc123");
         verify(taskRoleCredentials).revoke(TASK_ARN);
-        assertEquals("169.254.170.3", linkLocalAddresses.allocate(NETWORK, OTHER_TASK),
+        assertEquals("169.254.170.3", linkLocalAddresses.allocate(OTHER_TASK),
                 "169.254.170.1 is still the helper's, and .2 is the endpoint's own");
         linkLocalAddresses.releaseAll(OTHER_TASK);
 
         manager.stopTaskAndCollectExitCodes(handle);
 
         assertFalse(handle.isNamespaceHelperPending());
-        assertEquals("169.254.170.1", linkLocalAddresses.allocate(NETWORK, OTHER_TASK),
+        assertEquals("169.254.170.1", linkLocalAddresses.allocate(OTHER_TASK),
                 "the retried removal frees the helper's address");
     }
 
@@ -419,7 +441,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
         // Confirmed by name, since a failed start may have left the helper behind.
         verify(firewallManager).removeSharedNamespaceStrict("abc123");
         verify(taskRoleCredentials).revoke(TASK_ARN);
-        assertEquals("169.254.170.1", linkLocalAddresses.allocate(NETWORK, OTHER_TASK));
+        assertEquals("169.254.170.1", linkLocalAddresses.allocate(OTHER_TASK));
     }
 
     @Test
@@ -434,7 +456,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
                 awsvpcTask(), taskDef(ROLE_ARN, container("app", 80)), List.of(), "us-east-1"));
 
         assertTrue(failed.getHandle().isNamespaceHelperPending(), "the service keeps the handle to retry");
-        assertEquals("169.254.170.3", linkLocalAddresses.allocate(NETWORK, OTHER_TASK),
+        assertEquals("169.254.170.3", linkLocalAddresses.allocate(OTHER_TASK),
                 "the helper Docker kept still holds 169.254.170.1");
     }
 

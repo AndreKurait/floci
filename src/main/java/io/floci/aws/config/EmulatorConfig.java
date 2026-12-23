@@ -4166,6 +4166,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int port();
 
         /**
+         * Port on the Floci host that the proxies connect to. It serves what {@link #port()} does, and version 2 of the
+         * task metadata endpoint, which knows a task by its address alone: each connection begins with a PROXY preface
+         * that names it. Where a proxy cannot reach this port, it connects to the other one, without version 2.
+         * Env var: FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXIED_PORT
+         */
+        @WithDefault("51680")
+        int proxiedPort();
+
+        /**
          * The one address the credentials server listens on. Unset, it listens only where the
          * per-network proxies forward to: on every address inside a container whose API listens on a
          * wildcard, as in the Docker images, whose port Floci publishes nowhere, since the proxies reach

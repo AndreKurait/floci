@@ -206,7 +206,7 @@ class EcsContainerManagerProtectedTaskRoleTest {
 
         verify(firewallManager).removeProtectedNamespaceStrict("abc123");
         verify(firewallManager).unregister("eni-1");
-        assertEquals("169.254.170.1", linkLocalAddresses.allocate(NETWORK, OTHER_TASK),
+        assertEquals("169.254.170.1", linkLocalAddresses.allocate(OTHER_TASK),
                 "the stopped task's address is free again");
     }
 
@@ -222,14 +222,14 @@ class EcsContainerManagerProtectedTaskRoleTest {
         assertTrue(handle.isNamespaceHelperPending(), "the handle keeps the helper's removal to retry");
         verify(firewallManager).unregister("eni-1");
         verify(taskRoleCredentials).revoke(TASK_ARN);
-        assertEquals("169.254.170.3", linkLocalAddresses.allocate(NETWORK, OTHER_TASK),
+        assertEquals("169.254.170.3", linkLocalAddresses.allocate(OTHER_TASK),
                 "169.254.170.1 is still the helper's, and .2 is the endpoint's own");
         linkLocalAddresses.releaseAll(OTHER_TASK);
 
         manager.stopTaskAndCollectExitCodes(handle);
 
         assertFalse(handle.isNamespaceHelperPending());
-        assertEquals("169.254.170.1", linkLocalAddresses.allocate(NETWORK, OTHER_TASK),
+        assertEquals("169.254.170.1", linkLocalAddresses.allocate(OTHER_TASK),
                 "the retried removal frees the helper's address");
     }
 
@@ -246,7 +246,7 @@ class EcsContainerManagerProtectedTaskRoleTest {
         // Confirmed by name, since a failed start may have left the helper behind.
         verify(firewallManager).removeProtectedNamespaceStrict("abc123");
         verify(taskRoleCredentials).revoke(TASK_ARN);
-        assertEquals("169.254.170.1", linkLocalAddresses.allocate(NETWORK, OTHER_TASK));
+        assertEquals("169.254.170.1", linkLocalAddresses.allocate(OTHER_TASK));
     }
 
     @Test
@@ -260,7 +260,7 @@ class EcsContainerManagerProtectedTaskRoleTest {
                 awsvpcTask(), taskDef(ROLE_ARN, container("app", 0)), List.of(), "us-east-1"));
 
         assertTrue(failed.getHandle().isNamespaceHelperPending(), "the service keeps the handle to retry");
-        assertEquals("169.254.170.3", linkLocalAddresses.allocate(NETWORK, OTHER_TASK),
+        assertEquals("169.254.170.3", linkLocalAddresses.allocate(OTHER_TASK),
                 "the helper Docker kept still holds 169.254.170.1");
     }
 
@@ -274,7 +274,7 @@ class EcsContainerManagerProtectedTaskRoleTest {
                 awsvpcTask(), taskDef(ROLE_ARN, container("app", 0)), List.of(), "us-east-1"));
 
         assertTrue(failed.getHandle().isNamespaceHelperPending(), "the service keeps the handle to retry");
-        assertEquals("169.254.170.3", linkLocalAddresses.allocate(NETWORK, OTHER_TASK),
+        assertEquals("169.254.170.3", linkLocalAddresses.allocate(OTHER_TASK),
                 "the unregistered helper may still hold 169.254.170.1");
     }
 }

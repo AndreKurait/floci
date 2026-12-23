@@ -568,6 +568,24 @@ one, as on AWS. A container's `CreatedAt`, `StartedAt` and `FinishedAt` are Dock
 container, read when it starts and again when it stops; a task that never reached a daemon, which
 means `mock: true` or one restored from storage, reports the task's timestamps instead.
 
+[Version 2](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v2.html), which AWS no
+longer maintains, is served at `169.254.170.2` alone, to an `awsvpc` task that gets role credentials. Its paths name no
+container: the address the request comes from tells the task, so `curl http://169.254.170.2/v2/metadata` works in every
+container of the task.
+
+| Path | Returns |
+|---|---|
+| `/v2/metadata` | The task's metadata, including every container |
+| `/v2/metadata/{docker id}` | A container's metadata |
+| `/v2/metadata/taskWithTags`, `/v2/metadataWithTags` | The task's metadata with its tags and its container instance's (EC2 only) |
+| `/v2/stats` | The Docker stats of every container in the task, keyed by Docker id |
+| `/v2/stats/{docker id}` | A container's Docker stats |
+
+The documents are version 3's. A request from an address of no such task, or for a container of another task, gets the
+ECS agent's 400. Version 2 needs a Docker that shows Floci the proxy's own address: Docker Desktop does for a Floci that
+runs in a container on the tasks' network, but not for one that runs on the host. There a request for version 2 gets no
+answer.
+
 #### ECS Exec
 
 `ExecuteCommand` opens a real shell in a task's container. The session must be `interactive`, which
@@ -1354,7 +1372,8 @@ VPC peers reach the task at the private address reported by `DescribeTasks`.
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED` | `false` | Vend real task IAM role credentials to task containers |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS` | `21600` | Lifetime of the vended credentials |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT` | `51679` | Floci-side port serving the credentials endpoint |
-| `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST` | (unset) | The one address that port listens on; unset, only where the proxies forward (see [Task IAM role credentials](#task-iam-role-credentials)) |
+| `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXIED_PORT` | `51680` | Floci-side port the proxies connect to, which also serves version 2 of the [task metadata endpoint](#task-metadata-endpoint) |
+| `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST` | (unset) | The one address both ports listen on; unset, only where the proxies forward (see [Task IAM role credentials](#task-iam-role-credentials)) |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXY_IMAGE` | `floci/network-helper:local` | Image for the per-network credentials proxy |
 | `FLOCI_SERVICES_ECS_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to every task container's `/etc/hosts` (the ip may be `host-gateway`); see [Hosts entries](#hosts-entries) |
 
@@ -1430,14 +1449,16 @@ revokes every generation. A deleted or recreated task role invalidates the endpo
 **A user-defined Docker network is required.** Set `FLOCI_SERVICES_ECS_DOCKER_NETWORK` to a network
 you created; the default bridge will not work. The SDKs hardcode `169.254.170.2` for this endpoint,
 so Floci runs a small proxy container that holds that address on the task's network and forwards to
-`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT`. Each task container is also given its own address
+`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXIED_PORT`, naming the task's address in a PROXY protocol header. Where
+that port cannot be reached, it forwards to `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT` without one, which serves
+everything but version 2 of the [task metadata endpoint](#task-metadata-endpoint). Each task container is also given its own address
 in `169.254.0.0/16`, without which it would have no route to the endpoint at all. Docker only
 allows both of those on a user-defined network.
 
-That port serves credentials and task metadata to anyone who has a task's path, with no other
-authentication, so it listens only where the proxies connect. In a container whose `QUARKUS_HTTP_HOST`
-is a wildcard, as the Docker image's is, it listens on every address of the container, whose port Floci publishes
-nowhere: the proxies reach Floci at its address on their network. Otherwise it never listens on
+Both ports serve credentials and task metadata to anyone who has a task's path, with no other
+authentication, and version 2 of the metadata to the proxies alone. So they listen only where the proxies connect. In a
+container whose `QUARKUS_HTTP_HOST` is a wildcard, as the Docker image's is, they listen on every address of the container, whose ports Floci publishes
+nowhere: the proxies reach Floci at its address on their network. Otherwise they never listen on
 every address, only on `127.0.0.1`, where Docker Desktop delivers `host.docker.internal`, on the
 `docker0` bridge address, where `host.docker.internal` points on Linux, on Floci's own Docker network
 addresses in a container, opened as it joins those networks, and on `FLOCI_DOCKER_HOST_OVERRIDE` when that is an address of this host

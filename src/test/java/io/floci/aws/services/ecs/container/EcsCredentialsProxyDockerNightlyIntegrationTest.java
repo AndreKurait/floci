@@ -10,6 +10,8 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
+import io.floci.aws.services.ecs.EcsTaskMetadataV2;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
@@ -18,7 +20,9 @@ import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -73,6 +78,9 @@ class EcsCredentialsProxyDockerNightlyIntegrationTest {
 
     @Inject
     IamService iam;
+
+    @Inject
+    HostListenerAddresses hostListeners;
 
     private String networkId;
     private String proxyContainerId;
@@ -131,17 +139,20 @@ class EcsCredentialsProxyDockerNightlyIntegrationTest {
         int port = FreePorts.anyInterfacePort();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ecs().taskRoleCredentials().port()).thenReturn(port);
+        when(config.services().ecs().taskRoleCredentials().proxiedPort()).thenReturn(FreePorts.anyInterfacePort());
         when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(21600L);
         when(config.services().ecs().taskRoleCredentials().proxyImage()).thenReturn("floci/network-helper:local");
 
         vertx = Vertx.vertx();
         EcsTaskRoleCredentials credentials = new EcsTaskRoleCredentials(iam, config);
-        server = new EcsTaskRoleCredentialsServer(vertx, config, credentials);
-        server.start().get(10, TimeUnit.SECONDS);
-        String path = credentials.issue(taskArn, roleArn, account, Instant.now()).orElseThrow();
-
         EcsCredentialsProxy proxy = new EcsCredentialsProxy(
                 dockerClient, containerBuilder, lifecycleManager, dockerHostResolver, config);
+        server = new EcsTaskRoleCredentialsServer(vertx, config, credentials, null, null,
+                EcsTaskRoleCredentialsBindAddresses.forThisHost(config), hostListeners, null);
+        server.proxy = proxy;
+        server.metadataV2 = metadataOf("169.254.170.5", taskArn);
+        server.start().get(10, TimeUnit.SECONDS);
+        String path = credentials.issue(taskArn, roleArn, account, Instant.now()).orElseThrow();
         proxy.ensureProxyOn(network);
         proxyContainerId = dockerClient.listContainersCmd()
                 .withLabelFilter(Map.of(ContainerStorageHelper.ECS_CREDENTIALS_PROXY_LABEL, "true"))
@@ -157,7 +168,7 @@ class EcsCredentialsProxyDockerNightlyIntegrationTest {
                 .withName("floci-ecs-credentials-proxy-test-task-" + suffix)
                 .withDockerNetwork(Optional.of(network))
                 .withLinkLocalIp("169.254.170.5")
-                .withEnv(List.of("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=" + path))
+                .withEnv(List.of("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=" + path, "TASK_ARN=" + taskArn))
                 .withEntrypoint(List.of("python3", "-c", """
                         import json, os, urllib.request
                         uri = os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]
@@ -165,6 +176,9 @@ class EcsCredentialsProxyDockerNightlyIntegrationTest {
                         creds = json.loads(body)
                         assert creds["AccessKeyId"].startswith("ASIA"), creds
                         assert creds["RoleArn"], creds
+                        # Version 2 of the task metadata has no other sign of who asks than this container's address.
+                        task = json.loads(urllib.request.urlopen("http://169.254.170.2/v2/metadata", timeout=10).read())
+                        assert task == {"TaskARN": os.environ["TASK_ARN"]}, task
                         print(json.dumps(creds))
                         """))
                 .build();
@@ -179,6 +193,17 @@ class EcsCredentialsProxyDockerNightlyIntegrationTest {
         given().header("Authorization", auth).contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DeleteRole").formParam("RoleName", role)
                 .post("/").then().statusCode(200);
+    }
+
+    /** Version 2 of the task metadata, which knows {@code taskArn} at {@code client} and nothing else. */
+    @SuppressWarnings("unchecked")
+    private static Instance<EcsTaskMetadataV2> metadataOf(String client, String taskArn) {
+        EcsTaskMetadataV2 metadata = mock(EcsTaskMetadataV2.class);
+        when(metadata.task(anyString())).thenReturn(Response.status(400).build());
+        when(metadata.task(client)).thenReturn(Response.ok(Map.of("TaskARN", taskArn)).build());
+        Instance<EcsTaskMetadataV2> instance = mock(Instance.class);
+        when(instance.get()).thenReturn(metadata);
+        return instance;
     }
 
     /**

@@ -30,6 +30,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -133,6 +134,24 @@ class EcsContainerManagerTaskRoleCredentialsTest {
         verify(builder, times(2)).withLinkLocalIp(addresses.capture());
         assertEquals(2, addresses.getAllValues().stream().distinct().count(),
                 "each container needs its own address: " + addresses.getAllValues());
+    }
+
+    /** Version 2 of the task metadata tells a task by its address alone, so two networks do not share one. */
+    @Test
+    void tasksOnTwoNetworksAreToldApartByTheirAddresses() {
+        EcsTask other = task();
+        other.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/test-cluster/def456");
+
+        manager.startTask(task(), taskDef(ROLE_ARN, "app"), null, "us-east-1");
+        when(containerBuilder.resolveDockerNetwork(any())).thenReturn(Optional.of("floci-other-net"));
+        manager.startTask(other, taskDef(ROLE_ARN, "app"), null, "us-east-1");
+
+        verify(credentialsProxy).ensureProxyOn(NETWORK);
+        verify(credentialsProxy).ensureProxyOn("floci-other-net");
+        ArgumentCaptor<String> addresses = ArgumentCaptor.forClass(String.class);
+        verify(builder, times(2)).withLinkLocalIp(addresses.capture());
+        assertEquals(List.of(Set.of(TASK_ARN), Set.of(other.getTaskArn())),
+                addresses.getAllValues().stream().map(manager::tasksAt).toList());
     }
 
     @Test
@@ -297,13 +316,13 @@ class EcsContainerManagerTaskRoleCredentialsTest {
                 mock(SecretsManagerService.class), mock(S3Service.class), mock(EcrRegistryManager.class),
                 mock(HostVolumePolicy.class), null, null,
                 taskRoleCredentials, credentialsProxy, linkLocalAddresses);
-        String held = linkLocalAddresses.allocate(NETWORK, TASK_ARN);
+        String held = linkLocalAddresses.allocate(TASK_ARN);
 
         stopping.stopTaskAndCollectExitCodes(new EcsTaskHandle(TASK_ARN, Map.of("app", "docker-id"), Map.of()));
 
         // That container may still be attached holding this address, so the next task must not
         // be handed the same one, even though the credentials are already revoked.
-        assertNotEquals(held, linkLocalAddresses.allocate(NETWORK, "arn:aws:ecs:us-east-1:000000000000:task/c/next"));
+        assertNotEquals(held, linkLocalAddresses.allocate("arn:aws:ecs:us-east-1:000000000000:task/c/next"));
         verify(taskRoleCredentials).revoke(TASK_ARN);
     }
 
@@ -333,7 +352,7 @@ class EcsContainerManagerTaskRoleCredentialsTest {
         // That container may still be attached holding the address it was given, so the next task
         // must not be handed the same one.
         assertNotEquals("169.254.170.1",
-                linkLocalAddresses.allocate(NETWORK, "arn:aws:ecs:us-east-1:000000000000:task/c/next"));
+                linkLocalAddresses.allocate("arn:aws:ecs:us-east-1:000000000000:task/c/next"));
     }
 
     @Test
@@ -365,7 +384,7 @@ class EcsContainerManagerTaskRoleCredentialsTest {
 
         verify(taskRoleCredentials).revoke(TASK_ARN);
         assertNotEquals("169.254.170.1",
-                linkLocalAddresses.allocate(NETWORK, "arn:aws:ecs:us-east-1:000000000000:task/c/next"));
+                linkLocalAddresses.allocate("arn:aws:ecs:us-east-1:000000000000:task/c/next"));
     }
 
     @Test
@@ -433,7 +452,7 @@ class EcsContainerManagerTaskRoleCredentialsTest {
 
         verify(taskRoleCredentials).revoke(TASK_ARN);
         // The two addresses that task held are back in the pool, so the next task gets them.
-        String reused = linkLocalAddresses.allocate(NETWORK, "arn:aws:ecs:us-east-1:000000000000:task/c/next");
+        String reused = linkLocalAddresses.allocate("arn:aws:ecs:us-east-1:000000000000:task/c/next");
         assertEquals("169.254.170.1", reused);
     }
 
@@ -459,7 +478,7 @@ class EcsContainerManagerTaskRoleCredentialsTest {
         }
 
         verify(taskRoleCredentials).revoke(TASK_ARN);
-        assertEquals("169.254.170.1", linkLocalAddresses.allocate(NETWORK, "arn:aws:ecs:us-east-1:000000000000:task/c/next"));
+        assertEquals("169.254.170.1", linkLocalAddresses.allocate("arn:aws:ecs:us-east-1:000000000000:task/c/next"));
     }
 
     private LaunchedContainerAwsEnv baselineAwsEnv() {

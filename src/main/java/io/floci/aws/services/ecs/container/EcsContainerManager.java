@@ -196,6 +196,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private final Set<String> leftoverTaskVolumeRemovalFailuresReported = ConcurrentHashMap.newKeySet();
     /** Metadata ids of containers whose task is still launching: their lookups wait for the launch, not 404. */
     private final Set<String> launchingMetadataIds = ConcurrentHashMap.newKeySet();
+    /** The metadata id of the container each launch in progress starts first, by task ARN. */
+    private final Map<String, String> firstLaunchingMetadataIds = new ConcurrentHashMap<>();
 
     @Inject
     public EcsContainerManager(ContainerBuilder containerBuilder,
@@ -482,6 +484,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             return launchTask(task, taskDef, containerOverrides, region, containerInstanceId, firelensBackoffMillis, hostVpc,
                     metadataIdsByContainer);
         } finally {
+            firstLaunchingMetadataIds.values().removeAll(metadataIdsByContainer.values());
             launchingMetadataIds.removeAll(metadataIdsByContainer.values());
         }
     }
@@ -586,6 +589,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 String metadataId = UUID.randomUUID().toString().replace("-", "");
                 metadataIdsByContainer.put(def.getName(), metadataId);
                 launchingMetadataIds.add(metadataId);
+                firstLaunchingMetadataIds.putIfAbsent(task.getTaskArn(), metadataId);
                 List<String> containerEnv = new ArrayList<>(buildEnvVars(task, taskDef, def,
                         overridesByName.get(def.getName()), region, metadataId, awsLaunch,
                         taskRoleEndpoint.vending(), flociAccess, endpointNames.strips()));
@@ -797,7 +801,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 // namespace, protected or not, has one address, which its helper holds.
                 if (taskRoleEndpoint.vending() && namespace == null) {
                     specBuilder.withLinkLocalIp(
-                            linkLocalAddresses.allocate(taskRoleEndpoint.network(), task.getTaskArn()));
+                            linkLocalAddresses.allocate(task.getTaskArn()));
                 }
 
                 boolean awsFirelens = isAwsFirelens(def);
@@ -1988,7 +1992,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     config.services().ecs().publishAwsvpcPortsToHost(),
                     config.services().ecs().dynamicAwsvpcHostPorts());
             List<String> linkLocalIps = taskRoleEndpoint.vending()
-                    ? List.of(linkLocalAddresses.allocate(taskRoleEndpoint.network(), task.getTaskArn()))
+                    ? List.of(linkLocalAddresses.allocate(task.getTaskArn()))
                     : List.of();
             namespace = firewallManager.createNamespace("ecs", taskId, regionResolver.getAccountId(),
                     region, config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId),
@@ -2158,7 +2162,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 config.services().ecs().publishAwsvpcPortsToHost(),
                 config.services().ecs().dynamicAwsvpcHostPorts());
         List<String> linkLocalIps = taskRoleEndpoint.vending()
-                ? List.of(linkLocalAddresses.allocate(taskRoleEndpoint.network(), task.getTaskArn()))
+                ? List.of(linkLocalAddresses.allocate(task.getTaskArn()))
                 : List.of();
         NetworkInterface eni = existingTaskEni(task, region);
         SecurityGroupFirewallManager.Namespace namespace = firewallManager.createSharedNamespace("ecs", taskId,
@@ -3731,6 +3735,24 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     public boolean isLaunching(String metadataId) {
         return launchingMetadataIds.contains(metadataId);
+    }
+
+    /** The metadata id of the container that a launch in progress starts first; empty when none is. */
+    public Optional<String> firstMetadataIdOfLaunch(String taskArn) {
+        return Optional.ofNullable(firstLaunchingMetadataIds.get(taskArn));
+    }
+
+    /**
+     * The ARNs of the tasks that hold {@code address}, an IP literal, on a Docker network, as what connects from
+     * there sees it. A task holds its addresses before its first container runs, or from its container's start on.
+     */
+    public Set<String> tasksAt(String address) {
+        Set<String> tasks = new HashSet<>();
+        dnsOrigins.getOrDefault(address, Map.of()).keySet().forEach(owner -> tasks.add(owner.taskArn()));
+        if (linkLocalAddresses != null) {
+            linkLocalAddresses.holderOf(address).ifPresent(tasks::add);
+        }
+        return tasks;
     }
 
     /**
