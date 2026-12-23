@@ -5750,7 +5750,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("k3s")
         String provider();
 
-        @WithDefault("rancher/k3s:v1.36.0-k3s1")
+        @WithDefault("rancher/k3s:v1.36.0-k3s1@sha256:38069dc4a22a056f427f4f37c887303697cc817f7735e57dd142e169af7f398f")
         String defaultImage();
 
         /**
@@ -5866,7 +5866,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * disk before it ran {@link #blockStorageDriverImage()}, until they are deleted; new claims get EC2 volumes. The
          * default is the version k3s v1.36.0+k3s1 bundles.
          */
-        @WithDefault("rancher/local-path-provisioner:v0.0.35")
+        @WithDefault("rancher/local-path-provisioner:v0.0.35@sha256:34ff0847cc47ebf69656ba44a3de9324596d0036b66ffd323b21614dd8221530")
         String blockStorageProvisionerImage();
 
         /**
@@ -5878,7 +5878,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String blockStorageDriverImage();
 
         /** The image of the helper pods that {@link #blockStorageProvisionerImage()} runs to create and remove volumes. */
-        @WithDefault("rancher/mirrored-library-busybox:1.37.0")
+        @WithDefault("rancher/mirrored-library-busybox:1.37.0@sha256:101b4afd76732482eff9b95cae5f94bcf295e521fbec4e01b69c5421f3f3f3e5")
         String blockStorageHelperImage();
 
         /**

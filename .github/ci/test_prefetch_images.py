@@ -214,6 +214,7 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
          "verifiedpermissions", "cedar-image"),
         ("src/test/java/io/floci/aws/services/appsync/GraphqlSidecarManagerTest.java", "appsync", "graphql-image"),
         ("AppSyncJsResolverDockerNightlyIntegrationTest", "appsync", "image"),
+        ("src/test/java/io/floci/aws/services/eks/EksClusterManagerTest.java", "eks", "default-image"),
     )
     ecr_shard = "src/test/java/io/floci/aws/services/ecr/EcrServiceTest.java"
     helper_checks = (

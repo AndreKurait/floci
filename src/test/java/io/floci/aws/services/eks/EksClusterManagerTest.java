@@ -6449,34 +6449,40 @@ class EksClusterManagerTest {
             cluster.setExplicitVersion(true);
 
             cluster.setVersion("1.28");
-            assertEquals("rancher/k3s:v1.28.15-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.28.15-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.29");
-            assertEquals("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.30");
-            assertEquals("rancher/k3s:v1.30.10-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.30.10-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.31");
-            assertEquals("rancher/k3s:v1.31.5-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.31.5-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.32");
-            assertEquals("rancher/k3s:v1.32.2-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.32.2-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.33");
-            assertEquals("rancher/k3s:v1.33.1-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.33.1-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.34");
-            assertEquals("rancher/k3s:v1.34.1-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.34.1-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.35");
-            assertEquals("rancher/k3s:v1.35.0-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.35.0-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.36");
-            assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.37");
-            assertEquals("rancher/k3s:v1.37.0-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.37.0-k3s1", manager.resolveClusterImage(cluster));
+        }
+
+        private static void assertPinnedK3sImage(String tagReference, String image) {
+            String prefix = tagReference + "@sha256:";
+            assertTrue(image.startsWith(prefix) && image.length() == prefix.length() + 64,
+                    "expected " + tagReference + " pinned by a sha256 digest, got " + image);
         }
 
         @Test
@@ -6501,7 +6507,7 @@ class EksClusterManagerTest {
             assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setExplicitVersion(true);
-            assertEquals("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(cluster));
         }
 
         @Test
@@ -6529,7 +6535,7 @@ class EksClusterManagerTest {
 
             Cluster reloadedExplicit = mapper.readValue(jsonExplicit, Cluster.class);
             assertTrue(reloadedExplicit.isExplicitVersion());
-            assertEquals("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(reloadedExplicit));
+            assertPinnedK3sImage("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(reloadedExplicit));
 
             // Cluster without explicit version
             Cluster unversioned = new Cluster();

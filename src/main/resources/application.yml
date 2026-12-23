@@ -1301,7 +1301,7 @@ floci:
       max-vcpus: 0             # optional k3s container CPU ceiling; 0 follows the node type
       # node-instance-type: t2.2xlarge # optional catalog type to size the k3s node from; the API keeps the node group's type
       provider: k3s
-      default-image: "rancher/k3s:v1.36.0-k3s1"
+      default-image: "rancher/k3s:v1.36.0-k3s1@sha256:38069dc4a22a056f427f4f37c887303697cc817f7735e57dd142e169af7f398f"
       # image-template: "myregistry.io/k3s:v%s" # optional custom image format template taking cluster version
       api-server-base-port: 6500
       api-server-max-port: 6599
@@ -1316,8 +1316,8 @@ floci:
       disable-cni: false           # start k3s without its bundled flannel/kube-proxy so a real CNI (e.g. Cilium) can take over
       default-storage-class: false # start k3s without its bundled local-path provisioner to match EKS
       block-storage-driver-image: floci/eks-auto-mode-ebs-csi:local          # EKS Auto Mode's EBS CSI driver (ebs.csi.eks.amazonaws.com), built by Floci
-      block-storage-provisioner-image: rancher/local-path-provisioner:v0.0.35 # serves volumes made before the driver, until deleted
-      block-storage-helper-image: rancher/mirrored-library-busybox:1.37.0     # its helper pods
+      block-storage-provisioner-image: rancher/local-path-provisioner:v0.0.35@sha256:34ff0847cc47ebf69656ba44a3de9324596d0036b66ffd323b21614dd8221530 # serves volumes made before the driver, until deleted
+      block-storage-helper-image: rancher/mirrored-library-busybox:1.37.0@sha256:101b4afd76732482eff9b95cae5f94bcf295e521fbec4e01b69c5421f3f3f3e5     # its helper pods
       imds: false                  # expose link-local IMDS (169.254.169.254) inside the cluster container
       imds-pod-network: false      # route link-local IMDS traffic from ordinary pod network namespaces (requires imds: true)
       vpc-pod-network: false       # give pods addresses from /28 prefixes of the node's subnet, as VPC CNI prefix delegation does

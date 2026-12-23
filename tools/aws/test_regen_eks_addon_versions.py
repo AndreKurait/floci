@@ -13,8 +13,8 @@ import regen_eks_addon_versions as r
 
 JAVA = '''
     private static final Map<String, String> K3S_IMAGES = Map.of(
-            "1.29", "rancher/k3s:v1.29.15-k3s1",
-            "1.30", "rancher/k3s:v1.30.10-k3s1",
+            "1.29", "rancher/k3s:v1.29.15-k3s1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "1.30", "rancher/k3s:v1.30.10-k3s1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "1.31", "rancher/k3s:v1.31.5-k3s1"
     );
     String unrelated = "1.99";

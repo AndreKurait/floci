@@ -300,19 +300,19 @@ public class EksClusterManager
     public static final String DEFAULT_POD_CIDR = "10.42.0.0/16";
 
     /** The k3s image a cluster without an explicit version runs when no default image is configured. */
-    static final String DEFAULT_K3S_IMAGE = "rancher/k3s:v1.36.0-k3s1";
+    static final String DEFAULT_K3S_IMAGE = "rancher/k3s:v1.36.0-k3s1@sha256:38069dc4a22a056f427f4f37c887303697cc817f7735e57dd142e169af7f398f";
 
     public static final Map<String, String> SUPPORTED_K8S_VERSIONS = Map.of(
-            "1.28", "rancher/k3s:v1.28.15-k3s1",
-            "1.29", "rancher/k3s:v1.29.14-k3s1",
-            "1.30", "rancher/k3s:v1.30.10-k3s1",
-            "1.31", "rancher/k3s:v1.31.5-k3s1",
-            "1.32", "rancher/k3s:v1.32.2-k3s1",
-            "1.33", "rancher/k3s:v1.33.1-k3s1",
-            "1.34", "rancher/k3s:v1.34.1-k3s1",
-            "1.35", "rancher/k3s:v1.35.0-k3s1",
-            "1.36", "rancher/k3s:v1.36.0-k3s1",
-            "1.37", "rancher/k3s:v1.37.0-k3s1"
+            "1.28", "rancher/k3s:v1.28.15-k3s1@sha256:af4f882a4cfaf418cb03d52c59cd150f42bf2b72f084c4592c6a133f4856660d",
+            "1.29", "rancher/k3s:v1.29.14-k3s1@sha256:aa20cd18bdd2ceb3c1f6bc1d3ebb5646c64cdb11a11adb4341b2d7d0dd50557f",
+            "1.30", "rancher/k3s:v1.30.10-k3s1@sha256:e48e5796e36575593a0beb797e3fe181b69946f753ed30b3a37646215f0353db",
+            "1.31", "rancher/k3s:v1.31.5-k3s1@sha256:53cf744fe2fabf140cee240d2db70d13a4f2d98f1a13c98f58f457f423096917",
+            "1.32", "rancher/k3s:v1.32.2-k3s1@sha256:d95fbf9f7047c8ee6666931c2ab4d57304dd17c64b3b4d3a49364902fa0a85d0",
+            "1.33", "rancher/k3s:v1.33.1-k3s1@sha256:a2920ca992f197e35812173322734207b89f73084dbe3e2404c11d582a9ecf40",
+            "1.34", "rancher/k3s:v1.34.1-k3s1@sha256:5e0707cfd1239b358ef73f3254bc3eadc027dd30cd5ec6ca41e29e47652a1b8c",
+            "1.35", "rancher/k3s:v1.35.0-k3s1@sha256:10464930d9bad0c06aef9830e84cd4019c24ed44d5eab594efb7416119097248",
+            "1.36", "rancher/k3s:v1.36.0-k3s1@sha256:38069dc4a22a056f427f4f37c887303697cc817f7735e57dd142e169af7f398f",
+            "1.37", "rancher/k3s:v1.37.0-k3s1@sha256:d33b1973401a60410681d66c007f5c3a51d565a7c03608904764aef3321fee4d"
     );
 
     static final String SA_SIGNING_KEY_FILE = "sa-signing-key.pem";
