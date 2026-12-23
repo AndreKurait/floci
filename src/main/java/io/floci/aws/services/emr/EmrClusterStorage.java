@@ -11,8 +11,10 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerFiles;
@@ -92,7 +94,7 @@ import java.util.zip.GZIPOutputStream;
  * network, and so does every node where Docker does not say the subnet of the cluster's network.
  */
 @ApplicationScoped
-public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
+public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EmrClusterStorage.class);
     private static final String SERVICE = "emr";
@@ -761,6 +763,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final Pause pause;
     // How many teardowns, by a reset or a shutdown, have run: a step waiting for its cluster's HDFS through one stops.
     private final AtomicLong teardowns = new AtomicLong();
+    // The accounts purged since the last teardown: no kept history of theirs is served any more.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     @Inject
     public EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
@@ -2975,7 +2979,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                               Consumer<String> released, String primaryHost, Yarn yarn, long teardown) {
         String imageId = image.get();
         try {
-            if (teardowns.get() != teardown || !historyKept(clusterId)) {
+            if (teardowns.get() != teardown || purgedAccounts.contains(accountId) || !historyKept(clusterId)) {
                 return;
             }
             String name = historyUiName(clusterId);
@@ -3009,8 +3013,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 spec.withEnv(HADOOP_FOLDER_VARIABLE, yarn.hadoopFolder());
             }
             lifecycleManager.createAndStart(spec.build());
-            if (teardowns.get() != teardown) {
-                // A teardown ran while it started, and may have missed it.
+            if (teardowns.get() != teardown || purgedAccounts.contains(accountId)) {
+                // A teardown ran while it started, and may have missed it, or a purge, which left it to end here.
                 lifecycleManager.removeIfExistsStrict(name);
                 historyContainers.remove(name);
                 return;
@@ -3216,6 +3220,41 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     /**
+     * Removes the storage of the account's clusters, found by what Docker still has of each, with their kept histories.
+     * Throws when Docker kept some of it, such as a volume the container of a step that is still stopping holds.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (!"docker".equalsIgnoreCase(config.services().emr().runnerMode())) {
+            return;
+        }
+        purgedAccounts.add(accountId);
+        Set<String> components = new HashSet<>(Set.of(COMPONENT, HDFS_COMPONENT, NODE_COMPONENT, HISTORY_COMPONENT,
+                EmrMetadataRelays.COMPONENT));
+        EmrQueryEngine.all().forEach(engine -> components.add(engine.component()));
+        Set<String> clusters = new AccountContainers(lifecycleManager, config, SERVICE, accountId)
+                .resourceIds(components::contains);
+        AccountPurgeable.purgeEach(clusters, clusterId -> {
+            // Its container would make the volume again, empty, were it removed while that starts.
+            boolean historyGone = !historyStarts.contains(clusterId) && removeHistory(clusterId);
+            if (!remove(clusterId) || !historyGone) {
+                throw new IllegalStateException("Some of the storage of EMR cluster " + clusterId + " is still there");
+            }
+        });
+    }
+
+    // Removes a cluster's kept history: the container serving it, its volume, and their network, named as the volume
+    // is, with Floci's container off it first. Whether all of it has gone.
+    private boolean removeHistory(String clusterId) {
+        lifecycleManager.removeIfExistsStrict(historyUiName(clusterId));
+        historyContainers.remove(historyUiName(clusterId));
+        String name = historyName(clusterId);
+        boolean volumeGone = removeOwnedVolume(name);
+        boolean detached = detachFloci(name);
+        return lifecycleManager.removeNetwork(name) && volumeGone && detached;
+    }
+
+    /**
      * Removes the HDFS containers this process has started or found running, so a reset or a shutdown leaves none
      * running; a cluster's next step starts its HDFS again, on the data its volume keeps. A step waiting for one
      * stops, as its driver would, and removes one it started since. This runs after the teardowns of the drivers,
@@ -3224,6 +3263,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     @Override
     public void stopManagedContainers() {
         teardowns.incrementAndGet();
+        purgedAccounts.clear();
         // The YARN applications that held them go with the nodes.
         for (String clusterId : List.copyOf(instanceSessions.keySet())) {
             releaseInstanceSession(clusterId);

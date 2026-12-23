@@ -3,12 +3,15 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.core.docker.LabelAliases;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Predicate;
 
 /**
@@ -33,30 +36,64 @@ public final class AccountContainers {
 
     /** Removes the containers whose component label {@code component} takes, which is null for one without it. */
     public void removeContainers(Predicate<String> component) {
-        List<Container> containers = ALIASES.listByLabels(filter,
-                labels -> lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                        .withLabelFilter(labels).exec(),
-                Container::getId);
-        AccountPurgeable.purgeEach(containers.stream()
-                        .filter(container -> isOwn(container.getId(), container.getLabels(), component)).toList(),
+        AccountPurgeable.purgeEach(containers(component),
                 container -> lifecycleManager.removeIfExistsStrict(container.getId(), true));
     }
 
     /** Removes the volumes whose component label {@code component} takes, which is null for one without it. */
     public void removeVolumes(Predicate<String> component) {
-        List<InspectVolumeResponse> volumes = ALIASES.listByLabels(filter, this::listVolumes,
-                InspectVolumeResponse::getName);
-        AccountPurgeable.purgeEach(volumes.stream()
-                        .filter(volume -> isOwn(volume.getName(), volume.getLabels(), component)).toList(),
+        AccountPurgeable.purgeEach(volumes(component),
                 volume -> lifecycleManager.removeOwnedVolumeStrict(volume.getName()));
+    }
+
+    /**
+     * The ids of the resources that have a container, a volume or a network whose component label {@code component}
+     * takes, for a service that removes a resource's together.
+     */
+    public Set<String> resourceIds(Predicate<String> component) {
+        Set<String> ids = new TreeSet<>();
+        containers(component).forEach(container -> addResourceId(ids, container.getLabels()));
+        volumes(component).forEach(volume -> addResourceId(ids, volume.getLabels()));
+        ALIASES.listByLabels(filter, this::listNetworks, Network::getId).stream()
+                .filter(network -> isOwn(network.getName(), network.getLabels(), component))
+                .forEach(network -> addResourceId(ids, network.getLabels()));
+        return ids;
+    }
+
+    private static void addResourceId(Set<String> ids, Map<String, String> labels) {
+        String id = ALIASES.labelValue(labels, ContainerStorageHelper.RESOURCE_ID_LABEL);
+        if (id != null) {
+            ids.add(id);
+        }
+    }
+
+    private List<Container> containers(Predicate<String> component) {
+        List<Container> containers = ALIASES.listByLabels(filter,
+                labels -> lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
+                        .withLabelFilter(labels).exec(),
+                Container::getId);
+        return containers.stream()
+                .filter(container -> isOwn(container.getId(), container.getLabels(), component)).toList();
+    }
+
+    private List<InspectVolumeResponse> volumes(Predicate<String> component) {
+        return ALIASES.listByLabels(filter, this::listVolumes, InspectVolumeResponse::getName).stream()
+                .filter(volume -> isOwn(volume.getName(), volume.getLabels(), component)).toList();
     }
 
     private List<InspectVolumeResponse> listVolumes(Map<String, String> labels) {
         ListVolumesResponse response = lifecycleManager.getDockerClient().listVolumesCmd()
-                .withFilter("label", labels.entrySet().stream()
-                        .map(label -> label.getKey() + "=" + label.getValue()).toList()).exec();
+                .withFilter("label", filters(labels)).exec();
         // Docker answers no list at all where no volume matches.
         return response == null || response.getVolumes() == null ? List.of() : response.getVolumes();
+    }
+
+    private List<Network> listNetworks(Map<String, String> labels) {
+        return lifecycleManager.getDockerClient().listNetworksCmd().withFilter("label", filters(labels)).exec();
+    }
+
+    private static List<String> filters(Map<String, String> labels) {
+        return labels.entrySet().stream().map(label -> label.getKey() + "=" + label.getValue()).toList();
     }
 
     private boolean isOwn(String name, Map<String, String> labels, Predicate<String> component) {

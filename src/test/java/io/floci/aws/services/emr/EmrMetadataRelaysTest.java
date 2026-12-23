@@ -1,6 +1,10 @@
 package io.floci.aws.services.emr;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.ListContainersCmd;
+import com.github.dockerjava.api.command.ListNetworksCmd;
+import com.github.dockerjava.api.command.ListVolumesCmd;
+import com.github.dockerjava.api.model.Container;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -40,6 +44,7 @@ import java.util.function.Predicate;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -125,6 +130,39 @@ class EmrMetadataRelaysTest {
 
         // Once as it started, then as its cluster ended, and again as Floci stopped.
         verify(lifecycle, times(3)).removeIfExistsStrict(relayName);
+    }
+
+    // Catches: a closed account's relay stays trusted or running, one Docker kept is forgotten, or another's goes.
+    @Test
+    void aPurgeStopsTheAccountsRelaysOnlyAndFailsWhileDockerKeepsOne() {
+        when(config.services().emr().runnerMode()).thenReturn("docker");
+        when(lifecycle.resolveContainerNetworkIp("relay-1", "floci-emr-j-2-hdfs")).thenReturn("172.21.0.3");
+        relays.start("j-1", "123456789012", "us-east-1", NETWORK, IMAGE, "floci");
+        relays.start("j-2", "222222222222", "us-east-1", "floci-emr-j-2-hdfs", IMAGE, "floci");
+        Map<String, String> labels = Map.of(ContainerStorageHelper.SERVICE_LABEL, "emr",
+                ContainerStorageHelper.RESOURCE_ID_LABEL, "j-1",
+                ContainerStorageHelper.ACCOUNT_LABEL, "123456789012",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
+                ContainerStorageHelper.COMPONENT_LABEL, EmrMetadataRelays.COMPONENT);
+        Container kept = mock(Container.class);
+        when(kept.getId()).thenReturn("relay-1");
+        when(kept.getLabels()).thenReturn(labels);
+        ListContainersCmd containers = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(docker.listContainersCmd()).thenReturn(containers);
+        when(containers.exec()).thenReturn(List.of(kept));
+        when(docker.listVolumesCmd()).thenReturn(mock(ListVolumesCmd.class, RETURNS_SELF));
+        when(docker.listNetworksCmd()).thenReturn(mock(ListNetworksCmd.class, RETURNS_SELF));
+        doThrow(new IllegalStateException("Docker kept it")).doThrow(new IllegalStateException("Docker kept it"))
+                .doNothing().when(lifecycle).removeIfExistsStrict(relayName);
+
+        assertThrows(IllegalStateException.class, () -> relays.purgeAccount("123456789012"));
+        assertFalse(relays.serves("j-1"));
+        verify(server).distrustForwarder("172.20.0.3");
+        assertThrows(IllegalStateException.class, () -> relays.purgeAccount("123456789012"));
+        relays.purgeAccount("123456789012");
+
+        assertTrue(relays.serves("j-2"));
+        verify(server, never()).distrustForwarder("172.21.0.3");
     }
 
     /** A cluster's relay may name only the containers given an address on that cluster's network. */

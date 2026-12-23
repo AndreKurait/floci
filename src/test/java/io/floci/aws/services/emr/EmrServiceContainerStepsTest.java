@@ -55,6 +55,7 @@ import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
 import static io.floci.aws.services.emr.EmrServiceFixture.cluster;
 import static io.floci.aws.services.emr.EmrServiceFixture.group;
 import static io.floci.aws.services.emr.EmrServiceFixture.stepStates;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -2970,6 +2971,72 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of("STARTING", "PENDING cut", "RUNNING cut"), fixture.states());
         // The runner stops a running driver whose step the reset removed.
         assertEquals(List.of(false, true), runner.cancelledAsRunning);
+    }
+
+    // Catches: a closed account's step runs on, starts the next one, or leaves the storage its thread was still making.
+    @Test
+    void aPurgeStopsTheAccountsRunningStepAndIsOverOnceTheStepsThreadIs() {
+        EmrCluster cluster = service.runJobFlow(
+                cluster("closed", true, sparkStep("cut", "CONTINUE"), sparkStep("next", "CONTINUE")), REGION);
+        runner.whileRunning = () -> assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+
+        fixture.runStepThread();
+
+        assertEquals(List.of(false, true), runner.cancelledAsRunning);
+        assertEquals(List.of("STARTING", "PENDING cut", "PENDING next", "RUNNING cut"), fixture.states());
+        assertEquals(List.of(cluster.getId()), fixture.clusterStorage.removed);
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertDoesNotThrow(() -> service.purgeAccount(ACCOUNT));
+    }
+
+    // Catches: the purge of one account stops another account's steps.
+    @Test
+    void theStepsOfAnAccountGoOnAsAnotherIsPurged() {
+        EmrCluster cluster = service.runJobFlow(
+                cluster("open", true, sparkStep("report", "CONTINUE"), sparkStep("next", "CONTINUE")), REGION);
+        runner.whileRunning = () -> service.purgeAccount("111111111111");
+
+        fixture.runStepThread();
+
+        assertEquals("COMPLETED",
+                service.describeStep(cluster.getId(), cluster.getSteps().get(0).getId()).getState());
+        assertEquals(1, fixture.stepThreadsWaiting());
+    }
+
+    // Catches: a step or a bootstrap handed to its thread before the purge starts a container after it.
+    @Test
+    void whatWasHandedToAThreadBeforeAPurgeStartsNothingAfterIt() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.service.runJobFlow(
+                bootstrapped(cluster("closed", true, sparkStep("report", "CONTINUE"))), REGION);
+        service.runJobFlow(cluster("closed", true, sparkStep("cut", "CONTINUE")), REGION);
+        List<String> ran = new ArrayList<>();
+        bootstrap.whileRunning = () -> ran.add("actions");
+
+        assertThrows(IllegalStateException.class, () -> bootstrapping.service.purgeAccount(ACCOUNT));
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+        bootstrapping.runStepThread();
+        fixture.runStepThread();
+
+        assertEquals(List.of(), ran);
+        assertEquals(List.of(), runner.driversStarted);
+        assertEquals(List.of(), fixture.clusterStorage.hdfs);
+        assertEquals(0, bootstrapping.stepThreadsWaiting());
+        assertDoesNotThrow(() -> bootstrapping.service.purgeAccount(ACCOUNT));
+        assertDoesNotThrow(() -> service.purgeAccount(ACCOUNT));
+    }
+
+    // Catches: an account purged before a reset can run no step after it.
+    @Test
+    void anAccountPurgedBeforeAResetRunsStepsAfterIt() {
+        service.purgeAccount(ACCOUNT);
+        service.beforeReset();
+        EmrCluster cluster = service.runJobFlow(cluster("again", true, sparkStep("report", "CONTINUE")), REGION);
+
+        fixture.runStepThread();
+
+        assertEquals("COMPLETED",
+                service.describeStep(cluster.getId(), cluster.getSteps().get(0).getId()).getState());
     }
 
     @Test

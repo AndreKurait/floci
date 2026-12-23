@@ -45,6 +45,7 @@ import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -418,6 +419,48 @@ class EmrBootstrapRunnerTest {
 
         verify(lifecycle).removeImage(goneId);
         verify(lifecycle, never()).removeImage(IMAGE_ID);
+    }
+
+    // Catches: a closed account's bootstrap runs on, or is taken for over while it may still leave its image.
+    @Test
+    void aPurgeStopsTheAccountsBootstrapAndIsNotOverWhileThatEnds() {
+        when(config.services().emr().runnerMode()).thenReturn("docker");
+        ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
+        List<Class<?>> failures = new ArrayList<>();
+        when(s3.getObject("bucket", "bootstrap/install.sh")).thenAnswer(reading -> {
+            runner.purgeAccount("111111111111");
+            verify(lifecycle, never()).stopAndRemove(CONTAINER, null, 0);
+            failures.add(assertThrows(IllegalStateException.class, () -> runner.purgeAccount(ACCOUNT)).getClass());
+            return content("#!/bin/bash\n");
+        });
+
+        BootstrapRunner.Outcome outcome = runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh")),
+                () -> false);
+
+        assertEquals(List.of(IllegalStateException.class), failures);
+        assertEquals(BootstrapRunner.Outcome.halted(), outcome);
+        verify(lifecycle).stopAndRemove(CONTAINER, null, 0);
+        runner.purgeAccount(ACCOUNT);
+    }
+
+    // Catches: the images a closed account's bootstraps left stay, or one Docker keeps is taken for removed.
+    @Test
+    void aPurgeRemovesTheAccountsBootstrapImagesAndFailsWhileOneStays() {
+        when(config.services().emr().runnerMode()).thenReturn("docker");
+        Image inUse = mock(Image.class);
+        when(inUse.getId()).thenReturn("sha256:in-use");
+        Image image = mock(Image.class);
+        when(image.getId()).thenReturn(IMAGE_ID);
+        when(docker.listImagesCmd().withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, "emr-bootstrap",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
+                ContainerStorageHelper.ACCOUNT_LABEL, ACCOUNT)).exec()).thenReturn(List.of(inUse, image));
+        when(lifecycle.removeImage(IMAGE_ID)).thenReturn(true);
+
+        assertThrows(IllegalStateException.class, () -> runner.purgeAccount(ACCOUNT));
+        verify(lifecycle).removeImage(IMAGE_ID);
+
+        when(lifecycle.removeImage("sha256:in-use")).thenReturn(true);
+        runner.purgeAccount(ACCOUNT);
     }
 
     @Test

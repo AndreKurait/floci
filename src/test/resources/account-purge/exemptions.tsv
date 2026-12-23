@@ -76,10 +76,6 @@ services.elbv2.ElbV2HealthChecker	to do: health check timers and target states
 services.elbv2.ElbV2LoadBalancerAddresses	to do: load balancer node relays
 services.elbv2.ElbV2VpcNetworkManager	to do: load balancer attachments to VPC networks
 services.elbv2.PrivateLinkFrontends	to do: endpoint interfaces and their names
-services.emr.EmrBootstrapRunner	to do: bootstrap action containers
-services.emr.EmrClusterStorage	to do: cluster containers and volumes
-services.emr.EmrMetadataRelays	to do: instance metadata relays
-services.emr.EmrService	to do: running steps, Livy servers and cluster timers
 services.eventbridgev2.EventBridgeV2DeduplicationSweepScheduler	no account state: a sweep over stored records
 services.floci.duck.FlociDuckManager	no account state: one stateless container that every account shares
 services.glue.DockerGlueScriptRunner	to do: job run containers

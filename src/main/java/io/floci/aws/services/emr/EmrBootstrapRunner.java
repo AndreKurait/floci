@@ -4,9 +4,11 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Image;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLaunches;
@@ -38,6 +40,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.zip.GZIPOutputStream;
 
 /**
@@ -55,7 +58,7 @@ import java.util.zip.GZIPOutputStream;
  * copied in once the container is up, which goes before the image is kept.
  */
 @ApplicationScoped
-public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
+public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EmrBootstrapRunner.class);
     private static final String SERVICE = "emr";
@@ -342,13 +345,41 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
     // each core and task node's.
     @Override
     public void stop(String clusterId) {
-        launches.stopEach(id -> id.equals(clusterId) || id.startsWith(clusterId + "/"), lifecycleManager,
-                STOP_TIMEOUT_SECONDS);
+        launches.stopEach(id -> (id + "/").contains("/" + clusterId + "/"), lifecycleManager, STOP_TIMEOUT_SECONDS);
     }
 
-    // A cluster's primary node's bootstrap by the cluster's id, a core or task node's after it.
+    // A cluster's primary node's bootstrap by its account and the cluster's id, a core or task node's after them.
     private static String launchId(Bootstrap bootstrap) {
-        return bootstrap.node() == null ? bootstrap.clusterId() : bootstrap.clusterId() + "/" + bootstrap.node();
+        String primary = bootstrap.accountId() + "/" + bootstrap.clusterId();
+        return bootstrap.node() == null ? primary : primary + "/" + bootstrap.node();
+    }
+
+    /**
+     * Stops the account's bootstraps, and removes their containers, those of the steps that ran in an image one left,
+     * which carry its labels, and those images. Throws while a bootstrap is still ending, as it may yet leave either.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (!"docker".equalsIgnoreCase(config.services().emr().runnerMode())) {
+            return;
+        }
+        Predicate<String> owned = id -> id.startsWith(accountId + "/");
+        launches.stopEach(owned, lifecycleManager, STOP_TIMEOUT_SECONDS);
+        boolean ending = launches.inProgress(owned);
+        new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(COMPONENT::equals);
+        List<Image> images = lifecycleManager.getDockerClient().listImagesCmd()
+                .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT,
+                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
+                        ContainerStorageHelper.ACCOUNT_LABEL, accountId))
+                .exec();
+        AccountPurgeable.purgeEach(images, image -> {
+            if (!removeImage(image.getId())) {
+                throw new IllegalStateException("Docker kept the bootstrap image " + image.getId());
+            }
+        });
+        if (ending) {
+            throw new IllegalStateException("Bootstraps of account " + accountId + "'s EMR clusters are still ending");
+        }
     }
 
     /** Stops every bootstrap inside {@link #run}, so a reset or a shutdown orphans none. */
