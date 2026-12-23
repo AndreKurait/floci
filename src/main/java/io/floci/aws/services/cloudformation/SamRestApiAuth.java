@@ -27,7 +27,7 @@ final class SamRestApiAuth {
             "x-amazon-apigateway-any-method");
     private static final Set<String> SUPPORTED = Set.of("AddApiKeyRequiredToCorsPreflight",
             "AddDefaultAuthorizerToCorsPreflight", "ApiKeyRequired", "Authorizers", "DefaultAuthorizer", "InvokeRole",
-            "ResourcePolicy");
+            "ResourcePolicy", "UsagePlan");
     private static final String AWS_IAM = "AWS_IAM";
     private static final Set<String> EVENT_PROPERTIES = Set.of("ApiKeyRequired", "AuthorizationScopes", "Authorizer",
             "InvokeRole", "OverrideApiAuth", "ResourcePolicy");

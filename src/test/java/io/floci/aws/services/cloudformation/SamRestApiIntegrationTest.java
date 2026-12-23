@@ -306,6 +306,62 @@ class SamRestApiIntegrationTest {
                 """.formatted(origin, status);
     }
 
+    @Test
+    void theKeyOfAUsagePlanOpensTheApis() {
+        deploy("CreateStack", planTemplate("SHARED", "SHARED", 1000), "CREATE_COMPLETE");
+        String first = physicalId("First");
+        String key = get("/apikeys/" + physicalId("ServerlessApiKey") + "?includeValue=true").getString("value");
+        String plan = physicalId("ServerlessUsagePlan");
+        assertEquals(1000, get("/usageplans/" + plan).getInt("quota.limit"));
+        assertCall(first, null, 403);
+        assertCall(first, "not-" + key, 403);
+        assertCall(first, key, 200);
+        assertCall(physicalId("Second"), key, 200);
+
+        deploy("UpdateStack", planTemplate("SHARED", "NONE", 2000), "UPDATE_COMPLETE");
+        assertEquals(plan, physicalId("ServerlessUsagePlan"));
+        assertEquals(2000, get("/usageplans/" + plan).getInt("quota.limit"));
+        assertCall(first, key, 200);
+        assertCall(physicalId("Second"), key, 403);
+
+        deploy("UpdateStack", planTemplate("PER_API", "NONE", 2000), "UPDATE_COMPLETE");
+        given().get("/usageplans/" + plan).then().statusCode(404);
+        assertCall(first, key, 403);
+        assertCall(first, get("/apikeys/" + physicalId("FirstApiKey") + "?includeValue=true").getString("value"), 200);
+    }
+
+    private static void assertCall(String apiId, String key, int status) {
+        given().headers(key == null ? Map.of() : Map.of("x-api-key", key))
+                .get("/execute-api/" + apiId + "/live/items").then().statusCode(status);
+    }
+
+    private static String planTemplate(String first, String second, int quota) {
+        String api = """
+                  %s:
+                    Type: AWS::Serverless::Api
+                    Properties:
+                      StageName: live
+                      Auth: {ApiKeyRequired: true, UsagePlan: {CreateUsagePlan: %s%s}}
+                      DefinitionBody:
+                        swagger: '2.0'
+                        info: {title: api, version: '1.0'}
+                        paths:
+                          /items:
+                            get:
+                              responses: {'200': {description: ok}}
+                              x-amazon-apigateway-integration:
+                                type: mock
+                                requestTemplates: {application/json: '{"statusCode": 200}'}
+                                responses: {default: {statusCode: '200'}}
+                """;
+        return """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                """ + api.formatted("First", first, ", Quota: {Limit: " + quota + ", Period: DAY}")
+                + api.formatted("Second", second, "");
+    }
+
     private static void assertMethod(String apiId, String path, String authorizationType, boolean apiKeyRequired) {
         JsonPath method = method(apiId, path);
         assertEquals(authorizationType, method.getString("authorizationType"));

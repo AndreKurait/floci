@@ -187,6 +187,9 @@ class SamTransformProcessor {
         SamHttpApiDomains httpApiDomains = new SamHttpApiDomains(objectMapper, expandedResources, parameters,
                 value -> samHashSuffix(value, "an HTTP API's domain"));
 
+        SamRestApiUsagePlans usagePlans = new SamRestApiUsagePlans(objectMapper, expandedResources, parameters,
+                conditions, generatedReferences);
+
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
             String type = JsonNodes.asText(resDef.path("Type"));
@@ -217,11 +220,12 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::Api" -> {
+                    JsonNode apiProperties = mergeGlobals(globals, "Api", properties);
                     String stageId = expandServerlessApi(logicalId, resDef,
                             logicalId + (logicalId.equals(implicitRestApi) ? "ProdStage" : "Stage"),
-                            restApiEvents, restApiRoutes,
-                            mergeGlobals(globals, "Api", properties), expandedResources, parameters,
+                            restApiEvents, restApiRoutes, apiProperties, expandedResources, parameters,
                             apiStageDependencies);
+                    usagePlans.add(logicalId, stageId, resDef, apiProperties.path("Auth").path("UsagePlan"));
                     generatedReferences.put(logicalId + ".Stage", stageId);
                     // The deployment expandServerlessApi generated, as its stage names it.
                     generatedReferences.put(logicalId + ".Deployment", JsonNodes.asText(
@@ -259,6 +263,7 @@ class SamTransformProcessor {
                             invokedRoute(route.method(), route.path()), expandedResources));
         }
 
+        usagePlans.finish();
         deployments.finish();
         apiStageDependencies.keySet().removeIf(template.path("Resources")::has);
         apiStageDependencies.forEach((samStageId, stageIds) -> {

@@ -2208,8 +2208,13 @@ statements are preserved, including explicit denials; custom statements are appe
 without duplicates. The existing API Gateway resource-policy evaluator enforces the
 result, alongside any selected IAM or API-key requirements.
 
-Other resource-policy selectors, including IP and VPC lists, `Auth.UsagePlan`
-and external definitions are rejected. A resource-policy
+`Auth.UsagePlan` creates a
+[usage plan](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-api-apiusageplan.html)
+with an API key for the stage: with `PER_API` one named `<api-logical-id>UsagePlan` for this API, with `SHARED` one
+named `ServerlessUsagePlan` for all APIs that say so. When several of these set the same property, the last one in the
+template applies. `<api-logical-id>.UsagePlan`, `.ApiKey` and `.UsagePlanKey` refer to these resources.
+
+Other resource-policy selectors, including IP and VPC lists, and external definitions are rejected. A resource-policy
 merge also rejects a whole `DefinitionBody` or inline policy supplied as an intrinsic
 function, because generated sibling statements would otherwise be discarded during
 CloudFormation resolution. Intrinsics inside account lists and statements are preserved.
