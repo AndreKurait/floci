@@ -265,8 +265,6 @@ public class RuntimeApiServer {
      * {@code CONTAINER_STOPPED_PAYLOAD} on a later {@code enqueue} rejection.
      */
     private volatile byte[] fatalRuntimeErrorPayload;
-    /** Set under {@code lock} with {@code faulted}: the runtime process has exited, without Floci having stopped it. */
-    private volatile boolean runtimeExited;
 
     // Init-readiness barrier. ContainerLauncher launches extension binaries as detached `docker
     // exec`s and returns immediately, so without this the first invocation can reach the runtime
@@ -376,11 +374,6 @@ public class RuntimeApiServer {
      */
     public boolean isFaulted() {
         return faulted;
-    }
-
-    /** Whether the runtime process has exited by itself, without having reported an init error first. */
-    public boolean hasRuntimeExited() {
-        return runtimeExited;
     }
 
     /** Registers a one-shot failure signal, including a failure that preceded registration. */
@@ -1297,7 +1290,6 @@ public class RuntimeApiServer {
                 return;
             }
             faulted = true;
-            runtimeExited = true;
             initialization.completeExceptionally(new IllegalStateException("Lambda runtime exited: " + exitCode));
             // Retained for a possible later enqueue(): the invocation that would have hit this
             // container may not exist yet (see fatalRuntimeErrorPayload's doc), so this generic,

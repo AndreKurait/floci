@@ -585,10 +585,11 @@ public class LambdaExecutorService implements Resettable {
     }
 
     /**
-     * Runs one invocation. When the runtime exits before it takes the invocation, that gets one more environment. At a first
-     * start this is a failed Init phase, which Lambda repeats at the invocation: the runtimes' own client gives up when
-     * connecting to the Runtime API takes more than a second, which a busy Docker host can exceed. Later it is a runtime
-     * that died after the invocation before, which is not this caller's error.
+     * Runs one invocation. When its environment fails before the runtime takes the invocation, that gets one more. At a
+     * first start this is a failed Init phase, which Lambda repeats at the invocation, whether the runtime exited or it or
+     * an extension reported an error: the runtimes' own client gives up when connecting to the Runtime API takes more than
+     * a second, which a busy Docker host can exceed. Later it is a runtime that died after the invocation before, which is
+     * not this caller's error.
      */
     private InvokeResult executeSync(LambdaFunction fn, byte[] payload, String requestId,
                                      String clientContext, String invokedQualifier,
@@ -596,14 +597,14 @@ public class LambdaExecutorService implements Resettable {
                                      ContainerHandle provisioned) {
         Run run = runOnce(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail, provisioned);
         if (run.notTaken() && provisioned == null) {
-            LOG.warnv("The runtime of function {0} exited before it took the invocation; starting it once more",
+            LOG.warnv("The environment of function {0} failed before it took the invocation; starting one more",
                     fn.getFunctionName());
             run = runOnce(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail, null);
         }
         return run.result();
     }
 
-    /** One environment's answer; {@code notTaken} when its runtime exited before it took the invocation. */
+    /** One environment's answer; {@code notTaken} when it failed before its runtime took the invocation. */
     private record Run(InvokeResult result, boolean notTaken) {
         private Run(InvokeResult result) {
             this(result, false);
@@ -648,7 +649,7 @@ public class LambdaExecutorService implements Resettable {
 
             includeLogTail(result, handle, logs);
             warmPool.release(handle);
-            return new Run(result, runtimeApiServer.hasRuntimeExited() && !invocation.getDispatchedFuture().isDone());
+            return new Run(result, runtimeApiServer.isFaulted() && !invocation.getDispatchedFuture().isDone());
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
