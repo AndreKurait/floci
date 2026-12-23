@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecr;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
@@ -65,10 +66,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class EcrService implements ResourceProvider, Resettable {
+public class EcrService implements ResourceProvider, Resettable, AccountPurgeable {
 
     /**
      * A private ECR registry host in any partition, {@code <account>.dkr.ecr.<region>.<dnsSuffix>},
@@ -144,6 +146,9 @@ public class EcrService implements ResourceProvider, Resettable {
     // What each repository's manifests say about manifest lists and subjects, by digest: a manifest's content never
     // changes, so the sweep reads only the manifests it has not read before.
     private final Map<String, Map<String, ManifestReferences>> manifestReferences = new ConcurrentHashMap<>();
+
+    /** The closed accounts whose images are gone, so that trying the purge again does not start the registry again. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     private record LifecycleEvaluation(String policyText, Instant evaluatedAt) {}
 
@@ -3084,6 +3089,82 @@ public class EcrService implements ResourceProvider, Resettable {
         }
         lifecycleEvaluations.clear();
         manifestReferences.clear();
+        purgedAccounts.clear();
+    }
+
+    /**
+     * Deletes the account's images from the registry, which would otherwise bring their repositories back as it next
+     * starts, and forgets its open uploads, unwritten push times and lifecycle evaluations.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (!purgedAccounts.contains(accountId)) {
+            purgeImages(accountId);
+            purgedAccounts.add(accountId);
+        }
+        layerUploads.forget(repositoryKey -> isIn(accountId, repositoryKey));
+        synchronized (imageMetaStore) {
+            pendingImagePushes.keySet().removeIf(imageKey -> isIn(accountId, imageKey));
+        }
+        lifecycleEvaluations.keySet().removeIf(repositoryKey -> isIn(accountId, repositoryKey));
+    }
+
+    private void purgeImages(String accountId) {
+        List<AccountAwareStorageBackend.AccountEntry<Repository>> owned =
+                repositories(repositoryKey -> isIn(accountId, repositoryKey));
+        // With the registry not started and no push recorded there is nothing to delete, so none is started for it:
+        // Floci may have no Docker to start it with.
+        if (owned.isEmpty() || isDisabled() || (!registryManager.isStarted() && !hasPushedImages(accountId))) {
+            return;
+        }
+        requireRegistry();
+        AccountPurgeable.purgeEach(owned, row -> purgeImages(accountId, row.key(), row.value()));
+        synchronized (creationPruneGate) {
+            synchronized (registryManager) {
+                if (repositories(repositoryKey -> !isIn(accountId, repositoryKey)).isEmpty()) {
+                    registryManager.pruneStorage();
+                }
+            }
+        }
+    }
+
+    private List<AccountAwareStorageBackend.AccountEntry<Repository>> repositories(Predicate<String> keyFilter) {
+        return AccountAwareStorageBackend.entriesInEveryAccount(repoStore, regionResolver.getDefaultAccountId(),
+                keyFilter);
+    }
+
+    private void purgeImages(String accountId, String repositoryKey, Repository repository) {
+        String region = repositoryKey.substring(0, repositoryKey.indexOf("::"));
+        lockLifecycle(repositoryKey);
+        try {
+            String physical = resolveRegistryRepoNameStrict(accountId, region, repository.getRepositoryName());
+            lockRepositoryWrites(physical);
+            try {
+                registryManager.deleteRepositoryStorageByInternalName(physical);
+            } finally {
+                unlockRepositoryWrites(physical);
+            }
+            repositoryWrites.remove(physical);
+            manifestReferences.remove(physical);
+        } catch (Exception e) {
+            throw registryFailure(repository.getRepositoryName(), e);
+        } finally {
+            unlockLifecycle(repositoryKey);
+        }
+    }
+
+    private boolean hasPushedImages(String accountId) {
+        synchronized (imageMetaStore) {
+            return pendingImagePushes.keySet().stream().anyMatch(imageKey -> isIn(accountId, imageKey))
+                    || !AccountAwareStorageBackend.valuesInEveryAccount(imageMetaStore,
+                            imageKey -> isIn(accountId, imageKey)).isEmpty();
+        }
+    }
+
+    /** Whether a repository's or an image's key, {@code region::account::repository...}, names the account. */
+    private static boolean isIn(String accountId, String key) {
+        String[] scope = key.split("::", 3);
+        return scope.length == 3 && accountId.equals(scope[1]);
     }
 
     private static String imageMetaKey(String region, String account, String repoName, String digest) {

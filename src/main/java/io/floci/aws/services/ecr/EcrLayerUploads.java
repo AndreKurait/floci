@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The layer uploads opened by {@code InitiateLayerUpload}, each tied to the {@code registry:2}
@@ -112,6 +113,11 @@ class EcrLayerUploads {
 
     void close(String uploadId) {
         sessions.remove(uploadId);
+    }
+
+    /** Forgets the open uploads of the repositories {@code scopes} accepts, whose registry storage was deleted. */
+    void forget(Predicate<String> scopes) {
+        sessions.values().removeIf(session -> scopes.test(session.scope));
     }
 
     private static boolean idle(Session session, Instant now) {

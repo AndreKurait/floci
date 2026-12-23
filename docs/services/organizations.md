@@ -100,6 +100,7 @@ call `LeaveOrganization`. An account in no organization gets
 - Floci also ends what the account still has running in these services:
     - Aurora DSQL: the databases and roles of its clusters
     - DMS: replication tasks
+    - ECR: the images its repositories hold in the registry
     - ECS: tasks, service deployments and ECS Exec sessions
     - ElastiCache: cache nodes and serverless caches
     - Elastic Load Balancing: listeners, health checks and load balancer nodes
