@@ -1992,8 +1992,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     ? resolveResourcePolicies(ctx, policyScope, operationAction, resource)
                     : ResourcePolicyProviders.policiesFor(resourcePolicyProviders, policyScope, action,
                             operationAction, resource);
-            String resourceOwnerAccountId = resourceOwner(policyScope, action, resourcePolicies, resource,
-                    accountId);
+            boolean ownedByCaller = arnBuilder.ownedByCaller(policyScope, action, resource, accountId);
+            String resourceOwnerAccountId = resourceOwner(ownedByCaller, policyScope, action, resourcePolicies,
+                    resource, accountId);
             List<String> policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
@@ -2103,6 +2104,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 if (resourcePolicyDecision == ResourcePolicyDecision.NEUTRAL
                         && resourcePolicies.stream().anyMatch(ResourcePolicyProvider.ResourcePolicy::grantRequired)) {
                     resourcePolicyDecision = ResourcePolicyDecision.EXPLICIT_DENY;
+                }
+                if (ownedByCaller) {
+                    resourcePolicyDecision = withoutAnotherAccountsAllow(resourcePolicyDecision);
                 }
                 DecisionRecord decided = withEndpointPolicy(evaluator.explain(
                         caller, resourcePolicyDecision, accountRelationship, action, resource, effectiveContext),
@@ -3499,11 +3503,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * caller, an SSM document another account owns), as {@link StoredResourceArns#reachedInItsAccount} looks it up:
      * that account has no policy to judge the request by, its service sharing the resource by its own means, so the
      * request is judged within the caller's account and the handler answers whether it was shared. So is a request on
-     * what the caller's account owns under another account's ARN ({@link StoredResourceArns#ownedByCaller}).
+     * what the caller's account owns under another account's ARN ({@code ownedByCaller}, as
+     * {@link StoredResourceArns#ownedByCaller} answers), where the policy the ARN's account holds is another
+     * account's, which {@link #withoutAnotherAccountsAllow} leaves to refuse.
      */
-    private String resourceOwner(String namespace, String action, List<ResourcePolicyProvider.ResourcePolicy> policies,
-                                 String resource, String accountId) {
-        if (arnBuilder.ownedByCaller(namespace, action, resource, accountId)) {
+    private String resourceOwner(boolean ownedByCaller, String namespace, String action,
+                                 List<ResourcePolicyProvider.ResourcePolicy> policies, String resource,
+                                 String accountId) {
+        if (ownedByCaller) {
             return accountId;
         }
         boolean noPolicy = policies.stream().map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
@@ -3511,6 +3518,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return noPolicy && ResourcePolicyRequirements.givenByNoPolicy(action, resource)
                 && arnBuilder.reachedInItsAccount(namespace, resource, accountId)
                 ? null : ResourcePolicyProviders.ownerAccount(policies, resource);
+    }
+
+    /**
+     * {@code decision} of the policy of a resource the caller's account owns under another account's ARN
+     * ({@link StoredResourceArns#ownedByCaller}), as it counts there: the caller's own policies decide the request,
+     * and the policy belongs to the account of the ARN, so it is another account's, whose Allow for a user grants
+     * nothing without the user's own ({@link ResourcePolicyDecision#ALLOW_DIRECT} would pass even its boundary) and
+     * whose Deny still refuses.
+     */
+    private static ResourcePolicyDecision withoutAnotherAccountsAllow(ResourcePolicyDecision decision) {
+        return decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
+                ? ResourcePolicyDecision.NEUTRAL : decision;
     }
 
     /** The connection the request being checked arrived on, or null for a check made off a request. */
@@ -3688,6 +3707,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String effectiveOwnerAccountId = resourceOwnerAccountId;
         List<String> policyDocs = providedPolicyDocuments;
         boolean resourceGrantRequired = false;
+        boolean ownedByCaller = false;
         if (effectiveDecision == null && providedPolicyDocuments == null) {
             // Resource policies belong to the service that owns the resource, which is the action's
             // service, not whichever service the caller signed for. filter() picks them by the route's
@@ -3698,8 +3718,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     resourcePolicyProviders, resourcePolicyScope, action, operationAction, resource);
             resourceGrantRequired = resourcePolicies.stream()
                     .anyMatch(ResourcePolicyProvider.ResourcePolicy::grantRequired);
-            effectiveOwnerAccountId = resourceOwner(resourcePolicyScope, action, resourcePolicies, resource,
-                    accountId);
+            ownedByCaller = arnBuilder.ownedByCaller(resourcePolicyScope, action, resource, accountId);
+            effectiveOwnerAccountId = resourceOwner(ownedByCaller, resourcePolicyScope, action, resourcePolicies,
+                    resource, accountId);
             policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
@@ -3724,6 +3745,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 : ResourceAccountRelationship.CROSS_ACCOUNT;
         if (resourceGrantRequired && effectiveDecision == ResourcePolicyDecision.NEUTRAL) {
             effectiveDecision = ResourcePolicyDecision.EXPLICIT_DENY;
+        }
+        if (ownedByCaller) {
+            effectiveDecision = withoutAnotherAccountsAllow(effectiveDecision);
         }
         return new Decided(withEndpointPolicy(evaluator.explain(caller.context(), effectiveDecision,
                 accountRelationship, action, resource, effectiveContext), routedConnection, principal, action,

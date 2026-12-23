@@ -193,7 +193,9 @@ That policy gives only the actions the Organizations User Guide lists for a dele
 handshake's recipient accepts or declines it on its own policies alone, whatever the policy grants.
 The account an invitation names describes it on its own policies alone too, the root of that account
 allowed and an IAM identity by what it grants, as it is a party to the handshake beside the management
-account that sent it. Any other account describing a handshake, a member of the organization included,
+account that sent it. The organization's resource policy is another account's policy there: its Allow for
+an IAM identity of the invited account grants nothing without the identity's own grant, and a Deny in it
+refuses the identity. Any other account describing a handshake, a member of the organization included,
 is judged across accounts like any other request on the organization's resources, the resource policy
 deciding beside its own. `TagResource`, `UntagResource` and `ListTagsForResource`, and the calls naming a
 parent or a target by its id (`ListChildren`, `ListPoliciesForTarget`), are checked on `*`, and
