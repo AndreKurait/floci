@@ -712,6 +712,27 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     /**
+     * A role under a path, given by its name, is the role IAM holds under that name: the task definition keeps its
+     * ARN with the path, which is what a Deny of the role, or the credentials the task is to get, are read against.
+     */
+    @Test
+    void aTaskRoleGivenByItsNameIsKeptAsTheArnIamHoldsItUnder() {
+        String taskRole = role("/team/", "ecs-path");
+        User user = user("passrole-ecs-path");
+        String family = "passrole-path-" + suffix();
+        user.policy(allow("ecs:RegisterTaskDefinition", "*") + "," + passRole(taskRole, ECS_TASKS));
+
+        user.ecs("RegisterTaskDefinition").body(taskDefinition(family, roleName(taskRole), null)).post("/").then()
+                .statusCode(200).body("taskDefinition.taskRoleArn", equalTo(taskRole));
+        deregisterLater(family + ":1");
+
+        admin("ecs").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "AmazonEC2ContainerServiceV20141113.DescribeTaskDefinition")
+                .body("{\"taskDefinition\":\"" + family + ":1\"}").post("/").then().statusCode(200)
+                .body("taskDefinition.taskRoleArn", equalTo(taskRole));
+    }
+
+    /**
      * "You can only use the PassRole permission to pass an IAM role to a service that shares the same AWS account":
      * a role of another account is refused whatever the caller's policy grants, and the same grant passes the
      * caller's own. It is refused because no resource-based policy can allow iam:PassRole on another account's role:
