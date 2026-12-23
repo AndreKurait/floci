@@ -109,6 +109,7 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -1068,6 +1069,7 @@ public class IamConditionContextResolver {
             case "memorydb" -> memoryDbParameterGroupConditions(action, ctx);
             case "redshift" -> redshiftConditionContext(action, ctx);
             case "states" -> stepFunctionsConditionContext(action, ctx);
+            case "cloudwatch" -> metricConditionContext(action, ctx);
             default -> null;
         });
         Map<String, List<String>> modeled = withApiConditions(
@@ -2197,6 +2199,30 @@ public class IamConditionContextResolver {
         return placedValues(values.apply(placed.place()), id -> RequestResources.idArn(placed.namespace(),
                 placed.type(), id, partition, region, accountId)).stream()
                 .filter(value -> !value.isBlank()).distinct().toList();
+    }
+
+    /**
+     * The {@link MetricConditionKeys} of the metric a CloudWatch request names, where the operator set their prefix. Each
+     * metric of a PutMetricData is authorized on its own: the first's keys are the request's, and the others' are kept
+     * for {@link #entryContexts}.
+     */
+    private Map<String, List<String>> metricConditionContext(String action, ContainerRequestContext ctx) {
+        String prefix = MetricConditionKeys.has(action)
+                ? config.services().cloudwatchmetrics().metricConditionKeyPrefix().orElse(null) : null;
+        if (prefix == null) {
+            return null;
+        }
+        List<Map<String, List<String>>> metrics = (IamActionRegistry.isQueryRequest(ctx)
+                ? MetricConditionKeys.ofForm(prefix, action, formParameters(ctx))
+                : MetricConditionKeys.ofBody(prefix, action, PassedRoles.jsonBody(ctx))).stream().distinct().toList();
+        if (metrics.isEmpty()) {
+            return null;
+        }
+        if (metrics.size() > 1) {
+            Set<String> keys = metrics.stream().flatMap(metric -> metric.keySet().stream()).collect(Collectors.toSet());
+            ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(keys, metrics));
+        }
+        return metrics.getFirst();
     }
 
     /** The keys read from each entry's fields and every entry's own reading, as a request's are kept on it. */
