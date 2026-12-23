@@ -3138,6 +3138,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (imageRegistryLock) {
             purgedAccounts.add(accountId);
         }
+        // The endpoints whose network is still being removed are the account's, so they go with it.
+        synchronized (deletingVpcEndpoints) {
+            deletingVpcEndpoints.keySet().removeIf(key -> key.startsWith(accountId + "::"));
+            removingVpcEndpoints.keySet().removeIf(key -> key.startsWith(accountId + "::"));
+        }
         purgeInstances(accountId);
         AccountPurgeable.purgeEach(List.<Consumer<String>>of(this::purgeEbsData, this::purgeCapturedImages,
                 this::purgeRouters), purge -> purge.accept(accountId));
@@ -13647,7 +13652,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Removes the PrivateLink frontends and the packet routes of endpoints that are out of the stores. When that fails
      * they come back in state {@code failed}, so that they can be deleted again, but not at the shutdown, which removes
-     * the rest.
+     * the rest, nor into an account that is purged.
      */
     private void removeFromNetwork(String region, List<VpcEndpoint> endpoints) {
         if (endpoints.isEmpty()) {
@@ -13662,7 +13667,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .toList());
             endpoints.forEach(endpoint -> endpoint.setState("deleted"));
         } catch (RuntimeException failure) {
-            for (VpcEndpoint endpoint : shuttingDown.get() ? List.<VpcEndpoint>of() : endpoints) {
+            // Not into an account that is purged: its stores are wiped once the purge is done, and what is put back
+            // after that stays there. The purge marks the account before it wipes, so the first check catches a purge
+            // under way and the second one that starts while the endpoint is put back.
+            String account = callerAccountId();
+            for (VpcEndpoint endpoint : shuttingDown.get() || purgedAccounts.contains(account)
+                    ? List.<VpcEndpoint>of() : endpoints) {
                 endpoint.setState("failed");
                 if (!endpoint.getTags().isEmpty()) {
                     putTags(region, endpoint.getVpcEndpointId(), new ArrayList<>(endpoint.getTags()));
@@ -13671,6 +13681,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
                     deletingVpcEndpoints.remove(containerKey(region, endpoint.getVpcEndpointId()));
                     removingVpcEndpoints.remove(containerKey(region, endpoint.getVpcEndpointId()));
+                }
+                if (purgedAccounts.contains(account)) {
+                    vpcEndpoints.delete(key(region, endpoint.getVpcEndpointId()));
+                    removeTags(region, endpoint.getVpcEndpointId());
                 }
             }
             throw failure;

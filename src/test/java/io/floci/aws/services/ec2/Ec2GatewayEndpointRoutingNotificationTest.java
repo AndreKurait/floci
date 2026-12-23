@@ -210,6 +210,32 @@ class Ec2GatewayEndpointRoutingNotificationTest {
                 List.of()).getPrivateIpAddress());
     }
 
+    /**
+     * Catches: an endpoint, and its tags, put back into an account that is purged while its network was being
+     * removed, when that fails afterwards. The stores of a purged account are wiped, so nothing is left to remove it.
+     */
+    @Test
+    void anEndpointWhoseNetworkRemovalFailsAfterItsAccountIsPurgedIsNotPutBack() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String id = taggedEndpoint(service);
+        HeldRoutes held = new HeldRoutes(routing, true);
+        try {
+            service.startVpcEndpointDeletion(REGION, List.of(id));
+            held.awaitPass();
+
+            service.purgeAccount(ACCOUNT);
+
+            assertEquals(List.of(), service.describeVpcEndpoints(REGION, List.of(), List.of()),
+                    "the purge leaves nothing of the account's endpoints");
+        } finally {
+            held.release();
+        }
+        await().during(500, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS).until(() ->
+                service.describeVpcEndpoints(REGION, List.of(), List.of()).isEmpty()
+                        && service.resourceTags(ACCOUNT, REGION, id).isEmpty());
+    }
+
     private static String interfaceEndpoint(Ec2Service service, String vpc, String subnet) {
         return service.createVpcEndpoint(REGION, vpc, "com.amazonaws." + REGION + ".inspector-scan", "Interface",
                 List.of(), List.of(subnet), List.of(), true, null, List.of()).getVpcEndpointId();
@@ -386,15 +412,25 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         return service;
     }
 
-    /** Makes a pass over the packet routes wait: it has started once {@link #awaitPass} returns, and ends at release. */
+    /**
+     * Makes a pass over the packet routes wait: it has started once {@link #awaitPass} returns, and ends at release,
+     * with a failure when it was made to fail.
+     */
     private static final class HeldRoutes {
         private final CountDownLatch passing = new CountDownLatch(1);
         private final CountDownLatch released = new CountDownLatch(1);
 
         HeldRoutes(VpcRoutingManager routing) {
+            this(routing, false);
+        }
+
+        HeldRoutes(VpcRoutingManager routing, boolean failing) {
             doAnswer(invocation -> {
                 passing.countDown();
                 assertTrue(released.await(10, TimeUnit.SECONDS));
+                if (failing) {
+                    throw new IllegalStateException("Docker is busy");
+                }
                 return null;
             }).when(routing).reconcile();
         }
