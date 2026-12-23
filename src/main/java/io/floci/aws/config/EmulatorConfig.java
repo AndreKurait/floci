@@ -3716,6 +3716,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean allowStubUnsupportedResourceTypes();
 
         /**
+         * The resource types still stubbed with {@link #allowStubUnsupportedResourceTypes} off, such as
+         * {@code AWS::Fake::Thing}, so a pipeline that fails on every type it never got can pass over the few it
+         * does without. Case-sensitive, as CloudFormation's type names are. A type Floci provisions is provisioned.
+         * Env: FLOCI_SERVICES_CLOUDFORMATION_STUBBED_RESOURCE_TYPES
+         */
+        Optional<List<String>> stubbedResourceTypes();
+
+        /**
          * Whether a stack may create or update a resource whose template sets a property Floci
          * accepts and does not apply, one listed in {@code cloudformation/writable-property-gaps.tsv}.
          *
