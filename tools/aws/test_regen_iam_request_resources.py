@@ -3452,6 +3452,40 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {}
 
 
+def test_a_record_key_listed_on_each_action_on_a_type_is_the_type_s_and_read_from_the_operation_its_source_names(
+        monkeypatch, tmp_path):
+    source = tmp_path / "records.json"
+    entry = {"key": "svc:creatorAccount", "operation": "DescribeRule", "member": "CreatedBy"}
+    source.write_text(json.dumps({"records": [entry]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "records", "member")})
+    created = {"type": "structure", "members": {"CreatedBy": {"shape": "String"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {
+        "operations": {"DescribeRule": {"output": {"shape": "DescribeRuleResponse"}},
+                       "DescribeSource": {"output": {"shape": "DescribeSourceResponse"}}},
+        "shapes": {"DescribeRuleResponse": created, "DescribeSourceResponse": created, "String": {"type": "string"}}}})
+    kinds = ("rule", "bus", "lone")
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": kind, "ARNFormats": [f"arn:${{Partition}}:svc:${{Region}}:${{Account}}:{kind}/${{Name}}"],
+         "ConditionKeys": ["aws:ResourceTag/${TagKey}"]} for kind in kinds], "Actions": [
+        {"Name": "DescribeRule", "ActionConditionKeys": ["svc:creatorAccount"], "Resources": [{"Name": "rule"}]},
+        {"Name": "TagResource", "ActionConditionKeys": ["svc:creatorAccount", "aws:TagKeys"],
+         "Resources": [{"Name": "rule"}, {"Name": "bus"}]},
+        {"Name": "DescribeBus", "Resources": [{"Name": "bus"}]}]}
+    # The bus has an action without the key, and nothing acts on the last type.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"rule": {
+        "svc:creatorAccount": {"member": "CreatedBy"}}}}
+    del entry["operation"]
+    source.write_text(json.dumps({"records": [entry]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="no one record of svc's rule holding CreatedBy"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+
+
+def test_the_vendored_table_reads_a_rule_s_creator_from_its_record():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]["events"]
+    assert keys == {kind: {"events:creatorAccount": {"member": "CreatedBy"}}
+                    for kind in ("rule-on-custom-event-bus", "rule-on-default-event-bus")}
+
+
 def test_a_record_key_namespace_with_no_shape_named_after_its_type_reads_the_one_output_record_holding_its_members(
         monkeypatch, tmp_path):
     source = tmp_path / "properties.json"

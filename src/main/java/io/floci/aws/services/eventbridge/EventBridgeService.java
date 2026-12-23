@@ -601,6 +601,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (rule.getCreatedAt() == null) {
                 rule.setCreatedAt(clock.instant());
             }
+            if (stored.isEmpty()) {
+                rule.setCreatedBy(regionResolver.getAccountId());
+            }
             ruleStore.put(key, rule);
         }
 
@@ -2237,6 +2240,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return ruleStore.get(key).filter(rule -> busName.equals(rule.getEventBusName()));
     }
 
+    /** The account that created the rule, its own for one stored before the creator was kept. */
+    static String creatorOf(Rule rule) {
+        return rule.getCreatedBy() != null ? rule.getCreatedBy()
+                : AwsArnUtils.accountOrDefault(rule.getArn(), rule.getAccountId());
+    }
+
     private static boolean isRuleKeyOfBus(String key, String rulePrefix) {
         return key.startsWith(rulePrefix) && key.indexOf('/', rulePrefix.length()) < 0;
     }
@@ -2534,17 +2543,26 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     /**
-     * The secret a connection stored under {@code arn}, in the account and Region the ARN names, keeps its
-     * credentials in, for {@code SecretArn} as botocore names that member of {@code DescribeConnection}'s output;
-     * empty for any other member or an ARN naming no connection held under that whole ARN. A connection the default
+     * What a resource stored in the account and Region {@code arn} names records in {@code member}, as botocore names
+     * it: the account that created a rule, for {@code CreatedBy} of {@code DescribeRule}'s output, and the secret a
+     * connection held under that whole ARN keeps its credentials in, for {@code SecretArn} of
+     * {@code DescribeConnection}'s. Empty for any other member or an ARN naming neither. A connection the default
      * account saved before stores kept accounts apart is found where it is, as the HTTP call that uses it finds it.
      */
     @Override
     public Optional<String> recorded(String arn, String member) {
-        if (!"SecretArn".equals(member) || !AwsArnUtils.isArnFor(arn, "events")) {
+        if (!AwsArnUtils.isArnFor(arn, "events")) {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if ("CreatedBy".equals(member) && parsed.resource().startsWith(EventBridgeResourceType.RULE.prefix())) {
+            RuleRef ref = parseRuleResource(parsed.resource());
+            return getInAccount(ruleStore, parsed.accountId(), ruleKey(parsed.region(), ref.busName(), ref.ruleName()))
+                    .map(EventBridgeService::creatorOf);
+        }
+        if (!"SecretArn".equals(member)) {
+            return Optional.empty();
+        }
         return connectionNamedBy(arn, parsed.region(), parsed.accountId())
                 .map(Connection::getSecretArn)
                 .filter(secret -> !secret.isBlank());

@@ -101,7 +101,9 @@ final class RequestConditionKeys {
 
     /**
      * The keys {@code action} takes that hold the caller's account, read from no member: the Service Authorization
-     * Reference gives {@code kms:CallerAccount} as "based on the AWS account ID of the caller". Empty when none.
+     * Reference gives {@code kms:CallerAccount} as "based on the AWS account ID of the caller", and the EventBridge
+     * user guide {@code events:creatorAccount} as "the account ID for the account that created the rule", the
+     * caller's on the {@code PutRule} creating one. Empty when none.
      */
     static List<String> callerAccountKeys(String action) {
         List<String> keys = new ArrayList<>();

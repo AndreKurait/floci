@@ -1304,6 +1304,7 @@
       "events:PolicyName"
     ],
     "events:PutRule": [
+      "events:creatorAccount",
       "events:detail-type",
       "events:detail.eventTypeCode",
       "events:detail.service",
@@ -4058,6 +4059,9 @@
     ],
     "events:TargetArn": [
       "ArrayOfARN"
+    ],
+    "events:creatorAccount": [
+      "String"
     ],
     "events:detail-type": [
       "ArrayOfString"
@@ -15416,6 +15420,7 @@
     "wafv2:PutLoggingConfiguration": "json"
   },
   "callerAccountKeys": [
+    "events:creatorAccount",
     "kms:CallerAccount"
   ],
   "memberDefaults": {

@@ -484,8 +484,10 @@ def vendored_service(namespace: str) -> dict:
     `{guardrailIdentifier}:{guardrailVersion}`, the identifier alone for `DRAFT`. The page gives what a request carries,
     so a key is read from an action's request only where the reference lists it on that action, not only on a resource
     type, whose key is the stored resource's value (`vendored`), or where the page names the action's operation for it:
-    SES's guide gives CreateIngressPoint the type it selects, a key the reference lists on the ingress point. A key the page gives the caller's account is read from
-    no member (`caller`), nor is one it gives the key of each pair another key holds the key and value of (`keysOf`),
+    SES's guide gives CreateIngressPoint the type it selects, a key the reference lists on the ingress point. A key the
+    page gives the caller's account, on the operations it names for it where it names them (EventBridge's
+    `events:creatorAccount`, the account creating the rule, on PutRule), is read from no member (`caller`), nor is one
+    it gives the key of each pair another key holds the key and value of (`keysOf`),
     which is read from that key's members, its variable's name in place of its value. A key the page gives the name of
     each of some members the request has (`names`) is read from the structure holding them; one holding a name a member
     gives by name or by ARN takes the start of the name (`prefixes`); and one the page gives a value when the request
@@ -568,6 +570,8 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             continue
         if entry.get("callerAccount"):
             caller.append(entry["key"])
+            if "operations" in entry:
+                operations[entry["key"]] = frozenset(entry["operations"])
             continue
         if "since" in entry:
             readings["since"][entry["key"]] = {"since": entry["since"], "unit": entry["unit"],
@@ -790,7 +794,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
             if member is not None and (not types.get(key.lower()) or not types[key.lower()] <= BOOLEAN_KEY_TYPES
                                        or named_type(name, member, models or {}) == "boolean"):
                 keys.add(key)
-        keys |= {key for key in service["caller"] if key in own}
+        keys |= {key for key in service["caller"]
+                 if key in own and action["Name"] in service["operations"].get(key, (action["Name"],))}
         keys |= {key for key, paired in service["keysOf"].items() if key in own and paired in keys}
         keys |= {key for key in service["names"] if key in own and action["Name"] in service["operations"][key]}
         keys |= {key for key in service["qualifiers"] if key in own and action["Name"] in service["operations"][key]}

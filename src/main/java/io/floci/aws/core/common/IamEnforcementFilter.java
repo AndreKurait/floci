@@ -1618,6 +1618,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         List<String> sharedKeys = entry == null ? List.of() : entry.sharedKeys().getOrDefault(tagAction, List.of());
+        List<String> accountKeys = RequestConditionKeys.callerAccountKeys(action);
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
                 requestPartition(), region, accountId)) {
             Map<String, List<String>> context = new HashMap<>(check.context());
@@ -1627,6 +1628,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             for (String key : sharedKeys) {
                 List<String> values = requestContext == null ? null : requestContext.get(key);
+                if (values == null && accountKeys.contains(key)) {
+                    values = List.of(accountId);
+                }
                 if (values != null) {
                     context.putIfAbsent(key, values);
                 }

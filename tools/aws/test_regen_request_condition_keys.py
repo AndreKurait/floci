@@ -144,7 +144,7 @@ def test_a_key_a_page_gives_the_caller_s_account_or_the_key_of_each_pair_is_read
 
 def test_the_vendored_table_reads_the_kms_caller_s_account_and_the_key_of_each_encryption_context_pair():
     document = json.loads(OUTPUT.read_text())
-    assert document["callerAccountKeys"] == ["kms:CallerAccount"]
+    assert document["callerAccountKeys"] == ["events:creatorAccount", "kms:CallerAccount"]
     assert "kms:CallerAccount" in document["actions"]["kms:Decrypt"]
     # The caller's account is no member's.
     assert "kms:CallerAccount" not in document["members"].get("kms:DescribeKey", {})
@@ -153,6 +153,24 @@ def test_the_vendored_table_reads_the_kms_caller_s_account_and_the_key_of_each_e
         read = document["members"][f"kms:{operation}"]
         assert read["kms:EncryptionContextKeys"] == read["kms:EncryptionContext:${EncryptionContextKey}"] == [
             "EncryptionContext.*()"]
+
+
+def test_a_key_a_page_gives_the_caller_s_account_on_one_operation_is_taken_on_no_other(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "events:creatorAccount", "callerAccount": True, "operations": ["PutRule"]}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "events", [{"model": "events", "source": page}])
+    monkeypatch.setitem(r.SERVICES, "events", r.vendored_service("events"))
+    reference = {"Name": "events", "Resources": [{"Name": "rule"}], "Actions": [
+        {"Name": name, "ActionConditionKeys": ["events:creatorAccount"], "Resources": [{"Name": "rule"}]}
+        for name in ("DeleteRule", "PutRule")]}
+    assert action_keys("events", reference, {"events": EVENTS}) == {"events:PutRule": ["events:creatorAccount"]}
+
+
+def test_the_vendored_table_gives_the_creator_of_a_rule_to_the_operation_creating_it_alone():
+    actions = json.loads(OUTPUT.read_text())["actions"]
+    assert [action for action, keys in actions.items() if "events:creatorAccount" in keys] == ["events:PutRule"]
 
 
 def test_a_map_s_key_a_request_names_nowhere_is_read_from_its_maps_of_that_shape():

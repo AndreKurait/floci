@@ -40,8 +40,22 @@ classic API conditions PutEvents on both:
 
 So each key the table supplies on PutEvents, whose value is a field of the event in words ("The event's detail type"),
 and that the example policy conditions PutEvents on, is read from the member named as those words are, joined
-(`DetailType`), with the table's row and the example's sentence copied as they stand. Nothing in the output is written
-by hand; regen_request_condition_keys.py reads it to give the table those members.
+(`DetailType`), with the table's row and the example's sentence copied as they stand.
+
+The reference gives the operations on a rule `events:creatorAccount`, which no request carries. The guide's table says
+the account it holds, and DescribeRule's reference page the member of the rule holding it, for a rule another account
+put on the bus too:
+
+    events:creatorAccount   For creatorAccount, use the account ID for the account that created the rule.
+
+    CreatedBy   The account ID of the user that created the rule. If you use PutRule to put a rule on an event bus in
+                another account, ... the value for CreatedBy is the account ID as the account that created the rule ...
+
+    https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_DescribeRule.html
+
+So the key is read from that member of the rule a request names (`records`), and is the caller's account on the PutRule
+that creates one. Nothing in the output is written by hand; regen_request_condition_keys.py reads it to give the table
+those members, and regen_iam_request_resources.py to give it the rule's.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_eventbridge_conditions.py           # rewrite the vendored file from the page
@@ -63,8 +77,9 @@ PAGE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-conditio
 ACCESS_PAGE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-access-actions.html"
 EXAMPLE_PAGE = ("https://docs.aws.amazon.com/eventbridge/latest/userguide/"
                 "eb-event-bus-example-policy-cross-account-custom-bus-source.html")
+RULE_PAGE = "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_DescribeRule.html"
 # The pages `stale` takes, in its order.
-PAGES = (PAGE, ACCESS_PAGE, EXAMPLE_PAGE)
+PAGES = (PAGE, ACCESS_PAGE, EXAMPLE_PAGE, RULE_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/eventbridge-condition-keys.json"
 
@@ -91,6 +106,14 @@ PUBLISHED_RE = re.compile(r"^The event's (?P<words>[a-z]+(?: [a-z]+)*)(?:,|$)")
 PUBLISHES_RE = re.compile(r"\bThe following example policy grants\b.*?\bpublish events\b.*?"
                           r"\bonly for events with\b.*?\.(?=\s|$)")
 ACCESS_HEADER = ["Condition key", "Value", "Supplied on"]
+# The key holding the account that created a rule, the operation creating one, the one describing it, and the member
+# of the rule that one's page gives the account at.
+CREATES = "PutRule"
+DESCRIBES = "DescribeRule"
+CREATOR_RE = re.compile(r"\buse the account ID for the account that created the rule\.")
+CREATED_BY_RE = re.compile(r"\b(?P<member>[A-Z]\w+) The account ID of the user that created the rule\."
+                           r".*?\bthe value for (?P=member) is the account ID as the account that created the rule"
+                           r" in the other account\.")
 
 
 def text(fragment: str) -> str:
@@ -162,6 +185,20 @@ def published_keys(access: str, example: str) -> list[dict]:
     return keys
 
 
+def creator_keys(page: str, rule: str) -> tuple[dict, dict]:
+    """The key whose row gives it the account that created a rule: the caller's on the operation creating one, and the
+    member of the rule DescribeRule's page says holds that account."""
+    rows = [(key, row) for key, row in key_rows(page) if CREATOR_RE.search(row)]
+    said = CREATED_BY_RE.search(text(body(rule)))
+    if len(rows) != 1 or said is None:
+        raise ValueError(f"{PAGE} gives {len(rows)} keys the account that created the rule, and {RULE_PAGE} "
+                         f"{'a' if said else 'no'} member holding it: their layout changed")
+    key, row = rows[0]
+    return ({"key": key, "callerAccount": True, "operations": [CREATES], "row": row},
+            {"key": key, "operation": DESCRIBES, "member": said.group("member"), "row": row,
+             "says": [said.group(0)]})
+
+
 def build(fetch) -> dict:
     page = fetch(PAGE)
     content = text(body(page))
@@ -182,6 +219,7 @@ def build(fetch) -> dict:
     if not keys:
         raise ValueError(f"{PAGE} names no key's member: its layout changed")
     keys += published_keys(fetch(ACCESS_PAGE), fetch(EXAMPLE_PAGE))
+    created, record = creator_keys(page, fetch(RULE_PAGE))
     return {
         "_source": {
             "page": PAGE,
@@ -193,9 +231,12 @@ def build(fetch) -> dict:
                     "Targets[].Arn, with the row and the page's sentences saying so, copied as they stand; and each "
                     "key the Custom Event Bus's table supplies on PutEvents as a field of the event in words, which "
                     "the example policy for a custom bus conditions PutEvents on, read from the member named as the "
-                    "words are, joined, with the row and the example's sentence copied as they stand.",
+                    "words are, joined, with the row and the example's sentence copied as they stand. The key whose "
+                    "row gives it the account that created the rule is the caller's account on PutRule, and read from "
+                    "the member of the rule DescribeRule's page gives that account (records).",
         },
-        "keys": sorted(keys, key=lambda entry: (entry["operation"], entry["key"])),
+        "keys": [created, *sorted(keys, key=lambda entry: (entry["operation"], entry["key"]))],
+        "records": [record],
     }
 
 
@@ -203,9 +244,10 @@ def fetch_url(url: str) -> str:
     return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
-def stale(vendored: dict, page: str, access: str, example: str) -> bool:
+def stale(vendored: dict, page: str, access: str, example: str, rule: str) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
-    return vendored.get("keys") != build({PAGE: page, ACCESS_PAGE: access, EXAMPLE_PAGE: example}.__getitem__)["keys"]
+    now = build({PAGE: page, ACCESS_PAGE: access, EXAMPLE_PAGE: example, RULE_PAGE: rule}.__getitem__)
+    return any(vendored.get(part) != now[part] for part in ("keys", "records"))
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
@@ -221,7 +263,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
         vendored = json.loads(OUTPUT.read_text(encoding="utf-8"))
         if stale(vendored, *(pages[url] for url in PAGES)):
             print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what the EventBridge user guide does: run "
-                  f"tools/aws/fetch_eventbridge_conditions.py and then make request-condition-keys-sync",
+                  f"tools/aws/fetch_eventbridge_conditions.py and then make request-condition-keys-sync and make "
+                  f"iam-request-resources-sync",
                   file=sys.stderr)
             return 1
         print(f"{OUTPUT.relative_to(REPO_ROOT)} matches the EventBridge user guide")
