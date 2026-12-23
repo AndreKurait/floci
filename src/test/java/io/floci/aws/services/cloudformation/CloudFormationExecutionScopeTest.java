@@ -121,4 +121,24 @@ class CloudFormationExecutionScopeTest {
         assertEquals("boundary", captured.policies().boundaryPolicyDocument());
     }
 
+    @Test
+    void aCallReturnsWhatItsWorkReturnsAndRestoresTheOuterIdentityEvenWhenTheWorkFails() {
+        ExecutionIdentity outer = identity(false);
+        ExecutionIdentity inner = identity(true);
+        CloudFormationExecutionScope.run(outer, () -> {
+            String answer = CloudFormationExecutionScope.call(inner, () -> {
+                assertEquals(inner, CloudFormationExecutionScope.checked().orElseThrow());
+                return "done";
+            });
+
+            assertEquals("done", answer);
+            assertEquals(outer, CloudFormationExecutionScope.checked().orElseThrow());
+            assertThrows(IllegalStateException.class, () -> CloudFormationExecutionScope.call(inner, () -> {
+                throw new IllegalStateException("work failed");
+            }));
+            assertEquals(outer, CloudFormationExecutionScope.checked().orElseThrow());
+        });
+        assertTrue(CloudFormationExecutionScope.checked().isEmpty());
+    }
+
 }

@@ -1006,9 +1006,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private StackInstance deployInstance(StackSet ss, String account, String region,
                                          String changeSetName, String changeSetType) {
         String stackName = resolveInstanceStackName(ss.getStackSetName(), account, region);
-        // Preflight the change set in the target account so AWS::AccountId-based conditions are
-        // evaluated against the same account the instance executes in (createChangeSet otherwise runs
-        // in the administrator request scope).
+        // The change set is made in the target account, as the instance, so AWS::AccountId-based conditions
+        // and the parameters it reads are those of the account the instance executes in.
         ChangeSet changeSet = cfnService.createChangeSet(stackName, changeSetName, changeSetType,
                 ss.getTemplateBody(), null, ss.getParameters(), ss.getCapabilities(), ss.getTags(), region, account);
         // An instance whose stack already has what the stack set describes is left as it is, as on

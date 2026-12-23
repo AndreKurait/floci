@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * The authenticated identity selected for a running stack operation. Account-only
@@ -30,6 +31,13 @@ public final class CloudFormationExecutionScope {
     }
 
     static void run(ExecutionIdentity identity, Runnable operation) {
+        call(identity, () -> {
+            operation.run();
+            return null;
+        });
+    }
+
+    static <T> T call(ExecutionIdentity identity, Supplier<T> operation) {
         ExecutionIdentity previous = CURRENT.get();
         if (identity != null && identity.caller() != null && identity.policies() != null) {
             CURRENT.set(identity);
@@ -37,7 +45,7 @@ public final class CloudFormationExecutionScope {
             CURRENT.remove();
         }
         try {
-            operation.run();
+            return operation.get();
         } finally {
             if (previous == null) {
                 CURRENT.remove();

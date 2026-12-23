@@ -782,21 +782,33 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * Creates a change set whose condition-dependency preflight is evaluated in {@code accountId}'s
-     * context. This matters for StackSet deployments: {@code createChangeSet} runs in the
-     * administrator request scope, but the instance is executed in the target account, so a
-     * condition using {@code AWS::AccountId} must be preflighted against the same target account the
-     * execution will use. Otherwise a resource that is active in the target account is wrongly seen
-     * as excluded and its dependents fail with a spurious "Unresolved resource dependencies" error.
-     * This parameter changes only the preflight context; change-set and stack identifiers created here
-     * remain scoped to the caller account, and the execution account is supplied separately.
+     * Creates a StackSet instance's change set in {@code accountId}, as the instance. A condition using
+     * {@code AWS::AccountId} is preflighted against the same target account the execution will use;
+     * otherwise a resource that is active in the target account is wrongly seen as excluded and its
+     * dependents fail with a spurious "Unresolved resource dependencies" error. The SSM parameters it
+     * reads are those of {@code accountId}, read as its execution role ({@link #asStackSetInstance}).
      */
     public ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
                                      String templateBody, String templateUrl,
                                      Map<String, String> parameters, List<String> capabilities,
                                      Map<String, String> tags, String region, String accountId) {
-        return createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, tags, region, accountId, false, false, null);
+        return asStackSetInstance(accountId, region, () -> createChangeSet(stackName, changeSetName, changeSetType,
+                templateBody, templateUrl, parameters, capabilities, tags, region, accountId, false, false, null));
+    }
+
+    /**
+     * Runs a StackSet instance's work as the instance, not as the administrator who asked for it: in the target account,
+     * which holds the SSM parameters and secrets the instance reads, and as the target account's execution role
+     * ({@link GetStackOutputRoleAuthorizer#stackSetInstanceIdentity}), which decides those reads. The change set the
+     * instance executes captures that identity, so its dynamic references are read as the role too.
+     */
+    private <T> T asStackSetInstance(String accountId, String region, Supplier<T> work) {
+        String partition = AwsRegions.partitionFor(region);
+        ExecutionIdentity administrator = CloudFormationExecutionScope.checked()
+                .orElseGet(() -> stackOutputRoles.captureCaller(currentAccount(), partition));
+        ExecutionIdentity instance = stackOutputRoles.stackSetInstanceIdentity(
+                accountId, partition, region, administrator);
+        return RequestScopes.callAs(accountId, region, () -> CloudFormationExecutionScope.call(instance, work));
     }
 
     private ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
@@ -2752,7 +2764,8 @@ public class CloudFormationService implements ResourceProvider {
      * refuses one that is already executing or has already executed.
      */
     public Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId) {
-        return claimAndSubmitExecution(stackName, changeSetName, region, accountId, false, false, null);
+        return asStackSetInstance(accountId, region,
+                () -> claimAndSubmitExecution(stackName, changeSetName, region, accountId, false, false, null));
     }
 
     private record ClaimedExecution(ChangeSet changeSet, boolean isCreate, ExecutionIdentity identity,
@@ -2777,7 +2790,8 @@ public class CloudFormationService implements ResourceProvider {
         String canonicalStackName = getStackForChangeSet(stackNameOrArn, changeSetName, region,
                 accountId).getStackName();
         String partition = AwsRegions.partitionFor(region);
-        ExecutionIdentity caller = stackOutputRoles.captureCaller(accountId, partition);
+        ExecutionIdentity caller = CloudFormationExecutionScope.checked()
+                .orElseGet(() -> stackOutputRoles.captureCaller(accountId, partition));
 
         ClaimedExecution[] claimed = new ClaimedExecution[1];
         StackMutationSnapshot[] snapshot = new StackMutationSnapshot[1];

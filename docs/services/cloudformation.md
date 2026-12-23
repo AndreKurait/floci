@@ -991,8 +991,10 @@ account's root, as for [dynamic references](#stack-output-references-fngetstacko
 - A rollback that has RDS manage a password again needs them too, and ends as `UPDATE_ROLLBACK_FAILED` without them;
   `ContinueUpdateRollback` tries again. A Redshift Serverless rollback puts the secret back as it was, unchecked.
 - `aws:CalledVia` names the database's service alone, not CloudFormation before it.
-- A stack set instance in another account is checked as the caller of the stack set operation, who has no access to a
-  secret of that account, so it can't have a password managed there.
+- A stack set instance in another account is checked as that account's `AWSCloudFormationStackSetExecutionRole`, as
+  [dynamic references](#stack-output-references-fngetstackoutput) are. It can have a password managed there only if that
+  role may use the secret and its key; without the role, or when the role does not trust the stack set's administrator,
+  the instance fails with `AccessDeniedException`.
 
 ## RDS Associated Roles
 
@@ -1325,11 +1327,17 @@ a service-managed stack set. The default `test` key is read as the account's roo
 lets it through unchecked, under the account's service control policies. With enforcement off nothing is
 checked and the read is made as before.
 
+A stack set instance reads in its target account, as that account's `AWSCloudFormationStackSetExecutionRole`
+and not as the administrator who asked for the deployment. The role must exist in the target account and
+trust the administrator account, and needs the grants above on the target account's resources. A deployment
+into an account without that role, or whose role does not trust the administrator, fails the instance with
+`AccessDeniedException` where it reads. The role name is not configurable: an `ExecutionRoleName` is accepted
+and not applied, and the default name is used for both permission models. An operation started with no
+access key, such as the automatic deployment of a service-managed stack set, reads as no one and is refused.
+
 Two reads are decided by the caller where AWS decides them by the execution role. A parameter read, or a
 change set previewed, while the request is served is decided as the request's caller even when the stack has
-an execution role. A stack set instance in another account is deployed with the caller of the stack set
-operation, not with the execution role of the target account, so a read there needs a grant that reaches
-the target account's resource.
+an execution role.
 
 `Fn::GetStackOutput` reads an output of another stack, which needs no `Export`. It is what the CDK
 synthesizes for a weak cross-stack reference. The value is read when the consuming resource is created

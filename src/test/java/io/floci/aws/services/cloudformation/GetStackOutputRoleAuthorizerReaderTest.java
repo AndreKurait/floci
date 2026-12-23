@@ -1,10 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
+import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -12,6 +14,7 @@ import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
@@ -21,7 +24,12 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -37,12 +45,18 @@ class GetStackOutputRoleAuthorizerReaderTest {
     private static final String ACCOUNT = "123456789012";
     private static final String KEY = "AKIAEXAMPLE";
     private static final String ALLOW = "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}}";
+    private static final String TARGET = "210987654321";
+    private static final String EXECUTION_ROLE_NAME = "AWSCloudFormationStackSetExecutionRole";
+    private static final String EXECUTION_ROLE = "arn:aws:iam::" + TARGET + ":role/" + EXECUTION_ROLE_NAME;
+    private static final String ROLE_POLICY = "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"ssm:GetParameters\","
+            + "\"Resource\":\"*\"}}";
     private static final CallerArns CALLER = CallerArns.accountRoot("arn:aws:iam::" + ACCOUNT + ":user/stack-user",
             ACCOUNT);
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
     private final IamService iamService = mock(IamService.class);
     private final RequestContext requestContext = mock(RequestContext.class);
+    private final AssumeRolePolicyEvaluator trust = mock(AssumeRolePolicyEvaluator.class);
     private final GetStackOutputRoleAuthorizer authorizer;
 
     @SuppressWarnings("unchecked")
@@ -50,7 +64,7 @@ class GetStackOutputRoleAuthorizerReaderTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         Instance<ScpProvider> scps = mock(Instance.class);
         when(scps.isResolvable()).thenReturn(false);
-        authorizer = new GetStackOutputRoleAuthorizer(iamService, mock(AssumeRolePolicyEvaluator.class),
+        authorizer = new GetStackOutputRoleAuthorizer(iamService, trust,
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), config, mock(ServiceRoleAuthorizer.class),
                 requestContext, scps);
     }
@@ -176,5 +190,89 @@ class GetStackOutputRoleAuthorizerReaderTest {
         assertEquals(GetStackOutputRoleAuthorizer.Basis.RESOLVED, captured.basis());
         CloudFormationExecutionScope.run(captured, () ->
                 assertTrue(authorizer.reader(ACCOUNT, "aws").orElseThrow().policies().identityPolicies().isEmpty()));
+    }
+
+    private void executionRoleInTheTargetAccount(TrustDecision trustOfTheAdministrator) {
+        IamRole role = new IamRole("AROAEXEC", EXECUTION_ROLE_NAME, "/", EXECUTION_ROLE, "{\"Statement\":[]}");
+        when(iamService.findRole(TARGET, EXECUTION_ROLE_NAME)).thenReturn(Optional.of(role));
+        when(iamService.resolvePrincipalContext(EXECUTION_ROLE)).thenReturn(CallerContext.of(List.of(ROLE_POLICY)));
+        when(trust.decide(anyString(), any(), anyString(), anyMap())).thenReturn(trustOfTheAdministrator);
+    }
+
+    @Test
+    void aStackSetInstanceReadsAsTheTargetAccountsExecutionRoleNotAsTheAdministrator() {
+        executionRoleInTheTargetAccount(TrustDecision.ALLOW_ACCOUNT);
+
+        ExecutionIdentity instance = authorizer.stackSetInstanceIdentity(TARGET, "aws", "us-east-1", identity(true));
+
+        assertEquals(GetStackOutputRoleAuthorizer.Basis.RESOLVED, instance.basis());
+        assertTrue(instance.signatureVerified());
+        assertEquals(EXECUTION_ROLE, instance.caller().principalArn());
+        CloudFormationExecutionScope.run(instance, () -> {
+            Caller.Session reader = authorizer.reader(TARGET, "aws").orElseThrow();
+
+            assertEquals(instance.caller(), reader.session());
+            assertEquals(List.of(ROLE_POLICY), reader.policies().identityPolicies());
+        });
+    }
+
+    @Test
+    void aStackSetInstanceWhoseAdministratorIsNotVerifiedReadsAsTheRoleWithoutProviderAuthority() {
+        executionRoleInTheTargetAccount(TrustDecision.ALLOW);
+
+        ExecutionIdentity instance = authorizer.stackSetInstanceIdentity(TARGET, "aws", "us-east-1", identity(false));
+
+        assertEquals(EXECUTION_ROLE, instance.caller().principalArn());
+        assertFalse(instance.signatureVerified());
+        CloudFormationExecutionScope.run(instance, () -> assertTrue(CloudFormationExecutionScope.current().isEmpty()));
+    }
+
+    @Test
+    void aStackSetInstanceWhoseExecutionRoleIsNotInTheTargetAccountReadsNothing() {
+        ExecutionIdentity instance = authorizer.stackSetInstanceIdentity(TARGET, "aws", "us-east-1", identity(true));
+
+        assertEquals(GetStackOutputRoleAuthorizer.Basis.NO_EXECUTION_ROLE, instance.basis());
+        assertFalse(instance.signatureVerified());
+        CloudFormationExecutionScope.run(instance, () -> {
+            AwsException refused = assertThrows(AwsException.class, () -> authorizer.reader(TARGET, "aws"));
+
+            assertEquals("AccessDeniedException", refused.getErrorCode());
+            assertTrue(refused.getMessage().contains(EXECUTION_ROLE));
+        });
+    }
+
+    @Test
+    void aStackSetInstanceWhoseExecutionRoleDoesNotTrustTheAdministratorReadsNothing() {
+        for (TrustDecision decision : new TrustDecision[] {TrustDecision.NEUTRAL, TrustDecision.EXPLICIT_DENY}) {
+            executionRoleInTheTargetAccount(decision);
+
+            ExecutionIdentity instance = authorizer.stackSetInstanceIdentity(
+                    TARGET, "aws", "us-east-1", identity(true));
+
+            assertEquals(GetStackOutputRoleAuthorizer.Basis.NO_EXECUTION_ROLE, instance.basis());
+            CloudFormationExecutionScope.run(instance, () ->
+                    assertThrows(AwsException.class, () -> authorizer.reader(TARGET, "aws")));
+        }
+    }
+
+    @Test
+    void anAdministratorThatNamesNoCredentialStaysUnnamedForTheStackSetInstance() {
+        when(requestContext.getAccessKeyId()).thenReturn(null);
+        ExecutionIdentity automatic = authorizer.captureCaller(ACCOUNT, "aws");
+        executionRoleInTheTargetAccount(TrustDecision.ALLOW_ACCOUNT);
+
+        ExecutionIdentity instance = authorizer.stackSetInstanceIdentity(TARGET, "aws", "us-east-1", automatic);
+
+        assertSame(automatic, instance);
+        CloudFormationExecutionScope.run(instance, () -> assertTrue(authorizer.reader(TARGET, "aws").isEmpty()));
+    }
+
+    @Test
+    void withoutEnforcementTheStackSetInstanceKeepsTheAdministratorsIdentity() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+        ExecutionIdentity administrator = identity(true);
+
+        assertSame(administrator, authorizer.stackSetInstanceIdentity(TARGET, "aws", "us-east-1", administrator));
+        verify(iamService, never()).findRole(anyString(), anyString());
     }
 }
