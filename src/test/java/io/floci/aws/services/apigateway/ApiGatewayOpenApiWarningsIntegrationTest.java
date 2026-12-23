@@ -153,4 +153,21 @@ class ApiGatewayOpenApiWarningsIntegrationTest {
                 .body("message", containsString("security"));
         assertEquals(before, apiIds());
     }
+
+    @Test
+    void aScopeThatIsNotAListIsRefusedNotDropped() {
+        // The parser leaves a requirement whose scopes are not a list out of the operation, so without this check the
+        // method is created with no authorizer and is public.
+        String spec = """
+                {"openapi":"3.0.1","info":{"title":"ScopeApi","version":"1.0"},
+                 "components":{"securitySchemes":{"sigv4":{"type":"apiKey","name":"Authorization","in":"header",
+                   "x-amazon-apigateway-authtype":"awsSigv4"}}},
+                 "paths":{"/p":{"get":{"security":[{"sigv4":"orders/read"}],
+                   "responses":{"200":{"description":"ok"}}}}}}
+                """;
+        List<String> before = apiIds();
+        given().queryParam("mode", "import").body(spec).post("/restapis")
+                .then().statusCode(400).body("message", containsString("security"));
+        assertEquals(before, apiIds());
+    }
 }
