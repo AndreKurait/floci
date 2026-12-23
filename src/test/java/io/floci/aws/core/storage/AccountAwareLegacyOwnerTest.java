@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -19,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -277,6 +279,34 @@ class AccountAwareLegacyOwnerTest {
         request.setAccountId(OTHER);
 
         assertSame(held, storage.findAnyAccountEntry("key").orElseThrow().value());
+    }
+
+    @Test
+    void theKeyOfAnEntryItsOwnerMovesWhileAnotherAccountLooksForItIsNeverTakenForFree() {
+        InMemoryStorage<String, Item> movingRaw = spy(new InMemoryStorage<>());
+        AccountAwareStorageBackend<Item> moving = new AccountAwareStorageBackend<>(movingRaw, requests(request),
+                DEFAULT_ACCOUNT);
+        moving.registerLegacyOwner(Item::account);
+        Item item = new Item(OWNER, "kept");
+        movingRaw.put("key", item);
+        AtomicInteger bareReads = new AtomicInteger();
+        // the third read of the bare key is the last look of findAnyAccountEntry: its owner reads the key just before
+        doAnswer(invocation -> {
+            if (bareReads.incrementAndGet() == 3) {
+                request.setAccountId(OWNER);
+                moving.get("key");
+                request.setAccountId(OTHER);
+            }
+            return invocation.callRealMethod();
+        }).when(movingRaw).get("key");
+        request.setAccountId(OTHER);
+
+        Optional<AccountAwareStorageBackend.OwnedEntry<Item>> found = moving.findAnyAccountEntry("key");
+
+        assertAll(
+                () -> assertEquals(OWNER, found.orElseThrow().account()),
+                () -> assertSame(item, found.orElseThrow().value()),
+                () -> assertEquals(Set.of(OWNER + "/key"), movingRaw.keys()));
     }
 
     @Test

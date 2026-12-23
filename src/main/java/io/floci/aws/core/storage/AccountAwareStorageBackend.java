@@ -1028,16 +1028,26 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
         if (!ownersComplete) {
             startTrackingOwners();
         }
+        Optional<OwnedEntry<V>> held = findInOwnerAccounts(key);
+        if (held.isPresent() || hasAccountPrefix(key)) {
+            return held;
+        }
+        Optional<V> legacy = delegate().get(key);
+        if (legacy.isPresent()) {
+            return Optional.of(new OwnedEntry<>(legacyOwnerOf(legacy.get()), legacy.get()));
+        }
+        // its owner's own read may have moved the entry out from under the bare key since the first look
+        return findInOwnerAccounts(key);
+    }
+
+    private Optional<OwnedEntry<V>> findInOwnerAccounts(String key) {
         for (String account : ownerAccounts) {
             Optional<V> value = delegate().get(account + "/" + key);
             if (value.isPresent()) {
                 return Optional.of(new OwnedEntry<>(account, value.get()));
             }
         }
-        if (hasAccountPrefix(key)) {
-            return Optional.empty();
-        }
-        return delegate().get(key).map(value -> new OwnedEntry<>(legacyOwnerOf(value), value));
+        return Optional.empty();
     }
 
     /**
