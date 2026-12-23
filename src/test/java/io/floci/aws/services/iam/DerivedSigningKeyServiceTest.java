@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -18,8 +19,13 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Derivation vectors, the date window, strict parsing and the fail-closed settings. */
 class DerivedSigningKeyServiceTest {
@@ -82,8 +88,9 @@ class DerivedSigningKeyServiceTest {
     }
 
     record Config(boolean enabled, Optional<String> callerAccessKeyId, Optional<String> callerSecretAccessKeyFile,
-                  Optional<List<String>> allowedRegions, Optional<List<String>> allowedServices,
-                  List<String> allowedLevels) implements EmulatorConfig.DerivedSigningKeysConfig {
+                  Optional<List<String>> callerRoles, Optional<List<String>> allowedRegions,
+                  Optional<List<String>> allowedServices, List<String> allowedLevels)
+            implements EmulatorConfig.DerivedSigningKeysConfig {
     }
 
     private Path secretFile(String secret, String permissions) throws Exception {
@@ -95,7 +102,86 @@ class DerivedSigningKeyServiceTest {
 
     private Config config(Path secret, List<String> regions, List<String> services, List<String> levels) {
         return new Config(true, Optional.of(DerivedSigningKeyCallerAuthenticatorTest.CALLER),
-                Optional.ofNullable(secret).map(Path::toString), Optional.of(regions), Optional.of(services), levels);
+                Optional.ofNullable(secret).map(Path::toString), Optional.empty(), Optional.of(regions),
+                Optional.of(services), levels);
+    }
+
+    private static DerivedSigningKeySettings settings(String callerKey, Path secret, String... callerRoles) {
+        return DerivedSigningKeySettings.from(new Config(true, Optional.ofNullable(callerKey),
+                Optional.ofNullable(secret).map(Path::toString), Optional.of(List.of(callerRoles)),
+                Optional.of(List.of("us-east-1")), Optional.of(List.of("svc")), List.of("signing")), true, name -> false);
+    }
+
+    private static boolean mayCall(DerivedSigningKeySettings settings, String roleArn) {
+        return settings.callerRoles().stream().anyMatch(role -> role.matcher(roleArn).matches());
+    }
+
+    @Test
+    void callerRolesNeedNoCallerKeyAndTheirWildcardsStayInTheRolesName() {
+        DerivedSigningKeySettings settings = settings(null, null, "arn:aws:iam::111111111111:role/app/verifier-*",
+                "arn:aws-cn:iam::111111111111:role/exact.name", "arn:aws:iam::111111111111:role/one-?");
+        assertNull(settings.callerAccessKeyId());
+        for (String role : List.of("arn:aws:iam::111111111111:role/app/verifier-", "arn:aws:iam::111111111111:role/one-1",
+                "arn:aws:iam::111111111111:role/app/verifier-TaskRole-1ABC", "arn:aws-cn:iam::111111111111:role/exact.name")) {
+            assertTrue(mayCall(settings, role), role);
+        }
+        for (String role : List.of("arn:aws:iam::222222222222:role/app/verifier-x", "arn:aws:iam::111111111111:role/verifier-x",
+                "arn:aws:iam::111111111111:role/app/verifier-x/other", "arn:aws:iam::111111111111:role/app/other",
+                "arn:aws-cn:iam::111111111111:role/exactXname", "arn:aws:iam::111111111111:role/exact.name",
+                "arn:aws:iam::111111111111:role/one-", "arn:aws:iam::111111111111:role/one-12")) {
+            assertFalse(mayCall(settings, role), role);
+        }
+    }
+
+    @Test
+    void aCallerRoleThatNamesMoreThanItSaysRefusesStartup() {
+        for (String role : List.of("*", "arn:aws:iam::111111111111:role/*", "arn:aws:iam::111111111111:role/app/*?",
+                "arn:aws:iam::*:role/verifier", "arn:aws:iam::111111111111:role/app*/verifier",
+                "arn:aws:iam::111111111111:user/verifier", "arn:aws:sts::111111111111:assumed-role/verifier/s",
+                "arn:*:iam::111111111111:role/verifier", "verifier", "")) {
+            IllegalStateException error = assertThrows(IllegalStateException.class, () -> settings(null, null, role), role);
+            assertTrue(error.getMessage().contains("caller-roles"), error.getMessage());
+        }
+    }
+
+    @Test
+    void callerRolesDoNotExcuseHalfACallerKey() throws Exception {
+        String role = "arn:aws:iam::111111111111:role/verifier";
+        Path file = secretFile(DerivedSigningKeyCallerAuthenticatorTest.SECRET, "rw-------");
+        assertThrows(IllegalStateException.class, () -> settings(null, file, role));
+        assertThrows(IllegalStateException.class,
+                () -> settings(DerivedSigningKeyCallerAuthenticatorTest.CALLER, null, role));
+        assertThrows(IllegalStateException.class, () -> settings(null, null));
+        assertEquals(DerivedSigningKeyCallerAuthenticatorTest.CALLER,
+                settings(DerivedSigningKeyCallerAuthenticatorTest.CALLER, file, role).callerAccessKeyId());
+    }
+
+    @Test
+    void callerRolesRefuseStartupUnlessSignaturesAndPoliciesAreChecked() {
+        Config keys = new Config(true, Optional.empty(), Optional.empty(),
+                Optional.of(List.of("arn:aws:iam::111111111111:role/verifier")), Optional.of(List.of("us-east-1")),
+                Optional.of(List.of("svc")), List.of("signing"));
+        org.eclipse.microprofile.config.Config host =
+                mock(org.eclipse.microprofile.config.Config.class, RETURNS_DEEP_STUBS);
+        when(host.getConfigValue(anyString()).getValue()).thenReturn("127.0.0.1");
+        for (boolean signatures : List.of(true, false)) {
+            for (boolean policies : List.of(true, false)) {
+                EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+                when(config.services().iam().derivedSigningKeys()).thenReturn(keys);
+                when(config.services().iam().enabled()).thenReturn(true);
+                when(config.services().iam().enforcementEnabled()).thenReturn(policies);
+                when(config.auth().validateSignatures()).thenReturn(signatures);
+                DerivedSigningKeyEndpoint endpoint =
+                        new DerivedSigningKeyEndpoint(config, mock(ResolvedServiceCatalog.class), host);
+                if (signatures && policies) {
+                    assertEquals(1, endpoint.settings().orElseThrow().callerRoles().size());
+                } else {
+                    IllegalStateException error = assertThrows(IllegalStateException.class, endpoint::settings);
+                    assertTrue(error.getMessage().contains("caller-roles requires floci.auth.validate-signatures"),
+                            error.getMessage());
+                }
+            }
+        }
     }
 
     @Test
@@ -116,11 +202,11 @@ class DerivedSigningKeyServiceTest {
                 () -> DerivedSigningKeySettings.from(config(good, List.of("us-east-1"), List.of("svc"),
                         List.of("signing")), false, name -> false),
                 () -> DerivedSigningKeySettings.from(new Config(true, Optional.empty(), Optional.of(good.toString()),
-                        Optional.of(List.of("us-east-1")), Optional.of(List.of("svc")), List.of("signing")),
-                        true, name -> false),
-                () -> DerivedSigningKeySettings.from(new Config(true, Optional.of("lowercase-id"),
-                        Optional.of(good.toString()), Optional.of(List.of("us-east-1")), Optional.of(List.of("svc")),
+                        Optional.empty(), Optional.of(List.of("us-east-1")), Optional.of(List.of("svc")),
                         List.of("signing")), true, name -> false),
+                () -> DerivedSigningKeySettings.from(new Config(true, Optional.of("lowercase-id"),
+                        Optional.of(good.toString()), Optional.empty(), Optional.of(List.of("us-east-1")),
+                        Optional.of(List.of("svc")), List.of("signing")), true, name -> false),
                 () -> DerivedSigningKeySettings.from(config(null, List.of("us-east-1"), List.of("svc"),
                         List.of("signing")), true, name -> false),
                 () -> DerivedSigningKeySettings.from(config(dir.resolve("missing"), List.of("us-east-1"),
@@ -176,7 +262,7 @@ class DerivedSigningKeyServiceTest {
     @Test
     void scopeOutsideTheListsIsRefusedBeforeAnyCredentialLookup() {
         DerivedSigningKeySettings settings = new DerivedSigningKeySettings("AKIDDERIVEDKEYCALLER01",
-                DerivedSigningKeyCallerAuthenticatorTest.SECRET, Set.of("us-east-1"), Set.of("example-svc"),
+                DerivedSigningKeyCallerAuthenticatorTest.SECRET, List.of(), Set.of("us-east-1"), Set.of("example-svc"),
                 Set.of("signing"));
         IssuedSessionVerifier unreachable = new IssuedSessionVerifier(null, null) {
             @Override
@@ -217,7 +303,7 @@ class DerivedSigningKeyServiceTest {
     }
 
     private static final DerivedSigningKeySettings OPEN = new DerivedSigningKeySettings("AKIDDERIVEDKEYCALLER01",
-            DerivedSigningKeyCallerAuthenticatorTest.SECRET, Set.of("us-east-1"), Set.of("example-svc"),
+            DerivedSigningKeyCallerAuthenticatorTest.SECRET, List.of(), Set.of("us-east-1"), Set.of("example-svc"),
             Set.of("signing"));
 
     @Test
