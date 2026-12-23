@@ -38,9 +38,11 @@ class SnsDriftReadTest {
         Topic legacy = new Topic("owned", ARN);
         legacy.getAttributes().put("Policy", "{\"Statement\":[]}");
         legacy.getTags().put("Owner", "");
-        raw.put(KEY, legacy);
         AccountAwareStorageBackend<Topic> scoped = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
+        // A start moves what it finds under a key without the account to the account its ARN names, so the record
+        // is stored after it: the read is what must leave it where it is.
         SnsService service = service(scoped);
+        raw.put(KEY, legacy);
         ObjectMapper json = JacksonConfig.jsonMapper();
         byte[] before = json.writeValueAsBytes(raw.scan(key -> true));
         SnsService.DriftTopic read = service.readTopicForDrift(ARN, REGION, ACCOUNT);
@@ -90,10 +92,23 @@ class SnsDriftReadTest {
             }
             default -> throw new IllegalArgumentException(corruption);
         }
-        raw.put(KEY, topic);
-        assertThrows(AwsException.class, () -> service(new AccountAwareStorageBackend<>(raw, null, ACCOUNT))
-                .readTopicForDrift(ARN, REGION, ACCOUNT));
-        assertEquals(Map.of(KEY, topic).keySet(), raw.keys());
+        SnsService service = service(new AccountAwareStorageBackend<>(raw, null, ACCOUNT));
+        // A topic whose own ARN names another account is not this account's when it is stored under a bare key.
+        String key = "arn".equals(corruption) ? ACCOUNT + "/" + KEY : KEY;
+        raw.put(key, topic);
+        assertThrows(AwsException.class, () -> service.readTopicForDrift(ARN, REGION, ACCOUNT));
+        assertEquals(Map.of(key, topic).keySet(), raw.keys());
+    }
+
+    @Test
+    void aLegacyTopicWhoseArnNamesAnotherAccountIsAbsentForThisOneAndStaysWhereItIs() {
+        InMemoryStorage<String, Topic> raw = new InMemoryStorage<>();
+        SnsService service = service(new AccountAwareStorageBackend<>(raw, null, ACCOUNT));
+        Topic foreign = new Topic("owned", "arn:aws:sns:us-east-1:999999999999:owned");
+        raw.put(KEY, foreign);
+
+        assertTrue(service.readTopicForDrift(ARN, REGION, ACCOUNT).absent());
+        assertEquals(Map.of(KEY, foreign).keySet(), raw.keys());
     }
 
     @ParameterizedTest
