@@ -193,6 +193,33 @@ class ResourcePolicyProvidersIntegrationTest {
     }
 
     @Test
+    void kinesisSuppliesAStreamsAndAConsumersPolicy() {
+        KinesisClient kinesis = AwsTestClients.create(KinesisClient.builder(), OWNER, Region.of(REGION));
+        cleanup.register(kinesis::close);
+        String stream = name("stream");
+        kinesis.createStream(b -> b.streamName(stream).shardCount(1));
+        cleanup.register(() -> kinesis.deleteStream(b -> b.streamName(stream)));
+        String streamArn = kinesis.describeStreamSummary(b -> b.streamName(stream))
+                .streamDescriptionSummary().streamARN();
+        String consumerArn = kinesis.registerStreamConsumer(b -> b.streamARN(streamArn).consumerName("reader"))
+                .consumer().consumerARN();
+        cleanup.register(() -> kinesis.deregisterStreamConsumer(b -> b.consumerARN(consumerArn)));
+
+        String streamSid = sid();
+        kinesis.putResourcePolicy(b -> b.resourceARN(streamArn).policy(policy(streamSid, "kinesis:GetRecords",
+                streamArn)));
+        String consumerSid = sid();
+        kinesis.putResourcePolicy(b -> b.resourceARN(consumerArn).policy(policy(consumerSid,
+                "kinesis:SubscribeToShard", consumerArn)));
+
+        assertSupplied(streamArn, streamSid);
+        assertSupplied(consumerArn, consumerSid);
+        assertTrue(ResourcePolicyProviders.policiesFor(providers, null, consumerArn).stream()
+                .noneMatch(policy -> policy.policyDocument() != null && policy.policyDocument().contains(streamSid)),
+                "a consumer is not governed by the policy of its stream");
+    }
+
+    @Test
     void glueSuppliesTheDataCatalogsPolicyForItsResources() {
         String arn = "arn:aws:glue:" + REGION + ":" + OWNER + ":catalog";
         String sid = sid();

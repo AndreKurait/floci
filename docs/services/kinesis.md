@@ -331,8 +331,8 @@ Rejected replacements preserve the previous document and do not migrate legacy r
 This validates the supported policy structure, not the full IAM policy language or service
 action catalog.
 
-Requests require the exact stream or consumer ARN in the caller's account, Region, and
-partition. With IAM enforcement enabled, each API checks its own action on that ARN and
+The three policy APIs require the exact stream or consumer ARN in the caller's account,
+Region, and partition. With IAM enforcement enabled, each API checks its own action on that ARN and
 supports `aws:ResourceTag/<key>` conditions. Stream tags come from the stream; consumer tags
 are retained from `RegisterStreamConsumer.Tags` and are not inherited from the parent.
 Policies use the existing Kinesis storage mode. Memory, persistent, and WAL backends publish
@@ -354,9 +354,18 @@ separate consumer store. These two stores do not share a transaction: if the con
 fails after policy removal, the previous consumer may remain without its policy. Legacy
 account-key migration retains the existing storage migration semantics.
 
-These APIs provide SDK configuration storage. Resource-policy statements, including Deny,
-are not evaluated for Kinesis data-plane authorization or cross-account sharing. Channel
-resources and `AWS::Kinesis::ResourcePolicy` CloudFormation provisioning are not included.
+With IAM enforcement enabled, the policy of a stream or registered consumer is evaluated for
+every signed request on it, as the Amazon Kinesis Data Streams Developer Guide describes
+[resource-based policies](https://docs.aws.amazon.com/streams/latest/dev/controlling-access.html).
+For a caller of the same account, a Deny in the policy refuses the request and an Allow that
+names the caller is enough. For a caller of another account, both sides must allow: the
+policy on the stream (or consumer) and the caller's own identity-based policies, and a Deny
+on either side refuses the request. A stream or consumer that does not exist has no policy,
+so a request of another account on it is refused. Floci serves the streams of the caller's
+own account only: a `StreamARN` naming a stream of another account, which its policy may have
+let past IAM, answers `ResourceNotFoundException` and never acts on the stream of the same
+name in the caller's account. Channel resources and `AWS::Kinesis::ResourcePolicy`
+CloudFormation provisioning are not included.
 
 The reserved `StreamId` field is not used as a selector. IAM refusals retain the existing
 protocol behavior: Java SDK CBOR requests receive HTTP 403, and JSON 1.1 requests receive
