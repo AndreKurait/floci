@@ -874,6 +874,7 @@ class ImageCacheServiceTest {
         final List<String> pullPlatforms = new ArrayList<>();
         final List<AuthConfig> pullCredentials = new ArrayList<>();
         boolean offline;
+        boolean limited;
 
         FakeDaemon() {
             when(client.inspectImageCmd(anyString())).thenAnswer(invocation -> {
@@ -913,6 +914,9 @@ class ImageCacheServiceTest {
                     if (offline) {
                         throw new InternalServerErrorException("Status 500: {\"message\":\"Get \\\"https://registry-1"
                                 + ".docker.io/v2/\\\": dial tcp 192.0.2.1:443: connect: network is unreachable\"}");
+                    }
+                    if (limited) {
+                        throw new InternalServerErrorException("Status 500: {\"message\":\"toomanyrequests: Rate exceeded\"}");
                     }
                     InspectImageResponse image = registry.get(reference);
                     if (image == null) {
@@ -995,7 +999,7 @@ class ImageCacheServiceTest {
             assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
         });
 
-        assertEquals(ImageCacheService.MAX_PULL_ATTEMPTS, daemon.pulls.get(), "the second start pulls nothing");
+        assertEquals(1, daemon.pulls.get(), "one pull tells that there is no connection, and the second start pulls nothing");
         List<String> warnings = records.stream().map(record -> new MessageFormat(record.getMessage())
                 .format(record.getParameters())).filter(message -> message.contains("another version")).toList();
         assertEquals(1, warnings.size(), warnings.toString());
@@ -1004,6 +1008,51 @@ class ImageCacheServiceTest {
         InternalServerErrorException failure = assertThrows(InternalServerErrorException.class,
                 () -> service.ensureImageExists("registry@" + PINNED_DIGEST), "nothing local is named by a digest alone");
         assertTrue(failure.getMessage().contains("network is unreachable"), failure.getMessage());
+    }
+
+    // Docker can need a quarter of a minute for each pull that gets no connection.
+    @Test
+    void withoutAConnectionTheRegistrysOtherPinnedImagesAreTakenWithoutAnotherPull() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("registry:2", image("sha256:loaded"));
+        daemon.store("busybox:1", image("sha256:busybox"));
+        daemon.store("public.ecr.aws/lambda/java:17", image("sha256:java"));
+        daemon.offline = true;
+        ImageCacheService service = newService(daemon.client);
+
+        assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
+        assertEquals("sha256:busybox", service.ensureImageExists("busybox:1@" + PINNED_DIGEST));
+        assertEquals(1, daemon.pulls.get());
+        assertEquals("sha256:java", service.ensureImageExists("public.ecr.aws/lambda/java:17@" + PINNED_DIGEST));
+        assertEquals(2, daemon.pulls.get(), "another registry is asked");
+    }
+
+    /** Of an image loaded for two platforms the daemon keeps the digest on one and the tag on the other. */
+    @Test
+    void withoutAConnectionTheTagsImageOfTheRequestedPlatformIsTakenWhereAnotherPlatformsHasTheDigest() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("sha256:amd64", image("sha256:amd64", "registry@" + PINNED_DIGEST));
+        daemon.store("registry:2", image("sha256:arm64").withArch("arm64"));
+        daemon.offline = true;
+        ImageCacheService service = newService(daemon.client);
+
+        assertEquals("sha256:arm64", service.ensureImageExists(PINNED_IMAGE, "linux/arm64"));
+        assertEquals("sha256:amd64", service.ensureImageExists(PINNED_IMAGE, "linux/amd64"));
+        assertEquals(1, daemon.pulls.get());
+    }
+
+    @Test
+    void aRegistryThatLimitsItsPullsIsAskedAgainBeforeTheLocalTagStandsIn() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("registry:2", image("sha256:loaded"));
+        daemon.store("busybox:1", image("sha256:busybox"));
+        daemon.limited = true;
+        ImageCacheService service = newService(daemon.client);
+
+        assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
+        assertEquals(ImageCacheService.MAX_PULL_ATTEMPTS, daemon.pulls.get());
+        assertEquals("sha256:busybox", service.ensureImageExists("busybox:1@" + PINNED_DIGEST));
+        assertEquals(2 * ImageCacheService.MAX_PULL_ATTEMPTS, daemon.pulls.get(), "the registry is there, so it is asked");
     }
 
     @Test
