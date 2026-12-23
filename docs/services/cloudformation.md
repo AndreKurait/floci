@@ -420,7 +420,7 @@ With `AutoDeployment` enabled, a service-managed stack set follows its organizat
 
 A template can declare `AWS::CloudFormation::StackSet` with required `StackSetName` and `PermissionModel` properties. Missing or blank values fail resource creation. Floci creates the stack set and an instance in every account, or account under every root and OU, and Region of its `StackInstancesGroup`. An update applies the template, parameters and settings to every instance, deploys to the targets and Regions the template adds, and removes the instances of a target it drops or of a Region it drops from a target it keeps; deleting the resource deletes every instance and then the stack set. `Ref` and `Fn::GetAtt StackSetId` return the stack set id. Resource updates require that original id; deleting a resource whose original id is gone succeeds. Changing `StackSetName` or `PermissionModel` replaces the resource. `UpdateReplacePolicy: Retain` preserves the displaced set; replacement rollback restores the previous identity and removes the replacement. In-place rollback restores the saved configuration, deployment targets and instances. A failed restore keeps its snapshot for `ContinueUpdateRollback`. `AdministrationRoleARN` and `ExecutionRoleName` are stored and returned by `DescribeStackSet`, kept by an update that leaves them out and restored by an in-place rollback, and neither role is assumed. `OperationPreferences` is checked and recorded on every operation the resource starts, and `DescribeStackSetOperation` returns it, but the operation still deploys its instances one after another and stops on none of the tolerances. `CallAs` and `ParameterOverrides` are not applied.
 
-`CreateStackInstances` and `UpdateStackSet` execute the backing CloudFormation stacks in each target account. A failed resource can therefore drive the backing stack through rollback and leave the stack instance `INOPERABLE` with detailed status `FAILED`; the StackSet operation is reported as `FAILED` instead of being forced to success.
+`CreateStackInstances` and `UpdateStackSet` execute the backing CloudFormation stacks in each target account. When a resource fails, a backing stack being created is deleted, as if its `CreateStack` had `OnFailure` set to `DELETE`, and one being updated is rolled back. The stack instance is then `INOPERABLE` with detailed status `FAILED`, and the StackSet operation is reported as `FAILED` instead of being forced to success. The next `UpdateStackSet` creates a deleted backing stack again.
 
 `CreateStackInstances`, `UpdateStackSet` and `DeleteStackInstances` accept `OperationPreferences`: a failure tolerance and a maximum concurrency each as a count or a percentage but not both, `RegionConcurrencyType`, `RegionOrder` and `ConcurrencyMode`. A value out of its range, both forms of one setting, or an unknown type or mode fails the call with `ValidationError` before any operation is recorded. The preferences are stored on the operation and returned by `DescribeStackSetOperation`, which leaves them out for an operation started without any. Floci does not schedule by them: instances are deployed one after another, no tolerance is ever reached and the Region order is not followed.
 
@@ -2592,8 +2592,7 @@ when `DisableRollback` is false. Neither changes the rollback of a later update.
 `ROLLBACK` and `DELETE` keep a resource with `DeletionPolicy: Retain`, and delete one with
 `RetainExceptOnCreate`.
 
-On AWS, a stack instance whose stack cannot be created has `OnFailure` set to `DELETE`. Floci rolls
-that stack back.
+The stack of a stack instance is created with `DELETE`, as on AWS.
 
 ## Wait Conditions
 
