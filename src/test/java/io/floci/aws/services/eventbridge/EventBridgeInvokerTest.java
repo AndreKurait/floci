@@ -156,11 +156,11 @@ class EventBridgeInvokerTest {
     }
 
     @Test
-    void invokeTarget_sqsTarget_usesSuppliedRegion() {
+    void invokeTarget_sqsTarget_usesTheRegionOfTheQueuesArn() {
         Target target = new Target("id1", "arn:aws:sqs:eu-west-1:000000000000:my-queue", null, null);
         String event = "{\"test\": \"data\"}";
 
-        invoker.invokeTarget(target, event, "eu-west-1");
+        invoker.invokeTarget(target, event, "us-east-1");
 
         verify(sqsService).sendMessage(anyString(), eq(event), isNull(), isNull(), isNull(), eq("eu-west-1"));
     }

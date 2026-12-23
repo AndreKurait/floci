@@ -314,14 +314,15 @@ public class EventBridgeInvoker {
                 LOG.debugv("EventBridge delivered to Lambda: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "sqs")) {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
+                String queueRegion = AwsArnUtils.regionOrDefault(arn, region);
                 String messageGroupId = target.getSqsParameters() != null
                         ? target.getSqsParameters().getMessageGroupId() : null;
                 ObjectNode sendMessage = objectMapper.createObjectNode();
                 sendMessage.put("QueueUrl", queueUrl);
                 sendMessage.put("MessageBody", payload);
                 targetAccess.requireRoleOrPolicy(ruleArn, ruleAccount(ruleArn), arn, target.getRoleArn(),
-                        "sqs:SendMessage", "sqs:SendMessage", sendMessage, AwsArnUtils.regionOrDefault(arn, region));
-                sqsService.sendMessage(queueUrl, payload, null, messageGroupId, null, region);
+                        "sqs:SendMessage", "sqs:SendMessage", sendMessage, queueRegion);
+                sqsService.sendMessage(queueUrl, payload, null, messageGroupId, null, queueRegion);
                 LOG.debugv("EventBridge delivered to SQS: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "sns")) {
                 String topicRegion = AwsArnUtils.regionOrDefault(arn, region);

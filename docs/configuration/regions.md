@@ -80,8 +80,6 @@ See [Storage Modes](./storage.md) for persistence and restart behavior.
   unprefixed key. Default-Region listings and all-Region worker attribution can then include
   custom-Region state. Published Regions and labels admitted by a published Region pattern
   do not have this particular ambiguity.
-- **SQS targets in EventBridge:** that delivery path still passes the rule's Region to SQS.
-  Cross-Region target routing is not complete.
 
 These are named limitations, not an exhaustive audit of every service and sub-resource.
 The [Service Matrix](../services/index.md) and each service guide describe the implemented
