@@ -208,12 +208,14 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         if (props == null || !props.hasNonNull("ResourcePolicyDocument")) {
             return null;
         }
-        JsonNode document = ctx.engine().resolveNode(props.get("ResourcePolicyDocument"));
+        // The raw property goes to the strict resolver: it counts only what it resolves itself, so a Ref or GetAtt
+        // that cannot be read is refused here and never stored as text that voids the statement using it.
+        JsonNode document = ctx.engine().resolveNodeStrict(props.get("ResourcePolicyDocument"));
         if (document == null || document.isNull() || document.isMissingNode()) {
             return null;
         }
         CfnPropertyTypes.requireType("ResourcePolicyDocument", document, JsonNodeType.OBJECT);
-        return ctx.engine().resolveJsonAttributeStrict(document);
+        return document.toString();
     }
 
     /**

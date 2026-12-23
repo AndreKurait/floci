@@ -66,10 +66,7 @@ class LogsCfnProvisionerTest {
             return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
-        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(i -> {
-            JsonNode node = i.getArgument(0);
-            return node.isString() ? node.asText() : node.toString();
-        });
+        when(engine.resolveNodeStrict(any())).thenAnswer(i -> i.getArgument(0));
         when(logs.listTagsLogGroup(anyString(), anyString())).thenReturn(Map.of());
         when(logs.buildArn("g", REGION)).thenReturn(GROUP_ARN);
     }
@@ -362,6 +359,23 @@ class LogsCfnProvisionerTest {
         assertEquals("ValidationError", e.getErrorCode());
         assertTrue(e.getMessage().contains("ResourcePolicyDocument"), e.getMessage());
         verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
+    }
+
+    /** The mocked engine hands every node back, so only a real one shows an unresolved intrinsic being refused. */
+    @Test
+    void anUnresolvedIntrinsicInTheResourcePolicyIsRefusedBeforeAnythingIsCreated() {
+        JsonNode props = props("""
+                {"LogGroupName": "g", "ResourcePolicyDocument": {"Version": "2012-10-17", "Statement": [
+                  {"Effect": "Allow", "Principal": {"AWS": {"Fn::GetAtt": ["NoSuchRole", "Arn"]}},
+                   "Action": "logs:PutLogEvents", "Resource": "*"}]}}""");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource(null, Map.of()), props, ProvisionContexts.standalone(null, null)));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertTrue(e.getMessage().contains("Unresolved CloudFormation intrinsics"), e.getMessage());
+        verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
+        verify(logs, never()).putResourcePolicy(any(), any(), any(), any(), anyString());
     }
 
     @Test
