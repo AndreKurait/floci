@@ -11,15 +11,20 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.appsync.AppSyncClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.s3.S3Client;
 
 import java.net.URI;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -27,6 +32,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 
 /** With IAM enforcement on, a stack takes a resource's document from S3 only for a caller who may read the object. */
 @QuarkusTest
@@ -74,6 +80,39 @@ class CloudFormationS3DocumentIamIntegrationTest {
         root.close();
         caller.close();
         s3.close();
+    }
+
+    @Test
+    void theCodeOfAnAppSyncFunctionNeedsThePermissionToo() {
+        s3.putObject(request -> request.bucket(name).key("document"), RequestBody.fromString("the code"));
+        String template = """
+                {"Resources": {
+                  "Api": {"Type": "AWS::AppSync::GraphQLApi", "Properties": {"Name": "%1$s",
+                    "AuthenticationType": "API_KEY"}},
+                  "Source": {"Type": "AWS::AppSync::DataSource", "Properties": {"Name": "none", "Type": "NONE",
+                    "ApiId": {"Fn::GetAtt": ["Api", "ApiId"]}}},
+                  "R": {"Type": "AWS::AppSync::FunctionConfiguration", "Properties": {"Name": "fn",
+                    "ApiId": {"Fn::GetAtt": ["Api", "ApiId"]}, "DataSourceName": {"Fn::GetAtt": ["Source", "Name"]},
+                    "Runtime": {"Name": "APPSYNC_JS", "RuntimeVersion": "1.0.0"},
+                    "CodeS3Location": "s3://%1$s/document"}}},
+                 "Outputs": {"Function": {"Value": {"Fn::GetAtt": ["R", "FunctionId"]}},
+                             "Api": {"Value": {"Fn::GetAtt": ["Api", "ApiId"]}}}}
+                """.formatted(name);
+
+        allow(STACKS);
+        create(template, "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(name, auth(ACCOUNT, REGION.id(), "cloudformation")),
+                containsString("s3:GetObject on resource: arn:aws:s3:::" + name + "/document"));
+        CfnStackWaits.deleteStack(root, name);
+
+        allow(STACKS + "," + statement("Allow", "s3:GetObject", "arn:aws:s3:::" + name + "/document"));
+        create(template, "CREATE_COMPLETE");
+        Map<String, String> outputs = root.describeStacks(request -> request.stackName(name)).stacks().getFirst()
+                .outputs().stream().collect(Collectors.toMap(Output::outputKey, Output::outputValue));
+        try (AppSyncClient appSync = AwsTestClients.create(AppSyncClient.builder(), ACCOUNT, REGION, endpoint)) {
+            assertThat(appSync.getFunction(request -> request.apiId(outputs.get("Api"))
+                    .functionId(outputs.get("Function"))).functionConfiguration().code(), equalTo("the code"));
+        }
     }
 
     @ParameterizedTest

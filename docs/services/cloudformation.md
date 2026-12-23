@@ -325,9 +325,10 @@ user, group, policy, instance profile, cluster or access entry and with the cond
 - A Cloud Control API create or delete acts as its `RoleArn`, or as its caller.
 
 A document the template keeps in Amazon S3, `BodyS3Location` of an `AWS::ApiGateway::RestApi` or
-`AWS::ApiGatewayV2::Api` or `DefinitionS3Location` of an `AWS::StepFunctions::StateMachine`, needs `s3:GetObject` on
-the object, `s3:GetObjectVersion` instead when it gives a `Version`, and `kms:Decrypt` on the AWS KMS key of an object
-encrypted with one.
+`AWS::ApiGatewayV2::Api`, `DefinitionS3Location` of an `AWS::StepFunctions::StateMachine` or
+`AWS::AppSync::GraphQLSchema`, or the code and mapping templates of an `AWS::AppSync::Resolver` or
+`AWS::AppSync::FunctionConfiguration`, needs `s3:GetObject` on the object, `s3:GetObjectVersion` instead when it gives a
+`Version`, and `kms:Decrypt` on the AWS KMS key of an object encrypted with one.
 
 A role the template gives to a resource of another service needs
 [`iam:PassRole`](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) on that role, with

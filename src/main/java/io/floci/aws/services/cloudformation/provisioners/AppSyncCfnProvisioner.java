@@ -16,6 +16,8 @@ import io.floci.aws.services.appsync.model.ResolverKind;
 import io.floci.aws.services.appsync.model.SchemaCreationStatus;
 import io.floci.aws.services.appsync.model.SchemaCreationStatusType;
 import io.floci.aws.services.cloudformation.CfnCreateOnlyProperties;
+import io.floci.aws.services.cloudformation.CfnS3Documents;
+import io.floci.aws.services.cloudformation.CfnS3Documents.Location;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -24,6 +26,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.StringNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -66,9 +69,10 @@ import java.util.function.Supplier;
  * attributes at create time and read back on update and delete, hence the
  * {@code delete(StackResource, String)} override.
  *
- * <p><b>Inline definitions only.</b> {@code DefinitionS3Location} and {@code CodeS3Location} are
- * refused with a clear message rather than silently producing an API with an empty schema or a
- * resolver with no code. Serverless Framework and the AppSync plugins inline both.
+ * <p><b>A text kept in S3 becomes the API's inline member.</b> The API has no members for
+ * {@code DefinitionS3Location}, {@code CodeS3Location} and the mapping templates' locations:
+ * CloudFormation reads the object, and so does {@link CfnS3Documents} here. A property that gives
+ * the text inline wins over its location.
  *
  * <p><b>An in-place update is undone from a snapshot.</b> Before the update call of an API, data
  * source, function, resolver or API key, the members the update can change or clear are read back
@@ -101,6 +105,9 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
      * happily and no resolver can then read.
      */
     private static final Set<String> OPAQUE_KEY_PROPERTIES = Set.of("EnvironmentVariables");
+
+    /** Ends the name of a property that gives where in S3 the text of the property before it is. */
+    private static final String S3_LOCATION = "S3Location";
 
     /**
      * Properties the provisioner fills itself, so a template that drops one still has it on the
@@ -168,17 +175,20 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     private static final Duration SCHEMA_POLL = Duration.ofMillis(25);
 
     private final AppSyncService appSyncService;
+    private final CfnS3Documents documents;
     private final LongSupplier nanoTime;
     private final Sleeper sleeper;
 
     @Inject
-    public AppSyncCfnProvisioner(AppSyncService appSyncService) {
-        this(appSyncService, System::nanoTime, Thread::sleep);
+    public AppSyncCfnProvisioner(AppSyncService appSyncService, CfnS3Documents documents) {
+        this(appSyncService, documents, System::nanoTime, Thread::sleep);
     }
 
     /** For tests that put the wait for schema compilation on a timeline they control. */
-    AppSyncCfnProvisioner(AppSyncService appSyncService, LongSupplier nanoTime, Sleeper sleeper) {
+    AppSyncCfnProvisioner(AppSyncService appSyncService, CfnS3Documents documents, LongSupplier nanoTime,
+                          Sleeper sleeper) {
         this.appSyncService = appSyncService;
+        this.documents = documents;
         this.nanoTime = nanoTime;
         this.sleeper = sleeper;
     }
@@ -280,15 +290,11 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     private void provisionSchema(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, Object> req = camelisedProperties(props, ctx);
         String apiId = requiredApiId(req, GRAPHQL_SCHEMA);
+        readFromS3(req, "Definition", GRAPHQL_SCHEMA, ctx);
         String definition = str(req.get("definition"));
         if (blank(definition)) {
-            if (req.get("definitionS3Location") != null) {
-                throw new AwsException("ValidationError", GRAPHQL_SCHEMA
-                        + " DefinitionS3Location is not supported by Floci; give the schema inline in"
-                        + " Definition instead.", 400);
-            }
             throw new AwsException("ValidationError",
-                    GRAPHQL_SCHEMA + " requires Definition.", 400);
+                    GRAPHQL_SCHEMA + " requires a Definition or a DefinitionS3Location that is not empty.", 400);
         }
 
         appSyncService.startSchemaCreation(apiId, definition);
@@ -374,7 +380,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     private void provisionFunction(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, Object> req = camelisedProperties(props, ctx);
         String apiId = requiredApiId(req, FUNCTION_CONFIGURATION);
-        rejectS3Code(req, FUNCTION_CONFIGURATION);
+        readTextsFromS3(req, FUNCTION_CONFIGURATION, ctx);
         if (blank(str(req.get("name")))) {
             req.put("name", firstNonBlank(attribute(r, "Name"),
                     ctx.generatePhysicalName(r.getLogicalId(), 65, false)));
@@ -407,7 +413,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     private void provisionResolver(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, Object> req = camelisedProperties(props, ctx);
         String apiId = requiredApiId(req, RESOLVER);
-        rejectS3Code(req, RESOLVER);
+        readTextsFromS3(req, RESOLVER, ctx);
         String typeName = str(req.get("typeName"));
         String fieldName = str(req.get("fieldName"));
         if (blank(typeName) || blank(fieldName)) {
@@ -691,7 +697,10 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             }
             String policy = dropPolicy(resourceType, name);
             if ("clear".equals(policy) || policy.startsWith("default:")) {
-                req.put(apiMemberName(name), defaults.get(name));
+                // The text and its S3 location are one member: a template that goes from one to the other keeps it.
+                String member = apiMemberName(name.endsWith(S3_LOCATION)
+                        ? name.substring(0, name.length() - S3_LOCATION.length()) : name);
+                req.putIfAbsent(member, defaults.get(name));
             }
         }
     }
@@ -731,12 +740,23 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         return "PIPELINE".equals(kind.toString());
     }
 
-    private void rejectS3Code(Map<String, Object> req, String resourceType) {
-        if (req.get("codeS3Location") != null) {
-            throw new AwsException("ValidationError", resourceType
-                    + " CodeS3Location is not supported by Floci; give the resolver code inline in"
-                    + " Code instead.", 400);
+    private void readTextsFromS3(Map<String, Object> req, String resourceType, ProvisionContext ctx) {
+        for (String property : List.of("Code", "RequestMappingTemplate", "ResponseMappingTemplate")) {
+            readFromS3(req, property, resourceType, ctx);
         }
+    }
+
+    /** Puts the text of {@code property} on the request where the template gives its S3 location instead. */
+    private void readFromS3(Map<String, Object> req, String property, String resourceType, ProvisionContext ctx) {
+        String member = apiMemberName(property);
+        Object written = req.remove(member + S3_LOCATION);
+        if (written == null || !blank(str(req.get(member)))) {
+            return;
+        }
+        Location location = Location.of(StringNode.valueOf(written.toString()))
+                .orElseThrow(() -> new AwsException("ValidationError", resourceType + " " + property + S3_LOCATION
+                        + " must name an object as s3://bucket/key.", 400));
+        req.put(member, documents.read(location, ctx.region()));
     }
 
     private String requiredApiId(Map<String, Object> req, String resourceType) {

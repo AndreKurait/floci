@@ -674,9 +674,14 @@ An `UpdateStack` that changes the API `Name` and one resolver's `Code` updates b
 AWS and on Floci: every id and ARN stays the same and no other resource is touched. Deleting the
 stack removes every resource.
 
-A `GraphQLSchema` with `DefinitionS3Location` and no inline `Definition`, and `CodeS3Location` on
-a `Resolver` or `FunctionConfiguration`, fail the resource with `ValidationError`. Give the schema
-inline in `Definition` and the code inline in `Code`.
+A `GraphQLSchema` reads its schema from `DefinitionS3Location`, and a `Resolver` or
+`FunctionConfiguration` its code and mapping templates from `CodeS3Location`,
+`RequestMappingTemplateS3Location` and `ResponseMappingTemplateS3Location`, each written as
+`s3://bucket/key`. The object is read when the resource is created or updated, so a new text under
+the same key is not a change of the template. If a template gives a text both inline and by location,
+Floci takes the inline one; the AWS pages do not say which one wins there. With
+IAM enforcement on, the caller of the stack operation
+[needs permission to read the object](cloudformation.md#permissions-for-a-stacks-resources).
 
 `AWS::AppSync::Api`, `ApiCache`, `ChannelNamespace`, `DomainName`, `DomainNameApiAssociation`,
 `SourceApiAssociation` and `Type` are not provisioned. By default such a resource is stubbed: it
