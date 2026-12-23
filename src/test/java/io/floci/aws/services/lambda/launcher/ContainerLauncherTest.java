@@ -125,6 +125,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -3561,6 +3562,91 @@ class ContainerLauncherTest {
         assertNotEquals(before, varTaskVolumeMount(captureRealContainerSpec()).getSource());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void launchFunction_copiesAllOfAPackageThatIsReplacedOrDeletedMeanwhile(boolean replaced) throws Exception {
+        CodeStore store = new CodeStore(tempDir.resolve("code-store"));
+        launcher.codeStore = store;
+        LambdaFunction fn = smallCodeFunction(store, "package-fn");
+        Path path = Path.of(fn.getCodeLocalPath());
+        store.deploy(path, directory -> writeCode(directory, "index.js", "old"));
+        List<Map<String, String>> copies = changeDuringEachCopy(() -> {
+            if (replaced) {
+                store.deploy(path, directory -> writeCode(directory, "index.js", "new"));
+            } else {
+                store.delete("000000000000", "us-east-1", "package-fn");
+            }
+        });
+
+        launcher.launch(fn);
+
+        assertEquals(List.of(Map.of("a.bin", "20971520 bytes", "index.js", "old")), copies);
+        verify(lifecycleManager).startCreated(eq("container-123"), any());
+        try (Stream<Path> packages = Files.list(tempDir.resolve("code-store/000000000000/@packages"))) {
+            assertEquals(replaced ? 1 : 0, packages.count(), "the package that was copied is not kept");
+        }
+    }
+
+    /**
+     * An earlier Floci put the function's files at its path itself, where a deployment replaces them while they are
+     * copied. The first container then has the new file besides the old one, or lacks a file.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"index.js", "other.js"})
+    void launchFunction_startsAgainWhenTheFunctionsOwnFilesAreReplacedMeanwhile(String newFile) throws Exception {
+        CodeStore store = new CodeStore(tempDir.resolve("code-store"));
+        launcher.codeStore = store;
+        LambdaFunction fn = smallCodeFunction(store, "own-files-fn");
+        Path path = Path.of(fn.getCodeLocalPath());
+        writeCode(path, "index.js", "old");
+        when(lifecycleManager.create(any())).thenReturn("container-1", "container-123");
+        AtomicBoolean replaced = new AtomicBoolean();
+        List<Map<String, String>> copies = changeDuringEachCopy(() -> {
+            if (replaced.compareAndSet(false, true)) {
+                store.deploy(path, directory -> writeCode(directory, newFile, "new"));
+            }
+        });
+
+        launcher.launch(fn);
+
+        assertEquals(2, copies.size());
+        assertEquals(Map.of("a.bin", "20971520 bytes", newFile, "new"), copies.getLast());
+        verify(lifecycleManager).stopAndRemoveStrict(eq("container-1"), any());
+        verify(lifecycleManager, never()).startCreated(eq("container-1"), any());
+        verify(lifecycleManager).startCreated(eq("container-123"), any());
+    }
+
+    @Test
+    void launchFunction_givesUpOnCodeThatIsReplacedDuringEachCopy() throws Exception {
+        LambdaFunction fn = smallCodeFunction(new CodeStore(tempDir.resolve("code-store")), "restless-fn");
+        Path path = Path.of(fn.getCodeLocalPath());
+        writeCode(path, "index.js", "old");
+        List<Map<String, String>> copies = changeDuringEachCopy(() -> {
+            Files.move(path, tempDir.resolve("replaced-" + UUID.randomUUID()));
+            writeCode(path, "index.js", "new");
+        });
+
+        assertThrows(CodeChangedException.class, () -> launcher.launch(fn));
+
+        assertEquals(3, copies.size());
+        verify(lifecycleManager, times(3)).stopAndRemoveStrict(eq("container-123"), any());
+        verify(lifecycleManager, never()).startCreated(any(), any());
+    }
+
+    /** A function without one of its files may run for long before it needs it. */
+    @Test
+    void launchFunction_failsWhenAFileOfItsCodeCannotBeRead() throws Exception {
+        LambdaFunction fn = codeVolumeFunction("unreadable-fn", "$LATEST", "unreadable-fn-sha");
+        Files.createSymbolicLink(Path.of(fn.getCodeLocalPath()).resolve("index.js"), Path.of("nowhere"));
+
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> launcher.launch(fn));
+
+        assertTrue(failure.getMessage().contains("unreadable-fn"), failure.getMessage());
+        verify(lifecycleManager, times(1)).create(any());
+        verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any());
+        verify(lifecycleManager, never()).startCreated(any(), any());
+    }
+
     @Test
     void ordinaryFunctionDeletionRetiresItsUnusedCurrentCodeVolume() throws Exception {
         LambdaFunctionStore store = injectedCodeVolumeStore();
@@ -3735,6 +3821,57 @@ class ContainerLauncherTest {
 
     private long codeCopies() {
         return capturedRemotePaths.stream().filter("/var/task"::equals).count();
+    }
+
+    /** A function whose code is not there yet and goes to where {@code store} has it. */
+    private static LambdaFunction smallCodeFunction(CodeStore store, String name) {
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName(name);
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(store.getCodePath("000000000000", "us-east-1", name).toString());
+        return fn;
+    }
+
+    /** The first file is more than the pipe to Docker takes, so the other one is not read before Docker takes that. */
+    private static void writeCode(Path directory, String file, String content) throws IOException {
+        Files.createDirectories(directory);
+        try (RandomAccessFile first = new RandomAccessFile(directory.resolve("a.bin").toFile(), "rw")) {
+            first.setLength(20 * 1024 * 1024);
+        }
+        Files.writeString(directory.resolve(file), content);
+    }
+
+    private interface CodeChange {
+        void run() throws IOException;
+    }
+
+    /** Runs {@code change} while Docker takes the first file of each copy, and returns what the copies bring it. */
+    private List<Map<String, String>> changeDuringEachCopy(CodeChange change) {
+        List<Map<String, String>> copies = new ArrayList<>();
+        doAnswer(call -> {
+            CopyArchiveToContainerCmd command = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+            AtomicReference<InputStream> upload = new AtomicReference<>();
+            when(command.withTarInputStream(any())).thenAnswer(with -> {
+                upload.set(with.getArgument(0));
+                return command;
+            });
+            doAnswer(exec -> {
+                TarArchiveInputStream tar = new TarArchiveInputStream(upload.get());
+                Map<String, String> files = new LinkedHashMap<>();
+                for (TarArchiveEntry entry = tar.getNextEntry(); entry != null; entry = tar.getNextEntry()) {
+                    if (files.isEmpty()) {
+                        change.run();
+                    }
+                    files.put(entry.getName(), entry.getSize() > 1024 ? entry.getSize() + " bytes"
+                            : new String(tar.readAllBytes(), StandardCharsets.UTF_8));
+                }
+                copies.add(files);
+                return null;
+            }).when(command).exec();
+            return command;
+        }).when(dockerClient).copyArchiveToContainerCmd(any());
+        return copies;
     }
 
     private LambdaFunction codeVolumeFunction(String name, String version, String sha) throws IOException {

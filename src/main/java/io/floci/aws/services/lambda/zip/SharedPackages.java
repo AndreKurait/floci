@@ -63,13 +63,9 @@ public final class SharedPackages {
 
     private final S3Service s3Service;
     private final CodeStore codeStore;
-    private final Map<Source, Unpacked> unpacked = Collections.synchronizedMap(
-            new LinkedHashMap<>(16, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<Source, Unpacked> eldest) {
-                    return size() > MAX_REMEMBERED;
-                }
-            });
+    private final Map<Source, Unpacked> unpacked = remembered();
+    /** The SHA-256 of each package that was read, which tells the next function whether it has that one already. */
+    private final Map<Source, String> digests = remembered();
     private final ReentrantLock[] locks = Stream.generate(ReentrantLock::new).limit(LOCKS).toArray(ReentrantLock[]::new);
     /**
      * Cleared where the filesystem has no symbolic links or doesn't tell when a file changed: functions would wait for
@@ -82,17 +78,32 @@ public final class SharedPackages {
         this.codeStore = codeStore;
     }
 
+    private static <T> Map<Source, T> remembered() {
+        return Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Source, T> eldest) {
+                return size() > MAX_REMEMBERED;
+            }
+        });
+    }
+
     /**
      * The package {@code source} for the function at {@code destination}: a link to the files other functions have, or
      * what {@code zip} stages when none has them. Until the caller closes the latter, other functions that want the
      * same package wait for its files, so a caller takes no lock meanwhile that one of them could hold.
+     *
+     * @param had the SHA-256 of the package that the function keeps if this is the same one, or null to get it anyway
+     * @return null when the function keeps the package it has
      */
-    public DeploymentPackage open(Source source, Destination destination, Zip zip) throws IOException {
+    public DeploymentPackage open(Source source, Destination destination, String had, Zip zip) throws IOException {
         if (!sharing) {
-            return zip.stage();
+            return unlessKept(had, zip.stage());
         }
         ReentrantLock lock = locks[Math.floorMod(source.hashCode(), LOCKS)];
         while (true) {
+            if (keeps(had, digests.get(source))) {
+                return null;
+            }
             Unpacked known = unpacked.get(source);
             if (known != null) {
                 DeploymentPackage linked = link(source, known, destination);
@@ -104,13 +115,17 @@ public final class SharedPackages {
             lock.lock();
             boolean staged = false;
             try {
-                if (unpacked.containsKey(source)) {
-                    // Unpacked while this one waited.
+                if (unpacked.containsKey(source) || keeps(had, digests.get(source))) {
+                    // Read while this one waited.
                     continue;
                 }
                 DeploymentPackage opened = zip.stage();
-                opened.awaited(source, lock::unlock);
-                staged = true;
+                digests.put(source, opened.sha256());
+                opened = unlessKept(had, opened);
+                if (opened != null) {
+                    opened.awaited(source, lock::unlock);
+                    staged = true;
+                }
                 return opened;
             } finally {
                 if (!staged) {
@@ -118,6 +133,18 @@ public final class SharedPackages {
                 }
             }
         }
+    }
+
+    private static boolean keeps(String had, String uploaded) {
+        return had != null && had.equals(uploaded);
+    }
+
+    private static DeploymentPackage unlessKept(String had, DeploymentPackage opened) {
+        if (!keeps(had, opened.sha256())) {
+            return opened;
+        }
+        opened.close();
+        return null;
     }
 
     /** Remembers that the function at {@code destination} has got the files of {@code zip}. */

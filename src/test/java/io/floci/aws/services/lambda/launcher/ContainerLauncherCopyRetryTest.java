@@ -66,7 +66,7 @@ class ContainerLauncherCopyRetryTest {
     }
 
     @Test
-    void partialTarProducerFailureIsStrictOnlyForCodeVolumePopulation(@TempDir Path dir) throws Exception {
+    void aCopyThatReadsAPartOfItsFilesFailsUnlessItIsOfALayer(@TempDir Path dir) throws Exception {
         DockerClient dockerClient = mock(DockerClient.class);
         CopyArchiveToContainerCmd copyCommand = mock(CopyArchiveToContainerCmd.class);
         InputStream[] capturedInput = {null};

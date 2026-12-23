@@ -2753,8 +2753,8 @@ class LambdaServiceTest {
     @Test
     void theWarmPoolHearsOfEveryDeployment() throws Exception {
         S3Service s3 = singleAccountS3();
-        String zip = createZipBase64("index.js");
-        when(s3.openObject("code-bucket", "function.zip", null)).thenAnswer(call -> heldObject(zip));
+        AtomicReference<String> zip = new AtomicReference<>(createZipBase64("index.js"));
+        when(s3.openObject("code-bucket", "function.zip", null)).thenAnswer(call -> heldObject(zip.get()));
         WarmPool pool = mock(WarmPool.class);
         List<String> deployed = new ArrayList<>();
         doAnswer(call -> deployed.add(call.<LambdaFunction>getArgument(0).getVersion() + " as " + call.getArgument(1)))
@@ -2765,7 +2765,9 @@ class LambdaServiceTest {
         request.put("Code", Map.of("S3Bucket", "code-bucket", "S3Key", "function.zip"));
 
         backed.createFunction(REGION, request);
-        assertEquals(List.of("$LATEST as null"), deployed);
+        backed.onS3ObjectUpdated(new S3ObjectUpdatedEvent("code-bucket", "function.zip"));
+        assertEquals(List.of("$LATEST as null"), deployed, "the upload brought nothing new");
+        zip.set(zipWithBody("uploaded"));
         backed.onS3ObjectUpdated(new S3ObjectUpdatedEvent("code-bucket", "function.zip"));
         backed.updateFunctionConfiguration(REGION, name, Map.of("MemorySize", 512));
         backed.publishVersion(REGION, name, null);

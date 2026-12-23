@@ -35,18 +35,18 @@ class SharedPackagesTest {
             Path region = Files.createDirectory(other.getPath("/region"));
             SharedPackages packages = new SharedPackages(s3, new CodeStore(region));
             SharedPackages.Destination first = new SharedPackages.Destination(region.resolve("first"), "tasks", "first");
-            try (DeploymentPackage unpacked = packages.open(source, first, () -> DeploymentPackage.of(zip))) {
+            try (DeploymentPackage unpacked = packages.open(source, first, null, () -> DeploymentPackage.of(zip))) {
                 unpacked.putObject(s3, "tasks", "first", "application/zip");
                 Files.createDirectory(first.codePath());
                 packages.installed(unpacked, first);
             }
 
             SharedPackages.Destination second = new SharedPackages.Destination(region.resolve("second"), "tasks", "second");
-            try (DeploymentPackage unpacked = packages.open(source, second, () -> DeploymentPackage.of(zip))) {
+            try (DeploymentPackage unpacked = packages.open(source, second, null, () -> DeploymentPackage.of(zip))) {
                 SharedPackages.Destination third = new SharedPackages.Destination(region.resolve("third"), "tasks", "third");
                 // On another thread, which would wait here for the second function's files.
                 assertEquals(unpacked.sha256(), assertTimeoutPreemptively(Duration.ofSeconds(10),
-                        () -> packages.open(source, third, () -> DeploymentPackage.of(zip)).sha256()));
+                        () -> packages.open(source, third, null, () -> DeploymentPackage.of(zip)).sha256()));
             }
         }
     }

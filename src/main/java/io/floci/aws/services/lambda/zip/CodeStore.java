@@ -7,14 +7,16 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystemException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -65,10 +67,18 @@ public class CodeStore {
         void apply(Path link) throws IOException;
     }
 
+    /** The files of a function or version while they are read, which ends when this is closed. */
+    public record Held(Path directory, Runnable whenClosed) implements AutoCloseable {
+        @Override
+        public void close() {
+            whenClosed.run();
+        }
+    }
+
     private final Path baseDir;
     /**
-     * How many functions and versions lead to each package. Guarded by itself, as every change of a link is. Those of an
-     * earlier run are missing until one of them is needed ({@link #usersOf}).
+     * How many functions and versions lead to each package, and how many starts hold it. Guarded by itself, as every
+     * change of a link is. Those of an earlier run are missing until one of them is needed ({@link #usersOf}).
      */
     private final Map<Path, Integer> users = new HashMap<>();
     /** The directories of the accounts whose packages of an earlier run are among the {@link #users}. */
@@ -196,6 +206,23 @@ public class CodeStore {
         deleteDirectory(link, link.getFileName().toString());
     }
 
+    /**
+     * The files {@code codePath} leads to now. Their package stays until this is closed, also when the last function that
+     * has it is deleted or gets another one meanwhile. Files that are at {@code codePath} itself are not kept: the next
+     * deployment puts others in their place.
+     */
+    public Held hold(Path codePath) throws IOException {
+        synchronized (users) {
+            Path files = codePath.toRealPath();
+            Path directory = packageAt(codePath);
+            if (directory == null) {
+                return new Held(files, () -> { });
+            }
+            users.put(directory, usersOf(directory) + 1);
+            return new Held(files, () -> release(directory));
+        }
+    }
+
     /** The directory of the package that {@code codePath} leads to, or null when the files are there itself, or none. */
     Path packageAt(Path codePath) throws IOException {
         Path path = codePath.toAbsolutePath().normalize();
@@ -256,22 +283,31 @@ public class CodeStore {
         }
     }
 
-    /** How many functions and versions lead to a package, 0 when it is gone. Called with {@link #users} locked. */
+    /** How many have or hold a package, 0 when it is gone. Called with {@link #users} locked. */
     private int usersOf(Path directory) throws IOException {
         Path account = directory.getParent().getParent();
         if (!users.containsKey(directory) && !countedAccounts.contains(account)) {
             Map<Path, Integer> earlier = new HashMap<>();
             // Three levels: the regions, their functions with the directories for versions, and the versions.
-            try (Stream<Path> paths = Files.walk(account.resolve(REGIONS_DIR), 3)) {
-                for (Path path : (Iterable<Path>) paths::iterator) {
+            Files.walkFileTree(account.resolve(REGIONS_DIR), Set.of(), 3, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) throws IOException {
                     Path linked = packageAt(path);
                     if (linked != null) {
                         earlier.merge(linked, 1, Integer::sum);
                     }
+                    return FileVisitResult.CONTINUE;
                 }
-            } catch (UncheckedIOException e) {
-                throw e.getCause();
-            }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path path, IOException e) throws IOException {
+                    if (e instanceof NoSuchFileException) {
+                        // Files of a function that are at its path itself are deleted meanwhile. No link is.
+                        return FileVisitResult.CONTINUE;
+                    }
+                    throw e;
+                }
+            });
             earlier.forEach(users::putIfAbsent);
             countedAccounts.add(account);
         }

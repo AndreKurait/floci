@@ -631,6 +631,7 @@ When a Lambda function is created using an S3 bucket and key, Floci maintains a 
 4.  **Reload**: The very next invocation starts a fresh container with the updated code.
 
 This allows you to update your Lambda code by simply re-uploading your ZIP to S3, without having to manually call `UpdateFunctionCode` or restart any containers.
+An upload of the package the function already has changes nothing, neither the function nor its warm containers.
 
 The sync reads the object as it is after the upload, also for a function that was given an `S3ObjectVersion`, and
 asks no caller for permission: who linked the function to the object was checked then. A function that a caller of

@@ -13,6 +13,7 @@ import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.aws.services.lambda.zip.CodeStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Typed;
 import jakarta.inject.Inject;
@@ -73,6 +74,7 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
     private final LaunchedContainerAwsEnv awsEnv;
     private final ContainerLogStreamer logStreamer;
     private final LambdaExecutionRoleCredentials executionRoleCredentials;
+    private final CodeStore codeStore;
     private final String flociEndpoint;
     private final Map<String, Process> processes = new ConcurrentHashMap<>();
     private final Map<String, Path> codeCopies = new ConcurrentHashMap<>();
@@ -84,6 +86,7 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
                            LaunchedContainerAwsEnv awsEnv,
                            ContainerLogStreamer logStreamer,
                            LambdaExecutionRoleCredentials executionRoleCredentials,
+                           CodeStore codeStore,
                            @ConfigProperty(name = "quarkus.http.host", defaultValue = "0.0.0.0") String flociHttpHost,
                            @ConfigProperty(name = "quarkus.http.port") int flociHttpPort) {
         this.config = config;
@@ -92,6 +95,7 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
         this.awsEnv = awsEnv;
         this.logStreamer = logStreamer;
         this.executionRoleCredentials = executionRoleCredentials;
+        this.codeStore = codeStore;
         this.flociEndpoint = "http://" + connectHost(flociHttpHost) + ":" + flociHttpPort;
     }
 
@@ -259,11 +263,10 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
      * Copies a deployed package for one execution environment, as the docker executor copies it into
      * the container, so a code update or a write by another environment does not change it while it runs.
      */
-    private static Path copyOf(LambdaFunction fn, Path code) {
+    private Path copyOf(LambdaFunction fn, Path code) {
         Path copy = null;
-        try {
-            // The code path can be a link, which a walk would not follow.
-            Path root = code.toRealPath();
+        try (CodeStore.Held held = codeStore.hold(code)) {
+            Path root = held.directory();
             copy = Files.createTempDirectory("floci-lambda-" + fn.getFunctionName() + "-");
             try (Stream<Path> paths = Files.walk(root)) {
                 for (Path source : (Iterable<Path>) paths::iterator) {
