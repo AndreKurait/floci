@@ -166,7 +166,7 @@ final class DynamoDbCfnTableShape {
     }
 
     /** Sends one UpdateTable and waits until the table and its indexes take the next one. */
-    private TableDefinition update(Scope scope, String tableName, ObjectNode request) {
+    TableDefinition update(Scope scope, String tableName, ObjectNode request) {
         updateTable.accept(scope, request.put("TableName", tableName));
         for (int attempt = 0; attempt < ACTIVE_ATTEMPTS; attempt++) {
             TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);

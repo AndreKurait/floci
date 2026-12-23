@@ -145,6 +145,8 @@ class CfnSchemaCoverageTest {
      * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.of(
+            "DynamoDbCfnTableSettings.declared(", Set.of("ContributorInsightsSpecification", "OnDemandThroughput",
+                    "TableClass"),
             "ElbClassicCfnPolicies.prepare(", Set.of("Policies"),
             "ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes"),
             "ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes"),

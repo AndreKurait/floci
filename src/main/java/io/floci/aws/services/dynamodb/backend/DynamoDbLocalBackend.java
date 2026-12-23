@@ -576,6 +576,12 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         return false;
     }
 
+    /** DynamoDB Local bills nothing and publishes no insights, so none of these settings is sent to it. */
+    @Override
+    public boolean keepsTableSettings() {
+        return false;
+    }
+
     @Override
     public Optional<TableDefinition> findTable(Scope scope, String tableName) {
         try {

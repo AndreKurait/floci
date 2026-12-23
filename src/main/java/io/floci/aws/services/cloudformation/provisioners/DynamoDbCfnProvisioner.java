@@ -105,6 +105,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private final DynamoDbFacade dynamoDb;
     private final DynamoDbOperations operations;
     private final DynamoDbCfnTableShape tableShape;
+    private final DynamoDbCfnTableSettings tableSettings;
 
     @Inject
     public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, DynamoDbOperations operations) {
@@ -112,6 +113,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         this.operations = operations;
         this.tableShape = new DynamoDbCfnTableShape(dynamoDb,
                 (scope, request) -> callDynamoDb(scope, "UpdateTable", request));
+        this.tableSettings = new DynamoDbCfnTableSettings(tableShape::update, this::callDynamoDb);
     }
 
     @Override
@@ -243,6 +245,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 && (desiredStreamPolicy != null || r.getAttributes().containsKey(APPLIED_STREAM_POLICY_ATTR));
         ThroughputSpec tableThroughput = plainTable ? declaredThroughput(props, "#", ctx) : NO_THROUGHPUT;
         Map<String, ThroughputSpec> indexThroughput = new LinkedHashMap<>();
+        DynamoDbCfnTableSettings.Settings settings = plainTable && dynamoDb.tables().keepsTableSettings()
+                ? DynamoDbCfnTableSettings.declared(props, ctx) : null;
         JsonNode sseSpec = props != null ? engine.resolveNode(props.get("SSESpecification")) : null;
 
         List<KeySchemaElement> keySchema = new ArrayList<>();
@@ -436,6 +440,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         withChangedWarm(spec, priorIndex(priorProperties, indexName, ctx), ctx)));
                 table = reconcileThroughput(scope, tableName, table,
                         withChangedWarm(tableThroughput, priorProperties, ctx), changedIndexes);
+            }
+            if (settings != null) {
+                table = tableSettings.apply(scope, tableName, table, settings);
             }
 
             // A template that declares StreamSpecification wants a stream. Unlike the DynamoDB API,
@@ -1188,6 +1195,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
         snapshot.put("deletionProtectionEnabled", table.isDeletionProtectionEnabled());
         snapshot.set("shape", DynamoDbCfnTableShape.snapshot(table));
+        snapshot.set("settings", DynamoDbCfnTableSettings.snapshot(table));
         snapshot.putObject("encryption").put("enabled", table.isSseEnabled()).put("type", table.getSseType())
                 .put("key", table.getKmsMasterKeyArn());
         if (kinesisManaged) {
@@ -1295,6 +1303,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     new ThroughputSpec(capacityUnits(index.getValue()), null)));
             table = reconcileThroughput(scope, tableName, table,
                     new ThroughputSpec(capacityUnits(snapshot.get("tableCapacity")), null), priorIndexes);
+        }
+        if (snapshot.has("settings") && dynamoDb.tables().keepsTableSettings()) {
+            table = tableSettings.apply(scope, tableName, table,
+                    DynamoDbCfnTableSettings.fromSnapshot(snapshot.get("settings")));
         }
 
         if (JsonNodes.asBoolean(snapshot.path("streamEnabled"), false)) {

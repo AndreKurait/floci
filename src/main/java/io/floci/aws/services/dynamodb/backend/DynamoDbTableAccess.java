@@ -142,4 +142,9 @@ public interface DynamoDbTableAccess {
     default boolean keepsEncryption() {
         return true;
     }
+
+    /** Whether the engine takes a table class, on-demand maximums and Contributor Insights. */
+    default boolean keepsTableSettings() {
+        return true;
+    }
 }
