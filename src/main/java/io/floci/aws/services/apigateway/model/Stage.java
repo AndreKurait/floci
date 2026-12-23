@@ -36,7 +36,9 @@ public class Stage {
     public record CanarySettings(Double percentTraffic, String deploymentId,
                                  Map<String, String> stageVariableOverrides, Boolean useStageCache) {}
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String clientCertificateId;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private CanarySettings canarySettings;
 
     public String getClientCertificateId() {
