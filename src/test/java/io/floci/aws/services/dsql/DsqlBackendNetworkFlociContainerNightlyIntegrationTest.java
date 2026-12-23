@@ -82,7 +82,6 @@ class DsqlBackendNetworkFlociContainerNightlyIntegrationTest {
             + "/20261016/" + REGION + "/dsql/aws4_request, SignedHeaders=host, Signature=abc";
     private static final int FLOCI_PORT = 4566;
     private static final int POSTGRES_PORT = 5432;
-    private static final String PROBE_IMAGE = "postgres:16-alpine";
     private static final Pattern IDENTIFIER = Pattern.compile("\"identifier\"\\s*:\\s*\"([^\"]+)\"");
     private static final Pattern STATUS = Pattern.compile("\"status\"\\s*:\\s*\"([^\"]+)\"");
 
@@ -94,6 +93,8 @@ class DsqlBackendNetworkFlociContainerNightlyIntegrationTest {
     private DockerClient docker;
     private String flociContainer;
     private int hostPort;
+    /** The database's own image, which has {@code pg_isready} and is on this Docker once its container runs. */
+    private String probeImage;
 
     @BeforeEach
     @Timeout(value = 4, unit = TimeUnit.MINUTES)
@@ -157,6 +158,7 @@ class DsqlBackendNetworkFlociContainerNightlyIntegrationTest {
         assertTrue(Boolean.TRUE.equals(network.getInternal()), "the backend network is internal");
         assertTrue(BackendNetworks.isBackendNetwork(network.getLabels()), String.valueOf(network.getLabels()));
         InspectContainerResponse database = database(cluster);
+        probeImage = database.getImageId();
         assertEquals(List.of(backend), List.copyOf(database.getNetworkSettings().getNetworks().keySet()));
         Ports.Binding[] published = database.getNetworkSettings().getPorts().getBindings()
                 .get(ExposedPort.tcp(POSTGRES_PORT));
@@ -241,7 +243,7 @@ class DsqlBackendNetworkFlociContainerNightlyIntegrationTest {
      * to {@code alsoOn} straight through Docker when it is set: 0 when a PostgreSQL server answered.
      */
     private int probe(String network, String alsoOn, String host, int port) throws InterruptedException {
-        CreateContainerResponse created = docker.createContainerCmd(PROBE_IMAGE)
+        CreateContainerResponse created = docker.createContainerCmd(probeImage)
                 .withCmd("pg_isready", "-h", host, "-p", String.valueOf(port), "-t", "5")
                 .withHostConfig(HostConfig.newHostConfig().withNetworkMode(network))
                 .exec();
