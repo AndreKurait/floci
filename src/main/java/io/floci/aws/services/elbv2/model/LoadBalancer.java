@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -27,7 +28,8 @@ public class LoadBalancer {
     private String ipAddressType;
     private String region;
     private Map<String, String> attributes = new LinkedHashMap<>();
-    private List<String> backendNetworkInterfaceIds = new ArrayList<>();
+    /** Changes while another load balancer of the region is saved, which saves this one too. */
+    private List<String> backendNetworkInterfaceIds = new CopyOnWriteArrayList<>();
 
     public LoadBalancer() {}
 
@@ -75,6 +77,6 @@ public class LoadBalancer {
 
     public List<String> getBackendNetworkInterfaceIds() { return backendNetworkInterfaceIds; }
     public void setBackendNetworkInterfaceIds(List<String> ids) {
-        this.backendNetworkInterfaceIds = ids == null ? new ArrayList<>() : new ArrayList<>(ids);
+        this.backendNetworkInterfaceIds = ids == null ? new CopyOnWriteArrayList<>() : new CopyOnWriteArrayList<>(ids);
     }
 }
