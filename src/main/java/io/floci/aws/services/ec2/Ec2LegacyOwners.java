@@ -31,14 +31,8 @@ final class Ec2LegacyOwners {
         this.separator = separator;
     }
 
-    /** The region a key {@code region<separator>id} names, or null when it names none. */
-    static String regionOf(String key, String separator) {
-        int at = key.indexOf(separator);
-        return at < 0 ? null : key.substring(0, at);
-    }
-
     /** The id a key {@code region<separator>id} names, or the whole key when it names no region. */
-    static String idOf(String key, String separator) {
+    private static String idOf(String key, String separator) {
         int at = key.indexOf(separator);
         return at < 0 ? key : key.substring(at + separator.length());
     }
@@ -66,7 +60,7 @@ final class Ec2LegacyOwners {
     }
 
     /** The account of the record whose id is {@code id} in whatever region, or null. */
-    String accountOfId(String id) {
+    private String accountOfId(String id) {
         return id == null ? null : accountById.get(id);
     }
 

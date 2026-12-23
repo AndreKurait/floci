@@ -3,21 +3,16 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.ec2.model.Address;
-import io.floci.aws.services.ec2.model.AsnAssociation;
 import io.floci.aws.services.ec2.model.CapacityReservation;
-import io.floci.aws.services.ec2.model.ClientVpnEndpoint;
 import io.floci.aws.services.ec2.model.DhcpOptions;
 import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
-import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Host;
 import io.floci.aws.services.ec2.model.Image;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceConnectEndpoint;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.InternetGatewayAttachment;
-import io.floci.aws.services.ec2.model.Ipam;
-import io.floci.aws.services.ec2.model.IpamPool;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
@@ -43,7 +38,6 @@ import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ec2.model.VolumeModification;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
-import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import io.floci.aws.services.s3.S3Service;
@@ -62,11 +56,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 
 /**
- * What EC2 and its smaller services (flow logs, placement groups, endpoint services, IPAM, Client VPN endpoints, the
- * RunInstances journal) saved before stores kept accounts apart sits under bare keys. A record that names its owner (by
- * its owner id, the creating account or the ARN of its creator) goes to that account; one that only refers to another
- * (an address to its instance, a volume to what it is attached to, a tag to what it tags) goes with the record it
- * refers to; one that names no usable account, or refers to none, is the default account's.
+ * What EC2 and its smaller services (placement groups, the RunInstances journal) saved before stores kept accounts
+ * apart sits under bare keys. A record that names its owner (by its owner id, the creating account or the ARN of its
+ * creator) goes to that account; one that only refers to another (an address to its instance, a volume to what it is
+ * attached to, a tag to what it tags) goes with the record it refers to; one that names no usable account, or refers
+ * to none, is the default account's.
  */
 class Ec2LegacyOwnerTest extends LegacyOwnerContract {
 
@@ -133,13 +127,8 @@ class Ec2LegacyOwnerTest extends LegacyOwnerContract {
                 Saved.byAccountId(PEERING_CONNECTIONS, "pcx-legacy", Ec2LegacyOwnerTest::peeringConnection),
                 Saved.byAccountId("ec2-transit-gateway-peering-attachments.json", "tgw-attach-legacy",
                         Ec2LegacyOwnerTest::peeringAttachment),
-                leader(FLOW_LOGS, "fl-legacy", FlowLog::new, FlowLog::setAccountId),
-                leader(ENDPOINT_SERVICES, "vpce-svc-legacy", VpcEndpointServiceConfiguration::new,
-                        VpcEndpointServiceConfiguration::setOwnerId),
                 Saved.byAccountId("ec2-placement-groups.json", key("legacy-group"),
                         account -> placementGroup(account, "legacy-group")),
-                Saved.byAccountId(IPAMS, REGION + "|ipam-legacy", account -> ipam(account, "ipam-legacy")),
-                Saved.byAccountId(IPAM_POOLS, REGION + "|ipam-pool-legacy", Ec2LegacyOwnerTest::ipamPool),
                 new Saved(REPLAYS, account -> account, List.of("", "12345", "abcdefghijkl"),
                         Ec2LegacyOwnerTest::journalKey, account -> new RunInstancesReplayJournal(null, Map.of())));
     }
@@ -161,14 +150,17 @@ class Ec2LegacyOwnerTest extends LegacyOwnerContract {
                         propagation("tgw-rtb-legacy")),
                 new Follower("ec2-transit-gateway-routes.json", key("tgw-rtb-legacy") + "::10.0.0.0/8",
                         route("tgw-rtb-legacy")),
-                new Follower(TAGS, key("vpc-legacy"), someTags()),
-                new Follower(CLIENT_VPN_ENDPOINTS, key("cvpn-endpoint-legacy"), clientVpnEndpoint("vpc-legacy")),
-                new Follower(ASN_ASSOCIATIONS, REGION + "|64512|10.0.0.0/8", association("ipam-legacy")));
+                new Follower(TAGS, key("vpc-legacy"), someTags()));
     }
 
+    /**
+     * Flow logs, IPAMs and their pools, endpoint services and Client VPN endpoints came after every store kept its
+     * accounts apart, so none was ever saved without one and nothing of theirs is moved.
+     */
     @Override
     protected Set<String> ownerless() {
-        return Set.of("ec2-key-pairs.json", "ec2-ipam-settings.json");
+        return Set.of("ec2-key-pairs.json", "ec2-ipam-settings.json", FLOW_LOGS, ENDPOINT_SERVICES, IPAMS, IPAM_POOLS,
+                ASN_ASSOCIATIONS, CLIENT_VPN_ENDPOINTS);
     }
 
     @Override
@@ -229,40 +221,12 @@ class Ec2LegacyOwnerTest extends LegacyOwnerContract {
         raw(EGRESS_ONLY_GATEWAYS).put(key("eigw-gone"), egressOnlyGateway("vpc-gone"));
         raw(SPOT_REQUESTS).put(key("sir-none"), new SpotInstanceRequest());
         raw(NAT_GATEWAYS).put(key("nat-none"), new NatGateway());
-        raw(CLIENT_VPN_ENDPOINTS).put(key("cvpn-none"), clientVpnEndpoint(null));
-        raw(CLIENT_VPN_ENDPOINTS).put(key("cvpn-gone"), clientVpnEndpoint("vpc-gone"));
-        raw(ASN_ASSOCIATIONS).put(REGION + "|64513|10.1.0.0/16", association(null));
 
         start();
 
         assertEquals(Set.of(key("eigw-none"), key("eigw-gone")), raw(EGRESS_ONLY_GATEWAYS).keys());
         assertEquals(Set.of(key("sir-none")), raw(SPOT_REQUESTS).keys());
         assertEquals(Set.of(key("nat-none")), raw(NAT_GATEWAYS).keys());
-        assertEquals(Set.of(key("cvpn-none"), key("cvpn-gone")), raw(CLIENT_VPN_ENDPOINTS).keys());
-        assertEquals(Set.of(REGION + "|64513|10.1.0.0/16"), raw(ASN_ASSOCIATIONS).keys());
-    }
-
-    @Test
-    void aClientVpnEndpointGoesToTheOwnerOfItsVpc() {
-        raw(VPCS).put(key("vpc-legacy"), vpc(OWNER));
-        raw(CLIENT_VPN_ENDPOINTS).put(key("cvpn-held"), clientVpnEndpoint("vpc-legacy"));
-
-        start();
-
-        assertEquals(Set.of(OWNER + "/" + key("cvpn-held")), raw(CLIENT_VPN_ENDPOINTS).keys());
-    }
-
-    @Test
-    void anIpamAndItsPoolsGoToTheirOwnersAndAnAssociationToTheOwnerOfItsIpam() {
-        raw(IPAMS).put(REGION + "|ipam-legacy", ipam(OWNER, "ipam-legacy"));
-        raw(IPAM_POOLS).put(REGION + "|ipam-pool-legacy", ipamPool(OTHER));
-        raw(ASN_ASSOCIATIONS).put(REGION + "|64512|10.0.0.0/8", association("ipam-legacy"));
-
-        start();
-
-        assertEquals(Set.of(OWNER + "/" + REGION + "|ipam-legacy"), raw(IPAMS).keys());
-        assertEquals(Set.of(OTHER + "/" + REGION + "|ipam-pool-legacy"), raw(IPAM_POOLS).keys());
-        assertEquals(Set.of(OWNER + "/" + REGION + "|64512|10.0.0.0/8"), raw(ASN_ASSOCIATIONS).keys());
     }
 
     @Test
@@ -270,22 +234,13 @@ class Ec2LegacyOwnerTest extends LegacyOwnerContract {
         raw(INSTANCES).put(key("i-legacy"), instance(OWNER));
         raw(SUBNETS).put(key("subnet-legacy"), subnet(OTHER));
         raw(PEERING_CONNECTIONS).put("pcx-legacy", peeringConnection(OWNER));
-        raw(FLOW_LOGS).put("fl-legacy", flowLog(OTHER));
-        raw(ENDPOINT_SERVICES).put(key("vpce-svc-legacy"), endpointService(OWNER));
-        raw(IPAMS).put(REGION + "|ipam-legacy", ipam(OTHER, "ipam-legacy"));
-        raw(IPAM_POOLS).put(REGION + "|ipam-pool-legacy", ipamPool(OWNER));
-        raw(VPCS).put(key("vpc-legacy"), vpc(OWNER));
-        raw(CLIENT_VPN_ENDPOINTS).put(key("cvpn-held"), clientVpnEndpoint("vpc-legacy"));
-        List<String> tagged = List.of("i-legacy", "subnet-legacy", "pcx-legacy", "fl-legacy", "vpce-svc-legacy",
-                "ipam-legacy", "ipam-pool-legacy", "cvpn-held");
+        List<String> tagged = List.of("i-legacy", "subnet-legacy", "pcx-legacy");
         tagged.forEach(id -> raw(TAGS).put(key(id), someTags()));
 
         start();
 
         assertEquals(Set.of(OWNER + "/" + key("i-legacy"), OTHER + "/" + key("subnet-legacy"),
-                OWNER + "/" + key("pcx-legacy"), OTHER + "/" + key("fl-legacy"),
-                OWNER + "/" + key("vpce-svc-legacy"), OTHER + "/" + key("ipam-legacy"),
-                OWNER + "/" + key("ipam-pool-legacy"), OWNER + "/" + key("cvpn-held")), raw(TAGS).keys());
+                OWNER + "/" + key("pcx-legacy")), raw(TAGS).keys());
     }
 
     @Test
@@ -360,18 +315,6 @@ class Ec2LegacyOwnerTest extends LegacyOwnerContract {
         return networkInterface;
     }
 
-    private static FlowLog flowLog(String account) {
-        FlowLog flowLog = new FlowLog();
-        flowLog.setAccountId(account);
-        return flowLog;
-    }
-
-    private static VpcEndpointServiceConfiguration endpointService(String owner) {
-        VpcEndpointServiceConfiguration service = new VpcEndpointServiceConfiguration();
-        service.setOwnerId(owner);
-        return service;
-    }
-
     private static List<Tag> someTags() {
         return List.of(new Tag("Name", "legacy"));
     }
@@ -399,32 +342,6 @@ class Ec2LegacyOwnerTest extends LegacyOwnerContract {
 
     private static Ec2PlacementGroup placementGroup(String account, String name) {
         return new Ec2PlacementGroup(account, REGION, "aws", name, "pg-" + name, "1", "cluster", null, null, Map.of());
-    }
-
-    private static Ipam ipam(String owner, String id) {
-        Ipam ipam = new Ipam();
-        ipam.setIpamId(id);
-        ipam.setOwnerId(owner);
-        return ipam;
-    }
-
-    private static IpamPool ipamPool(String owner) {
-        IpamPool pool = new IpamPool();
-        pool.setIpamId("ipam-legacy");
-        pool.setOwnerId(owner);
-        return pool;
-    }
-
-    private static AsnAssociation association(String ipamId) {
-        AsnAssociation association = new AsnAssociation();
-        association.setIpamId(ipamId);
-        return association;
-    }
-
-    private static ClientVpnEndpoint clientVpnEndpoint(String vpcId) {
-        ClientVpnEndpoint endpoint = new ClientVpnEndpoint();
-        endpoint.setVpcId(vpcId);
-        return endpoint;
     }
 
     private static VpcEndpoint endpoint(String vpcId) {

@@ -67,12 +67,6 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
         this.endpoints = endpoints;
         this.ec2 = ec2;
         this.acm = acm;
-        Ec2LegacyOwners owners = new Ec2LegacyOwners("::");
-        owners.follower(endpoints, (key, endpoint) -> ec2 == null || endpoint.getVpcId() == null ? null
-                : ec2.findVpcOwnerAccount(Ec2LegacyOwners.regionOf(key, "::"), endpoint.getVpcId()).orElse(null));
-        if (ec2 != null) {
-            ec2.moveLegacyTagsToTheirOwners(owners::accountOfId);
-        }
     }
 
     /** What CreateClientVpnEndpoint takes; null members take AWS's defaults. */

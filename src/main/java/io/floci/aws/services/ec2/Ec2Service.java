@@ -1435,16 +1435,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         AccountAwareStorageBackend.moveLegacyEntriesToKnownOwners(tags, (key, tagged) -> owners.accountOfTagged(key));
     }
 
-    /**
-     * Gives the tags saved before accounts of the records another EC2 service holds (flow logs, IPAM pools, service
-     * configurations, Client VPN endpoints) to the owner of the record each tags, once that service has given the
-     * records to their owners. {@code accountOfResourceId} names the owner of a resource id, or null.
-     */
-    void moveLegacyTagsToTheirOwners(Function<String, String> accountOfResourceId) {
-        AccountAwareStorageBackend.moveLegacyEntriesToKnownOwners(tags,
-                (key, tagged) -> accountOfResourceId.apply(Ec2LegacyOwners.idOf(key, "::")));
-    }
-
     // Package-private for hermetic tests (pass in-memory or temp-dir-backed StorageBackends directly).
     Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
                Ec2PortForwardManager portForwardManager,

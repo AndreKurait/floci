@@ -139,11 +139,6 @@ public class Ec2PrivateLinkService {
         this.elbV2Services = elbV2Services;
         this.requestContexts = requestContexts;
         this.directLoadBalancing = directLoadBalancing;
-        Ec2LegacyOwners owners = new Ec2LegacyOwners("::");
-        owners.leader(this.services, VpcEndpointServiceConfiguration::getOwnerId);
-        if (ec2Service != null) {
-            ec2Service.moveLegacyTagsToTheirOwners(owners::accountOfId);
-        }
     }
 
     /** What CreateVpcEndpointServiceConfiguration asks for; empty lists where a member is absent. */
