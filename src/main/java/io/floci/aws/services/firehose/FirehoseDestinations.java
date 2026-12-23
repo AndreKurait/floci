@@ -5,6 +5,9 @@ import io.floci.aws.services.firehose.model.HttpEndpointDestination;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.List;
 
 /**
  * Reads and checks the Redshift and HTTP endpoint destinations of a {@code CreateDeliveryStream} or
@@ -12,23 +15,36 @@ import tools.jackson.databind.ObjectMapper;
  */
 public final class FirehoseDestinations {
 
+    private static final List<String> NOT_IN_A_CONFIGURATION = List.of(
+            "S3Update", "S3BackupUpdate", "S3DestinationDescription", "S3BackupDescription");
+    private static final List<String> NOT_IN_AN_UPDATE = List.of(
+            "S3Configuration", "S3BackupConfiguration", "S3DestinationDescription", "S3BackupDescription");
+
     private FirehoseDestinations() {
     }
 
     public static RedshiftDestination redshiftConfiguration(ObjectMapper mapper, JsonNode configuration) {
-        RedshiftDestination redshift = redshift(mapper, configuration);
+        RedshiftDestination redshift = redshift(mapper, configuration, NOT_IN_A_CONFIGURATION);
         RedshiftDestinationValidator.validateConfiguration(redshift, "redshiftDestinationConfiguration");
         return redshift;
     }
 
     public static RedshiftDestination redshiftUpdate(ObjectMapper mapper, JsonNode update) {
-        RedshiftDestination redshift = redshift(mapper, update);
+        RedshiftDestination redshift = redshift(mapper, update, NOT_IN_AN_UPDATE);
         RedshiftDestinationValidator.validateUpdate(redshift, "redshiftDestinationUpdate");
         return redshift;
     }
 
-    private static RedshiftDestination redshift(ObjectMapper mapper, JsonNode node) {
-        RedshiftDestination redshift = mapper.treeToValue(node, RedshiftDestination.class);
+    /**
+     * The class reads the S3 members of a configuration, an update and a description alike. One the request does not
+     * define is dropped, as AWS drops it: whether the caller may pass its role is asked for the defined ones only.
+     */
+    private static RedshiftDestination redshift(ObjectMapper mapper, JsonNode node, List<String> undefined) {
+        JsonNode defined = node;
+        if (node.isObject()) {
+            defined = ((ObjectNode) node.deepCopy()).remove(undefined);
+        }
+        RedshiftDestination redshift = mapper.treeToValue(defined, RedshiftDestination.class);
         dropExtendedOnlyMembers(redshift.getS3());
         dropExtendedOnlyMembers(redshift.getS3Backup());
         return redshift;

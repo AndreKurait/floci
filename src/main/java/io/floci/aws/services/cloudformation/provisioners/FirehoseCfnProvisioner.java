@@ -216,7 +216,7 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
         if (node == null) {
             return null;
         }
-        return update ? FirehoseDestinations.redshiftUpdate(MAPPER, node)
+        return update ? FirehoseDestinations.redshiftUpdate(MAPPER, asUpdate(node))
                 : FirehoseDestinations.redshiftConfiguration(MAPPER, node);
     }
 
@@ -225,15 +225,24 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
         if (node == null) {
             return null;
         }
-        if (!update) {
-            return FirehoseDestinations.httpEndpointConfiguration(MAPPER, node);
+        return update ? FirehoseDestinations.httpEndpointUpdate(MAPPER, asUpdate(node))
+                : FirehoseDestinations.httpEndpointConfiguration(MAPPER, node);
+    }
+
+    /** A template names the S3 members as {@code CreateDeliveryStream} does, {@code UpdateDestination} has its own names. */
+    private static ObjectNode asUpdate(JsonNode configuration) {
+        ObjectNode update = (ObjectNode) configuration;
+        rename(update, "S3Configuration", "S3Update");
+        rename(update, "S3BackupConfiguration", "S3BackupUpdate");
+        return update;
+    }
+
+    private static void rename(ObjectNode node, String from, String to) {
+        node.remove(to);
+        JsonNode value = node.remove(from);
+        if (value != null) {
+            node.set(to, value);
         }
-        ObjectNode request = (ObjectNode) node;
-        JsonNode s3 = request.remove("S3Configuration");
-        if (s3 != null) {
-            request.set("S3Update", s3);
-        }
-        return FirehoseDestinations.httpEndpointUpdate(MAPPER, request);
     }
 
     /** The object a template declares, with its numbers and booleans typed, or null when it declares none. */

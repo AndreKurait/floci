@@ -103,6 +103,20 @@ class CloudFormationFirehoseDestinationsIntegrationTest {
                 .redshiftDestinationDescription().copyCommand().dataTableName());
     }
 
+    /** iam:PassRole is asked for the role of S3Configuration, the only one the type defines. */
+    @Test
+    void anUpdateTakesNoRoleFromAMemberTheTypeDoesNotDefine() {
+        Stack created = stack.create(template(http("https://one.example.com/hook", "60"), ""));
+
+        stack.update(template(http("https://two.example.com/hook", "60").replace("S3Configuration", "S3Update")
+                .replace(S3, S3.replace("role/delivery", "role/unasked")), ""), "UPDATE_COMPLETE");
+
+        HttpEndpointDestinationDescription changed = describe(output(created, "Name")).destinations().getFirst()
+                .httpEndpointDestinationDescription();
+        assertEquals("https://two.example.com/hook", changed.endpointConfiguration().url());
+        assertEquals(ROLE, changed.s3DestinationDescription().roleARN());
+    }
+
     @Test
     void encryptionStartsWithTheStreamAndStopsWhenTheTemplateDropsIt() {
         String encryption = """
