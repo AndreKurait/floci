@@ -2582,7 +2582,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return;
         }
         String namespace = AwsArnUtils.parse(queueArn).service();
-        for (String action : IamAuthorizedActions.eventSourceMappingRoleActions(namespace)) {
+        for (String action : IamAuthorizedActions.eventSourceMappingRoleActions(namespace)
+                .getOrDefault("queue", List.of())) {
             if (roleAccess.resourceRefusal(roleArn, action, queueArn, region).isPresent()) {
                 throw new AwsException("InvalidParameterValueException",
                         "The function execution role does not have permissions to call "

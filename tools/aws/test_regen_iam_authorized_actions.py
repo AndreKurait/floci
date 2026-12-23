@@ -2245,7 +2245,7 @@ def test_a_malformed_api_invocation_is_rejected(invocation):
 
 
 # --------------------------------------------------------------------------- #
-# event_source_mapping_role_actions: what an event source mapping's execution role needs on the queue it reads
+# event_source_mapping_role_actions: what an event source mapping's execution role needs on the source it reads
 # --------------------------------------------------------------------------- #
 SQS_ANCHOR = ANCHOR_SERVICES[0]
 LOGS = with_resource(service("logs", {}, ["CreateLogGroup", "PutLogEvents"]), "CreateLogGroup", "log-group",
@@ -2253,21 +2253,62 @@ LOGS = with_resource(service("logs", {}, ["CreateLogGroup", "PutLogEvents"]), "C
 
 
 def sqs_mapping_permissions(policy: str = "AWSLambdaSQSQueueExecutionRole", resource: str = "queue") -> dict:
-    return {"executionRole": {"sentence": f"The {policy} AWS managed policy includes the permissions that Lambda needs "
-                                          f"to read from your Amazon SQS {resource}.",
-                              "policy": policy, "service": "Amazon SQS", "resource": resource}}
+    return {"executionRoles": [mapping_role(policy, resource)]}
 
 
-def execution_policy(*actions: str, effect: str = "Allow") -> dict:
-    return {"AWSLambdaSQSQueueExecutionRole": {"Version": "2012-10-17", "Statement": [
-        {"Effect": effect, "Action": list(actions), "Resource": "*"}]}}
+def mapping_role(policy: str, resource: str) -> dict:
+    return {"sentence": f"The {policy} AWS managed policy includes the permissions that Lambda needs to read from your "
+                        f"{resource}.", "policy": policy, "service": "Amazon SQS", "resource": resource}
+
+
+def execution_policy(*actions: str, policy: str = "AWSLambdaSQSQueueExecutionRole") -> dict:
+    return {policy: {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": list(actions), "Resource": "*"}]}}
 
 
 def test_a_mapping_role_needs_the_named_policys_actions_on_the_queue_in_its_order():
     policies = execution_policy("sqs:GetQueueAttributes", "logs:CreateLogGroup", "sqs:ReceiveMessage",
                                 "sqs:DeleteMessage", "logs:PutLogEvents")
     assert r.event_source_mapping_role_actions([SQS_ANCHOR, LOGS], sqs_mapping_permissions(), policies) == {
-        "sqs": ["sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:DeleteMessage"]}
+        "sqs": {"queue": ["sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:DeleteMessage"]}}
+
+
+def test_a_stream_mapping_role_needs_the_policys_actions_each_on_the_type_it_acts_on():
+    kinesis = acting_on(acting_on(service("kinesis", {}, ["DescribeStreamSummary", "GetRecords", "ListStreams",
+                                                          "SubscribeToShard"]),
+                                  ["DescribeStreamSummary", "GetRecords"], "stream"), ["SubscribeToShard"], "consumer")
+    dynamodb = acting_on(service("dynamodb", {}, ["GetRecords"]), ["GetRecords"], "stream")
+    source = {"executionRoles": [mapping_role("AWSLambdaKinesisExecutionRole", "stream"),
+                                 mapping_role("AWSLambdaDynamoDBExecutionRole", "stream")]}
+    policies = {**execution_policy("kinesis:DescribeStreamSummary", "kinesis:GetRecords", "kinesis:ListStreams",
+                                   "kinesis:SubscribeToShard", "logs:PutLogEvents",
+                                   policy="AWSLambdaKinesisExecutionRole"),
+                **execution_policy("dynamodb:GetRecords", policy="AWSLambdaDynamoDBExecutionRole")}
+    assert r.event_source_mapping_role_actions([kinesis, dynamodb, LOGS], source, policies) == {
+        "dynamodb": {"stream": ["dynamodb:GetRecords"]},
+        "kinesis": {"consumer": ["kinesis:SubscribeToShard"], "stream": ["kinesis:GetRecords"]}}
+    # A policy that no longer allows what was measured as not needed is read again by hand.
+    with pytest.raises(ValueError, match="no longer allows \\['kinesis:DescribeStreamSummary'\\]"):
+        r.event_source_mapping_role_actions([kinesis, LOGS], {"executionRoles": source["executionRoles"][:1]},
+                                            execution_policy("kinesis:GetRecords",
+                                                             policy="AWSLambdaKinesisExecutionRole"))
+    # A source whose service the reference documents do not hold is left out, as every other section does.
+    assert r.event_source_mapping_role_actions([dynamodb, LOGS], source, policies) == {
+        "dynamodb": {"stream": ["dynamodb:GetRecords"]}}
+
+
+def test_two_policies_for_one_source_fail_the_generation():
+    source = {"executionRoles": [mapping_role("AWSLambdaSQSQueueExecutionRole", "queue")] * 2}
+    with pytest.raises(ValueError, match="two policies for event sources of sqs"):
+        r.event_source_mapping_role_actions([SQS_ANCHOR], source, execution_policy("sqs:ReceiveMessage"))
+
+
+def test_an_action_on_several_resource_types_fails_the_generation():
+    queue = copy.deepcopy(SQS_ANCHOR)
+    next(action for action in queue["Actions"] if action["Name"] == "ReceiveMessage")["Resources"].append(
+        {"Name": "other"})
+    with pytest.raises(ValueError, match="sqs:ReceiveMessage, which the Service Reference gives the resource types"):
+        r.event_source_mapping_role_actions([queue], sqs_mapping_permissions(), execution_policy("sqs:ReceiveMessage"))
 
 
 def test_a_statement_given_as_one_action_counts_and_a_denying_one_does_not():
@@ -2275,7 +2316,7 @@ def test_a_statement_given_as_one_action_counts_and_a_denying_one_does_not():
         {"Effect": "Allow", "Action": "sqs:ReceiveMessage", "Resource": "*"},
         {"Effect": "Deny", "Action": ["sqs:DeleteMessage"], "Resource": "*"}]}}
     assert r.event_source_mapping_role_actions([SQS_ANCHOR], sqs_mapping_permissions(), policies) == {
-        "sqs": ["sqs:ReceiveMessage"]}
+        "sqs": {"queue": ["sqs:ReceiveMessage"]}}
 
 
 def test_no_guide_gives_no_mapping_role_actions():
@@ -2285,7 +2326,7 @@ def test_no_guide_gives_no_mapping_role_actions():
 @pytest.mark.parametrize(("permissions", "policies", "message"), [
     # The page names a policy the catalog does not hold.
     (sqs_mapping_permissions(policy="AWSLambdaSQSExecutionRole"), execution_policy("sqs:ReceiveMessage"),
-     "names AWSLambdaSQSExecutionRole, which the managed policy catalog does not hold"),
+     "names AWSLambdaSQSExecutionRole for an event source mapping, which the managed policy catalog does not hold"),
     # A wildcard names no one action to check.
     (sqs_mapping_permissions(), execution_policy("sqs:*"), "allows \\['sqs:\\*'\\], which name no one action"),
     # The policy allows nothing on the resource the sentence reads, or the sentence names a resource no action is on.
@@ -2307,18 +2348,22 @@ def test_actions_on_the_resource_of_several_namespaces_fail_the_generation():
 def test_the_vendored_sources_give_what_was_measured():
     assert r.event_source_mapping_role_actions(ANCHOR_SERVICES, r.load_sqs_mapping_permissions(),
                                                r.load_managed_policy_documents()) == {
-        "sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]}
+        "sqs": {"queue": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]},
+        "dynamodb": {"stream": ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator"]}}
 
 
 @pytest.mark.parametrize("roles", [
     None,
     # The server refuses a table without the actions, so a missing guide is no table.
     {},
-    {"sqs": []},
-    {"sqs": "sqs:ReceiveMessage"},
-    {"sqs": ["ReceiveMessage"]},
-    {"sqs": ["sns:Publish"]},
-    {"sqs": ["sqs:ReceiveMessage", "sqs:ReceiveMessage"]},
+    {"sqs": {}},
+    {"sqs": ["sqs:ReceiveMessage"]},
+    {"sqs": {"queue": []}},
+    {"sqs": {"queue": "sqs:ReceiveMessage"}},
+    {"sqs": {"queue": ["ReceiveMessage"]}},
+    {"sqs": {"queue": ["sns:Publish"]}},
+    {"sqs": {"queue": ["sqs:ReceiveMessage"], "dead-letter-queue": []}},
+    {"sqs": {"queue": ["sqs:ReceiveMessage", "sqs:ReceiveMessage"]}},
 ])
 def test_malformed_mapping_role_actions_are_rejected(roles):
     document = anchored()

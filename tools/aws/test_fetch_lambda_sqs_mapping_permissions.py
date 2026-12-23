@@ -7,7 +7,7 @@ import fetch_lambda_sqs_mapping_permissions as f
 SENTENCE = ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda needs to read "
             "from your Amazon SQS queue.")
 
-PAGE = """<div id="main-col-body">
+SQS_PAGE = """<div id="main-col-body">
 <h2 id="events-sqs-queueconfig">Configuring a queue to use with Lambda</h2>
 <p>The AWSLambdaBasicExecutionRole AWS managed policy includes the permissions that Lambda needs to read from your
    Amazon CloudWatch log.</p>
@@ -20,7 +20,22 @@ PAGE = """<div id="main-col-body">
    role:</p>
 <h2 id="events-sqs-eventsource">Creating an SQS event source mapping</h2>
 </div>"""
-
+KINESIS_PAGE = """<p>Before you create an event source mapping, you need to give your Lambda function permission to read
+   from a Kinesis data stream. Lambda needs the following permissions to manage resources related to your Kinesis data
+   stream:</p>
+<div class="itemizedlist"><ul class="itemizedlist">
+<li><p><a href="https://docs.aws.amazon.com/API_GetRecords.html">kinesis:GetRecords</a></p></li>
+<li><p><a href="https://docs.aws.amazon.com/API_ListShards.html">kinesis:ListShards</a></p></li></ul></div>
+<p>The AWS managed policy <a href="https://docs.aws.amazon.com/AWSLambdaKinesisExecutionRole.html">
+   AWSLambdaKinesisExecutionRole</a> includes these permissions. Add this managed policy to your function.</p>
+<p>You don't need the <code>kinesis:ListStreams</code> permission.</p>"""
+DYNAMODB_PAGE = """<p>To configure your function to read from DynamoDB Streams, attach the
+   <a href="https://docs.aws.amazon.com/AWSLambdaDynamoDBExecutionRole.html">AWSLambdaDynamoDBExecutionRole</a> AWS
+   managed policy to your execution role.</p>
+<li><p>In the search field, enter <code>AWSLambdaDynamoDBExecutionRole</code>. Add this policy to your execution role.
+   This is an AWS managed policy that contains the permissions your function needs to read from the DynamoDB stream.
+   For more information about this policy, see AWSLambdaDynamoDBExecutionRole.</p></li>"""
+ROLE_PAGES = {f.SQS_PAGE: SQS_PAGE, f.KINESIS_PAGE: KINESIS_PAGE, f.DYNAMODB_PAGE: DYNAMODB_PAGE}
 
 INTRODUCTION = "<p>Your execution role must have permissions for the destination:</p>"
 QUEUE_ITEM = """<li class="listitem">
@@ -40,40 +55,53 @@ DESTINATION_PAGE = f"""<h2 id="on-failure-destination-console">Configuring desti
 <ul><li><p>For an SNS destination: sns:Publish</p></li></ul>"""
 
 
-def pages(page: str = PAGE, kinesis: str = DESTINATION_PAGE, dynamodb: str = DESTINATION_PAGE) -> dict[str, str]:
-    return dict(zip(f.PAGES, (page, kinesis, dynamodb), strict=True))
+def pages(kinesis: str = DESTINATION_PAGE, dynamodb: str = DESTINATION_PAGE, **changed: str) -> dict[str, str]:
+    """The pages, by URL, with those of the execution roles `changed` gives by the name of its constant."""
+    return {**ROLE_PAGES, **{getattr(f, name): page for name, page in changed.items()},
+            **dict(zip(f.DESTINATION_PAGES, (kinesis, dynamodb), strict=True))}
 
 
-def test_copies_the_sentence_naming_the_policy_with_the_policy_service_and_resource_it_reads():
+def test_copies_the_sentences_naming_each_policy_with_the_policy_service_and_resource_it_reads():
     document = f.build(pages().__getitem__)
-    assert document["executionRole"] == {"page": f.PAGE, "sentence": SENTENCE,
-                                         "policy": "AWSLambdaSQSQueueExecutionRole", "service": "Amazon SQS",
-                                         "resource": "queue"}
+    assert document["executionRoles"] == [
+        {"page": f.SQS_PAGE, "sentence": SENTENCE, "policy": "AWSLambdaSQSQueueExecutionRole",
+         "service": "Amazon SQS", "resource": "queue"},
+        {"page": f.KINESIS_PAGE, "sentence": "Lambda needs the following permissions to manage resources related to "
+                                             "your Kinesis data stream: kinesis:GetRecords kinesis:ListShards The AWS "
+                                             "managed policy AWSLambdaKinesisExecutionRole includes these permissions.",
+         "policy": "AWSLambdaKinesisExecutionRole", "service": "Kinesis", "resource": "stream"},
+        {"page": f.DYNAMODB_PAGE, "sentence": "In the search field, enter AWSLambdaDynamoDBExecutionRole. Add this "
+                                              "policy to your execution role. This is an AWS managed policy that "
+                                              "contains the permissions your function needs to read from the DynamoDB "
+                                              "stream.",
+         "policy": "AWSLambdaDynamoDBExecutionRole", "service": "DynamoDB", "resource": "stream"}]
     assert not f.stale(document, pages())
-    assert f.stale(document, pages(PAGE.replace("AWSLambdaSQSQueueExecutionRole</a>", "AWSLambdaSQSRole</a>")))
+    assert f.stale(document, pages(SQS_PAGE=SQS_PAGE.replace("AWSLambdaSQSQueueExecutionRole</a>",
+                                                             "AWSLambdaSQSRole</a>")))
+    assert f.stale(document, pages(KINESIS_PAGE=KINESIS_PAGE.replace("kinesis:ListShards", "kinesis:DescribeStream")))
 
 
-def test_refuses_a_page_without_the_section_on_the_execution_role():
-    with pytest.raises(ValueError, match="no section on the execution role"):
-        f.read_role(PAGE.replace('id="events-sqs-permissions"', 'id="events-sqs-role"'))
-
-
-@pytest.mark.parametrize("page", [
+@pytest.mark.parametrize(("url", "page"), [
     # The sentence is worded otherwise, or names no resource.
-    PAGE.replace("includes the permissions that Lambda needs to read", "has what Lambda needs to read"),
-    PAGE.replace("Amazon SQS queue.", "Amazon SQS."),
-    # The section names a policy twice.
-    PAGE.replace("<p>Optionally", f"<p>{SENTENCE}</p><p>Optionally"),
+    (f.SQS_PAGE, SQS_PAGE.replace("includes the permissions that Lambda needs", "has what Lambda needs")),
+    (f.SQS_PAGE, SQS_PAGE.replace("Amazon SQS queue.", "Amazon SQS.")),
+    (f.KINESIS_PAGE, KINESIS_PAGE.replace("includes these permissions", "includes most of these permissions")),
+    (f.KINESIS_PAGE, KINESIS_PAGE.replace("kinesis:ListShards", "to list shards")),
+    (f.DYNAMODB_PAGE, DYNAMODB_PAGE.replace("the permissions your function needs", "permissions")),
+    # The page names a policy twice.
+    (f.SQS_PAGE, SQS_PAGE.replace("<p>Optionally", f"<p>{SENTENCE}</p><p>Optionally")),
+    (f.DYNAMODB_PAGE, DYNAMODB_PAGE + DYNAMODB_PAGE),
 ])
-def test_refuses_a_section_that_does_not_name_one_policy(page):
+def test_refuses_a_page_that_does_not_name_one_policy(url, page):
     with pytest.raises(ValueError, match="names the managed policy of the execution role"):
-        f.read_role(page)
+        f.read_role(url, page)
 
 
-def test_the_vendored_file_names_the_sqs_queue_execution_policy():
+def test_the_vendored_file_names_the_policy_of_each_source():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
-    assert vendored["executionRole"]["policy"] == "AWSLambdaSQSQueueExecutionRole"
-    assert vendored["executionRole"]["resource"] == "queue"
+    assert {role["policy"]: role["resource"] for role in vendored["executionRoles"]} == {
+        "AWSLambdaSQSQueueExecutionRole": "queue", "AWSLambdaKinesisExecutionRole": "stream",
+        "AWSLambdaDynamoDBExecutionRole": "stream"}
 
 
 def test_copies_each_item_of_the_list_under_its_sentence_with_its_destination_and_actions():

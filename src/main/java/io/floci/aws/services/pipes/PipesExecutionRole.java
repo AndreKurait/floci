@@ -2,23 +2,20 @@ package io.floci.aws.services.pipes;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.SourceReadAuthorizer;
 import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.pipes.model.Pipe;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -37,13 +34,15 @@ public class PipesExecutionRole {
     private final EmulatorConfig config;
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final SourceReadAuthorizer sources;
 
     @Inject
     public PipesExecutionRole(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
-                              RoleResourceAccessAuthorizer roleAccess) {
+                              RoleResourceAccessAuthorizer roleAccess, SourceReadAuthorizer sources) {
         this.config = config;
         this.serviceRoles = serviceRoles;
         this.roleAccess = roleAccess;
+        this.sources = sources;
     }
 
     boolean enforced() {
@@ -77,23 +76,13 @@ public class PipesExecutionRole {
             return refusal(pipe, null, owner -> Optional.empty());
         }
         return refusal(pipe, source, owner -> {
-            AwsArnUtils.Arn read = AwsArnUtils.parse(source);
             Set<String> resources = new LinkedHashSet<>(List.of(source));
             if (AwsArnUtils.isArnFor(source, "kinesis")) {
                 resources.add(streamArn(source));
             }
-            Map<String, List<String>> actions = new LinkedHashMap<>();
-            IamAuthorizedActions.pipeRole().sourceActions(read.service()).forEach((type, needed) -> resources.stream()
-                    .filter(resource -> RequestResources.isOfType(read.service(), type, resource))
-                    .forEach(resource -> actions.computeIfAbsent(resource, each -> new ArrayList<>()).addAll(needed)));
-            if (actions.isEmpty()) {
-                return Optional.of("Nothing says what a pipe needs to read " + source + ".");
-            }
-            return actions.entrySet().stream()
-                    .flatMap(resource -> resource.getValue().stream()
-                            .map(action -> roleAccess.failClosedResourceRefusal(pipe.getRoleArn(), action,
-                                    resource.getKey(), read.region(), Map.of())))
-                    .flatMap(Optional::stream).findFirst();
+            return sources.refusal(pipe.getRoleArn(), source, resources,
+                            IamAuthorizedActions.pipeRole().sourceActions(AwsArnUtils.parse(source).service()))
+                    .map(SourceReadAuthorizer.Refusal::reason);
         });
     }
 
@@ -119,13 +108,9 @@ public class PipesExecutionRole {
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(pipe.getArn());
         if (arn != null) {
-            AwsArnUtils.Arn used = AwsArnUtils.parse(arn);
-            if (!owner.partition().equals(used.partition())) {
-                return Optional.of(arn + " is not of the pipe's partition.");
-            }
-            // The pipe would use the one of its own Region or account, which the role was not checked on.
-            if (used.region().isEmpty() || used.accountId().isEmpty()) {
-                return Optional.of(arn + " does not name a Region and an account.");
+            Optional<String> unusable = SourceReadAuthorizer.unusable(owner.partition(), arn);
+            if (unusable.isPresent()) {
+                return unusable;
             }
         }
         return serviceRoles.refusal(roleArn, owner.accountId(), PIPES_PRINCIPAL, pipe.getArn(), List.of())

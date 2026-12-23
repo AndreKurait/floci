@@ -111,6 +111,11 @@ class PipesRoleEnforcementIntegrationTest {
             this.source = source;
             this.actions = List.of(actions);
         }
+
+        /** What the pipe needs {@code action} on: a consumer is read from its stream. */
+        private String readBy(String action) {
+            return action.equals("kinesis:SubscribeToShard") ? source : source.replaceFirst("/consumer/.*", "");
+        }
     }
 
     /** Each call a pipe makes, with the action it needs and the resource it makes it on. */
@@ -138,8 +143,9 @@ class PipesRoleEnforcementIntegrationTest {
     @EnumSource
     void aSourceIsReadOnlyAsARoleThatTrustsPipesAndAllowsEveryReadOfIt(Source source) {
         Pipe pipe = pipe(source.source, Call.QUEUE.resource);
-        String reads = Stream.concat(Stream.of("sts:GetCallerIdentity"), source.actions.stream())
-                .map(action -> statement("Allow", action, "*")).collect(Collectors.joining(","));
+        String reads = Stream.concat(Stream.of(statement("Allow", "sts:GetCallerIdentity", "*")),
+                        source.actions.stream().map(action -> statement("Allow", action, source.readBy(action))))
+                .collect(Collectors.joining(","));
 
         pipe.setRoleArn(role(PIPES, policyOf(reads)));
         assertEquals(Optional.empty(), invoker.sourceRefusal(pipe));

@@ -110,7 +110,7 @@ public final class IamAuthorizedActions {
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
     /** An action as the generator writes one: {@code <namespace>:<Action>}. */
-    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z]+");
+    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z0-9]+");
     /**
      * An ARN format in the Service Reference's form, its partition, Region and account placed as the reference places
      * them and the rest words and variables: the namespace is group 1.
@@ -154,7 +154,7 @@ public final class IamAuthorizedActions {
                  WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
-                 Map<String, List<String>> eventSourceMappingRoleActions,
+                 Map<String, Map<String, List<String>>> eventSourceMappingRoleActions,
                  Map<String, List<DestinationAction>> onFailureDestinationRoleActions, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
@@ -1724,13 +1724,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The actions an event source mapping's execution role must be allowed on a resource of {@code namespace} for the
-     * mapping to read it, in the order Lambda checks them: those the AWS managed policy the Lambda developer guide
-     * names allows on it ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda
-     * needs to read from your Amazon SQS queue"). None where the file gives none.
+     * The actions an event source mapping's execution role must be allowed on a source of {@code namespace} for the
+     * mapping to read it, by the resource type each acts on, in the order Lambda checks a queue's: those the AWS
+     * managed policy the Lambda developer guide names allows on it ("The AWSLambdaSQSQueueExecutionRole AWS managed
+     * policy includes the permissions that Lambda needs to read from your Amazon SQS queue"). None where the file gives
+     * none.
      */
-    public static List<String> eventSourceMappingRoleActions(String namespace) {
-        return Holder.TABLE.eventSourceMappingRoleActions().getOrDefault(namespace, List.of());
+    public static Map<String, List<String>> eventSourceMappingRoleActions(String namespace) {
+        return Holder.TABLE.eventSourceMappingRoleActions().getOrDefault(namespace, Map.of());
     }
 
     /**
@@ -1934,7 +1935,7 @@ public final class IamAuthorizedActions {
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
                 executeApiInvocation(document.path("executeApiInvocation")),
-                roleActions(document, "eventSourceMappingRoleActions", IamAuthorizedActions::texts),
+                sourceActions(document.path("eventSourceMappingRoleActions"), "eventSourceMappingRoleActions"),
                 destinationRoleActions(document),
                 authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
@@ -2191,12 +2192,7 @@ public final class IamAuthorizedActions {
         if (role.isMissingNode()) {
             return null;
         }
-        Map<String, Map<String, List<String>>> sources = new LinkedHashMap<>();
-        role.path("sources").properties().forEach(service -> {
-            Map<String, List<String>> kinds = new LinkedHashMap<>();
-            service.getValue().properties().forEach(kind -> kinds.put(kind.getKey(), texts(kind.getValue())));
-            sources.put(service.getKey(), Map.copyOf(kinds));
-        });
+        Map<String, Map<String, List<String>>> sources = sourceActions(role.path("sources"), "pipeRole.sources");
         Map<String, Map<String, String>> targets = new LinkedHashMap<>();
         role.path("targets").properties().forEach(service -> {
             Map<String, String> calls = new LinkedHashMap<>();
@@ -2204,16 +2200,47 @@ public final class IamAuthorizedActions {
                     .forEach(call -> calls.put(call.getKey(), JsonNodes.asText(call.getValue(), "")));
             targets.put(service.getKey(), Map.copyOf(calls));
         });
-        boolean noActions = sources.entrySet().stream().anyMatch(source -> source.getValue().isEmpty()
-                || source.getValue().values().stream().anyMatch(actions -> actions.isEmpty()
-                        || actions.stream().anyMatch(action -> !action.startsWith(source.getKey() + ":"))));
         boolean noCall = targets.values().stream().anyMatch(calls -> !calls.containsKey(DEFAULT_INVOCATION)
                 || calls.values().stream().anyMatch(call -> call.indexOf(':') <= 0));
-        if (noActions || noCall) {
+        if (noCall) {
             throw new IllegalStateException(RESOURCE_NAME + " gives a role of a pipe " + role
                     + " that is not the actions on each source and the call of each target");
         }
-        return new PipeRole(Map.copyOf(sources), Map.copyOf(targets));
+        return new PipeRole(sources, Map.copyOf(targets));
+    }
+
+    /**
+     * What a role needs to read a source, by the service of the source's ARN and the resource type each action acts on:
+     * actions of the service's own namespace, each named once.
+     */
+    private static Map<String, Map<String, List<String>>> sourceActions(JsonNode services, String section) {
+        if (services.isMissingNode()) {
+            return Map.of();
+        }
+        if (!services.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + section + " as something other than a map");
+        }
+        Map<String, Map<String, List<String>>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            Map<String, List<String>> kinds = new LinkedHashMap<>();
+            service.getValue().properties().forEach(kind -> kinds.put(kind.getKey(), texts(kind.getValue())));
+            List<String> actions = kinds.values().stream().flatMap(List::stream).toList();
+            if (kinds.isEmpty() || kinds.containsValue(List.<String>of())
+                    || !eachOnceOf(service.getKey(), actions)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + section + "." + service.getKey() + " "
+                        + service.getValue()
+                        + ", which is not actions of its own namespace by resource type, each named once");
+            }
+            found.put(service.getKey(), Map.copyOf(kinds));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** Whether {@code actions} are one or more actions of {@code namespace}, each named once. */
+    private static boolean eachOnceOf(String namespace, List<String> actions) {
+        return !actions.isEmpty() && new HashSet<>(actions).size() == actions.size()
+                && actions.stream().allMatch(action -> action.startsWith(namespace + ":")
+                        && ACTION.matcher(action).matches());
     }
 
     /** What a bucket policy grants Elastic Load Balancing for access logs; null where the file gives none. */
@@ -2844,9 +2871,7 @@ public final class IamAuthorizedActions {
         Map<String, List<String>> found = new LinkedHashMap<>();
         namespaces.properties().forEach(namespace -> {
             List<String> actions = read.apply(namespace.getValue());
-            String prefix = namespace.getKey() + ":";
-            if (actions.isEmpty() || new HashSet<>(actions).size() != actions.size() || actions.stream()
-                    .anyMatch(action -> !action.startsWith(prefix) || !ACTION.matcher(action).matches())) {
+            if (!eachOnceOf(namespace.getKey(), actions)) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + section + "." + namespace.getKey() + " "
                         + namespace.getValue()
                         + ", which is not actions of its own namespace, each named once");

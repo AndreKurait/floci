@@ -1719,8 +1719,8 @@ class IamAuthorizedActionsTest {
 
     /** What a mapping's execution role needs on its queue as the file gives it. */
     private static final String QUEUE_ROLE = """
-            "eventSourceMappingRoleActions": {"sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage",
-                                                      "sqs:GetQueueAttributes"]}""";
+            "eventSourceMappingRoleActions": {"sqs": {"queue": ["sqs:ReceiveMessage", "sqs:DeleteMessage",
+                                                                "sqs:GetQueueAttributes"]}}""";
 
     /** What a mapping's execution role needs as the file gives it, for a fixture that needs it. */
     private static final String MAPPING_ROLE = QUEUE_ROLE + "," + DESTINATION_ROLE;
@@ -1890,7 +1890,8 @@ class IamAuthorizedActionsTest {
                     () -> IamAuthorizedActions.vendored(json(actions + "," + incomplete + "}")), incomplete);
         }
         IamAuthorizedActions.Table table = IamAuthorizedActions.vendored(json(actions + "," + MAPPING_ROLE + "}"));
-        assertEquals(Map.of("sqs", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
+        assertEquals(Map.of("sqs", Map.of("queue",
+                        List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"))),
                 table.eventSourceMappingRoleActions());
         assertEquals(Map.of("s3", BUCKET_WRITES), table.onFailureDestinationRoleActions());
     }
@@ -1900,9 +1901,12 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "eventSourceMappingRoleActions": %s}""";
-        for (String malformed : List.of("[\"sqs:ReceiveMessage\"]", "{\"sqs\": []}",
-                "{\"sqs\": \"sqs:ReceiveMessage\"}", "{\"sqs\": [\"sns:Publish\"]}", "{\"sqs\": [\"sqs:\"]}",
-                "{\"sqs\": [\"sqs:ReceiveMessage\", \"sqs:ReceiveMessage\"]}")) {
+        for (String malformed : List.of("[\"sqs:ReceiveMessage\"]", "{\"sqs\": {}}",
+                "{\"sqs\": [\"sqs:ReceiveMessage\"]}", "{\"sqs\": {\"queue\": []}}",
+                "{\"sqs\": {\"queue\": \"sqs:ReceiveMessage\"}}", "{\"sqs\": {\"queue\": [\"sns:Publish\"]}}",
+                "{\"sqs\": {\"queue\": [\"sqs:\"]}}",
+                "{\"sqs\": {\"queue\": [\"sqs:ReceiveMessage\"], \"dead-letter-queue\": []}}",
+                "{\"sqs\": {\"queue\": [\"sqs:ReceiveMessage\", \"sqs:ReceiveMessage\"]}}")) {
             assertThrows(IllegalStateException.class,
                     () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
         }
@@ -1943,12 +1947,18 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.onFailureDestinationRoleActions("events"));
     }
 
-    /** The reads of a queue Lambda checks a mapping's execution role for, in the order it names the first missing. */
+    /** The reads Lambda checks a mapping's execution role for, a queue's in the order it names the first missing. */
     @Test
-    void theShippedFileChecksASqsMappingsRoleForItsQueueReadsInLambdasOrder() {
-        assertEquals(List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"),
+    void theShippedFileChecksAMappingsRoleForTheReadsOfItsSource() {
+        assertEquals(Map.of("queue", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
                 IamAuthorizedActions.eventSourceMappingRoleActions("sqs"));
-        assertEquals(List.of(), IamAuthorizedActions.eventSourceMappingRoleActions("kinesis"));
+        assertEquals(Map.of("stream", List.of("kinesis:DescribeStream", "kinesis:GetRecords",
+                        "kinesis:GetShardIterator", "kinesis:ListShards"),
+                "consumer", List.of("kinesis:SubscribeToShard")),
+                IamAuthorizedActions.eventSourceMappingRoleActions("kinesis"));
+        assertEquals(Map.of("stream", List.of("dynamodb:DescribeStream", "dynamodb:GetRecords",
+                "dynamodb:GetShardIterator")), IamAuthorizedActions.eventSourceMappingRoleActions("dynamodb"));
+        assertEquals(Map.of(), IamAuthorizedActions.eventSourceMappingRoleActions("kafka"));
     }
 
     @Test

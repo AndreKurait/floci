@@ -8274,11 +8274,31 @@
     "authorizerPolicy": "execute-api:Invoke"
   },
   "eventSourceMappingRoleActions": {
-    "sqs": [
-      "sqs:ReceiveMessage",
-      "sqs:DeleteMessage",
-      "sqs:GetQueueAttributes"
-    ]
+    "dynamodb": {
+      "stream": [
+        "dynamodb:DescribeStream",
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+      ]
+    },
+    "kinesis": {
+      "consumer": [
+        "kinesis:SubscribeToShard"
+      ],
+      "stream": [
+        "kinesis:DescribeStream",
+        "kinesis:GetRecords",
+        "kinesis:GetShardIterator",
+        "kinesis:ListShards"
+      ]
+    },
+    "sqs": {
+      "queue": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes"
+      ]
+    }
   },
   "onFailureDestinationRoleActions": {
     "kafka-cluster": [

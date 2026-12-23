@@ -2,20 +2,38 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-create.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-eventsourcemapping.html",
       "https://docs.aws.amazon.com/lambda/latest/dg/kinesis-on-failure-destination.html",
       "https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-errors.html"
     ],
     "fetcher": "tools/aws/fetch_lambda_sqs_mapping_permissions.py",
     "retrieved": "2026-12-23",
-    "note": "The sentence naming the AWS managed policy that holds what Lambda needs to read from an Amazon SQS queue, with the policy, the service and the resource it names, and what the execution role needs on each OnFailure destination, with the actions each item gives, copied as the pages give them."
+    "note": "The sentences naming the AWS managed policy that holds what Lambda needs to read from an Amazon SQS queue, a Kinesis data stream and a DynamoDB stream, with the policy, the service and the resource they name, and what the execution role needs on each OnFailure destination, with the actions each item gives, copied as the pages give them."
   },
-  "executionRole": {
-    "page": "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html",
-    "sentence": "The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda needs to read from your Amazon SQS queue.",
-    "policy": "AWSLambdaSQSQueueExecutionRole",
-    "service": "Amazon SQS",
-    "resource": "queue"
-  },
+  "executionRoles": [
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html",
+      "sentence": "The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda needs to read from your Amazon SQS queue.",
+      "policy": "AWSLambdaSQSQueueExecutionRole",
+      "service": "Amazon SQS",
+      "resource": "queue"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-create.html",
+      "sentence": "Lambda needs the following permissions to manage resources related to your Kinesis data stream: kinesis:DescribeStream kinesis:DescribeStreamSummary kinesis:GetRecords kinesis:GetShardIterator kinesis:ListShards kinesis:SubscribeToShard The AWS managed policy AWSLambdaKinesisExecutionRole includes these permissions.",
+      "policy": "AWSLambdaKinesisExecutionRole",
+      "service": "Kinesis",
+      "resource": "stream"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-eventsourcemapping.html",
+      "sentence": "In the search field, enter AWSLambdaDynamoDBExecutionRole. Add this policy to your execution role. This is an AWS managed policy that contains the permissions your function needs to read from the DynamoDB stream.",
+      "policy": "AWSLambdaDynamoDBExecutionRole",
+      "service": "DynamoDB",
+      "resource": "stream"
+    }
+  ],
   "destinations": [
     {
       "text": "For an SQS destination: sqs:SendMessage",

@@ -176,15 +176,17 @@ into tools/aws/sources/apigateway-invoke-permissions.json by tools/aws/fetch_api
 (`executeApiInvocation`): the action used for that call, which the reference must list, the ARN of the WebSocket route
 it is checked on, and the action the policy a Lambda authorizer returns is checked for.
 
-An event source mapping reads its Amazon SQS queue as the function's execution role, which no operation of botocore's
-says either. The Lambda developer guide's page on an SQS event source mapping names the AWS managed policy holding what
-that role needs ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda needs to
-read from your Amazon SQS queue"), copied unchanged into tools/aws/sources/lambda-sqs-mapping-permissions.json by
-tools/aws/fetch_lambda_sqs_mapping_permissions.py (`eventSourceMappingRoleActions`): the actions of the policy's
-document in the managed policy catalog that the reference lists on the resource type the sentence reads, in the
-document's order. The record of a batch the mapping discards is sent to its OnFailure destination as the same role, and
-the guide's pages on Kinesis and DynamoDB streams list what that needs ("For an S3 destination: s3:PutObject and
-s3:ListBucket"), which the same script copies into the same file (`onFailureDestinationRoleActions`).
+An event source mapping reads its Amazon SQS queue, Kinesis data stream or DynamoDB stream as the function's execution
+role, which no operation of botocore's says either. The Lambda developer guide's page on each names the AWS managed
+policy holding what that role needs ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions
+that Lambda needs to read from your Amazon SQS queue"), copied unchanged into
+tools/aws/sources/lambda-sqs-mapping-permissions.json by tools/aws/fetch_lambda_sqs_mapping_permissions.py
+(`eventSourceMappingRoleActions`): the actions of the policy's document in the managed policy catalog, in the
+document's order, of the namespace whose resource type the sentence reads, each on the resource type the reference
+gives it, but for one a recorded run shows AWS does not ask for (`MEASURED_NOT_NEEDED_BY_MAPPING`). The record of a
+batch the mapping discards is sent to its OnFailure destination as the same role, and the guide's pages on Kinesis and
+DynamoDB streams list what that needs ("For an S3 destination: s3:PutObject and s3:ListBucket"), which the same script
+copies into the same file (`onFailureDestinationRoleActions`).
 
 A pipe of EventBridge Pipes reads its source and calls its target as its execution role, which no operation of
 botocore's says either. The EventBridge user guide lists what the role needs for each source ("For Amazon SQS,
@@ -524,9 +526,9 @@ FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-pe
 # an HTTP API route under IAM authorization, its exceptions for a WebSocket API's and what each kind of API's Lambda
 # authorizer returns, as tools/aws/fetch_apigateway_invoke_permissions.py copies them.
 EXECUTE_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/apigateway-invoke-permissions.json"
-# The AWS Lambda developer guide's sentence naming the managed policy an SQS event source mapping's execution role
-# needs and its list of what that role needs on each OnFailure destination, as
-# tools/aws/fetch_lambda_sqs_mapping_permissions.py copies them, and the managed policy catalog's documents.
+# The AWS Lambda developer guide's sentences naming the managed policy the execution role of an event source mapping of
+# an SQS queue, a Kinesis or a DynamoDB stream needs and its list of what that role needs on each OnFailure destination,
+# as tools/aws/fetch_lambda_sqs_mapping_permissions.py copies them, and the managed policy catalog's documents.
 SQS_MAPPING_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-sqs-mapping-permissions.json"
 MANAGED_POLICY_DOCUMENTS = REPO_ROOT / "src/main/resources/iam/managed-policy-documents.json"
 # The ElastiCache, MemoryDB, RDS and Aurora DSQL guides' actions an IAM authentication token needs to connect, with their
@@ -680,6 +682,16 @@ MEASURED_MISSING_OBJECT: dict[tuple[str, str], tuple[str, str, str]] = {
         f"measured on AWS in us-east-2 on 2026-12-09 and published in {_MISSING_OBJECT_PROBE}: a SelectObjectContent "
         "of a missing key, or of one whose current version is a delete marker, answered AccessDenied to a role its "
         "identity policy allowed the read without s3:ListBucket, and NoSuchKey to one also allowed s3:ListBucket"),
+}
+# ---------------------------------------------------------------------------------------------------------------------
+# What AWS does not ask of an event source mapping's role, though the managed policy and the Lambda developer guide list
+# it: AWS makes the mapping and delivers from the source without it. Each entry links the recorded run that shows it, in
+# AWS's emulator evaluation suite. An entry is refused when the policy no longer allows the action.
+# ---------------------------------------------------------------------------------------------------------------------
+MEASURED_NOT_NEEDED_BY_MAPPING: dict[str, str] = {
+    "kinesis:DescribeStreamSummary":
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/dynamodb__kinesis__lambda/"
+        "check_check_kinesis_stream_triggers_lambda.py",
 }
 MEASURED_VERSIONED: dict[tuple[str, str], tuple[str, str, str, str]] = {
     ("s3", operation): ("versionId", f"s3:{operation}", f"s3:{version}",
@@ -2063,8 +2075,8 @@ def web_socket_route(document: dict, action: str, written: str) -> str:
 
 
 def load_sqs_mapping_permissions(source: Path = SQS_MAPPING_PERMISSIONS) -> dict | None:
-    """The vendored Lambda developer guide's sentence on an SQS event source mapping's execution role and its list of
-    what that role needs on each OnFailure destination, none when the file is missing."""
+    """The vendored Lambda developer guide's sentences on an event source mapping's execution role and its list of what
+    that role needs on each OnFailure destination, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
@@ -2074,20 +2086,56 @@ def load_managed_policy_documents(source: Path = MANAGED_POLICY_DOCUMENTS) -> di
 
 
 def event_source_mapping_role_actions(documents: list[dict], source: dict | None, policies: dict) -> dict:
-    """The actions an event source mapping's execution role must be allowed on the resource it reads, by the namespace
-    of that resource, from the Lambda developer guide (`source`, `load_sqs_mapping_permissions`): the actions of the
-    managed policy its sentence names ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions
-    that Lambda needs to read from your Amazon SQS queue"), as the policy's document in the catalog (`policies`,
-    `load_managed_policy_documents`) allows them, that the reference lists on the resource type the sentence names, in
-    the document's order. None where the source is missing; a policy the catalog does not hold, a wildcard, or actions
-    on that resource type of no namespace or of several fail the generation: the sources no longer say one thing."""
+    """The actions an event source mapping's execution role must be allowed on the source it reads, by the namespace of
+    that source and the resource type each acts on, from the Lambda developer guide (`source`,
+    `load_sqs_mapping_permissions`): the actions of the managed policy its sentence names ("The
+    AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda needs to read from your
+    Amazon SQS queue"), as the policy's document in the catalog (`policies`, `load_managed_policy_documents`) allows
+    them, in the document's order, that are of the namespace whose resource type the sentence names. One the reference
+    gives no resource type, such as kinesis:ListStreams, is no action on the source and is left out, as are one AWS was
+    measured not to ask for (`MEASURED_NOT_NEEDED_BY_MAPPING`) and a source whose service `documents` do not hold. None
+    where the guide is missing; a policy the catalog does not hold or that no longer allows such a measured action, a
+    wildcard, actions on that resource type of no namespace or of several, an action on several types and two policies
+    for one namespace fail the generation: the sources no longer say one thing."""
     if not source:
         return {}
-    role = source["executionRole"]
-    document = policies.get(role["policy"])
+    by_name = {document.get("Name"): document for document in documents}
+    found: dict[str, dict[str, list[str]]] = {}
+    for role in source["executionRoles"]:
+        allowed = _allowed_actions(role["policy"], policies)
+        types = {action: _action_and_types(by_name, action)[1] for action in allowed}
+        namespaces = {action.split(":", 1)[0] for action in allowed if role["resource"] in types[action]}
+        if not namespaces and any(action.split(":", 1)[0] not in by_name for action in allowed):
+            continue
+        if len(namespaces) != 1:
+            raise ValueError(f"{role['policy']} allows actions on a {role['resource']} of {sorted(namespaces)}, not of "
+                             f"one namespace")
+        namespace = next(iter(namespaces))
+        if namespace in found:
+            raise ValueError(f"the Lambda developer guide names two policies for event sources of {namespace}")
+        unneeded = {action for action in MEASURED_NOT_NEEDED_BY_MAPPING if action.split(":", 1)[0] == namespace}
+        if not unneeded <= set(allowed):
+            raise ValueError(f"{role['policy']} no longer allows {sorted(unneeded - set(allowed))}, which "
+                             f"MEASURED_NOT_NEEDED_BY_MAPPING leaves out")
+        kinds: dict[str, list[str]] = {}
+        for action in allowed:
+            if action.split(":", 1)[0] != namespace or action in unneeded:
+                continue
+            if len(types[action]) > 1:
+                raise ValueError(f"{role['policy']} allows {action}, which the Service Reference gives the resource "
+                                 f"types {types[action]}")
+            for kind in types[action]:
+                kinds.setdefault(kind, []).append(action)
+        found[namespace] = dict(sorted(kinds.items()))
+    return dict(sorted(found.items()))
+
+
+def _allowed_actions(policy: str, policies: dict) -> list[str]:
+    """The actions the managed policy the guide names allows, each once, in its document's order (`policies`)."""
+    document = policies.get(policy)
     if document is None:
-        raise ValueError(f"the SQS event source mapping page names {role['policy']}, which the managed policy catalog "
-                         f"does not hold")
+        raise ValueError(f"the Lambda developer guide names {policy} for an event source mapping, which the managed "
+                         f"policy catalog does not hold")
     statements = document.get("Statement")
     allowed = [action for statement in (statements if isinstance(statements, list) else [statements])
                if isinstance(statement, dict) and statement.get("Effect") == "Allow"
@@ -2095,20 +2143,8 @@ def event_source_mapping_role_actions(documents: list[dict], source: dict | None
                               else statement.get("Action") or [])]
     wildcards = [action for action in allowed if "*" in action or "?" in action]
     if wildcards:
-        raise ValueError(f"{role['policy']} allows {wildcards}, which name no one action")
-    on_resource = {(reference.get("Name"), action.get("Name")) for reference in documents
-                   for action in reference.get("Actions") or []
-                   if any(each.get("Name") == role["resource"] for each in action.get("Resources") or [])}
-    actions = []
-    for action in allowed:
-        namespace, name = action.split(":", 1)
-        if (namespace, name) in on_resource and action not in actions:
-            actions.append(action)
-    namespaces = {action.split(":", 1)[0] for action in actions}
-    if len(namespaces) != 1:
-        raise ValueError(f"{role['policy']} allows actions on a {role['resource']} of {sorted(namespaces)}, not of "
-                         f"one namespace")
-    return {next(iter(namespaces)): actions}
+        raise ValueError(f"{policy} allows {wildcards}, which name no one action")
+    return list(dict.fromkeys(allowed))
 
 
 def on_failure_destination_role_actions(documents: list[dict], source: dict | None) -> dict:
@@ -7531,7 +7567,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         "authorizer's policy is checked for")
     if not _event_source_mapping_role_actions_hold(document.get("eventSourceMappingRoleActions")):
         problems.append("eventSourceMappingRoleActions is not a map from each namespace an event source mapping reads "
-                        "to the actions of its own the function's execution role needs, each once")
+                        "to the actions of its own the function's execution role needs, each once, by resource type")
     if not _destination_role_actions_hold(document.get("onFailureDestinationRoleActions")):
         problems.append("onFailureDestinationRoleActions is not a map from each namespace a discarded batch is sent to "
                         "to the actions of its own the function's execution role needs, each once with its ARN "
@@ -7661,8 +7697,17 @@ def _execute_api_invocation_holds(invocation: object) -> bool:
 
 
 def _event_source_mapping_role_actions_hold(roles: object) -> bool:
-    """Whether the event source mapping section gives each namespace its own actions, each once: Floci refuses a table
-    without it, so the one generated where the guide is missing is refused here too."""
+    """Whether the event source mapping section gives each namespace its own actions by resource type, each once: Floci
+    refuses a table without it, so the one generated where the guide is missing is refused here too."""
+    return isinstance(roles, dict) and bool(roles) and all(
+        isinstance(kinds, dict) and bool(kinds)
+        and all(isinstance(actions, list) and actions for actions in kinds.values())
+        and _own_actions_hold({namespace: [action for actions in kinds.values() for action in actions]})
+        for namespace, kinds in roles.items())
+
+
+def _own_actions_hold(roles: object) -> bool:
+    """Whether `roles` gives each namespace, of which there is one or more, its own actions, each once."""
     return isinstance(roles, dict) and bool(roles) and all(
         isinstance(namespace, str) and isinstance(actions, list) and actions and len(actions) == len(set(actions))
         and all(isinstance(action, str) and re.match(r"^[a-z0-9-]+:[A-Za-z]+$", action)
@@ -7672,14 +7717,14 @@ def _event_source_mapping_role_actions_hold(roles: object) -> bool:
 
 def _destination_role_actions_hold(roles: object) -> bool:
     """Whether the OnFailure destination section gives each namespace its own actions, each once with the ARN formats of
-    the resources it is on, as `_event_source_mapping_role_actions_hold` reads the actions."""
+    the resources it is on, as `_own_actions_hold` reads the actions."""
     return isinstance(roles, dict) and all(
         isinstance(entries, list) and all(
             isinstance(entry, dict) and set(entry) == {"action", "arnFormats"} and isinstance(entry["action"], str)
             and isinstance(entry["arnFormats"], list) and entry["arnFormats"]
             and all(isinstance(each, str) and each.startswith("arn:${Partition}:") for each in entry["arnFormats"])
             for entry in entries)
-        for entries in roles.values()) and _event_source_mapping_role_actions_hold(
+        for entries in roles.values()) and _own_actions_hold(
         {namespace: [entry["action"] for entry in entries] for namespace, entries in roles.items()})
 
 
