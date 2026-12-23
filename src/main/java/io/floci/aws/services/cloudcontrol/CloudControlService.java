@@ -469,11 +469,21 @@ public class CloudControlService {
         Map<String, String> attributes = resource.getAttributes();
         if (resource.getPhysicalId() == null || attributes == null
                 || !"true".equals(attributes.get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
-            recordCreateFailure(pending, resource.getStatusReason(), Map.of());
+            recordCreateFailure(pending, handlerErrorCode(resource), resource.getStatusReason(), Map.of());
             return;
         }
         String identifier = identifierOf(pending.typeName(), resource.getPhysicalId(), props);
-        recordCreateFailure(pending.withIdentifier(identifier), resource.getStatusReason(), Map.copyOf(attributes));
+        recordCreateFailure(pending.withIdentifier(identifier), handlerErrorCode(resource),
+                resource.getStatusReason(), Map.copyOf(attributes));
+    }
+
+    /** A create that failed for a call it was refused says so, and any other gives no code. */
+    private static String handlerErrorCode(StackResource resource) {
+        return HANDLER_ACCESS_DENIED.equals(resource.getErrorCode()) ? HANDLER_ACCESS_DENIED : null;
+    }
+
+    private void recordCreateFailure(ProgressEvent pending, String message, Map<String, String> deleteAttributes) {
+        recordCreateFailure(pending, null, message, deleteAttributes);
     }
 
     /**
@@ -481,9 +491,10 @@ public class CloudControlService {
      * provisioning, so a failure then is the shutdown's, not the request's: the request stays
      * persisted as IN_PROGRESS and replays on the next start, like a create still in the queue.
      */
-    private void recordCreateFailure(ProgressEvent pending, String message, Map<String, String> deleteAttributes) {
+    private void recordCreateFailure(ProgressEvent pending, String handlerErrorCode, String message,
+                                     Map<String, String> deleteAttributes) {
         if (!executor.isShutdown()) {
-            record(pending.failed(message), deleteAttributes);
+            record(pending.failed(handlerErrorCode, message), deleteAttributes);
         } else if (!deleteAttributes.isEmpty()) {
             // The interrupted worker may need a file channel to persist its cleanup state.
             boolean interrupted = Thread.interrupted();
@@ -713,18 +724,26 @@ public class CloudControlService {
                     + "not hold for " + identifier + ".", null, accountId));
         }
 
-        for (PersistedRequest partial : owned) {
-            RequestScopes.runAs(accountId, region,
-                    () -> provisioner.deleteStandalone(typeName, identifier, region, partial.deleteAttributes()));
-            String token = partial.event().requestToken();
-            requestStore.deleteForAccount(accountId, CLEANUP_KEY_PREFIX + token);
-            partialCreates.remove(token);
-        }
-        if (deleteFromCreatedStateOrIdentifier) {
-            RequestScopes.runAs(accountId, region,
-                    () -> provisioner.deleteStandalone(typeName, identifier, region, attributes));
-            created.remove(key);
-            removePersistedCreated(accountId, region, typeName, identifier);
+        try {
+            for (PersistedRequest partial : owned) {
+                RequestScopes.runAs(accountId, region,
+                        () -> provisioner.deleteStandalone(typeName, identifier, region, partial.deleteAttributes()));
+                String token = partial.event().requestToken();
+                requestStore.deleteForAccount(accountId, CLEANUP_KEY_PREFIX + token);
+                partialCreates.remove(token);
+            }
+            if (deleteFromCreatedStateOrIdentifier) {
+                RequestScopes.runAs(accountId, region,
+                        () -> provisioner.deleteStandalone(typeName, identifier, region, attributes));
+                created.remove(key);
+                removePersistedCreated(accountId, region, typeName, identifier);
+            }
+        } catch (AwsException e) {
+            if (!HANDLER_ACCESS_DENIED.equals(e.getErrorCode())) {
+                throw e;
+            }
+            return record(new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(), "DELETE",
+                    "IN_PROGRESS", null, null, accountId).failed(HANDLER_ACCESS_DENIED, e.getMessage()));
         }
         return record(new ProgressEvent(typeName, identifier,
                 UUID.randomUUID().toString(), "DELETE", "SUCCESS", null, null, accountId));

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -19,6 +20,9 @@ public class StackResource {
     private String updateReplacePolicy;
     private Instant timestamp = Instant.now();
     private Map<String, String> attributes = new HashMap<>();
+    /** The error code behind a failed status, for the caller that provisioned the resource. Not stored. */
+    @JsonIgnore
+    private String errorCode;
 
     public String getLogicalId() { return logicalId; }
     public void setLogicalId(String logicalId) { this.logicalId = logicalId; }
@@ -32,6 +36,8 @@ public class StackResource {
     public void setStatus(String status) { this.status = status; }
     public String getStatusReason() { return statusReason; }
     public void setStatusReason(String statusReason) { this.statusReason = statusReason; }
+    public String getErrorCode() { return errorCode; }
+    public void setErrorCode(String errorCode) { this.errorCode = errorCode; }
     public String getUpdateReplacePolicy() { return updateReplacePolicy; }
     public void setUpdateReplacePolicy(String updateReplacePolicy) {
         this.updateReplacePolicy = updateReplacePolicy;

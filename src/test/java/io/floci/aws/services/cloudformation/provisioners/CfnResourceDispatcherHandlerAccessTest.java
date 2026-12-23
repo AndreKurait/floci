@@ -1,0 +1,225 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.StackEvent;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+
+/** What the dispatcher asks for before a provisioner acts, and what comes of a stack that may not have it. */
+class CfnResourceDispatcherHandlerAccessTest {
+
+    private static final String TYPE = "AWS::WAFv2::RuleGroup";
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
+    private static final String PRIOR = "{\"Name\": \"one\", \"Scope\": \"REGIONAL\"}";
+    private static final String RENAMED = "{\"Name\": \"two\", \"Scope\": \"REGIONAL\"}";
+    private static final String DESCRIBED = "{\"Name\": \"one\", \"Scope\": \"REGIONAL\", \"Description\": \"d\"}";
+    private static final String TAGGED =
+            "{\"Name\": \"one\", \"Scope\": \"REGIONAL\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]}";
+    private static final String CREATE = "wafv2:CreateRuleGroup";
+    private static final String UPDATE = "wafv2:UpdateRuleGroup";
+    private static final String DELETE = "wafv2:DeleteRuleGroup";
+    private static final String TAG = "wafv2:TagResource";
+
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final List<String> done = new ArrayList<>();
+    private final List<StackEvent> events = new ArrayList<>();
+
+    @Test
+    void aCreateThatIsNotAllowedNeverReachesTheProvisioner() {
+        StackResource refused = create(allowed(UPDATE, DELETE, TAG));
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertTrue(refused.getStatusReason().contains(CREATE), refused.getStatusReason());
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals(List.of(), done);
+        assertEquals("CREATE_COMPLETE", create(allowed(CREATE)).getStatus());
+        assertEquals(List.of("provision one"), done);
+    }
+
+    @Test
+    void anUpdateNeedsWhatItsChangesNeed() {
+        assertAllowed(update(allowed(UPDATE), DESCRIBED));
+        assertRefused(update(allowed(CREATE, DELETE, TAG), DESCRIBED), UPDATE);
+        assertAllowed(update(allowed(TAG), TAGGED));
+        assertRefused(update(allowed(CREATE, UPDATE, DELETE), TAGGED), TAG);
+        assertAllowed(update(allowed(CREATE), RENAMED));
+        assertRefused(update(allowed(UPDATE, DELETE, TAG), RENAMED), CREATE);
+    }
+
+    /** CloudFormation makes no call for a resource an update leaves as it is. */
+    @Test
+    void anUpdateThatChangesNothingNeedsNothing() {
+        assertAllowed(update(allowed("sts:GetCallerIdentity"), PRIOR));
+    }
+
+    @Test
+    void aDeleteThatIsNotAllowedDeletesNothing() {
+        CfnResourceDispatcher dispatcher = dispatcher(allowed(CREATE));
+        StackResource resource = resource("one");
+
+        AwsException refused = assertThrows(AwsException.class, () -> dispatcher.delete(resource, REGION));
+        assertThrows(AwsException.class, () -> dispatcher.delete(TYPE, "one", REGION));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(dispatcher.deleteRefusal(resource, REGION).orElse("").contains(DELETE));
+        assertEquals(List.of(), done);
+        dispatcher(allowed(DELETE)).delete(resource, REGION);
+        assertEquals(List.of("delete one"), done);
+    }
+
+    /** A rollback needs what the update did, so the one that follows an update never lacks what it had. */
+    @Test
+    void undoingAnUpdateNeedsWhatTheUpdateNeeded() {
+        StackResource updated = update(allowed(UPDATE), DESCRIBED);
+
+        assertThrows(AwsException.class, () -> rollback(allowed(CREATE, DELETE, TAG), updated));
+
+        rollback(allowed(UPDATE), updated);
+        rollback(allowed("sts:GetCallerIdentity"), update(allowed("sts:GetCallerIdentity"), PRIOR));
+    }
+
+    /** CloudFormation removes new resources once the rollback is complete, so failing to does not fail it. */
+    @Test
+    void aReplacementThatMayNotBeDeletedStaysAndTheResourceIsPutBack() {
+        StackResource replaced = update(allowed(CREATE), RENAMED);
+        done.clear();
+
+        assertTrue(rollback(allowed(CREATE), replaced));
+
+        assertEquals("one", replaced.getPhysicalId());
+        assertEquals(List.of(), done);
+        assertEquals(List.of("two DELETE_FAILED"), events.stream()
+                .map(event -> event.getPhysicalResourceId() + " " + event.getResourceStatus()).toList());
+        assertTrue(events.getFirst().getResourceStatusReason().contains(DELETE));
+
+        assertTrue(rollback(allowed(DELETE), update(allowed(CREATE), RENAMED)));
+        assertEquals(List.of("provision two", "delete two"), done);
+    }
+
+    @Test
+    void theResourceAnUpdateReplacedIsNotDeletedWithoutTheRightTo() {
+        StackResource replaced = update(allowed(CREATE), RENAMED);
+        done.clear();
+
+        UpdateCleanupResult refused = dispatcher(allowed(CREATE)).completeUpdate(replaced, REGION);
+
+        assertEquals("one", refused.previousPhysicalId());
+        assertEquals(3, refused.attempts());
+        assertTrue(refused.failureReason().contains(DELETE), refused.failureReason());
+        assertEquals(List.of(), done);
+
+        assertTrue(dispatcher(allowed(DELETE)).completeUpdate(update(allowed(CREATE), RENAMED), REGION).complete());
+        assertEquals(List.of("provision two", "delete one"), done);
+    }
+
+    @Test
+    void nothingIsAskedWithEnforcementOff() {
+        CfnResourceAccess off = CfnResourceAccesses.unchecked();
+
+        assertAllowed(create(off));
+        StackResource replaced = update(off, RENAMED);
+        assertTrue(rollback(off, replaced));
+
+        assertEquals(List.of("provision one", "provision two", "delete two"), done);
+        assertEquals(Optional.empty(), dispatcher(off).deleteRefusal(replaced, REGION));
+    }
+
+    private StackResource create(CfnResourceAccess access) {
+        return dispatcher(access).provision("Group", TYPE, mapper.readTree(PRIOR), engine(), REGION, ACCOUNT, "stack");
+    }
+
+    private StackResource update(CfnResourceAccess access, String properties) {
+        return dispatcher(access).provision("Group", TYPE, mapper.readTree(properties), engine(), REGION, ACCOUNT,
+                "stack", "one", Map.of("Name", "one"), event -> { }, mapper.readTree(PRIOR));
+    }
+
+    private boolean rollback(CfnResourceAccess access, StackResource resource) {
+        return dispatcher(access).rollbackUpdate(resource, REGION, events::add);
+    }
+
+    private static StackResource resource(String physicalId) {
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Group");
+        resource.setResourceType(TYPE);
+        resource.setPhysicalId(physicalId);
+        return resource;
+    }
+
+    private static void assertAllowed(StackResource resource) {
+        assertEquals("CREATE_COMPLETE", resource.getStatus(), resource::getStatusReason);
+    }
+
+    private void assertRefused(StackResource resource, String action) {
+        assertEquals("CREATE_FAILED", resource.getStatus());
+        assertTrue(resource.getStatusReason().contains(action), resource.getStatusReason());
+    }
+
+    private CloudFormationTemplateEngine engine() {
+        return CloudFormationTemplateEngine.standalone(ACCOUNT, REGION, "stack", mapper, value -> value);
+    }
+
+    private static CfnResourceAccess allowed(String... actions) {
+        return CfnResourceAccesses.enforcing("""
+                {"Statement": {"Effect": "Allow", "Resource": "*", "Action": [%s]}}""".formatted(
+                Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(","))));
+    }
+
+    private CfnResourceDispatcher dispatcher(CfnResourceAccess access) {
+        CfnResourceProvisioner groups = new CfnResourceProvisioner() {
+            @Override
+            public Set<String> resourceTypes() {
+                return Set.of(TYPE);
+            }
+
+            @Override
+            public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+                String name = ctx.resolveOptional(properties, "Name");
+                done.add("provision " + name);
+                resource.setPhysicalId(name);
+                resource.getAttributes().put("Name", name);
+            }
+
+            @Override
+            public void delete(String resourceType, String physicalId, String region) {
+                done.add("delete " + physicalId);
+            }
+
+            @Override
+            public String updateCleanupPhysicalId(StackResource resource) {
+                return ReplacementCleanup.cleanupPhysicalId(resource);
+            }
+
+            @Override
+            public UpdateCleanupResult completeUpdate(StackResource resource) {
+                return ReplacementCleanup.complete(resource, this::delete);
+            }
+
+            @Override
+            public boolean rollbackUpdate(StackResource resource) {
+                return ReplacementCleanup.rollback(resource, this::delete);
+            }
+        };
+        return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(groups)),
+                mock(CfnDynamicReferences.class), null, access);
+    }
+}

@@ -5342,8 +5342,9 @@ public class CloudFormationService implements ResourceProvider {
         while (!pending.isEmpty()) {
             for (StackResource resource : List.copyOf(pending)) {
                 String cleanupPhysicalId = announced.get(resource);
-                UpdateCleanupResult result = deleting.test(resource) ? dispatcher.completeDeleteCleanup(resource)
-                        : dispatcher.completeUpdate(resource);
+                UpdateCleanupResult result = deleting.test(resource)
+                        ? dispatcher.completeDeleteCleanup(resource, stack.getRegion())
+                        : dispatcher.completeUpdate(resource, stack.getRegion());
                 if (!result.applicable()) {
                     pending.remove(resource);
                     continue;
@@ -5839,15 +5840,21 @@ public class CloudFormationService implements ResourceProvider {
                 if (previous == null) {
                     boolean rollbackOwned = "true".equals(resource.getAttributes().get(
                             CfnRollback.ROLLBACK_OWNED_ATTR));
+                    String refused = null;
                     if (resource.getPhysicalId() != null || rollbackOwned) {
                         addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                                 resource.getResourceType(), "DELETE_IN_PROGRESS",
                                 "Resource creation cancelled during update rollback");
-                        deleteResourcePhysically(stack, resource, region, ownerAccount(stack));
+                        refused = dispatcher.deleteRefusal(resource, region).orElse(null);
+                        if (refused == null) {
+                            deleteResourcePhysically(stack, resource, region, ownerAccount(stack));
+                        }
                     }
+                    // CloudFormation deletes new resources in UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS, with the
+                    // stack already rolled back, so one that is not allowed to go stays behind and fails nothing.
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
-                            resource.getResourceType(), "DELETE_COMPLETE",
-                            "Resource creation cancelled during update rollback");
+                            resource.getResourceType(), refused == null ? "DELETE_COMPLETE" : "DELETE_FAILED",
+                            refused == null ? "Resource creation cancelled during update rollback" : refused);
                     stack.getResources().remove(attemptedId);
                     rolledBack(stack, attemptedId);
                 } else if (resource.getAttributes().containsKey(
@@ -5862,7 +5869,7 @@ public class CloudFormationService implements ResourceProvider {
                 } else if (rollbackNestedStackTags(resource, region, ownerAccount(stack))
                         || "true".equals(resource.getAttributes().remove(
                         CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR))
-                        || dispatcher.rollbackUpdate(resource,
+                        || dispatcher.rollbackUpdate(resource, region,
                                 event -> addEvent(stack, resource.getLogicalId(), event.getPhysicalResourceId(),
                                         resource.getResourceType(), event.getResourceStatus(), event.getResourceStatusReason()))
                         || (restoredByPreviousProperties = restoreByPreviousProperties(stack, resource, previous, deployment, region))) {

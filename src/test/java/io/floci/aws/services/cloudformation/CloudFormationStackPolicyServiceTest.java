@@ -91,7 +91,7 @@ class CloudFormationStackPolicyServiceTest {
 
     @Test
     void updateChangeSet_storesItsStackPolicyBeforeUpdateCompleteIsPersisted() throws Exception {
-        when(provisioner.completeUpdate(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         createStack("policy-update");
         ChangeSet changeSet = service.createChangeSet("policy-update", "update", "UPDATE", UPDATED_TEMPLATE, null,
                 Map.of(), List.of(), Map.of(), REGION, ACCOUNT);

@@ -234,7 +234,7 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         assertEquals(ARN, dispatcher.updateCleanupPhysicalId(previous));
         previous.setUpdateReplacePolicy("Retain");
         for (int attempt = 1; attempt <= 3; attempt++) {
-            UpdateCleanupResult failed = dispatcher.completeDeleteCleanup(previous);
+            UpdateCleanupResult failed = dispatcher.completeDeleteCleanup(previous, "us-east-1");
             assertTrue(failed.applicable());
             assertFalse(failed.complete());
             assertEquals(attempt, failed.attempts());
@@ -245,7 +245,7 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         assertTrue(dispatcher.hasReplacementUpdate(previous));
         assertEquals(Set.of(ARN), ReplacementCleanup.owedPhysicalIds(previous));
 
-        UpdateCleanupResult removed = dispatcher.completeDeleteCleanup(previous);
+        UpdateCleanupResult removed = dispatcher.completeDeleteCleanup(previous, "us-east-1");
 
         assertTrue(removed.applicable());
         assertTrue(removed.complete());

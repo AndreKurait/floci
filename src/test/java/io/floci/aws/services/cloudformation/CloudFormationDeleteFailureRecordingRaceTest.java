@@ -58,7 +58,8 @@ class CloudFormationDeleteFailureRecordingRaceTest {
         InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT)
                 .withStore("cloudformation-stacks.json", backing);
         CfnResourceDispatcher dispatcher = mock(CfnResourceDispatcher.class);
-        when(dispatcher.completeDeleteCleanup(any(StackResource.class))).thenReturn(UpdateCleanupResult.notApplicable());
+        when(dispatcher.completeDeleteCleanup(any(StackResource.class), any()))
+                .thenReturn(UpdateCleanupResult.notApplicable());
         doThrow(new IllegalStateException("owned delete failure"))
                 .doNothing().when(dispatcher).delete(any(StackResource.class), eq(REGION));
         List<StackEvent> events = spy(new CopyOnWriteArrayList<StackEvent>());

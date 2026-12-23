@@ -5,6 +5,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.cloudformation.provisioners.CfnIam;
 import io.floci.aws.services.cloudformation.provisioners.CfnLambdaFunctions;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -52,9 +53,23 @@ public final class CfnResourceAccesses {
         return enforcing(policy, mock(IamService.class), List.of());
     }
 
-    /** As {@link #enforcing(String)}, with the roles and profiles {@code iam} holds and what {@code lookups} answer. */
+    /** As {@link #enforcing(String)}, with the ARNs of one service completed by its {@code reader}. */
     @SuppressWarnings("unchecked")
+    public static CfnResourceAccess enforcing(String policy, StoredResourceArns reader) {
+        Instance<StoredResourceArns> readers = mock(Instance.class);
+        when(readers.iterator()).thenAnswer(call -> List.of(reader).iterator());
+        return enforcing(policy, mock(IamService.class), List.of(),
+                new ResourceArnBuilder(JacksonConfig.jsonMapper(), readers));
+    }
+
+    /** As {@link #enforcing(String)}, with the roles and profiles {@code iam} holds and what {@code lookups} answer. */
     public static CfnResourceAccess enforcing(String policy, IamService iam, List<PassedRoleLookup> lookups) {
+        return enforcing(policy, iam, lookups, new ResourceArnBuilder());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static CfnResourceAccess enforcing(String policy, IamService iam, List<PassedRoleLookup> lookups,
+                                               ResourceArnBuilder arns) {
         IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
         when(enforcement.enforces()).thenReturn(true);
         GetStackOutputRoleAuthorizer callers = mock(GetStackOutputRoleAuthorizer.class);
@@ -69,7 +84,7 @@ public final class CfnResourceAccesses {
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> Collections.emptyIterator());
         return new CfnResourceAccess(enforcement, callers, new RoleResourceAccessAuthorizer(iam,
-                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers, new ResourceArnBuilder(), conditions,
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers, arns, conditions,
                 new PassedRoleLookups(iam, lookups)), regions);
     }
 

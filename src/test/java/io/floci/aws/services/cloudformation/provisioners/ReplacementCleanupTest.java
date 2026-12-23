@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -386,6 +387,84 @@ class ReplacementCleanupTest {
         assertFalse(ReplacementCleanup.rollback(r, (type, id, region) -> deleted.add(id)));
         assertEquals(List.of(), deleted);
         assertTrue(ReplacementCleanup.owedPhysicalIds(r).contains("subnet-2"));
+    }
+
+    /** A replacement whose delete is refused stays, owed to a later cleanup, and the resource is put back. */
+    @Test
+    void rollback_whoseReplacementIsKept_putsThePriorBackAndDeletesNothing() {
+        StackResource r = resource("subnet-2");
+        ReplacementCleanup.record(r, update("subnet-1"), Map.of("VpcId", "vpc-old"));
+        assertEquals("subnet-2", ReplacementCleanup.rollbackDeletes(r));
+        List<String> deleted = new ArrayList<>();
+
+        ReplacementCleanup.keepReplacement(r);
+
+        assertTrue(ReplacementCleanup.rollback(r, (type, id, region) -> deleted.add(id)));
+        assertEquals("subnet-1", r.getPhysicalId());
+        assertEquals("vpc-old", r.getAttributes().get("VpcId"));
+        assertEquals(List.of(), deleted);
+        assertFalse(ReplacementCleanup.hasRollbackState(r));
+        assertTrue(ReplacementCleanup.complete(r, (type, id, region) -> deleted.add(id)).complete());
+        assertEquals(List.of("subnet-2"), deleted);
+    }
+
+    @Test
+    void rollback_retryWhoseReplacementIsKept_isDoneAndLeavesItOwed() {
+        StackResource r = failedReplacementRollback();
+        assertEquals("subnet-2", ReplacementCleanup.rollbackDeletes(r));
+        List<String> deleted = new ArrayList<>();
+
+        ReplacementCleanup.keepReplacement(r);
+
+        assertTrue(ReplacementCleanup.rollback(r, (type, id, region) -> deleted.add(id)));
+        assertEquals(List.of(), deleted);
+        assertEquals("subnet-1", r.getPhysicalId());
+        assertTrue(ReplacementCleanup.owedPhysicalIds(r).contains("subnet-2"));
+    }
+
+    @Test
+    void rollbackDeletes_namesNoneWhereNothingWasReplacedOrTheReplacementWasThere() {
+        StackResource inPlace = resource("subnet-1");
+        ReplacementCleanup.record(inPlace, update("subnet-1"), Map.of());
+        assertNull(ReplacementCleanup.rollbackDeletes(inPlace));
+
+        StackResource takenOver = resource("subnet-2");
+        ReplacementCleanup.record(takenOver, update("subnet-1"), Map.of(), true, false);
+        assertNull(ReplacementCleanup.rollbackDeletes(takenOver));
+    }
+
+    /** What may not be deleted is not tried, reported with the reason, and forgotten as after three failures. */
+    @Test
+    void refuse_reportsTheReasonAndDeletesNothing() {
+        StackResource r = resource("subnet-2");
+        ReplacementCleanup.record(r, update("subnet-1"), Map.of("VpcId", "vpc-old"));
+        List<Map<String, String>> known = new ArrayList<>();
+        List<String> deleted = new ArrayList<>();
+
+        ReplacementCleanup.refuse(r, (type, id, attributes) -> {
+            known.add(attributes);
+            return Optional.of("not authorized to delete " + id);
+        });
+        UpdateCleanupResult result = ReplacementCleanup.complete(r, (type, id, region) -> deleted.add(id));
+
+        assertEquals(List.of(Map.of("VpcId", "vpc-old")), known);
+        assertEquals(new UpdateCleanupResult(true, false, "subnet-1", 3, "not authorized to delete subnet-1"), result);
+        assertEquals(List.of(), deleted);
+        ReplacementCleanup.clear(r);
+        assertFalse(ReplacementCleanup.hasReplacement(r));
+    }
+
+    @Test
+    void refuse_asksNothingForAnEntityThatIsRetained() {
+        StackResource r = resource("subnet-2");
+        ReplacementCleanup.record(r, update("subnet-1"), Map.of());
+        r.setUpdateReplacePolicy("Retain");
+
+        ReplacementCleanup.refuse(r, (type, id, attributes) -> {
+            throw new AssertionError("asked for " + id);
+        });
+
+        assertTrue(ReplacementCleanup.complete(r, (type, id, region) -> { }).complete());
     }
 
     /** Replaces subnet-1 with subnet-2, then rolls back with a delete of subnet-2 that fails. */

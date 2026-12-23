@@ -252,6 +252,30 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         assertEquals("SUCCESS", deleted.path("OperationStatus").asString(), deleted::toString);
     }
 
+    /** Of a type whose handler's own calls AWS does not say, at least what its work cannot do without is asked. */
+    @Test
+    void aCreateAndADeleteNeedTheActionThatDoesThem() {
+        ObjectNode bucket = properties("TableBucketName", uniqueName("cc-tables"));
+        String none = role(cloudFormationTrust(), statement("Allow", "s3tables:GetTableBucket", "*"));
+        String creates = role(cloudFormationTrust(), statement("Allow", "s3tables:CreateTableBucket", "*"));
+
+        JsonNode denied = create("AWS::S3Tables::TableBucket", bucket, none, ROOT);
+        assertEquals("FAILED", denied.path("OperationStatus").asString(), denied::toString);
+        assertEquals("AccessDenied", denied.path("ErrorCode").asString());
+        assertTrue(denied.path("StatusMessage").asString().contains("s3tables:CreateTableBucket"), denied::toString);
+
+        JsonNode created = create("AWS::S3Tables::TableBucket", bucket, creates, ROOT);
+        assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        String arn = created.path("Identifier").asString();
+        JsonNode kept = delete("AWS::S3Tables::TableBucket", arn, creates, ROOT);
+        assertEquals("FAILED", kept.path("OperationStatus").asString(), kept::toString);
+        assertEquals("AccessDenied", kept.path("ErrorCode").asString());
+
+        JsonNode deleted = delete("AWS::S3Tables::TableBucket", arn,
+                role(cloudFormationTrust(), statement("Allow", "s3tables:DeleteTableBucket", arn)), ROOT);
+        assertEquals("SUCCESS", deleted.path("OperationStatus").asString(), deleted::toString);
+    }
+
     private static int port() {
         return baseUri.getPort();
     }

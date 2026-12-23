@@ -1,0 +1,161 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+
+import java.net.URI;
+import java.util.List;
+import java.util.stream.Stream;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** A stack without a role creates, changes and deletes only what the caller of the operation may. */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationHandlerAccessIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @TestHTTPResource
+    URI endpoint;
+
+    private final String stack = uniqueName("cfn-handler-");
+    private final String user = uniqueName("deployer-");
+    private CloudFormationClient deployer;
+    private CloudFormationClient root;
+
+    @BeforeEach
+    void clients() {
+        String key = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        deployer = AwsTestClients.create(CloudFormationClient.builder(), key, Region.US_EAST_1);
+        root = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+    }
+
+    @AfterEach
+    void deleteTheStack() {
+        if (root.describeStacks().stacks().stream().anyMatch(found -> stack.equals(found.stackName()))) {
+            CfnStackWaits.deleteStack(root, stack);
+        }
+        deployer.close();
+        root.close();
+    }
+
+    @Test
+    void aTableBucketIsCreatedChangedAndDeletedOnlyAsTheCallerMay() {
+        String plain = tableBucket("");
+        String encrypted = tableBucket(", \"EncryptionConfiguration\": {\"SSEAlgorithm\": \"AES256\"}");
+        grant();
+        CfnStackWaits.createStack(deployer, stack, plain, "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "s3tables:CreateTableBucket");
+        CfnStackWaits.deleteStack(deployer, stack);
+
+        grant("s3tables:CreateTableBucket");
+        CfnStackWaits.createStack(deployer, stack, plain, "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, encrypted, "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "s3tables:PutTableBucketEncryption");
+
+        grant("s3tables:PutTableBucketEncryption");
+        CfnStackWaits.updateStack(deployer, stack, encrypted, "UPDATE_COMPLETE");
+        deployer.deleteStack(request -> request.stackName(stack));
+        CfnStackWaits.awaitStatus(deployer, stack, "DELETE_FAILED");
+        assertReason("DELETE_FAILED", "s3tables:DeleteTableBucket");
+
+        grant("s3tables:DeleteTableBucket");
+        CfnStackWaits.deleteStack(deployer, stack);
+    }
+
+    /** What an update made and its caller may not delete stays behind, and the stack is back as it was. */
+    @Test
+    void anUpdateIsRolledBackThoughWhatItMadeMayNotBeDeleted() {
+        String name = uniqueName("set-");
+        grant("wafv2:CreateIPSet");
+        CfnStackWaits.createStack(deployer, stack, ipSets(name, ""), "CREATE_COMPLETE");
+        String before = physicalId();
+
+        CfnStackWaits.updateStack(deployer, stack, ipSets(name + "-renamed", ipSet("Added", name + "-added")
+                + CfnStackWaits.failingResourceAfter("Added")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(before, physicalId());
+        assertEquals(2, reasons("DELETE_FAILED").filter(reason -> reason.contains("wafv2:DeleteIPSet")).count());
+    }
+
+    @Test
+    void aReplacedResourceItsCallerMayNotDeleteStaysAndTheUpdateIsComplete() {
+        String name = uniqueName("set-");
+        grant("wafv2:CreateIPSet");
+        CfnStackWaits.createStack(deployer, stack, ipSets(name, ""), "CREATE_COMPLETE");
+        String before = physicalId();
+
+        CfnStackWaits.updateStack(deployer, stack, ipSets(name + "-renamed", ""), "UPDATE_COMPLETE");
+
+        assertTrue(physicalId().startsWith(name + "-renamed|"), this::physicalId);
+        List<StackEvent> failed = events("DELETE_FAILED").toList();
+        assertEquals(List.of(before), failed.stream().map(StackEvent::physicalResourceId).toList());
+        assertTrue(failed.getFirst().resourceStatusReason().contains("wafv2:DeleteIPSet"), failed::toString);
+    }
+
+    private void grant(String... actions) {
+        String statements = Stream.of(actions).map(action -> "," + statement("Allow", action, "*"))
+                .reduce("", String::concat);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, "iam"), user, "p",
+                policyOf(statement("Allow", "cloudformation:*", "*") + statements));
+    }
+
+    private String tableBucket(String more) {
+        return """
+                {"Resources": {"Bucket": {"Type": "AWS::S3Tables::TableBucket", "Properties": {
+                  "TableBucketName": "%s"%s}}}}""".formatted(stack, more);
+    }
+
+    private static String ipSets(String name, String more) {
+        return "{\"Resources\": {" + ipSet("Set", name).substring(1) + more + "}}";
+    }
+
+    private static String ipSet(String logicalId, String name) {
+        return """
+                ,"%s": {"Type": "AWS::WAFv2::IPSet", "Properties": {"Name": "%s", "Scope": "REGIONAL",
+                  "IPAddressVersion": "IPV4", "Addresses": ["198.51.100.0/24"]}}""".formatted(logicalId, name);
+    }
+
+    private String physicalId() {
+        return root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Set"))
+                .stackResourceDetail().physicalResourceId();
+    }
+
+    private void assertReason(String status, String action) {
+        List<String> reasons = reasons(status).toList();
+        assertTrue(reasons.stream().anyMatch(reason -> reason.contains(action)), reasons::toString);
+    }
+
+    private Stream<String> reasons(String status) {
+        return events(status).map(event -> String.valueOf(event.resourceStatusReason()));
+    }
+
+    private Stream<StackEvent> events(String status) {
+        return root.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .filter(event -> status.equals(event.resourceStatusAsString()))
+                .filter(event -> !stack.equals(event.logicalResourceId()));
+    }
+}

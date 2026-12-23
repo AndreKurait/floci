@@ -590,6 +590,36 @@ A role the template gives to a resource of another service needs
 - `AWS::Cognito::UserPoolUser` needs none, though its schema lists the permission: neither the type nor
   `AdminCreateUser` names a role.
 
+The types of Amazon S3 Tables and AWS WAF (`AWS::S3Tables::*`, `AWS::WAFv2::*`) need what their handlers cannot do
+without. The permissions a
+[resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists for a
+handler are all it may need, more than one request takes, so Floci asks for less:
+
+| Work | What it needs |
+|---|---|
+| Create, or an update that replaces the resource | the action that makes the resource, such as `wafv2:CreateWebACL` |
+| Update of a property | the action, or at least one of those, that the update handler may change the resource with |
+| Update of the tags | at least one of the actions the schema gives for tagging |
+| Delete, also of a resource an update replaced or removed | the action that deletes the resource |
+
+- `src/main/resources/aws/cfn-handler-requests.json` has them, generated from the schemas and from what the
+  [Service Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html) says
+  each action does (`make cfn-handler-requests-sync`).
+- They are asked for on the resource as far as the template and the stack name it, with the condition keys of the
+  request that the template gives. What neither tells, such as the ID in the ARN of a web ACL to be created or a tag
+  the stack adds, refuses nothing: an `Allow` that depends on it holds and a `Deny` does not.
+- `AWS::WAFv2::WebACLAssociation` needs `wafv2:AssociateWebACL` on the web ACL, which is all that
+  [AWS WAF's policies](https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html) name
+  for it. Deleting it needs `wafv2:DisassociateWebACL` or an action of the protected resource's service, since for some
+  of those services AWS asks for that one alone.
+- A refusal comes before the resource is touched. A resource that the update leaves as it is needs nothing.
+- Undoing an update needs what the update needed, and nothing where the update was refused. What the update created and
+  the rollback may not delete stays, with a `DELETE_FAILED` event, and the stack ends in `UPDATE_ROLLBACK_COMPLETE`:
+  CloudFormation [removes new resources](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/view-stack-events.html)
+  once "the stack has been rolled back to its previous working state".
+- A replaced or removed resource that may not be deleted stays too, with a `DELETE_FAILED` event, and the update ends in
+  `UPDATE_COMPLETE`.
+
 Not checked yet: the actions of every other type, so `cloudformation:CreateStack` alone is still enough to create a
 queue through a stack; `iam:PassRole` for the `Ec2InstanceProfileArn` of Batch managed instances, which no AWS page
 or Service Reference entry says the caller must pass, and the roles in the task `Overrides` of a pipe; the key of a

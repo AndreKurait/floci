@@ -465,7 +465,7 @@ class CustomResourceProvisionerTest {
         StackResource updated = update(created, "bye");
         List<String> progress = new ArrayList<>();
 
-        assertTrue(provisioner.rollbackUpdate(updated, event -> progress.add(event.getResourceStatus())));
+        assertTrue(provisioner.rollbackUpdate(updated, "us-east-1", event -> progress.add(event.getResourceStatus())));
 
         JsonNode rollback = capturedEvents(3).get(2);
         assertEquals("Update", rollback.get("RequestType").asString());
@@ -488,7 +488,7 @@ class CustomResourceProvisionerTest {
         StackResource updated = update(create(), "bye");
 
         AwsException failure = assertThrows(AwsException.class,
-                () -> provisioner.rollbackUpdate(updated, event -> { }));
+                () -> provisioner.rollbackUpdate(updated, "us-east-1", event -> { }));
 
         assertTrue(failure.getMessage().contains("cannot undo"), failure.getMessage());
         assertTrue(updated.getAttributes().containsKey(CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR));
@@ -499,9 +499,9 @@ class CustomResourceProvisionerTest {
         respond(event -> "bye".equals(message(event, "OldResourceProperties"))
                 ? failed("cannot undo") : success("phys-123", Map.of()));
         StackResource updated = update(create(), "bye");
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(updated, event -> { }));
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(updated, "us-east-1", event -> { }));
 
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(updated, event -> { }));
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(updated, "us-east-1", event -> { }));
 
         JsonNode retry = capturedEvents(4).get(3);
         assertEquals("Update", retry.get("RequestType").asString());
@@ -515,7 +515,7 @@ class CustomResourceProvisionerTest {
         respond(event -> "bye".equals(message(event, "OldResourceProperties"))
                 ? failed("cannot undo") : success("phys-123", Map.of()));
         StackResource updated = update(create(), "bye");
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(updated, event -> { }));
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(updated, "us-east-1", event -> { }));
 
         provisioner.delete(updated, "us-east-1");
 
@@ -564,7 +564,7 @@ class CustomResourceProvisionerTest {
         StackResource updated = update(created, "bye");
 
         assertFalse(updated.getAttributes().containsKey(CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR));
-        assertTrue(provisioner.rollbackUpdate(updated, event -> { }));
+        assertTrue(provisioner.rollbackUpdate(updated, "us-east-1", event -> { }));
         capturedEvents(2);
     }
 
@@ -576,7 +576,7 @@ class CustomResourceProvisionerTest {
         String createdStash = created.getAttributes().get("__FlociResourceProperties");
         StackResource failed = update(created, "bye");
 
-        assertTrue(provisioner.rollbackUpdate(failed, event -> { }));
+        assertTrue(provisioner.rollbackUpdate(failed, "us-east-1", event -> { }));
 
         JsonNode rollback = capturedEvents(3).get(2);
         assertEquals("Update", rollback.get("RequestType").asString());
@@ -596,7 +596,7 @@ class CustomResourceProvisionerTest {
         created.getAttributes().remove("__FlociStackId");
         StackResource failed = update(created, "bye");
 
-        assertTrue(provisioner.rollbackUpdate(failed, event -> { }));
+        assertTrue(provisioner.rollbackUpdate(failed, "us-east-1", event -> { }));
 
         List<JsonNode> events = capturedEvents(3);
         assertEquals(STACK_ID, events.get(1).get("StackId").asString());
@@ -624,7 +624,7 @@ class CustomResourceProvisionerTest {
         StackResource updated = update(created, "bye");
         assertEquals("phys-456", updated.getPhysicalId());
 
-        assertTrue(provisioner.rollbackUpdate(updated, event -> { }));
+        assertTrue(provisioner.rollbackUpdate(updated, "us-east-1", event -> { }));
 
         JsonNode delete = capturedEvents(3).get(2);
         assertEquals("Delete", delete.get("RequestType").asString());
@@ -642,7 +642,7 @@ class CustomResourceProvisionerTest {
                 ? "phys-789" : "phys-123", Map.of()));
         StackResource updated = update(create(), "bye");
 
-        assertTrue(provisioner.rollbackUpdate(updated, event -> { }));
+        assertTrue(provisioner.rollbackUpdate(updated, "us-east-1", event -> { }));
 
         List<JsonNode> events = capturedEvents(4);
         assertEquals("Update", events.get(2).get("RequestType").asString());
@@ -659,7 +659,7 @@ class CustomResourceProvisionerTest {
         StackResource changed = update(create(), "bye");
         StackResource unchanged = update(changed, "bye");
 
-        assertTrue(provisioner.rollbackUpdate(unchanged, event -> { }));
+        assertTrue(provisioner.rollbackUpdate(unchanged, "us-east-1", event -> { }));
 
         capturedEvents(2);
     }
@@ -671,7 +671,7 @@ class CustomResourceProvisionerTest {
 
         assertTrue(provisioner.hasReplacementUpdate(updated));
         assertEquals("phys-123", provisioner.updateCleanupPhysicalId(updated));
-        UpdateCleanupResult result = provisioner.completeUpdate(updated);
+        UpdateCleanupResult result = provisioner.completeUpdate(updated, "us-east-1");
 
         assertTrue(result.applicable());
         assertTrue(result.complete());
@@ -692,8 +692,8 @@ class CustomResourceProvisionerTest {
                 ? failed("still in use") : success(replacingId(event), Map.of()));
         StackResource updated = update(create(), "bye");
 
-        UpdateCleanupResult first = provisioner.completeUpdate(updated);
-        UpdateCleanupResult second = provisioner.completeUpdate(updated);
+        UpdateCleanupResult first = provisioner.completeUpdate(updated, "us-east-1");
+        UpdateCleanupResult second = provisioner.completeUpdate(updated, "us-east-1");
 
         assertTrue(first.applicable());
         assertFalse(first.complete());
@@ -723,7 +723,7 @@ class CustomResourceProvisionerTest {
 
         assertTrue(provisioner.hasReplacementUpdate(updated));
         assertNull(provisioner.updateCleanupPhysicalId(updated));
-        UpdateCleanupResult result = provisioner.completeUpdate(updated);
+        UpdateCleanupResult result = provisioner.completeUpdate(updated, "us-east-1");
 
         assertTrue(result.applicable());
         assertTrue(result.complete());
@@ -737,7 +737,7 @@ class CustomResourceProvisionerTest {
 
         assertFalse(provisioner.hasReplacementUpdate(updated));
         assertNull(provisioner.updateCleanupPhysicalId(updated));
-        UpdateCleanupResult result = provisioner.completeUpdate(updated);
+        UpdateCleanupResult result = provisioner.completeUpdate(updated, "us-east-1");
 
         assertTrue(result.applicable());
         assertTrue(result.complete());

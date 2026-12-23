@@ -221,7 +221,7 @@ class WafV2CfnProvisionerTest {
         assertEquals("portal|acl-old|REGIONAL", dispatcher.updateCleanupPhysicalId(resource));
         verify(wafV2, never()).deleteWebAcl(any(), anyString(), anyString(), anyString());
 
-        assertTrue(dispatcher.completeUpdate(resource).complete());
+        assertTrue(dispatcher.completeUpdate(resource, "us-east-1").complete());
 
         verify(wafV2).deleteWebAcl("REGIONAL", "acl-old", "portal", "lock-1");
     }

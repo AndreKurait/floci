@@ -139,6 +139,27 @@ public class CfnResourceAccess {
     }
 
     /**
+     * Why {@code action}, which a request of {@code call} with the JSON {@code body} needs, is not allowed, or empty
+     * when it is or when only something the body and {@code held} leave open could refuse it
+     * ({@link RoleResourceAccessAuthorizer#neededRefusal}). Asked only where something is checked ({@link #enforces}).
+     *
+     * @param call the operation, or null when no table reads one for the action
+     * @param held the ARNs known of the resource
+     * @param keys the condition keys known of the request beside those of its body
+     */
+    Optional<String> neededRefusal(String action, String call, JsonNode body, List<String> held,
+                                   Map<String, List<String>> keys, String region) {
+        String partition = AwsRegions.partitionFor(region);
+        SentRequest request = SentRequest.json(body);
+        try {
+            return roleAccess.neededRefusal(action, call, request, held, keys, partition, region,
+                    regionResolver.getAccountId(), decision(partition, region, request));
+        } catch (AwsException e) {
+            return Optional.of(e.getMessage());
+        }
+    }
+
+    /**
      * The {@code iam:PassRole} check of each role the JSON request {@code body} for {@code operation} passes when it is
      * made in {@code region}, read as the same direct request's are.
      */
@@ -210,7 +231,7 @@ public class CfnResourceAccess {
         });
     }
 
-    private static AwsException denied(String reason) {
+    static AwsException denied(String reason) {
         return new AwsException("AccessDenied", reason, 403);
     }
 }

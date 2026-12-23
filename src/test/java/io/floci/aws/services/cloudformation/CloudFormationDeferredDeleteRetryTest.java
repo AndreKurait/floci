@@ -56,7 +56,8 @@ class CloudFormationDeferredDeleteRetryTest {
         InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT)
                 .withStore("cloudformation-stacks.json", backing);
         CfnResourceDispatcher dispatcher = mock(CfnResourceDispatcher.class);
-        when(dispatcher.completeDeleteCleanup(any(StackResource.class))).thenReturn(UpdateCleanupResult.notApplicable());
+        when(dispatcher.completeDeleteCleanup(any(StackResource.class), any()))
+                .thenReturn(UpdateCleanupResult.notApplicable());
         if (deleteFails) {
             doThrow(new IllegalStateException("owned delete failure")).when(dispatcher).delete(any(StackResource.class), eq(REGION));
         }

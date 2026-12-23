@@ -1832,7 +1832,7 @@ class RdsCfnProvisionerTest {
         // The engine announces and runs the cleanup after the stack update has committed.
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals(PRIOR_CLUSTER, provisioner.updateCleanupPhysicalId(r));
-        UpdateCleanupResult cleanup = provisioner.completeUpdate(r);
+        UpdateCleanupResult cleanup = provisioner.completeUpdate(r, "us-east-1");
         assertTrue(cleanup.applicable());
         assertTrue(cleanup.complete());
         InOrder inOrder = inOrder(rdsService);
@@ -2153,7 +2153,7 @@ class RdsCfnProvisionerTest {
 
         assertEquals("CREATE_COMPLETE", r.getStatus());
         assertNotEquals(PRIOR_CLUSTER, r.getPhysicalId());
-        UpdateCleanupResult cleanup = provisioner.completeUpdate(r);
+        UpdateCleanupResult cleanup = provisioner.completeUpdate(r, "us-east-1");
         assertTrue(cleanup.applicable());
         assertFalse(cleanup.complete());
         assertEquals(PRIOR_CLUSTER, cleanup.previousPhysicalId());
@@ -2214,7 +2214,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).deleteDbCluster(any(), any());
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals("mycluster", provisioner.updateCleanupPhysicalId(r));
-        provisioner.completeUpdate(r);
+        provisioner.completeUpdate(r, "us-east-1");
         verify(rdsService).deleteDbCluster("mycluster", "us-east-1");
     }
 
@@ -2352,7 +2352,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).deleteDbCluster(any(), any());
         assertTrue(r.getAttributes().get(CREATE_ONLY_ATTR).contains(after));
         assertEquals(prior, provisioner.updateCleanupPhysicalId(r));
-        UpdateCleanupResult cleanup = provisioner.completeUpdate(r);
+        UpdateCleanupResult cleanup = provisioner.completeUpdate(r, "us-east-1");
         assertTrue(cleanup.complete());
         verify(rdsService).deleteDbCluster(prior, "us-east-1");
         assertFalse(r.getAttributes().containsKey(CREATE_ONLY_PRIOR_ATTR),
@@ -2411,7 +2411,7 @@ class RdsCfnProvisionerTest {
         assertTrue(r.getAttributes().get(CREATE_ONLY_ATTR).contains("\"PubliclyAccessible\":\"" + value + "\""));
 
         // And the other way round: dropping it again is a change too.
-        provisioner.completeUpdate(r);
+        provisioner.completeUpdate(r, "us-east-1");
         StackResource dropped = updateCluster(r, """
                 {"Engine":"aurora-postgresql","DBSubnetGroupName":"private-subnets"}
                 """);
@@ -3695,7 +3695,7 @@ class RdsCfnProvisionerTest {
         StackResource r = updateFromFirstGroup(SG_SECOND);
         assertTrue(r.getAttributes().containsKey("__FlociAssociatedRolesPrior"));
 
-        assertFalse(provisioner.completeUpdate(r).applicable());
+        assertFalse(provisioner.completeUpdate(r, "us-east-1").applicable());
 
         assertFalse(r.getAttributes().containsKey("__FlociAssociatedRolesPrior"));
         assertFalse(r.getAttributes().containsKey(ENCRYPTION_ATTR + "Prior"));
@@ -3813,7 +3813,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).deleteDbInstance(any());
         assertEquals(replaced.id(), provisioner.updateCleanupPhysicalId(replaced.resource()));
 
-        assertTrue(provisioner.completeUpdate(replaced.resource()).complete());
+        assertTrue(provisioner.completeUpdate(replaced.resource(), "us-east-1").complete());
 
         verify(rdsService).deleteDbInstance(replaced.id(), "us-east-1");
         assertEquals("false", replaced.resource().getAttributes().get(ENCRYPTION_ATTR));
@@ -4262,7 +4262,7 @@ class RdsCfnProvisionerTest {
         assertTrue(r.getAttributes().containsKey(TAGS_ATTR + "Prior"));
         assertTrue(r.getAttributes().containsKey(UNDO_ATTR));
 
-        provisioner.completeUpdate(r);
+        provisioner.completeUpdate(r, "us-east-1");
 
         assertFalse(r.getAttributes().containsKey(TAGS_ATTR + "Prior"));
         assertFalse(r.getAttributes().containsKey(UNDO_ATTR));
@@ -4344,7 +4344,7 @@ class RdsCfnProvisionerTest {
         assertTrue(r.getAttributes().containsKey(UNDO_ATTR));
         assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR));
 
-        provisioner.completeUpdate(r);
+        provisioner.completeUpdate(r, "us-east-1");
         Mockito.clearInvocations(rdsService);
         provisioner.rollbackUpdate(r);
 
@@ -4362,7 +4362,7 @@ class RdsCfnProvisionerTest {
         assertTrue(r.getAttributes().containsKey(UNDO_ATTR));
         assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR));
 
-        provisioner.completeUpdate(r);
+        provisioner.completeUpdate(r, "us-east-1");
         Mockito.clearInvocations(rdsService);
         provisioner.rollbackUpdate(r);
 
@@ -4382,7 +4382,7 @@ class RdsCfnProvisionerTest {
                 """, cluster -> when(cluster.getVpcSecurityGroupIds()).thenReturn(List.of("sg-first")), cluster -> { });
         assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR));
 
-        provisioner.completeUpdate(r);
+        provisioner.completeUpdate(r, "us-east-1");
         Mockito.clearInvocations(rdsService);
         provisioner.rollbackUpdate(r);
 
