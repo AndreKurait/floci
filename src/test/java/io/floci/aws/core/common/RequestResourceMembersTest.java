@@ -454,6 +454,38 @@ class RequestResourceMembersTest {
     }
 
     /**
+     * The types the table gives as checked as given are among a type's narrower ones; a list naming a type that is
+     * not one of them, a type its namespace has no format for, or nothing, is refused.
+     */
+    @Test
+    void theNarrowerFormatsCheckedAsGivenAreReadAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "accelerator": "arn:${Partition}:example::${Account}:accelerator/${Id}",
+                    "listener": "arn:${Partition}:example::${Account}:accelerator/${Id}/listener/${ListenerId}"
+                  }},
+                  "narrowerFormats": {"example": {"accelerator": ["listener"]}},
+                  "checkedNarrower": {"example": {"accelerator": ["listener"]}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        Map<String, ArnFormat> formats = parse(document.toString()).formats().get("example");
+        assertEquals(Set.of("listener"), formats.get("accelerator").checkedNarrower());
+        assertEquals(Set.of(), formats.get("listener").checkedNarrower());
+        for (String invalid : List.of("{\"example\":{\"accelerator\":[\"unknown\"]}}",
+                "{\"example\":{\"listener\":[\"accelerator\"]}}", "{\"example\":{\"unknown\":[\"listener\"]}}",
+                "{\"example\":{\"accelerator\":[]}}", "{\"example\":{\"accelerator\":\"listener\"}}",
+                "{\"unknown\":{\"accelerator\":[\"listener\"]}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("checkedNarrower", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("as given"), failure.getMessage());
+        }
+    }
+
+    /**
      * An ARN fits a type when it fits the type's format or one of the alternate formats the table gives it; a list of
      * a type its namespace has no format for, of anything but ARN formats, or empty, is refused.
      */

@@ -2013,7 +2013,9 @@ public final class RequestResources {
     /**
      * Whether an ARN fits the format of a type of the namespace the resource does not read, which the table gives as
      * lying within every one of its own that it fits ({@code narrowerFormats}): an endpoint group's ARN under its
-     * accelerator's, {@code accelerator/<id>/listener/...}, is the endpoint group's, not the accelerator's.
+     * accelerator's, {@code accelerator/<id>/listener/...}, is the endpoint group's, not the accelerator's. A narrower
+     * type the table gives as checked as given ({@code checkedNarrower}) does not count: the action is checked on
+     * that ARN, as a Distributed Map child's labelled execution ARN is on the child, not on {@code *}.
      */
     private static boolean narrowerFormat(String arn, List<String> types,
                                           Map<String, RequestResourceMembers.ArnFormat> formats) {
@@ -2024,7 +2026,8 @@ public final class RequestResources {
             return false;
         }
         return formats.entrySet().stream().anyMatch(other -> !types.contains(other.getKey())
-                && fits.stream().allMatch(own -> own.narrower().contains(other.getKey()))
+                && fits.stream().allMatch(own -> own.narrower().contains(other.getKey())
+                        && !own.checkedNarrower().contains(other.getKey()))
                 && other.getValue().pattern().matcher(arn).matches());
     }
 

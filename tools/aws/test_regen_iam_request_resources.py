@@ -8212,6 +8212,33 @@ def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_ag
                for problem in r.derive(document, tmp_path))
 
 
+def test_a_type_checked_as_given_is_one_the_outer_type_has_narrower_and_the_check_derives_it(isolated, tmp_path,
+                                                                                             monkeypatch):
+    """An entry of CHECKED_NARROWER becomes `checkedNarrower`, and is refused unless each of its types is one whose
+    format lies within the outer type's and its evidence carries a link; the check derives the key again from the entry,
+    reporting a file that gives another; a namespace the document lacks is skipped."""
+    write_models(tmp_path, {"svc": model({"DescribeListener": {"ListenerArn": "String"}})})
+    formats = {kind: written.replace("globalaccelerator", "svc") for kind, written in
+               (("accelerator", ACCELERATOR), ("listener", LISTENER), ("endpointgroup", ENDPOINT_GROUP))}
+    evidence = "AWS's page https://example.test/page quotes it"
+    monkeypatch.setattr(r, "CHECKED_NARROWER", {"svc": {"accelerator": (["listener"], evidence)},
+                                                "absent": {"accelerator": (["listener"], evidence)}})
+    document = r.build([reference("svc", {"DescribeListener": ["listener"]}, formats)], "test", tmp_path,
+                       "botocore test")
+    assert document["checkedNarrower"] == {"svc": {"accelerator": ["listener"]}}
+    assert r.validate(with_apis_named(document)) == [] and r.derive(document, tmp_path) == []
+    document["checkedNarrower"] = {}
+    assert any("checkedNarrower differs from CHECKED_NARROWER" in problem for problem in r.derive(document, tmp_path))
+    narrower = {"svc": {"accelerator": ["endpointgroup", "listener"], "listener": ["endpointgroup"]}}
+    for entry, message in (({"listener": (["accelerator"], evidence)}, "not types whose formats lie within"),
+                           ({"accelerator": (["unknown"], evidence)}, "not types whose formats lie within"),
+                           ({"accelerator": ([], evidence)}, "not types whose formats lie within"),
+                           ({"accelerator": (["listener"], "a probe")}, "cites no https:// link")):
+        monkeypatch.setattr(r, "CHECKED_NARROWER", {"svc": entry})
+        with pytest.raises(ValueError, match=message):
+            r.checked_narrower(narrower, {"svc": formats})
+
+
 def test_a_vendored_arn_format_replaces_the_reference_wildcard_alone(tmp_path, monkeypatch):
     """A namespace's vendored ARN format takes the place of the Service Reference's where the reference ends the format
     in a wildcard, the vendored one having a variable there; one differing anywhere else is refused, the source being

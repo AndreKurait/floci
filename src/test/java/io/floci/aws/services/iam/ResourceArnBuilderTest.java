@@ -2255,6 +2255,25 @@ class ResourceArnBuilderTest {
                 builder.buildResources("ram", "ram:UpdatePermission", ctx, "us-east-1", ACCOUNT, "aws"));
     }
 
+    /**
+     * A Distributed Map child's execution ARN, which carries its Map Run's label, fits an execution's format and the
+     * labelled one the table gives as checked as given ({@code checkedNarrower}): the actions reading an execution are
+     * checked on it, as on a plain execution's ARN, and not on {@code *}.
+     */
+    @Test
+    void anArnOfAMapRunChildIsCheckedOnItself() {
+        String plain = "arn:aws:states:us-east-1:000000000000:execution:orders:run-1";
+        String child = "arn:aws:states:us-east-1:000000000000:execution:orders/fan-out:child-1";
+        for (String operation : List.of("DescribeExecution", "GetExecutionHistory", "StopExecution",
+                "RedriveExecution")) {
+            for (String arn : List.of(plain, child)) {
+                setJsonBody("{\"executionArn\":\"" + arn + "\"}");
+                assertEquals(List.of(arn),
+                        builder.buildResources("states", "states:" + operation, ctx, "us-east-1", ACCOUNT, "aws"));
+            }
+        }
+    }
+
     // ── AWS Backup ──────────────────────────────────────────────────────────────
 
     /**
