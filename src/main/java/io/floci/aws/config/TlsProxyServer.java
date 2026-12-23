@@ -7,6 +7,7 @@ import io.floci.aws.core.common.dns.DnsSuffixSource;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.tls.TlsHostnameContributor;
 import io.netty.util.NetUtil;
+import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.AsyncResult;
 import io.vertx.core.Future;
@@ -20,6 +21,8 @@ import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.SocketAddress;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.event.Reception;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
@@ -138,6 +141,8 @@ public class TlsProxyServer {
     private final Map<Integer, SharedTlsRoute> sharedTlsRoutes = new ConcurrentHashMap<>();
 
     private final RepeatedWarnings<Refusal> refusals = new RepeatedWarnings<>();
+    /** From here on a connection closed unserved is expected, and logged at debug only. */
+    private volatile boolean shutdownBegun;
 
     /** What one warning in each window of a connection closed unserved is for. */
     private record Refusal(int port, String reason) {
@@ -683,7 +688,7 @@ public class TlsProxyServer {
                     ? message.substring(0, MAX_LOGGED_FAILURE) + "..." : message);
         }
         RepeatedWarnings.Decision decision = refusals.record(new Refusal(port, reason));
-        if (decision.warn()) {
+        if (decision.warn() && !shutdownBegun) {
             LOG.warnv("TLS proxy: closing a connection from {0} to port {1}: {2}{3}{4}", socket.remoteAddress(),
                     String.valueOf(port), reason, cause, decision.more());
         } else {
@@ -904,6 +909,11 @@ public class TlsProxyServer {
                 new PublicApiProxySources.Addresses(frontSocket.remoteAddress(), frontSocket.localAddress()), target);
     }
 
+    /** Clients keep connecting while Floci's HTTP server, which closes next, no longer answers. */
+    void onShutdownBegun(@Observes(notifyObserver = Reception.IF_EXISTS) ShutdownDelayInitiatedEvent event) {
+        shutdownBegun = true;
+    }
+
     @PreDestroy
     void stop() {
         stopped.set(true);
@@ -1037,7 +1047,8 @@ public class TlsProxyServer {
                 if (ar.succeeded()) {
                     forward(ar.result(), buffer, port, proxyPreface, addresses, target);
                 } else {
-                    LOG.warnv("TLS proxy: failed to connect to backend {0}:{1}: {2}",
+                    LOG.logv(shutdownBegun ? Logger.Level.DEBUG : Logger.Level.WARN,
+                            "TLS proxy: failed to connect to backend {0}:{1}: {2}",
                             backendHost, String.valueOf(port), ar.cause().getMessage());
                     close();
                 }

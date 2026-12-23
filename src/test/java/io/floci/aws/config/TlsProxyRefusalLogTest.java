@@ -3,6 +3,7 @@ package io.floci.aws.config;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.LogCapture;
+import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +18,7 @@ import javax.net.ssl.SSLSocketFactory;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -43,14 +45,14 @@ class TlsProxyRefusalLogTest {
     @BeforeEach
     void start() throws IOException {
         vertx = Vertx.vertx();
-        int[] ports = FreePorts.anyInterfacePorts(2);
+        int[] ports = FreePorts.anyInterfacePorts(4);
         tlsPort = ports[1];
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.port()).thenReturn(ports[0]);
         when(config.tls().enabled()).thenReturn(true);
         when(config.tls().httpsPort()).thenReturn(tlsPort);
         when(config.tls().awsHttpsFallbackHost()).thenReturn(Optional.empty());
-        proxy = new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511);
+        proxy = new TlsProxyServer(vertx, config, "127.0.0.1", ports[2], ports[3]);
         await().atMost(Duration.ofSeconds(5)).until(() -> {
             try (Socket probe = new Socket()) {
                 probe.connect(new InetSocketAddress("127.0.0.1", tlsPort), 100);
@@ -88,6 +90,34 @@ class TlsProxyRefusalLogTest {
         assertTrue(warning.chars().noneMatch(Character::isISOControl), warning);
         assertTrue(warning.endsWith("x..."), warning);
         assertTrue(warning.length() < 400, warning);
+    }
+
+    // Catches: a client that keeps calling while Floci stops filling the log with the closed HTTP server's refusals.
+    @Test
+    @Timeout(60)
+    void connectionsTheStoppingServerRefusesAreNotWarnedAbout() {
+        assertTrue(proxy.registerTlsRoute(tlsPort, this, name -> {
+            throw new IllegalStateException("no route");
+        }));
+
+        assertEquals(1, LogCapture.warnings(LogCapture.capture(TlsProxyServer.class, this::callPlain)).size());
+        proxy.onShutdownBegun(new ShutdownDelayInitiatedEvent());
+        assertEquals(List.of(), LogCapture.warnings(LogCapture.capture(TlsProxyServer.class, () -> {
+            callPlain();
+            assertFalse(handshakes("client.fixture.local"));
+        })));
+    }
+
+    /** Sends a plain request, which has no backend here, and waits until the proxy closes the connection. */
+    private void callPlain() {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", tlsPort), 5_000);
+            socket.setSoTimeout(5_000);
+            socket.getOutputStream().write("GET / HTTP/1.1\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            assertEquals(-1, socket.getInputStream().read());
+        } catch (IOException reset) {
+            // Closed with the request unread, which the client can see as a reset.
+        }
     }
 
     /** Whether a TLS handshake for {@code serverName} succeeds; the proxy closes the connection of one it refuses. */
