@@ -179,7 +179,7 @@ class SamHttpApiIntegrationTest {
         assertEquals(Map.of("number", "" + number), stage.getMap("stageVariables"));
         assertEquals(number, stage.getInt("defaultRouteSettings.throttlingBurstLimit"));
         assertEquals(number, stage.getInt("routeSettings.'GET /items'.throttlingBurstLimit"));
-        assertEquals(5, stage.getInt("routeSettings.'GET /items'.throttlingRateLimit"));
+        assertEquals(5.0, stage.getDouble("routeSettings.'GET /items'.throttlingRateLimit"));
         assertEquals(api.getMap("tags"), stage.getMap("tags"));
 
         for (String routeKey : List.of("GET /documented", "GET /items")) {
