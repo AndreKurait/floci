@@ -97,6 +97,8 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
         }
         String prior = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
         privateLink.replacePermissions(ctx.region(), serviceId, ctx.resolveStringList(props, "AllowedPrincipals"));
+        privateLink.replaceTransitGatewayAttachmentPermissions(ctx.region(), serviceId,
+                ctx.resolveStringList(props, "TransitGatewayAttachmentAllowedPrincipals"));
         if (prior != null && !prior.equals(serviceId)) {
             revokeAll(prior, ctx.region());
         }
@@ -119,7 +121,10 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
 
     private void revokeAll(String serviceId, String region) {
         CfnDeletes.safeDelete("VPC endpoint service permissions", serviceId,
-                () -> privateLink.replacePermissions(region, serviceId, List.of()), NOT_FOUND);
+                () -> {
+                    privateLink.replacePermissions(region, serviceId, List.of());
+                    privateLink.replaceTransitGatewayAttachmentPermissions(region, serviceId, List.of());
+                }, NOT_FOUND);
     }
 
     private static String blankToNull(String value) {

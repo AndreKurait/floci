@@ -9,6 +9,8 @@ import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -102,5 +104,38 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
                 () -> provisioner.provision(resource, props("{\"PayerResponsibility\": \"Consumer\"}"), ctx(null)));
 
         assertEquals("InvalidParameterValue", refused.getErrorCode());
+    }
+
+    @Test
+    void permissionsKeepTheTransitGatewayAttachmentPrincipalsBesideTheAllowedOnes() {
+        StackResource resource = ProvisionContexts.resource("AWS::EC2::VPCEndpointServicePermissions", "Permissions");
+
+        provisioner.provision(resource, props("{\"ServiceId\": \"" + SERVICE_ID + "\", "
+                + "\"AllowedPrincipals\": [\"*\"], "
+                + "\"TransitGatewayAttachmentAllowedPrincipals\": [\"arn:aws:iam::111122223333:root\"]}"),
+                ProvisionContexts.standalone(null, null));
+
+        assertEquals(SERVICE_ID, resource.getPhysicalId());
+        verify(privateLink).replacePermissions(REGION, SERVICE_ID, List.of("*"));
+        verify(privateLink).replaceTransitGatewayAttachmentPermissions(REGION, SERVICE_ID,
+                List.of("arn:aws:iam::111122223333:root"));
+    }
+
+    @Test
+    void permissionsWithoutTheAttachmentPrincipalsClearThem() {
+        StackResource resource = ProvisionContexts.resource("AWS::EC2::VPCEndpointServicePermissions", "Permissions");
+
+        provisioner.provision(resource, props("{\"ServiceId\": \"" + SERVICE_ID + "\", "
+                + "\"AllowedPrincipals\": [\"*\"]}"), ProvisionContexts.standalone(null, null));
+
+        verify(privateLink).replaceTransitGatewayAttachmentPermissions(REGION, SERVICE_ID, List.of());
+    }
+
+    @Test
+    void deletingThePermissionsRevokesBothKinds() {
+        provisioner.delete("AWS::EC2::VPCEndpointServicePermissions", SERVICE_ID, REGION);
+
+        verify(privateLink).replacePermissions(REGION, SERVICE_ID, List.of());
+        verify(privateLink).replaceTransitGatewayAttachmentPermissions(REGION, SERVICE_ID, List.of());
     }
 }

@@ -396,8 +396,8 @@
     "type": "AWS::EC2::VPCEndpointServicePermissions",
     "fixed": {"ServiceId": {"Ref": "X"}},
     "extra": {"X": {"Type": "AWS::EC2::VPCEndpointService", "Properties": {"NetworkLoadBalancerArns": ["@{Network}"]}}},
-    "a": {"AllowedPrincipals": ["arn:aws:iam::222222222222:root"]},
-    "b": {"AllowedPrincipals": ["arn:aws:iam::333333333333:root"]}
+    "a": {"AllowedPrincipals": ["arn:aws:iam::222222222222:root"], "TransitGatewayAttachmentAllowedPrincipals": ["arn:aws:iam::444444444444:root"]},
+    "b": {"AllowedPrincipals": ["arn:aws:iam::333333333333:root"], "TransitGatewayAttachmentAllowedPrincipals": ["arn:aws:iam::555555555555:root"]}
   },
   "DeploymentStrategy": {
     "type": "AWS::AppConfig::DeploymentStrategy",

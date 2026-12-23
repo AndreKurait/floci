@@ -15,8 +15,10 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AllowedPrincipal;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
+import software.amazon.awssdk.services.ec2.model.PermissionType;
 import software.amazon.awssdk.services.ec2.model.ServiceConfiguration;
 import software.amazon.awssdk.services.ssm.SsmClient;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -180,6 +182,61 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
                 }
             }
         }
+    }
+
+    @Test
+    void transitGatewayAttachmentPrincipalsFollowTheStackAsTheirOwnKind() {
+        String stack = "vpce-tgw-" + UUID.randomUUID().toString().substring(0, 8);
+        String connecting = "arn:aws:iam::111122223333:root";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(stack).templateBody(attachmentTemplate(stack,
+                    "arn:aws:iam::444455556666:root", "arn:aws:iam::555566667777:root").toString()).parameters(
+                    parameter("Acceptance", "true"), parameter("Principal", connecting), parameter("Marker", "one")));
+            try {
+                String serviceId = outputs(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE")).get("ServiceRef");
+                assertEquals(List.of(connecting), principals(ec2, serviceId, PermissionType.VPC_ENDPOINT));
+                assertEquals(List.of("arn:aws:iam::444455556666:root", "arn:aws:iam::555566667777:root"),
+                        principals(ec2, serviceId, PermissionType.TRANSIT_GATEWAY_ATTACHMENT));
+
+                cfn.updateStack(r -> r.stackName(stack).templateBody(attachmentTemplate(stack,
+                        "arn:aws:iam::555566667777:root").toString()).parameters(
+                        parameter("Acceptance", "true"), parameter("Principal", connecting),
+                        parameter("Marker", "two")));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
+                assertEquals(List.of(connecting), principals(ec2, serviceId, PermissionType.VPC_ENDPOINT));
+                assertEquals(List.of("arn:aws:iam::555566667777:root"),
+                        principals(ec2, serviceId, PermissionType.TRANSIT_GATEWAY_ATTACHMENT));
+
+                cfn.updateStack(r -> r.stackName(stack).templateBody(attachmentTemplate(stack).toString()).parameters(
+                        parameter("Acceptance", "true"), parameter("Principal", connecting),
+                        parameter("Marker", "three")));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
+                assertEquals(List.of(connecting), principals(ec2, serviceId, PermissionType.VPC_ENDPOINT));
+                assertTrue(principals(ec2, serviceId, PermissionType.TRANSIT_GATEWAY_ATTACHMENT).isEmpty());
+            } finally {
+                cfn.deleteStack(r -> r.stackName(stack));
+                cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
+            }
+        }
+    }
+
+    private static ObjectNode attachmentTemplate(String name, String... attachmentPrincipals) {
+        ObjectNode root = (ObjectNode) JacksonConfig.jsonMapper().readTree(template(name));
+        if (attachmentPrincipals.length > 0) {
+            ArrayNode principals = ((ObjectNode) root.path("Resources").path("Permissions").path("Properties"))
+                    .putArray("TransitGatewayAttachmentAllowedPrincipals");
+            for (String principal : attachmentPrincipals) {
+                principals.add(principal);
+            }
+        }
+        return root;
+    }
+
+    private static List<String> principals(Ec2Client ec2, String serviceId, PermissionType type) {
+        return ec2.describeVpcEndpointServicePermissions(r -> r.serviceId(serviceId)).allowedPrincipals()
+                .stream().filter(principal -> principal.permissionType() == type)
+                .map(AllowedPrincipal::principal).sorted().toList();
     }
 
     private static ObjectNode payerTemplate(String name, String payerResponsibility) {

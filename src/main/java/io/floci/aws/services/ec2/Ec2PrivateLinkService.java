@@ -68,6 +68,10 @@ public class Ec2PrivateLinkService {
     private static final Set<String> CONFIGURATION_FILTERS = Set.of(
             "service-name", "service-id", "service-state", "supported-ip-address-types", "tag-key");
     private static final Set<String> PERMISSION_FILTERS = Set.of("principal", "principal-type");
+    /** The permission that allows an endpoint to connect to the service. */
+    static final String PERMISSION_VPC_ENDPOINT = "vpc-endpoint";
+    /** The permission that allows creating a transit gateway attachment to the service. */
+    static final String PERMISSION_TRANSIT_GATEWAY_ATTACHMENT = "transit-gateway-attachment";
     private static final Set<String> CONNECTION_FILTERS = Set.of("ip-address-type", "service-id",
             "vpc-endpoint-owner", "vpc-endpoint-region", "vpc-endpoint-state", "vpc-endpoint-id");
 
@@ -424,16 +428,63 @@ public class Ec2PrivateLinkService {
                 .toList();
     }
 
+    /** A permission with the kind of access it gives: {@code vpc-endpoint} or {@code transit-gateway-attachment}. */
+    public record TypedPermission(String permissionType, VpcEndpointServicePermission permission) {
+    }
+
+    /**
+     * Every permission of the service, those that allow connecting endpoints and those that allow creating transit
+     * gateway attachments, under the filters {@link #describePermissions} takes.
+     */
+    public List<TypedPermission> describeTypedPermissions(String region, String serviceId,
+                                                          List<Map.Entry<String, List<String>>> filters) {
+        requireParameter(serviceId, "ServiceId");
+        Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), PERMISSION_FILTERS,
+                "InvalidFilter");
+        VpcEndpointServiceConfiguration service = findOwned(region, serviceId).orElseThrow(() -> new AwsException(
+                "InvalidVpcEndpointServiceId.NotFound",
+                "The vpc-endpoint-service ID '" + serviceId + "' does not exist", 400));
+        List<TypedPermission> all = new ArrayList<>();
+        service.getAllowedPrincipals()
+                .forEach(permission -> all.add(new TypedPermission(PERMISSION_VPC_ENDPOINT, permission)));
+        service.getTransitGatewayAttachmentPrincipals().forEach(permission ->
+                all.add(new TypedPermission(PERMISSION_TRANSIT_GATEWAY_ATTACHMENT, permission)));
+        return all.stream()
+                .filter(typed -> filters.stream().allMatch(filter -> anyMatches(filter.getValue(),
+                        "principal".equals(filter.getKey()) ? typed.permission().getPrincipal()
+                                : typed.permission().getPrincipalType())))
+                .toList();
+    }
+
+    /** The kind of permission a request names; {@code vpc-endpoint} when it names none. */
+    public static boolean isTransitGatewayAttachment(String permissionType) {
+        if (permissionType == null || permissionType.isBlank() || PERMISSION_VPC_ENDPOINT.equals(permissionType)) {
+            return false;
+        }
+        if (PERMISSION_TRANSIT_GATEWAY_ATTACHMENT.equals(permissionType)) {
+            return true;
+        }
+        throw new AwsException("InvalidParameterValue", "Value (" + permissionType
+                + ") for parameter permissionType is invalid. Expected one of: " + PERMISSION_VPC_ENDPOINT + ", "
+                + PERMISSION_TRANSIT_GATEWAY_ATTACHMENT, 400);
+    }
+
     /** Grants {@code add} and revokes {@code remove}; returns the principals granted, with their types. */
     public List<VpcEndpointServicePermission> modifyPermissions(String region, String serviceId,
                                                                 List<String> add, List<String> remove) {
+        return modify(region, serviceId, false, add, remove);
+    }
+
+    private List<VpcEndpointServicePermission> modify(String region, String serviceId, boolean transitGateway,
+                                                       List<String> add, List<String> remove) {
         requireParameter(serviceId, "ServiceId");
         List<VpcEndpointServicePermission> added = distinct(add).stream()
                 .map(principal -> new VpcEndpointServicePermission(principal, principalType(principal))).toList();
         List<VpcEndpointServicePermission> effective = new ArrayList<>();
         synchronized (lock) {
             VpcEndpointServiceConfiguration service = requireOwned(region, serviceId);
-            List<VpcEndpointServicePermission> allowed = new ArrayList<>(service.getAllowedPrincipals());
+            List<VpcEndpointServicePermission> allowed = new ArrayList<>(transitGateway
+                    ? service.getTransitGatewayAttachmentPrincipals() : service.getAllowedPrincipals());
             allowed.removeIf(permission -> remove.contains(permission.getPrincipal()));
             for (VpcEndpointServicePermission permission : added) {
                 Optional<VpcEndpointServicePermission> existing = allowed.stream()
@@ -444,7 +495,11 @@ public class Ec2PrivateLinkService {
                 }
                 effective.add(existing.orElse(permission));
             }
-            service.setAllowedPrincipals(allowed);
+            if (transitGateway) {
+                service.setTransitGatewayAttachmentPrincipals(allowed);
+            } else {
+                service.setAllowedPrincipals(allowed);
+            }
             services.putForAccount(service.getOwnerId(), key(region, serviceId), service);
         }
         return effective;
@@ -453,11 +508,18 @@ public class Ec2PrivateLinkService {
     /** Map projection for callers that need newly granted permission ids, retaining the detailed native API. */
     public Map<String, String> modifyPermissionsWithIds(String region, String serviceId,
                                                        List<String> add, List<String> remove) {
+        return modifyPermissionsWithIds(region, serviceId, null, add, remove);
+    }
+
+    /** As above for the permissions of {@code permissionType}, {@code vpc-endpoint} when it is blank. */
+    public Map<String, String> modifyPermissionsWithIds(String region, String serviceId, String permissionType,
+                                                       List<String> add, List<String> remove) {
+        boolean transitGateway = isTransitGatewayAttachment(permissionType);
         synchronized (lock) {
-            Set<String> previous = requireOwned(region, serviceId).allowedPrincipals().keySet();
-            modifyPermissions(region, serviceId, add, remove);
+            Set<String> previous = principalIds(requireOwned(region, serviceId), transitGateway).keySet();
+            modify(region, serviceId, transitGateway, add, remove);
             Map<String, String> granted = new LinkedHashMap<>();
-            Map<String, String> current = requireOwned(region, serviceId).allowedPrincipals();
+            Map<String, String> current = principalIds(requireOwned(region, serviceId), transitGateway);
             for (String principal : add) {
                 if (!previous.contains(principal) || remove.contains(principal)) {
                     granted.put(principal, current.get(principal));
@@ -465,6 +527,17 @@ public class Ec2PrivateLinkService {
             }
             return granted;
         }
+    }
+
+    private static Map<String, String> principalIds(VpcEndpointServiceConfiguration service, boolean transitGateway) {
+        if (!transitGateway) {
+            return service.allowedPrincipals();
+        }
+        Map<String, String> ids = new LinkedHashMap<>();
+        for (VpcEndpointServicePermission permission : service.getTransitGatewayAttachmentPrincipals()) {
+            ids.put(permission.getPrincipal(), permission.permissionId(service.getServiceId()));
+        }
+        return ids;
     }
 
     public List<String> deleteUnsuccessfulIds(String region, List<String> serviceIds) {
@@ -477,6 +550,19 @@ public class Ec2PrivateLinkService {
             List<String> current = requireOwned(region, serviceId).getAllowedPrincipals().stream()
                     .map(VpcEndpointServicePermission::getPrincipal).toList();
             modifyPermissions(region, serviceId, principals, missing(current, principals));
+        }
+    }
+
+    /**
+     * Makes {@code principals} the whole set of principals allowed to create transit gateway attachments to the
+     * service: CloudFormation's {@code TransitGatewayAttachmentAllowedPrincipals}. Nothing that decides who may
+     * connect to the service reads them.
+     */
+    public void replaceTransitGatewayAttachmentPermissions(String region, String serviceId, List<String> principals) {
+        synchronized (lock) {
+            List<String> current = requireOwned(region, serviceId).getTransitGatewayAttachmentPrincipals().stream()
+                    .map(VpcEndpointServicePermission::getPrincipal).toList();
+            modify(region, serviceId, true, principals, missing(current, principals));
         }
     }
 

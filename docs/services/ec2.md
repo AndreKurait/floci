@@ -1652,8 +1652,8 @@ matching how AWS itself responds.
 | ModifyVpcEndpointServiceConfiguration | Changes `AcceptanceRequired`, the private DNS name, the supported IP address types and Regions, and the load balancers. The load balancers cannot change while an endpoint is `available` or `pendingAcceptance` (`ExistingVpcEndpointConnections`), and the hosting Region cannot be removed. |
 | ModifyVpcEndpointServicePayerResponsibility | Makes the service owner the payer: `PayerResponsibility` is `ServiceOwner`, the only value, and the service then reports `PayerResponsibility` in its description. Nothing is charged. Any other value is `InvalidParameterValue`, and a service of another account is `InvalidVpcEndpointServiceId.NotFound`. |
 | DeleteVpcEndpointServiceConfigurations | Deletes services. A service with an `available` or `pendingAcceptance` endpoint is reported in `unsuccessful` with `ExistingVpcEndpointConnections`, an unknown one with `InvalidVpcEndpointServiceId.NotFound`. |
-| DescribeVpcEndpointServicePermissions | Lists a service's allowed principals, filtered by `principal` or `principal-type`. |
-| ModifyVpcEndpointServicePermissions | Adds and removes allowed principals: `*` (`All`), an account's `root` ARN (`Account`), and IAM role (`Role`) and user (`User`) ARNs without a path. A path is `InvalidParameterValue`; any other principal is `UnknownPrincipalType.Unsupported`. |
+| DescribeVpcEndpointServicePermissions | Lists a service's allowed principals, each with its `permissionType` (`vpc-endpoint`, or `transit-gateway-attachment` for the principals allowed to create transit gateway attachments to the service), filtered by `principal` or `principal-type`. |
+| ModifyVpcEndpointServicePermissions | Adds and removes allowed principals: `*` (`All`), an account's `root` ARN (`Account`), and IAM role (`Role`) and user (`User`) ARNs without a path. A path is `InvalidParameterValue`; any other principal is `UnknownPrincipalType.Unsupported`. `PermissionType` is `vpc-endpoint` (the default) or `transit-gateway-attachment`; a principal of the second kind is stored and returned, and nothing that decides who may connect to the service reads it. Any other `PermissionType` is `InvalidParameterValue`. |
 | DescribeVpcEndpointConnections | Lists the endpoints, in any account, connected to the caller's services, filtered by `service-id`, `vpc-endpoint-id`, `vpc-endpoint-owner`, `vpc-endpoint-state`, `vpc-endpoint-region` and `ip-address-type`. |
 | AcceptVpcEndpointConnections | Makes `pendingAcceptance` endpoints `available`. An endpoint not connected to the service is reported in `unsuccessful` with `InvalidVpcEndpoint.NotFound`, a `rejected` one with `InvalidState`. |
 | RejectVpcEndpointConnections | Makes `pendingAcceptance` and `available` endpoints `rejected`. |
@@ -1682,8 +1682,9 @@ Not emulated:
 CloudFormation provisions `AWS::EC2::VPCEndpointService` (`Ref` and `ServiceId` are the service id;
 `PrivateDnsNameConfiguration.*` is set when `PrivateDnsName` is; `PayerResponsibility` is applied
 with `ModifyVpcEndpointServicePayerResponsibility`) and
-`AWS::EC2::VPCEndpointServicePermissions`, whose `AllowedPrincipals` becomes the whole set. Both
-update in place.
+`AWS::EC2::VPCEndpointServicePermissions`, whose `AllowedPrincipals` becomes the whole set, as does
+`TransitGatewayAttachmentAllowedPrincipals` for the principals allowed to create transit gateway
+attachments to the service. Both update in place.
 
 #### Traffic between peered VPCs
 

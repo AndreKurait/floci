@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.ec2.Ec2PrivateLinkService.TypedPermission;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
@@ -103,15 +104,16 @@ final class Ec2PrivateLinkHandler {
     Response describePermissions(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
         String serviceId = p.getFirst("ServiceId");
-        List<VpcEndpointServicePermission> permissions = service.describePermissions(
+        List<TypedPermission> permissions = service.describeTypedPermissions(
                 region, serviceId, Ec2QueryProtocol.getFiltersList(p)).stream()
-                .sorted(Comparator.comparing(VpcEndpointServicePermission::getPrincipal)).toList();
-        PaginatedResult<VpcEndpointServicePermission> page = page(p, permissions,
-                VpcEndpointServicePermission::getPrincipal);
+                .sorted(Comparator.comparing((TypedPermission typed) -> typed.permission().getPrincipal())
+                        .thenComparing(TypedPermission::permissionType)).toList();
+        PaginatedResult<TypedPermission> page = page(p, permissions,
+                typed -> typed.permission().getPrincipal() + "|" + typed.permissionType());
         XmlBuilder xml = Ec2QueryProtocol.startResponse("DescribeVpcEndpointServicePermissions")
                 .start("allowedPrincipals");
-        for (VpcEndpointServicePermission permission : page.items()) {
-            appendPrincipal(xml, permission, serviceId);
+        for (TypedPermission typed : page.items()) {
+            appendPrincipal(xml, typed.permission(), typed.permissionType(), serviceId);
         }
         xml.end("allowedPrincipals");
         if (page.nextToken() != null) {
@@ -123,15 +125,19 @@ final class Ec2PrivateLinkHandler {
     Response modifyPermissions(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
         String serviceId = p.getFirst("ServiceId");
-        Map<String, String> added = service.modifyPermissionsWithIds(region, serviceId,
+        String permissionType = p.getFirst("PermissionType");
+        Map<String, String> added = service.modifyPermissionsWithIds(region, serviceId, permissionType,
                 Ec2QueryProtocol.getList(p, "AddAllowedPrincipals"),
                 Ec2QueryProtocol.getList(p, "RemoveAllowedPrincipals"));
         XmlBuilder xml = Ec2QueryProtocol.startResponse("ModifyVpcEndpointServicePermissions");
         if (!added.isEmpty()) {
             xml.start("addedPrincipalSet");
+            String type = Ec2PrivateLinkService.isTransitGatewayAttachment(permissionType)
+                    ? Ec2PrivateLinkService.PERMISSION_TRANSIT_GATEWAY_ATTACHMENT
+                    : Ec2PrivateLinkService.PERMISSION_VPC_ENDPOINT;
             added.forEach((principal, id) -> appendPrincipal(xml,
                     new VpcEndpointServicePermission(principal, Ec2PrivateLinkService.principalType(principal), id),
-                    serviceId));
+                    type, serviceId));
             xml.end("addedPrincipalSet");
         }
         xml.elem("return", "true");
@@ -215,12 +221,14 @@ final class Ec2PrivateLinkHandler {
                 .end(element);
     }
 
-    private static void appendPrincipal(XmlBuilder xml, VpcEndpointServicePermission permission, String serviceId) {
+    private static void appendPrincipal(XmlBuilder xml, VpcEndpointServicePermission permission,
+                                        String permissionType, String serviceId) {
         xml.start("item")
                 .elem("principal", permission.getPrincipal())
                 .elem("principalType", permission.getPrincipalType())
                 .elem("servicePermissionId", permission.permissionId(serviceId))
                 .elem("serviceId", serviceId)
+                .elem("permissionType", permissionType)
                 .end("item");
     }
 

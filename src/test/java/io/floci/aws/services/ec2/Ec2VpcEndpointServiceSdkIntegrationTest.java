@@ -9,6 +9,7 @@ import software.amazon.awssdk.services.ec2.model.AddedPrincipal;
 import software.amazon.awssdk.services.ec2.model.AllowedPrincipal;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.Filter;
+import software.amazon.awssdk.services.ec2.model.PermissionType;
 import software.amazon.awssdk.services.ec2.model.ResourceType;
 import software.amazon.awssdk.services.ec2.model.ServiceConfiguration;
 import software.amazon.awssdk.services.ec2.model.ServiceDetail;
@@ -24,6 +25,7 @@ import software.amazon.awssdk.services.iam.model.AccessKey;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -288,6 +290,44 @@ class Ec2VpcEndpointServiceSdkIntegrationTest {
                 assertCode("InvalidVpcEndpointServiceId.NotFound", () -> provider.ec2
                         .describeVpcEndpointServicePermissions(r -> r.serviceId("vpce-svc-0123456789abcdef0")));
             } finally {
+                provider.deleteService(id);
+            }
+        }
+    }
+
+    @Test
+    void transitGatewayAttachmentPermissionsAreTypedAndAdmitNoConsumer() {
+        try (Provider provider = new Provider("10.93"); Consumer consumer = new Consumer(CONSUMER, "10.94")) {
+            ServiceConfiguration service = provider.ec2.createVpcEndpointServiceConfiguration(r -> r
+                    .networkLoadBalancerArns(provider.nlbArn).acceptanceRequired(false)).serviceConfiguration();
+            String id = service.serviceId();
+            String root = "arn:aws:iam::" + CONSUMER + ":root";
+            try {
+                AddedPrincipal added = provider.ec2.modifyVpcEndpointServicePermissions(r -> r.serviceId(id)
+                        .permissionType(PermissionType.TRANSIT_GATEWAY_ATTACHMENT).addAllowedPrincipals(root))
+                        .addedPrincipals().getFirst();
+                assertEquals(PermissionType.TRANSIT_GATEWAY_ATTACHMENT, added.permissionType());
+                assertEquals("Account", added.principalTypeAsString());
+                // Allowed to attach a transit gateway, not to connect an endpoint.
+                assertCode("InvalidServiceName", () -> consumer.connect(service.serviceName()));
+                assertTrue(consumer.ec2.describeVpcEndpointServices(r -> { }).serviceDetails().stream()
+                        .noneMatch(detail -> service.serviceName().equals(detail.serviceName())));
+
+                provider.ec2.modifyVpcEndpointServicePermissions(r -> r.serviceId(id).addAllowedPrincipals(root));
+                List<AllowedPrincipal> described = provider.ec2.describeVpcEndpointServicePermissions(r -> r
+                        .serviceId(id)).allowedPrincipals();
+                assertEquals(Set.of(PermissionType.VPC_ENDPOINT, PermissionType.TRANSIT_GATEWAY_ATTACHMENT),
+                        Set.copyOf(described.stream().map(AllowedPrincipal::permissionType).toList()));
+                assertEquals(2, described.stream().map(AllowedPrincipal::servicePermissionId).distinct().count());
+                assertEquals("available", consumer.state(consumer.connect(service.serviceName())));
+
+                provider.ec2.modifyVpcEndpointServicePermissions(r -> r.serviceId(id)
+                        .permissionType(PermissionType.TRANSIT_GATEWAY_ATTACHMENT).removeAllowedPrincipals(root));
+                assertEquals(List.of(PermissionType.VPC_ENDPOINT), provider.ec2
+                        .describeVpcEndpointServicePermissions(r -> r.serviceId(id)).allowedPrincipals().stream()
+                        .map(AllowedPrincipal::permissionType).toList());
+            } finally {
+                consumer.deleteEndpoints();
                 provider.deleteService(id);
             }
         }

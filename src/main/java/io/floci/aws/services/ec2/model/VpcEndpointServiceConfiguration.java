@@ -38,6 +38,12 @@ public class VpcEndpointServiceConfiguration {
     private String privateDnsVerificationValue;
     @JsonDeserialize(using = VpcEndpointServicePermissionsDeserializer.class)
     private List<VpcEndpointServicePermission> allowedPrincipals = new ArrayList<>();
+    /**
+     * The principals allowed to create transit gateway attachments to the service, kept apart from
+     * {@link #allowedPrincipals}: no check of who may connect to the service reads this list.
+     */
+    @JsonDeserialize(using = VpcEndpointServicePermissionsDeserializer.class)
+    private List<VpcEndpointServicePermission> transitGatewayAttachmentPrincipals = new ArrayList<>();
     /** {@code ServiceOwner} once the provider has taken over the endpoint costs; absent while the endpoint owner pays. */
     private String payerResponsibility;
     private String clientToken;
@@ -124,6 +130,13 @@ public class VpcEndpointServiceConfiguration {
     public List<VpcEndpointServicePermission> getAllowedPrincipals() { return allowedPrincipals; }
     public void setAllowedPrincipals(List<VpcEndpointServicePermission> allowedPrincipals) {
         this.allowedPrincipals = allowedPrincipals;
+    }
+
+    public List<VpcEndpointServicePermission> getTransitGatewayAttachmentPrincipals() {
+        return transitGatewayAttachmentPrincipals;
+    }
+    public void setTransitGatewayAttachmentPrincipals(List<VpcEndpointServicePermission> principals) {
+        this.transitGatewayAttachmentPrincipals = principals;
     }
 
     public String getPayerResponsibility() { return payerResponsibility; }
