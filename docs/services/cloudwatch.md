@@ -688,6 +688,17 @@ existing tags. `ListTagsForResource` returns the current tags.
 `ApplyOnTransformedLogs: true` are explicitly unsupported. Changing contributor key paths after
 counts have accumulated is also unsupported, so existing history cannot be relabeled.
 
+A rule whose `Schema` names anything but `CloudWatchLogRule` version 1 is refused. To deploy a template
+with rules of another schema, name the schema:
+
+```bash
+FLOCI_SERVICES_CLOUDWATCHMETRICS_STORED_INSIGHT_RULE_SCHEMAS=ExampleServiceRule
+```
+
+Floci then stores such rules as they are, through `PutInsightRule` and `AWS::CloudWatch::InsightRule`,
+and describes, enables, disables and deletes them like any other. It does not evaluate them:
+`GetInsightRuleReport` answers `UnsupportedOperation`.
+
 `AWS::CloudWatch::InsightRule` creates the same native rule in the requested state. `Ref` and
 `Fn::GetAtt Arn` return its ARN; `Fn::GetAtt RuleName` returns its name. Body, state, and tag
 updates preserve the ARN and existing counts, while a name update creates a replacement with
