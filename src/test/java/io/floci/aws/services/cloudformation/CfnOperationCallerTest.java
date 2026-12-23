@@ -126,6 +126,37 @@ class CfnOperationCallerTest {
                 () -> passMonitoringRole("rds:CreateDBSubnetGroup")).getErrorCode());
     }
 
+    /** CloudFormation makes the request for the caller of the operation, and an execution role makes it itself. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"ForAnyValue:StringEquals\": {\"aws:CalledVia\": \"cloudformation.amazonaws.com\"} | true  | false",
+            "\"Bool\": {\"aws:ViaAWSService\": \"true\"}                                          | true  | false",
+            "\"Bool\": {\"aws:ViaAWSService\": \"false\"}                                         | false | true"})
+    void aRoleIsPassedThroughCloudFormationWithoutAnExecutionRoleAndDirectlyByOne(String condition, boolean callerPasses,
+                                                                                  boolean rolePasses) {
+        reads("""
+                {"Statement": {"Effect": "Allow", "Action": "iam:PassRole", "Resource": "*", "Condition": {%s}}}"""
+                .formatted(condition));
+        when(roleAuthorizer.forwardsCaller()).thenCallRealMethod();
+        CallerArns someone = new CallerArns(ROLE, ROLE);
+
+        assertEquals(callerPasses, passesAs(new ExecutionIdentity(someone, CallerContext.of(List.of()), true)));
+        assertEquals(rolePasses, passesAs(new ExecutionIdentity(someone, CallerContext.of(List.of()), true,
+                GetStackOutputRoleAuthorizer.Basis.EXECUTION_ROLE)));
+    }
+
+    private boolean passesAs(ExecutionIdentity identity) {
+        return CloudFormationExecutionScope.call(identity, () -> {
+            try {
+                passMonitoringRole(CREATE);
+                return true;
+            } catch (AwsException refused) {
+                assertEquals("AccessDenied", refused.getErrorCode());
+                return false;
+            }
+        });
+    }
+
     private void passMonitoringRole(String operation) {
         operationCaller.requireMayPassRoles(operation, Map.of("MonitoringRoleArn", MONITORING_ROLE), "cn-north-1");
     }

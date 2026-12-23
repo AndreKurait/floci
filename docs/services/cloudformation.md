@@ -1143,7 +1143,8 @@ back.
 - A changed `AvailabilityZone` replaces the instance. An update that drops it and declares `MultiAZ: true` keeps it.
 - With [IAM enforcement](iam.md) on, `MonitoringRoleArn` needs `iam:PassRole` on the role, with
   `iam:PassedToService` as `rds.amazonaws.com`, as the direct request does. The stack's execution role needs it, or
-  whoever runs the operation when the stack has none.
+  whoever runs the operation when the stack has none. For the latter `aws:ViaAWSService` is `true` and `aws:CalledVia`
+  names `cloudformation.amazonaws.com`.
 - `DeleteAutomatedBackups: false` keeps the automated backups when the stack deletes the instance. An instance that a
   replacement displaces is deleted with its backups.
 - A changed `Port` moves the port the endpoint reports when `FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT` is on. It is

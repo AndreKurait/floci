@@ -4,12 +4,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -96,12 +98,23 @@ public class CfnOperationCaller {
                     }
                     decided.set(true);
                     return roleAccess.sessionRefusal(session.policies(), session.session(), check.action(),
-                            check.resource(), region, conditions, null);
+                            check.resource(), region, asCalled(conditions), null);
                 });
         if (refusal.isPresent() || !decided.get()) {
             throw new AwsException("AccessDenied",
                     refusal.orElse(member + " " + role + " names no role that can be passed."), 403);
         }
+    }
+
+    /**
+     * {@code conditions} with what a request for the {@link #caller} says of how it was made. For the caller of the
+     * operation CloudFormation makes it with a forward access session, so {@code aws:ViaAWSService} is true and
+     * {@code aws:CalledVia} names CloudFormation, as here for Cloud Control too, of which no AWS page says it. An
+     * execution role is a session of CloudFormation's own, whose requests are direct ones.
+     */
+    private Map<String, List<String>> asCalled(Map<String, List<String>> conditions) {
+        return roleAuthorizer.forwardsCaller()
+                ? IamEnforcementFilter.withForwardedCall(conditions, ServicePrincipals.of("cloudformation")) : conditions;
     }
 
     /**
