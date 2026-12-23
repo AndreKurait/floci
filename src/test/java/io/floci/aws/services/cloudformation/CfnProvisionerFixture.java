@@ -79,6 +79,7 @@ import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolGroupCfn
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserToGroupAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ConfigCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ConfigServiceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CustomResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DocDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DsqlCfnProvisioner;
@@ -251,6 +252,7 @@ import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
 import io.floci.aws.services.configservice.AwsConfigService;
+import io.floci.aws.services.configservice.ConfigServiceJsonHandler;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -821,6 +823,7 @@ final class CfnProvisionerFixture {
             }
             if (awsConfigService != null) {
                 discovered.add(new ConfigCfnProvisioner(awsConfigService));
+                discovered.add(new ConfigServiceCfnProvisioner(awsConfigService, mock(ConfigServiceJsonHandler.class)));
             }
             if (organizationsService != null) {
                 discovered.add(new OrganizationsCfnProvisioner(organizationsService,

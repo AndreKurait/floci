@@ -50,6 +50,7 @@ class CfnRoleRequestsTest {
             Set.of("AWS::ApiGateway::RestApi", "AWS::EC2::Instance", "AWS::Lambda::Function");
 
     private static final Map<String, String> ASKED_NOWHERE = Map.of(
+            "AWS::Config::ConformancePack", "no property of the type and no member of PutConformancePack names a role",
             "AWS::Athena::DataCatalog", "no property of the type and no member of CreateDataCatalog names a role",
             "AWS::Cognito::IdentityPool", "PushSync and CognitoStreams are ignored, as Floci has no Cognito Sync",
             "AWS::Cognito::UserPoolUser", "no property of the type and no member of AdminCreateUser names a role",
@@ -91,6 +92,8 @@ class CfnRoleRequestsTest {
             AWS::Cognito::UserPool | {"SmsConfiguration":{"SnsCallerArn":"@a"}} | a
             AWS::Cognito::UserPoolClient | {"AnalyticsConfiguration":{"RoleArn":"@a"}} | a
             AWS::Cognito::UserPoolGroup | {"RoleArn":"@a"} | a
+            AWS::Config::ConfigurationAggregator | {"OrganizationAggregationSource":{"RoleArn":"@a"}} | a>config
+            AWS::Config::ConfigurationRecorder | {"RoleARN":"@a"} | a>config
             AWS::EC2::FlowLog | {"DeliverLogsPermissionArn":"@a"} | a>vpc-flow-logs
             AWS::EC2::LaunchTemplate | {"LaunchTemplateData":{"IamInstanceProfile":{"Arn":"%1$s"}}} | launched>ec2
             AWS::ECR::PullThroughCacheRule | {"CustomRoleArn":"@a","UpstreamRoleArn":"@b"} | a>ecr b>ecr

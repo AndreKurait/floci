@@ -268,8 +268,9 @@ public class CloudControlService {
 
     /** Types identified by several of their own properties, which the desired state already names. */
     private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of("AWS::Athena::PreparedStatement",
-            "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Glue::Partition", "AWS::Glue::SchemaVersionMetadata",
-            "AWS::Glue::Table", "AWS::Logs::AccountPolicy", "AWS::S3Tables::Namespace");
+            "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization", "AWS::Glue::Partition",
+            "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::Logs::AccountPolicy",
+            "AWS::S3Tables::Namespace");
 
     private static String createdKey(String accountId, String region, String typeName, String identifier) {
         return accountId + "|" + region + "|" + typeName + "|" + identifier;
@@ -625,6 +626,10 @@ public class CloudControlService {
                 && desiredState.path("AutoScalingGroupName").isString()) {
             return physicalId + "|" + JsonNodes.asText(desiredState.path("AutoScalingGroupName"));
         }
+        if ("AWS::Config::AggregationAuthorization".equals(typeName) && desiredState != null) {
+            return JsonNodes.asText(desiredState.path("AuthorizedAccountId")) + "|"
+                    + JsonNodes.asText(desiredState.path("AuthorizedAwsRegion"));
+        }
         if ("AWS::Glue::Connection".equals(typeName) && desiredState != null
                 && desiredState.path("CatalogId").isString()) {
             return JsonNodes.asText(desiredState.path("CatalogId")) + "|" + physicalId;
@@ -688,6 +693,9 @@ public class CloudControlService {
             case "AWS::DocDB::DBSubnetGroup", "AWS::Neptune::DBSubnetGroup" -> "DBSubnetGroupName";
             case "AWS::DocDB::DBClusterParameterGroup", "AWS::Neptune::DBClusterParameterGroup",
                     "AWS::Neptune::DBParameterGroup" -> "Name";
+            case "AWS::Config::ConfigurationAggregator" -> "ConfigurationAggregatorName";
+            case "AWS::Config::ConformancePack" -> "ConformancePackName";
+            case "AWS::Config::ConfigurationRecorder", "AWS::Config::DeliveryChannel" -> "Name";
             default -> "Id";
         };
     }

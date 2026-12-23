@@ -118,6 +118,8 @@ public class CloudFormationService implements ResourceProvider {
     private static final int MAX_QUEUED_OPERATIONS = 128;
     private static final int MAX_CHANGE_SET_CREATION_ATTEMPTS = 3;
     private static final String STACK_TYPE = "AWS::CloudFormation::Stack";
+    private static final String CONFIGURATION_RECORDER_TYPE = "AWS::Config::ConfigurationRecorder";
+    private static final String DELIVERY_CHANNEL_TYPE = "AWS::Config::DeliveryChannel";
     /** The reason of a resource that was still being created when another failed, or its stack was deleted. */
     private static final String CREATION_CANCELLED = "Resource creation cancelled";
 
@@ -5429,7 +5431,7 @@ public class CloudFormationService implements ResourceProvider {
         // order, not the map's: a resource a later update added sits after the resources that
         // depend on it, so reversing the map would delete it first.
         List<StackResource> resources = resourcesInCreationOrder(stack, region);
-        Collections.reverse(resources);
+        putDependentsFirst(resources);
         resources.addAll(removed);
         return finishCommittedResourceCleanup(stack, resources, removed::contains);
     }
@@ -6470,10 +6472,27 @@ public class CloudFormationService implements ResourceProvider {
             String logicalId, String physicalId, String failureReason) {
     }
 
+    /**
+     * Turns the order of creation into the one to delete in: dependents before what they depend on. A delivery channel
+     * stays behind the configuration recorder, as AWS Config keeps the last channel of a recorder that runs.
+     */
+    private static void putDependentsFirst(List<StackResource> resources) {
+        Collections.reverse(resources);
+        List<StackResource> channels = resources.stream()
+                .filter(resource -> DELIVERY_CHANNEL_TYPE.equals(resource.getResourceType())).toList();
+        for (int i = resources.size() - 1; i >= 0 && !channels.isEmpty(); i--) {
+            if (CONFIGURATION_RECORDER_TYPE.equals(resources.get(i).getResourceType())) {
+                resources.addAll(i + 1, channels);
+                channels.forEach(resources::remove);
+                return;
+            }
+        }
+    }
+
     /** Deletes every resource created in this execution, in reverse order. */
     private List<String> rollbackCreatedResources(Stack stack, String region) {
         List<StackResource> resources = new ArrayList<>(stack.resourcesSnapshot().values());
-        Collections.reverse(resources);
+        putDependentsFirst(resources);
         List<String> failedResources = new ArrayList<>();
         for (StackResource resource : resources) {
             // DELETE_FAILED is what a rollback that a restart cut off had left of the resource.
@@ -6558,7 +6577,7 @@ public class CloudFormationService implements ResourceProvider {
             return new ArrayList<>();
         }
         List<StackResource> ordered = resourcesInCreationOrder(stack, region);
-        Collections.reverse(ordered);
+        putDependentsFirst(ordered);
         ordered.removeIf(resource -> {
             JsonNode resDef = resources.get(resource.getLogicalId());
             if (resDef == null) {
@@ -7028,7 +7047,7 @@ public class CloudFormationService implements ResourceProvider {
         try {
             recoverResourceOwnership(stack, region, accountId, true, Set.copyOf(retainResources));
             List<StackResource> resources = resourcesInCreationOrder(stack, region);
-            Collections.reverse(resources); // Dependents go before what they depend on
+            putDependentsFirst(resources);
 
             List<String> failedResources = new ArrayList<>();
             // The walk below addresses each resource by its physical id, which names the entity the
@@ -8451,8 +8470,28 @@ public class CloudFormationService implements ResourceProvider {
             dependencies.put(id, needs);
             earlier.add(id);
         }
-        awaitInternetGateways(resources, dependencies);
+        addImpliedDependencies(resources, dependencies);
         return dependencies;
+    }
+
+    private static void addImpliedDependencies(JsonNode resources, Map<String, Set<String>> dependencies) {
+        awaitInternetGateways(resources, dependencies);
+        awaitConfigurationRecorders(resources, dependencies);
+    }
+
+    /**
+     * Lets each delivery channel wait for the template's configuration recorder, which it needs. AWS makes both at the
+     * same time, as the recorder starts only once there is a delivery channel, so templates name no dependency.
+     */
+    private static void awaitConfigurationRecorders(JsonNode resources, Map<String, Set<String>> dependencies) {
+        for (Map.Entry<String, Set<String>> entry : dependencies.entrySet()) {
+            String channel = entry.getKey();
+            if (isType(resources, channel, DELIVERY_CHANNEL_TYPE)) {
+                dependencies.keySet().stream().filter(id -> isType(resources, id, CONFIGURATION_RECORDER_TYPE))
+                        .filter(recorder -> !dependsOn(dependencies, recorder, channel))
+                        .forEach(entry.getValue()::add);
+            }
+        }
     }
 
     /**
@@ -8602,7 +8641,7 @@ public class CloudFormationService implements ResourceProvider {
             throw unresolvedDependenciesError(unresolved);
         }
         dependencies.keySet().retainAll(activeIds);
-        awaitInternetGateways(resources, dependencies);
+        addImpliedDependencies(resources, dependencies);
 
         Map<String, Integer> inDegree = new HashMap<>();
         for (String id : activeIds) {

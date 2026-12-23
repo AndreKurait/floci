@@ -26,6 +26,9 @@ AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and igno
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
 AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored
 AWS::Config::ConfigRule	Compliance	accepted and ignored
+AWS::Config::ConformancePack	Scope	accepted and ignored
+AWS::Config::ConformancePack	Source	accepted and ignored: Floci has no managed conformance packs
+AWS::Config::ConformancePack	TemplateSSMDocumentDetails	accepted and ignored
 AWS::DSQL::Cluster	Source	accepted and ignored
 AWS::DocDB::DBCluster	CopyTagsToSnapshot	accepted and ignored
 AWS::DocDB::DBCluster	EnableCloudwatchLogsExports	accepted and ignored: Floci exports no DocumentDB logs

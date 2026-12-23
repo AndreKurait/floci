@@ -405,8 +405,26 @@
     "GroupName",
     "Username"
   ],
+  "AWS::Config::AggregationAuthorization": [
+    "AuthorizedAccountId",
+    "AuthorizedAwsRegion"
+  ],
   "AWS::Config::ConfigRule": [
     "ConfigRuleName"
+  ],
+  "AWS::Config::ConfigurationAggregator": [
+    "ConfigurationAggregatorName"
+  ],
+  "AWS::Config::ConfigurationRecorder": [
+    "Name",
+    "StartedOnCreate"
+  ],
+  "AWS::Config::ConformancePack": [
+    "ConformancePackName",
+    "Source"
+  ],
+  "AWS::Config::DeliveryChannel": [
+    "Name"
   ],
   "AWS::DSQL::Cluster": [
     "Source"

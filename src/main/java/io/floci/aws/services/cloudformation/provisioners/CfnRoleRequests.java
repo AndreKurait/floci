@@ -89,6 +89,9 @@ final class CfnRoleRequests {
             entry("AWS::Cognito::UserPool", same("cognito-idp:CreateUserPool", "SmsConfiguration")),
             entry("AWS::Cognito::UserPoolClient", same("cognito-idp:CreateUserPoolClient", "AnalyticsConfiguration")),
             entry("AWS::Cognito::UserPoolGroup", same("cognito-idp:CreateGroup", "RoleArn")),
+            entry("AWS::Config::ConfigurationAggregator",
+                    same("config:PutConfigurationAggregator", "OrganizationAggregationSource")),
+            entry("AWS::Config::ConfigurationRecorder", new Roles(List.of("RoleARN"), CfnRoleRequests::recorder)),
             entry("AWS::EC2::FlowLog", same("ec2:CreateFlowLogs", "DeliverLogsPermissionArn")),
             entry("AWS::EC2::LaunchTemplate", same("ec2:CreateLaunchTemplate", "LaunchTemplateData")),
             entry("AWS::ECR::PullThroughCacheRule",
@@ -293,6 +296,12 @@ final class CfnRoleRequests {
         body.set("Configuration", props.path("WorkGroupConfiguration"));
         body.set("ConfigurationUpdates", props.path("WorkGroupConfigurationUpdates"));
         return List.of(new RoleRequest("athena:CreateWorkGroup", body), new RoleRequest("athena:UpdateWorkGroup", body));
+    }
+
+    private static List<RoleRequest> recorder(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("ConfigurationRecorder", lowerCamel(props));
+        return List.of(new RoleRequest("config:PutConfigurationRecorder", body));
     }
 
     private static List<RoleRequest> pipeline(ObjectNode props) {

@@ -61,7 +61,10 @@ AWS::Cognito::UserPoolIdentityProvider
 AWS::Cognito::UserPoolResourceServer
 AWS::Cognito::UserPoolUser
 AWS::Cognito::UserPoolUserToGroupAttachment
+AWS::Config::AggregationAuthorization
 AWS::Config::ConfigRule
+AWS::Config::ConfigurationRecorder
+AWS::Config::DeliveryChannel
 AWS::DSQL::Cluster
 AWS::EC2::DHCPOptions
 AWS::EC2::EIPAssociation

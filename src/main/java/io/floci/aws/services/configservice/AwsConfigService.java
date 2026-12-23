@@ -47,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
@@ -96,6 +97,8 @@ public class AwsConfigService {
     private Map<String, Boolean> recorderRunning = new ConcurrentHashMap<>();
     private Map<String, Long> recorderLastStartTime = new ConcurrentHashMap<>();
     private Map<String, Long> recorderLastStopTime = new ConcurrentHashMap<>();
+    // account|region of each recorder that starts once there is a delivery channel
+    private final Set<String> recorderStartsWithChannel = ConcurrentHashMap.newKeySet();
 
     // per-rule evaluation timing is transient runtime state, keyed account + region + ruleName
     private final ConcurrentHashMap<String, Long> ruleFirstActivatedTime = new ConcurrentHashMap<>();
@@ -714,6 +717,7 @@ public class AwsConfigService {
             recorderRunning.remove(runtimeKey(region));
             recorderLastStartTime.remove(runtimeKey(region));
             recorderLastStopTime.remove(runtimeKey(region));
+            recorderStartsWithChannel.remove(runtimeKey(region));
         }
     }
 
@@ -737,12 +741,24 @@ public class AwsConfigService {
         }
     }
 
+    /** Starts the recorder as soon as there is a delivery channel, as a stack does. */
+    public void startConfigurationRecorderWithChannel(String region, String name) {
+        synchronized (lockFor(recorderLockKey(region))) {
+            if (deliveryChannels.containsKey(region)) {
+                startConfigurationRecorder(region, name);
+            } else {
+                recorderStartsWithChannel.add(runtimeKey(region));
+            }
+        }
+    }
+
     public void stopConfigurationRecorder(String region, String name) {
         ConfigurationRecorder recorder = configurationRecorders.get(region);
         if (recorder == null || !recorder.name().equals(name)) {
             throw new AwsException("NoSuchConfigurationRecorderException",
                     NO_SUCH_RECORDER_BY_NAME_MESSAGE, 400);
         }
+        recorderStartsWithChannel.remove(runtimeKey(region));
         recorderRunning.put(runtimeKey(region), false);
         recorderLastStopTime.put(runtimeKey(region), now());
     }
@@ -780,14 +796,19 @@ public class AwsConfigService {
     // --- Delivery Channel ---
 
     public void putDeliveryChannel(String region, DeliveryChannel channel) {
-        if (!configurationRecorders.containsKey(region)) {
-            throw new AwsException("NoAvailableConfigurationRecorderException",
-                    "Configuration recorder is not available to put delivery channel.", 400);
+        synchronized (lockFor(recorderLockKey(region))) {
+            ConfigurationRecorder recorder = configurationRecorders.get(region);
+            if (recorder == null) {
+                throw new AwsException("NoAvailableConfigurationRecorderException",
+                        "Configuration recorder is not available to put delivery channel.", 400);
+            }
+            String name = (channel.name() == null || channel.name().isEmpty()) ? "default" : channel.name();
+            deliveryChannels.put(region, new DeliveryChannel(name, channel.s3BucketName(), channel.s3KeyPrefix(),
+                    channel.s3KmsKeyArn(), channel.snsTopicARN(), channel.configSnapshotDeliveryProperties()));
+            if (recorderStartsWithChannel.remove(runtimeKey(region))) {
+                startConfigurationRecorder(region, recorder.name());
+            }
         }
-        String name = (channel.name() == null || channel.name().isEmpty()) ? "default" : channel.name();
-        DeliveryChannel stored = new DeliveryChannel(name, channel.s3BucketName(), channel.s3KeyPrefix(),
-                channel.s3KmsKeyArn(), channel.snsTopicARN(), channel.configSnapshotDeliveryProperties());
-        deliveryChannels.put(region, stored);
     }
 
     public List<DeliveryChannel> describeDeliveryChannels(String region, List<String> names) {
@@ -1111,6 +1132,12 @@ public class AwsConfigService {
             }
             return authorization;
         }
+    }
+
+    public Optional<AggregationAuthorization> aggregationAuthorization(String region, String authorizedAccountId,
+            String authorizedAwsRegion) {
+        return Optional.ofNullable(authorizationsFor(region).get(
+                authorizationKey(authorizedAccountId, authorizedAwsRegion)));
     }
 
     public Paged<AggregationAuthorization> describeAggregationAuthorizations(String region, Integer limit,

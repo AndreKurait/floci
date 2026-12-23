@@ -104,7 +104,12 @@ AWS::Cognito::UserPoolIdentityProvider	CognitoIdentityProviderCfnProvisioner
 AWS::Cognito::UserPoolResourceServer	CognitoResourceServerCfnProvisioner
 AWS::Cognito::UserPoolUser	CognitoUserPoolUserCfnProvisioner
 AWS::Cognito::UserPoolUserToGroupAttachment	CognitoUserPoolUserToGroupAttachmentCfnProvisioner
+AWS::Config::AggregationAuthorization	ConfigServiceCfnProvisioner
 AWS::Config::ConfigRule	ConfigCfnProvisioner
+AWS::Config::ConfigurationAggregator	ConfigServiceCfnProvisioner
+AWS::Config::ConfigurationRecorder	ConfigServiceCfnProvisioner
+AWS::Config::ConformancePack	ConfigServiceCfnProvisioner
+AWS::Config::DeliveryChannel	ConfigServiceCfnProvisioner
 AWS::DSQL::Cluster	DsqlCfnProvisioner
 AWS::DocDB::DBCluster	DocDbCfnProvisioner
 AWS::DocDB::DBClusterParameterGroup	RdsFamilyGroupCfnProvisioner

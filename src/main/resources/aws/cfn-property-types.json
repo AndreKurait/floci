@@ -14,6 +14,11 @@
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::CodeDeploy::DeploymentConfig": "AWS::CodeDeploy::DeploymentConfig",
+    "AWS::Config::AggregationAuthorization": "AWS::Config::AggregationAuthorization",
+    "AWS::Config::ConfigurationAggregator": "AWS::Config::ConfigurationAggregator",
+    "AWS::Config::ConfigurationRecorder": "AWS::Config::ConfigurationRecorder",
+    "AWS::Config::ConformancePack": "AWS::Config::ConformancePack",
+    "AWS::Config::DeliveryChannel": "AWS::Config::DeliveryChannel",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
     "AWS::DocDB::DBCluster": "AWS::DocDB::DBCluster",
     "AWS::DocDB::DBClusterParameterGroup": "AWS::DocDB::DBClusterParameterGroup",
@@ -748,6 +753,407 @@
         "FirstZoneMonitorDurationInSeconds": "Integer",
         "MonitorDurationInSeconds": "Integer",
         "MinimumHealthyHostsPerZone": "AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHostsPerZone"
+      }
+    },
+    "AWS::Config::AggregationAuthorization": {
+      "type": "structure",
+      "members": {
+        "AuthorizedAccountId": "AWS::Config::AggregationAuthorization.AuthorizedAccountId",
+        "AuthorizedAwsRegion": "AWS::Config::AggregationAuthorization.AuthorizedAwsRegion",
+        "AggregationAuthorizationArn": "String",
+        "Tags": "AWS::Config::AggregationAuthorization.Tags"
+      },
+      "required": [
+        "AuthorizedAccountId",
+        "AuthorizedAwsRegion"
+      ]
+    },
+    "AWS::Config::AggregationAuthorization.AuthorizedAccountId": {
+      "type": "string",
+      "pattern": "^\\d{12}$"
+    },
+    "AWS::Config::AggregationAuthorization.AuthorizedAwsRegion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Config::AggregationAuthorization.Tags": {
+      "type": "list",
+      "member": "AWS::Config::AggregationAuthorization/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::Config::AggregationAuthorization/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Config::AggregationAuthorization/Tag.Key",
+        "Value": "AWS::Config::AggregationAuthorization/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Config::AggregationAuthorization/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Config::AggregationAuthorization/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Config::ConfigurationAggregator": {
+      "type": "structure",
+      "members": {
+        "AccountAggregationSources": "AWS::Config::ConfigurationAggregator.AccountAggregationSources",
+        "ConfigurationAggregatorName": "AWS::Config::ConfigurationAggregator.ConfigurationAggregatorName",
+        "ConfigurationAggregatorArn": "String",
+        "OrganizationAggregationSource": "AWS::Config::ConfigurationAggregator/OrganizationAggregationSource",
+        "Tags": "AWS::Config::ConfigurationAggregator.Tags"
+      }
+    },
+    "AWS::Config::ConfigurationAggregator.AccountAggregationSources": {
+      "type": "list",
+      "member": "AWS::Config::ConfigurationAggregator/AccountAggregationSource",
+      "uniqueItems": false
+    },
+    "AWS::Config::ConfigurationAggregator.ConfigurationAggregatorName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "[\\w\\-]+"
+    },
+    "AWS::Config::ConfigurationAggregator.Tags": {
+      "type": "list",
+      "member": "AWS::Config::ConfigurationAggregator/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::Config::ConfigurationAggregator/AccountAggregationSource": {
+      "type": "structure",
+      "members": {
+        "AllAwsRegions": "Boolean",
+        "AwsRegions": "AWS::Config::ConfigurationAggregator/AccountAggregationSource.AwsRegions",
+        "AccountIds": "AWS::Config::ConfigurationAggregator/AccountAggregationSource.AccountIds"
+      },
+      "required": [
+        "AccountIds"
+      ]
+    },
+    "AWS::Config::ConfigurationAggregator/AccountAggregationSource.AccountIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Config::ConfigurationAggregator/AccountAggregationSource.AwsRegions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Config::ConfigurationAggregator/OrganizationAggregationSource": {
+      "type": "structure",
+      "members": {
+        "AllAwsRegions": "Boolean",
+        "AwsRegions": "AWS::Config::ConfigurationAggregator/OrganizationAggregationSource.AwsRegions",
+        "RoleArn": "String"
+      },
+      "required": [
+        "RoleArn"
+      ]
+    },
+    "AWS::Config::ConfigurationAggregator/OrganizationAggregationSource.AwsRegions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Config::ConfigurationAggregator/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Config::ConfigurationAggregator/Tag.Key",
+        "Value": "AWS::Config::ConfigurationAggregator/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::Config::ConfigurationAggregator/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Config::ConfigurationAggregator/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Config::ConfigurationRecorder": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "ResourceARN": "AWS::Config::ConfigurationRecorder.ResourceARN",
+        "RecordingGroup": "AWS::Config::ConfigurationRecorder/RecordingGroup",
+        "RecordingMode": "AWS::Config::ConfigurationRecorder/RecordingMode",
+        "RoleARN": "AWS::Config::ConfigurationRecorder.RoleARN",
+        "StartedOnCreate": "Boolean"
+      },
+      "required": [
+        "RoleARN"
+      ]
+    },
+    "AWS::Config::ConfigurationRecorder.ResourceARN": {
+      "type": "string",
+      "pattern": "arn:(aws|aws-cn|aws-us-gov):config:\\w+(?:-\\w+)+:[0-9]*:.*"
+    },
+    "AWS::Config::ConfigurationRecorder.RoleARN": {
+      "type": "string",
+      "pattern": "arn:(aws|aws-cn|aws-us-gov):iam::[0-9]*:(role)\\/.*"
+    },
+    "AWS::Config::ConfigurationRecorder/ExclusionByResourceTypes": {
+      "type": "structure",
+      "members": {
+        "ResourceTypes": "AWS::Config::ConfigurationRecorder/ExclusionByResourceTypes.ResourceTypes"
+      },
+      "required": [
+        "ResourceTypes"
+      ]
+    },
+    "AWS::Config::ConfigurationRecorder/ExclusionByResourceTypes.ResourceTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Config::ConfigurationRecorder/RecordingGroup": {
+      "type": "structure",
+      "members": {
+        "IncludeGlobalResourceTypes": "Boolean",
+        "ResourceTypes": "AWS::Config::ConfigurationRecorder/RecordingGroup.ResourceTypes",
+        "RecordingStrategy": "AWS::Config::ConfigurationRecorder/RecordingStrategy",
+        "ExclusionByResourceTypes": "AWS::Config::ConfigurationRecorder/ExclusionByResourceTypes",
+        "AllSupported": "Boolean"
+      }
+    },
+    "AWS::Config::ConfigurationRecorder/RecordingGroup.ResourceTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Config::ConfigurationRecorder/RecordingMode": {
+      "type": "structure",
+      "members": {
+        "RecordingModeOverrides": "AWS::Config::ConfigurationRecorder/RecordingMode.RecordingModeOverrides",
+        "RecordingFrequency": "String"
+      },
+      "required": [
+        "RecordingFrequency"
+      ]
+    },
+    "AWS::Config::ConfigurationRecorder/RecordingMode.RecordingModeOverrides": {
+      "type": "list",
+      "member": "AWS::Config::ConfigurationRecorder/RecordingModeOverride",
+      "uniqueItems": true
+    },
+    "AWS::Config::ConfigurationRecorder/RecordingModeOverride": {
+      "type": "structure",
+      "members": {
+        "ResourceTypes": "AWS::Config::ConfigurationRecorder/RecordingModeOverride.ResourceTypes",
+        "RecordingFrequency": "String",
+        "Description": "String"
+      },
+      "required": [
+        "ResourceTypes",
+        "RecordingFrequency"
+      ]
+    },
+    "AWS::Config::ConfigurationRecorder/RecordingModeOverride.ResourceTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Config::ConfigurationRecorder/RecordingStrategy": {
+      "type": "structure",
+      "members": {
+        "UseOnly": "String"
+      },
+      "required": [
+        "UseOnly"
+      ]
+    },
+    "AWS::Config::ConformancePack": {
+      "type": "structure",
+      "members": {
+        "ConformancePackName": "AWS::Config::ConformancePack.ConformancePackName",
+        "DeliveryS3Bucket": "AWS::Config::ConformancePack.DeliveryS3Bucket",
+        "DeliveryS3KeyPrefix": "AWS::Config::ConformancePack.DeliveryS3KeyPrefix",
+        "TemplateBody": "AWS::Config::ConformancePack.TemplateBody",
+        "TemplateS3Uri": "AWS::Config::ConformancePack.TemplateS3Uri",
+        "TemplateSSMDocumentDetails": "AWS::Config::ConformancePack.TemplateSSMDocumentDetails",
+        "ConformancePackInputParameters": "AWS::Config::ConformancePack.ConformancePackInputParameters",
+        "ConformancePackArn": "String",
+        "Tags": "AWS::Config::ConformancePack.Tags",
+        "Source": "AWS::Config::ConformancePack/Source",
+        "Scope": "AWS::Config::ConformancePack/Scope",
+        "Type": "AWS::Config::ConformancePack/ConformancePackType"
+      },
+      "required": [
+        "ConformancePackName"
+      ]
+    },
+    "AWS::Config::ConformancePack.ConformancePackInputParameters": {
+      "type": "list",
+      "member": "AWS::Config::ConformancePack/ConformancePackInputParameter",
+      "minItems": 0,
+      "maxItems": 330
+    },
+    "AWS::Config::ConformancePack.ConformancePackName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "[a-zA-Z][-a-zA-Z0-9]*"
+    },
+    "AWS::Config::ConformancePack.DeliveryS3Bucket": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 63
+    },
+    "AWS::Config::ConformancePack.DeliveryS3KeyPrefix": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "AWS::Config::ConformancePack.Tags": {
+      "type": "list",
+      "member": "AWS::Config::ConformancePack/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::Config::ConformancePack.TemplateBody": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 51200
+    },
+    "AWS::Config::ConformancePack.TemplateS3Uri": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "s3://.*"
+    },
+    "AWS::Config::ConformancePack.TemplateSSMDocumentDetails": {
+      "type": "structure",
+      "members": {
+        "DocumentName": "AWS::Config::ConformancePack.TemplateSSMDocumentDetails.DocumentName",
+        "DocumentVersion": "AWS::Config::ConformancePack.TemplateSSMDocumentDetails.DocumentVersion"
+      }
+    },
+    "AWS::Config::ConformancePack.TemplateSSMDocumentDetails.DocumentName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128
+    },
+    "AWS::Config::ConformancePack.TemplateSSMDocumentDetails.DocumentVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Config::ConformancePack/ConformancePackInputParameter": {
+      "type": "structure",
+      "members": {
+        "ParameterName": "AWS::Config::ConformancePack/ParameterName",
+        "ParameterValue": "AWS::Config::ConformancePack/ParameterValue"
+      },
+      "required": [
+        "ParameterName",
+        "ParameterValue"
+      ]
+    },
+    "AWS::Config::ConformancePack/ConformancePackType": {
+      "type": "string"
+    },
+    "AWS::Config::ConformancePack/ParameterName": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255
+    },
+    "AWS::Config::ConformancePack/ParameterValue": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 4096
+    },
+    "AWS::Config::ConformancePack/Scope": {
+      "type": "structure",
+      "members": {
+        "TagKey": "AWS::Config::ConformancePack/Scope.TagKey",
+        "TagValue": "AWS::Config::ConformancePack/Scope.TagValue"
+      },
+      "required": [
+        "TagKey"
+      ]
+    },
+    "AWS::Config::ConformancePack/Scope.TagKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Config::ConformancePack/Scope.TagValue": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Config::ConformancePack/Source": {
+      "type": "structure",
+      "members": {
+        "SourceIdentifier": "AWS::Config::ConformancePack/Source.SourceIdentifier"
+      },
+      "required": [
+        "SourceIdentifier"
+      ]
+    },
+    "AWS::Config::ConformancePack/Source.SourceIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::Config::ConformancePack/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Config::ConformancePack/Tag.Key",
+        "Value": "AWS::Config::ConformancePack/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::Config::ConformancePack/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Config::ConformancePack/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Config::DeliveryChannel": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "S3KeyPrefix": "String",
+        "ConfigSnapshotDeliveryProperties": "AWS::Config::DeliveryChannel/ConfigSnapshotDeliveryProperties",
+        "S3BucketName": "String",
+        "SnsTopicARN": "String",
+        "S3KmsKeyArn": "String"
+      },
+      "required": [
+        "S3BucketName"
+      ]
+    },
+    "AWS::Config::DeliveryChannel/ConfigSnapshotDeliveryProperties": {
+      "type": "structure",
+      "members": {
+        "DeliveryFrequency": "String"
       }
     },
     "AWS::DSQL::Cluster": {

@@ -104,7 +104,12 @@ AWS::Cognito::UserPoolIdentityProvider	own
 AWS::Cognito::UserPoolResourceServer	own
 AWS::Cognito::UserPoolUser	own
 AWS::Cognito::UserPoolUserToGroupAttachment	own
+AWS::Config::AggregationAuthorization	own
 AWS::Config::ConfigRule	replay
+AWS::Config::ConfigurationAggregator	own
+AWS::Config::ConfigurationRecorder	own
+AWS::Config::ConformancePack	own
+AWS::Config::DeliveryChannel	own
 AWS::DSQL::Cluster	none:the update cannot clear every property
 AWS::DocDB::DBCluster	own
 AWS::DocDB::DBClusterParameterGroup	own

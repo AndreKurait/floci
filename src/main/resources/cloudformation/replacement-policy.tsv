@@ -104,7 +104,12 @@ AWS::Cognito::UserPoolIdentityProvider	own:Cleanup uses the encoded pool and pro
 AWS::Cognito::UserPoolResourceServer	own:Cleanup uses the encoded pool and resource server identifier.
 AWS::Cognito::UserPoolUser	own:The user reads the new cleanup record to retain the pool for each displaced user.
 AWS::Cognito::UserPoolUserToGroupAttachment	own:The attachment reads the new cleanup record to retain displaced memberships.
+AWS::Config::AggregationAuthorization	engine
 AWS::Config::ConfigRule	inline:Provision attempts to delete the previous rule on rename.
+AWS::Config::ConfigurationAggregator	engine
+AWS::Config::ConfigurationRecorder	engine
+AWS::Config::ConformancePack	engine
+AWS::Config::DeliveryChannel	engine
 AWS::DSQL::Cluster	unchecked:not read yet
 AWS::DocDB::DBCluster	engine
 AWS::DocDB::DBClusterParameterGroup	engine

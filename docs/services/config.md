@@ -104,6 +104,20 @@ An omitted or empty list selects all recorders; one unknown name returns
 | `UntagResource` | Remove tags from a Config resource |
 | `ListTagsForResource` | List tags on a Config resource |
 
+## CloudFormation
+
+A stack makes `AWS::Config::ConfigRule`, `ConfigurationRecorder`, `DeliveryChannel`, `ConfigurationAggregator`,
+`AggregationAuthorization` and `ConformancePack`.
+
+- A recorder starts as soon as there is a delivery channel, as
+  [AWS CloudFormation does](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-config-configurationrecorder.html),
+  unless its `StartedOnCreate` is `false`. The stack makes the channel after the recorder and deletes it after the
+  recorder, in whatever order the template lists them.
+- A Region has one recorder and one delivery channel. A stack that would make a second one fails, and what is there
+  stays as it is. For another `Name`, delete the resource in one update and add it again in the next.
+- An update of a recorder or a channel leaves a setting that the template drops.
+- A conformance pack is kept as `PutConformancePack` keeps it; the rules of its template are not made.
+
 ## IAM enforcement
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
