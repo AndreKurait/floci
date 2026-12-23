@@ -250,6 +250,17 @@ class LambdaEventSourceMappingCfnProvisionerTest {
     }
 
     @Test
+    void theBootstrapServersArePassedOnUnderTheNameOfTheApi() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-kafka-function");
+        props.putObject("SelfManagedEventSource").putObject("Endpoints").putArray("KafkaBootstrapServers")
+                .add("broker-1.example.com:9092");
+
+        assertEquals(Map.of("Endpoints", Map.of("KAFKA_BOOTSTRAP_SERVERS", List.of("broker-1.example.com:9092"))),
+                provisionAndCaptureCreateRequest(props).get("SelfManagedEventSource"));
+    }
+
+    @Test
     void provisionUpdatesExistingEventSourceMapping() {
         StackResource r = new StackResource();
         r.setResourceType("AWS::Lambda::EventSourceMapping");

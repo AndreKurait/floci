@@ -142,7 +142,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         if (props != null && props.has("SelfManagedEventSource")) {
             JsonNode resolvedSource = ctx.engine().resolveNode(props.get("SelfManagedEventSource"));
             if (resolvedSource != null && !resolvedSource.isNull()) {
-                req.put("SelfManagedEventSource", MAPPER.convertValue(resolvedSource, Map.class));
+                req.put("SelfManagedEventSource", selfManagedEventSource(resolvedSource));
             }
         }
 
@@ -257,6 +257,16 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         }
         config.putIfAbsent("SchemaRegistryConfig", Map.of());
         req.put(name, config);
+    }
+
+    /** The brokers under the name the API gives them, which a template may use in place of its own. */
+    private static Map<String, Object> selfManagedEventSource(JsonNode resolved) {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> source = MAPPER.convertValue(resolved, Map.class);
+        if (source.get("Endpoints") instanceof Map<?, ?> endpoints && endpoints.get("KafkaBootstrapServers") != null) {
+            source.put("Endpoints", Map.of("KAFKA_BOOTSTRAP_SERVERS", endpoints.get("KafkaBootstrapServers")));
+        }
+        return source;
     }
 
     private static void putInteger(Map<String, Object> req, JsonNode props, ProvisionContext ctx, String name) {

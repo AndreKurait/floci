@@ -13,6 +13,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -73,6 +74,20 @@ class CloudFormationUnpolledEventSourceMappingIntegrationTest {
         assertEquals(Map.of("ConsumerGroupId", "orders-group"),
                 mapping().getMap("AmazonManagedKafkaEventSourceConfig"));
         assertNull(mapping().get("ProvisionedPollerConfig"));
+    }
+
+    @Test
+    void aStackMapsASelfManagedKafkaClusterByTheTemplatesNameForItsBrokers() {
+        String source = """
+                "SelfManagedEventSource": {"Endpoints": {"KafkaBootstrapServers": ["broker-1.example.com:9092"]}},
+                "Topics": ["orders"], "StartingPosition": "LATEST"
+                """;
+        create(source);
+        assertEquals(List.of("broker-1.example.com:9092"),
+                mapping().getList("SelfManagedEventSource.Endpoints.KAFKA_BOOTSTRAP_SERVERS"));
+
+        update(source + ", \"BatchSize\": 50", "UPDATE_COMPLETE");
+        assertEquals(50, mapping().getInt("BatchSize"));
     }
 
     private void create(String properties) {

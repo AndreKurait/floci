@@ -1805,7 +1805,9 @@ queue, 100 for the others), its dropped `Enabled` enables the mapping, its dropp
 goes back to 1 and its dropped `TumblingWindowInSeconds` to 0. Its dropped `ProvisionedPollerConfig` ends
 provisioned mode, its dropped `LoggingConfig` is removed and its dropped `KmsKeyArn` leaves its
 `FilterCriteria` without a key. A dropped `AmazonManagedKafkaEventSourceConfig`, or its dropped
-`SchemaRegistryConfig`, removes the schema registry; the consumer group stays, as Lambda cannot change it. An `AWS::Lambda::Url`'s dropped `InvokeMode` goes back to `BUFFERED`.
+`SchemaRegistryConfig`, removes the schema registry; the consumer group stays, as Lambda cannot change it. The
+brokers of a self-managed Kafka cluster may be given as `KafkaBootstrapServers`, the template's name for them, or as
+the API's `KAFKA_BOOTSTRAP_SERVERS`. An `AWS::Lambda::Url`'s dropped `InvokeMode` goes back to `BUFFERED`.
 An update that drops a `PrefixList`'s `AddressFamily` or `PrefixListName`, or a `Route`'s or
 `Authorizer`'s `ApiId`, fails. Create-only members are not cleared either.
 A property the stack never declared keeps the value set outside it, with these exceptions, which every
