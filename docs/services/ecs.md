@@ -1072,8 +1072,10 @@ enforcement off, too. The key that signs is new after a restart of Floci, so rea
 The emulator-specific `floci.iam-instance-profile` registration attribute names the
 EC2 instance profile used by the container instance's IMDS. It must be an IAM
 instance-profile ARN in the registering account and the request region's partition,
-with an empty ARN region. Registration validates that identity; IMDS checks that
-the profile exists in IAM when serving credentials.
+with an empty ARN region, and the profile must exist in IAM when the instance registers;
+IMDS checks that again when serving credentials. With IAM enforcement on, the caller
+needs `iam:PassRole` for `ec2.amazonaws.com` on the profile's role, as for an EC2
+launch with the profile.
 
 `DeregisterContainerInstance` leaves the instance in the cluster as `INACTIVE` rather than
 dropping it, so a later `DescribeContainerInstances` still answers for it, as on AWS. A cluster's

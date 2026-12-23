@@ -6,17 +6,22 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.InstanceIdentitySignature;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.aws.services.ecs.model.Attribute;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.InstanceProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -28,6 +33,7 @@ class RegisteredInstanceIdentityTest {
 
     private final InstanceIdentitySignature signatures = new InstanceIdentitySignature();
     private final Ec2Service ec2 = mock(Ec2Service.class);
+    private final IamService iam = mock(IamService.class);
     private final Instance instance = new Instance();
     private RegisteredInstanceIdentity identity;
 
@@ -38,7 +44,7 @@ class RegisteredInstanceIdentityTest {
         instance.setInstanceId(INSTANCE);
         instance.setState(InstanceState.running());
         when(ec2.findInstanceForAccount(ACCOUNT, REGION, INSTANCE)).thenReturn(Optional.of(instance));
-        identity = new RegisteredInstanceIdentity(signatures, ec2, regions);
+        identity = new RegisteredInstanceIdentity(signatures, ec2, iam, regions);
     }
 
     @Test
@@ -95,6 +101,28 @@ class RegisteredInstanceIdentityTest {
 
         assertThrows(AwsException.class, () -> none.check(document, signatures.of(document), REGION));
         assertDoesNotThrow(() -> none.check(null, null, REGION));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"arn:aws:iam::111122223333:instance-profile/app/host, true",
+            "arn:aws:iam::111122223333:instance-profile/host, false",
+            "arn:aws:iam::444455556666:instance-profile/app/host, false",
+            "arn:aws:iam::111122223333:instance-profile/app/later, false", ", false"})
+    void aProfileHasToBeOneIamHolds(String value, boolean held) {
+        InstanceProfile profile = new InstanceProfile();
+        profile.setArn("arn:aws:iam::111122223333:instance-profile/app/host");
+        when(iam.findInstanceProfile(anyString(), anyString())).thenReturn(Optional.empty());
+        when(iam.findInstanceProfile(ACCOUNT, "host")).thenReturn(Optional.of(profile));
+        List<Attribute> attributes = List.of(new Attribute("rack", "r1", null, null),
+                new Attribute(EcsService.IAM_INSTANCE_PROFILE_ATTRIBUTE, value, null, null));
+
+        if (held) {
+            assertDoesNotThrow(() -> identity.checkProfile(attributes));
+        } else {
+            assertEquals("InvalidParameterException",
+                    assertThrows(AwsException.class, () -> identity.checkProfile(attributes)).getErrorCode());
+        }
+        assertThrows(AwsException.class, () -> RegisteredInstanceIdentity.acceptingNone().checkProfile(attributes));
     }
 
     private void assertRefused(String code, String document, String signature) {

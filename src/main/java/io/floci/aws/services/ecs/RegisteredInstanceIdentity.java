@@ -7,10 +7,13 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.InstanceIdentitySignature;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ecs.model.Attribute;
+import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -24,19 +27,21 @@ public class RegisteredInstanceIdentity {
 
     private final InstanceIdentitySignature signatures;
     private final Ec2Service ec2;
+    private final IamService iam;
     private final RegionResolver regionResolver;
 
     @Inject
     public RegisteredInstanceIdentity(InstanceIdentitySignature signatures, Ec2Service ec2,
-                                      RegionResolver regionResolver) {
+                                      IamService iam, RegionResolver regionResolver) {
         this.signatures = signatures;
         this.ec2 = ec2;
+        this.iam = iam;
         this.regionResolver = regionResolver;
     }
 
-    /** One that accepts no document, as nothing signs with its key. */
+    /** One that accepts no document, as nothing signs with its key, and no instance profile. */
     static RegisteredInstanceIdentity acceptingNone() {
-        return new RegisteredInstanceIdentity(new InstanceIdentitySignature(), null, null);
+        return new RegisteredInstanceIdentity(new InstanceIdentitySignature(), null, null, null);
     }
 
     /** Refuses the call unless it sends neither a document nor a signature, and so names no EC2 instance, or both fit. */
@@ -57,6 +62,21 @@ public class RegisteredInstanceIdentity {
         if (instance.filter(RegisteredInstanceIdentity::exists).isEmpty()) {
             throw new AwsException("ClientException", "instanceIdentityDocument names no EC2 instance of account "
                     + account + " in " + region + ".", 400);
+        }
+    }
+
+    /**
+     * Refuses an instance profile IAM does not hold: the caller could pass no role with it, and the tasks would get the
+     * credentials of the one somebody creates under that name later.
+     */
+    void checkProfile(List<Attribute> attributes) {
+        for (Attribute attribute : attributes) {
+            if (EcsService.IAM_INSTANCE_PROFILE_ATTRIBUTE.equals(attribute.name()) && (iam == null
+                    || IamService.instanceProfileNamed(iam, regionResolver.getAccountId(), attribute.value()).isEmpty())) {
+                throw new AwsException("InvalidParameterException", "Attribute "
+                        + EcsService.IAM_INSTANCE_PROFILE_ATTRIBUTE + " must be the ARN of an instance profile of the"
+                        + " calling account: " + attribute.value(), 400);
+            }
         }
     }
 

@@ -77,6 +77,11 @@ import java.util.regex.Pattern;
  * {@code ecs.amazonaws.com} for an infrastructure, load balancer or lifecycle hook role,
  * {@code ecs-tasks.amazonaws.com} for a task role.
  *
+ * <p>A container instance registered with Floci's own attribute {@code floci.iam-instance-profile} serves the tasks
+ * on it the credentials of that profile's role, as an EC2 instance launched with the profile does. So the
+ * registration passes the role to {@code ec2.amazonaws.com}, as the launch does; the attribute is Floci's, so the
+ * table has nothing on it.
+ *
  * <p>EKS's cluster, node group, Fargate profile, add-on and Pod Identity association roles are read from the
  * table, a cluster's {@code roleArn} going to {@code eks.amazonaws.com} and its EKS Auto Mode
  * {@code computeConfig.nodeRoleArn} to {@code ec2.amazonaws.com}, as the vendored EKS role source gives them, and
@@ -296,6 +301,8 @@ final class PassedRoles {
             Map.entry("DocDbSettings", List.of(DMS_SECRETS_ROLE)),
             Map.entry("GcpMySQLSettings", List.of(DMS_SECRETS_ROLE)));
 
+    /** The attribute of a RegisterContainerInstance request that names the instance profile its tasks get. */
+    private static final String INSTANCE_PROFILE_ATTRIBUTE = "floci.iam-instance-profile";
     private static final String STACK_SET_ADMINISTRATION_ROLE = "AWSCloudFormationStackSetAdministrationRole";
     private static final String SERVICE_MANAGED = "SERVICE_MANAGED";
     /** The end of the default Auto Scaling service-linked role's ARN; passing that role needs no permission. */
@@ -447,6 +454,7 @@ final class PassedRoles {
                 }
                 yield runInstancesProfile(ctx, lookups);
             }
+            case "ecs:RegisterContainerInstance" -> containerInstanceProfile(jsonBody(ctx), lookups);
             default -> fromTable(operation, PassedRoleMembers.of(operation), ctx, lookups);
         };
     }
@@ -642,6 +650,9 @@ final class PassedRoles {
      * direct Query request's are: an SNS Subscribe passes the role its {@code SubscriptionRoleArn} attribute names.
      */
     static List<PassedRole> ofRequest(String operation, SentRequest request, Lookups lookups) {
+        if ("ecs:RegisterContainerInstance".equals(operation)) {
+            return containerInstanceProfile(request.body(), lookups);
+        }
         List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
         if (members == null) {
             return List.of();
@@ -2040,6 +2051,20 @@ final class PassedRoles {
 
     private static List<PassedRole> fromJson(ContainerRequestContext ctx, String service, String... path) {
         return passed(values(jsonBody(ctx), path), service);
+    }
+
+    /** The roles of each instance profile the attributes of a RegisterContainerInstance request name. */
+    private static List<PassedRole> containerInstanceProfile(JsonNode body, Lookups lookups) {
+        if (body == null) {
+            return List.of();
+        }
+        List<PassedRole> passed = new ArrayList<>();
+        for (JsonNode attribute : body.path("attributes")) {
+            if (INSTANCE_PROFILE_ATTRIBUTE.equals(text(attribute, "name"))) {
+                passed.addAll(fromInstanceProfile(lookups, text(attribute, "value")));
+            }
+        }
+        return passed;
     }
 
     /**

@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.PassedRoles.PassedRole;
+import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -403,6 +404,23 @@ class PassedRolesTest {
                 + ROLES + "lb\"}}]}";
         assertEquals(List.of(passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS)),
                 PassedRoles.of("ecs:CreateTaskSet", json(body), LOOKUPS));
+    }
+
+    @Test
+    void aContainerInstancePassesTheRoleOfTheInstanceProfileItsAttributeNamesToEc2() {
+        String body = """
+                {"cluster":"web","attributes":[{"name":"rack","value":"%2$s"},{"name":"%1$s","value":"%2$s"},
+                 {"name":"%1$s","value":"web-profile"}]}"""
+                .formatted(EcsService.IAM_INSTANCE_PROFILE_ATTRIBUTE, PROFILE_ARN);
+        List<PassedRole> expected = List.of(passed("arn-instance", "ec2.amazonaws.com"),
+                passed("web-instance", "ec2.amazonaws.com"));
+
+        assertEquals(expected, PassedRoles.of("ecs:RegisterContainerInstance", json(body), LOOKUPS));
+        assertEquals(expected, PassedRoles.ofBody("ecs:RegisterContainerInstance", JacksonConfig.jsonMapper()
+                .readTree(body), LOOKUPS));
+        for (String none : List.of("{}", "{\"attributes\":[{\"name\":\"rack\",\"value\":\"" + PROFILE_ARN + "\"}]}")) {
+            assertEquals(List.of(), PassedRoles.of("ecs:RegisterContainerInstance", json(none), LOOKUPS), none);
+        }
     }
 
     @Test

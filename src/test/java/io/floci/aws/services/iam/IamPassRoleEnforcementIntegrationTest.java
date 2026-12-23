@@ -684,6 +684,29 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void aContainerInstanceNeedsPassRoleOnTheRoleOfTheInstanceProfileItsTasksGet() {
+        String role = role("ecs-host");
+        String profile = instanceProfile(roleName(role));
+        String body = """
+                {"cluster":"%s","attributes":[{"name":"floci.iam-instance-profile","value":"%s"}]}""";
+        String cluster = cluster();
+        String register = body.formatted(cluster, role.replace("role/" + roleName(role), "instance-profile/" + profile));
+        User user = user("passrole-ecs-host");
+
+        user.policy(allow("ecs:RegisterContainerInstance", "*"));
+        deniedJson(user.ecs("RegisterContainerInstance").body(register).post("/").then());
+        user.policy(allow("ecs:RegisterContainerInstance", "*") + "," + passRole(role, ECS_TASKS));
+        deniedJson(user.ecs("RegisterContainerInstance").body(register).post("/").then());
+
+        user.policy(allow("ecs:RegisterContainerInstance", "*") + "," + passRole(role, "ec2.amazonaws.com"));
+        user.ecs("RegisterContainerInstance").body(register).post("/").then().statusCode(200);
+
+        // A profile nobody has created yet passes no role, so it is refused rather than checked.
+        user.ecs("RegisterContainerInstance").body(register.replace(profile, profile + "-later")).post("/").then()
+                .statusCode(400).body("__type", containsString("InvalidParameterException"));
+    }
+
+    @Test
     void aServiceNeedsPassRoleOnItsTaskDefinitionsRolesAndOnItsInfrastructureRoles() {
         String taskRole = role("ecs-service");
         String nextRole = role("ecs-service-next");

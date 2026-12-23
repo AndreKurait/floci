@@ -94,7 +94,7 @@ public class EcsJsonHandler {
 
     /**
      * Builds its own response writer, for callers that assemble the handler without CDI. A RegisterContainerInstance
-     * call cannot name an EC2 instance there.
+     * call cannot name an EC2 instance or an instance profile there.
      */
     public EcsJsonHandler(EcsService service, ObjectMapper objectMapper, HostVolumePolicy hostVolumePolicy) {
         this(service, new EcsResponseWriter(service, objectMapper), objectMapper, hostVolumePolicy,
@@ -921,6 +921,7 @@ public class EcsJsonHandler {
                 req.hasNonNull("instanceIdentityDocumentSignature")
                         ? JsonNodes.asText(req.path("instanceIdentityDocumentSignature")) : null, region);
         request.setAttributes(parseAttributes(req.path("attributes")));
+        instanceIdentity.checkProfile(request.getAttributes());
         if (req.has("totalResources")) {
             request.setTotalResources(parseRawObjectList(req.path("totalResources")));
         }
