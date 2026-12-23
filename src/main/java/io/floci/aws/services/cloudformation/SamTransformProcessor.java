@@ -288,6 +288,11 @@ class SamTransformProcessor {
                         propagateTags(properties.path("Tags"), others, expandedResources);
                     }
                 }
+                case "AWS::Serverless::GraphQLApi" -> {
+                    new SamGraphQlApi(objectMapper, expandedResources, connectors, parameters, logicalId, resDef)
+                            .expand();
+                    copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
+                }
                 case "AWS::Serverless::Application" -> SamApplication.stack(objectMapper, logicalId, properties)
                         .ifPresentOrElse(stack -> {
                             expandedResources.set(logicalId, stack);

@@ -67,6 +67,14 @@ final class SamConnectors {
         }
     }
 
+    /** Adds a connector that the expansion of a resource needs. */
+    void add(String id, JsonNode connector) {
+        SamTransformProcessor.requireUnused(resources, id, id, TYPE);
+        if (connectors.putIfAbsent(id, connector) != null) {
+            throw invalid(id, "The template has a connector of this name that a resource of it needs too.");
+        }
+    }
+
     private static JsonNode embedded(String sourceId, String name, JsonNode declared) {
         JsonNode connector = requireMap(sourceId + name, "The connector '" + name + "'", declared).deepCopy();
         ObjectNode properties = (ObjectNode) requireMap(sourceId, "'Connectors." + name + ".Properties'",
