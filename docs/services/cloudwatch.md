@@ -819,8 +819,10 @@ five operations on the same metrics and alarms, with these request members: `Put
 (`Namespace`, `MetricData`), `ListMetrics`
 (`Namespace`, `MetricName`, `Dimensions`, `NextToken`), `DescribeAlarms` (`AlarmNames`,
 `AlarmNamePrefix`, `MaxRecords`, `NextToken`), `GetMetricStatistics` (`Namespace`, `MetricName`,
-`Dimensions`, `StartTime`, `EndTime`, `Period`, `Statistics`, `Unit`) and `DeleteAlarms`
-(`AlarmNames`). `ListMetrics` and `DescribeAlarms` page as they do through the SDK prefix.
+`Dimensions`, `StartTime`, `EndTime`, `Period`, `Statistics`, `ExtendedStatistics`, `Unit`) and
+`DeleteAlarms` (`AlarmNames`). `ListMetrics` and `DescribeAlarms` page as they do through the SDK
+prefix. `GetMetricStatistics` takes `Statistics` and `ExtendedStatistics` in one request here, and each
+datapoint then has both; the current API refuses that combination.
 The console target accepts scalar values, statistic sets, and `Values` with optional `Counts`
 for `PutMetricData`. Weighted samples use the same validation and storage as the standard
 protocol; an invalid datum rejects the entire request. A datum may also have a `StorageResolution`
@@ -830,7 +832,7 @@ Unknown legacy operation names return HTTP 404 `UnknownOperationException` befor
 body parsing. Recognized operations outside the supported set return HTTP 400
 `UnsupportedOperation`, including the console's `GetMetricData` with `Defaults` and
 `Metrics`. Supported operations also return that error for a request that sets any other member, such as
-`StateValue`, `ExtendedStatistics` or the console's `CountOnlyRequest`, to a value other than
+`StateValue` or the console's `CountOnlyRequest`, to a value other than
 `false` or `null`; and for a `DescribeAlarms` answer that would list an alarm defined with
 `Metrics`, whose items the console's API shapes differently. Such an alarm makes every listing
 that includes it fail, so filter by `AlarmNames` or `AlarmNamePrefix` to list the others.
@@ -1195,7 +1197,8 @@ with `Metrics`, is rejected before changing the alarm.
 
 `GetMetricStatistics` accepts either `Statistics` or `ExtendedStatistics`, with up to ten
 percentiles from `p0` through `p100`, and returns the latter in each datapoint's
-`ExtendedStatistics` map. `GetMetricData` accepts the same percentiles in `MetricStat.Stat`.
+`ExtendedStatistics` map. The console's API accepts both lists in one request.
+`GetMetricData` accepts the same percentiles in `MetricStat.Stat`.
 `PutMetricData` accepts `Values` with optional nonnegative `Counts` through Query and JSON/CBOR,
 including metric data nested under `EntityMetricData`. Omitted counts mean one occurrence per value.
 Zero counts contribute no samples or sum but retain their values in the period's minimum and maximum,
@@ -1236,7 +1239,7 @@ below the floor. A period with no samples at all is missing data and is still go
 A percentile SNS notification uses `StatisticType` `ExtendedStatistic` and names the percentile in
 `ExtendedStatistic`, omitting `Statistic`.
 Other extended statistics, such as `tm99` or `PR(:300)`, are stored and returned on alarms but
-are not evaluated. The console API's `ExtendedStatistics` request shape remains unsupported.
+are not evaluated.
 
 `WarmUpConfiguration`, `EvaluationWindow` and `ActionConfiguration` on a metric alarm, and its
 `ThresholdMetricId`, are stored and returned over Query, JSON and CloudFormation (`AWS::CloudWatch::Alarm`),

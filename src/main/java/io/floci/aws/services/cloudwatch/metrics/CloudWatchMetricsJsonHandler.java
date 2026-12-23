@@ -60,21 +60,6 @@ public class CloudWatchMetricsJsonHandler {
 
     private static final Logger LOG = Logger.getLogger(CloudWatchMetricsJsonHandler.class);
 
-    /**
-     * The operations served through the console's {@code CloudWatchVersion20130116.} target, each
-     * with the request members accepted there: some of the ones this handler honours. ListMetrics
-     * and DescribeAlarms page with {@code NextToken}, DescribeAlarms with {@code MaxRecords} too.
-     * DescribeAlarms' {@code StateValue}, {@code ActionPrefix}, {@code ChildrenOfAlarmName} and {@code ParentsOfAlarmName}
-     * stay refused here until the console's API is known to give them the same shapes.
-     */
-    private static final Map<String, Set<String>> CONSOLE_TARGET_OPERATIONS = Map.of(
-            "PutMetricData", Set.of("Namespace", "MetricData"),
-            "ListMetrics", Set.of("Namespace", "MetricName", "Dimensions", "NextToken"),
-            "DescribeAlarms", Set.of("AlarmNames", "AlarmNamePrefix", "MaxRecords", "NextToken"),
-            "GetMetricStatistics", Set.of("Namespace", "MetricName", "Dimensions", "StartTime", "EndTime",
-                    "Period", "Statistics", "Unit"),
-            "DeleteAlarms", Set.of("AlarmNames"));
-
     private static final Set<String> CONSOLE_METRIC_DATUM_MEMBERS = Set.of(
             "MetricName", "Namespace", "Dimensions", "Timestamp", "Unit", "Value", "StatisticValues", "Values", "Counts",
             "StorageResolution");
@@ -138,7 +123,7 @@ public class CloudWatchMetricsJsonHandler {
         return switch (normalizedAction) {
             case "PutMetricData" -> handlePutMetricData(request, region);
             case "ListMetrics" -> handleListMetrics(request, region);
-            case "GetMetricStatistics" -> handleGetMetricStatistics(request, region);
+            case "GetMetricStatistics" -> handleGetMetricStatistics(request, false, region);
             case "PutMetricAlarm" -> handlePutMetricAlarm(request, region);
             case "PutCompositeAlarm" -> handlePutCompositeAlarm(request, region);
             case "DescribeAlarms" -> handleDescribeAlarms(request, region);
@@ -192,7 +177,9 @@ public class CloudWatchMetricsJsonHandler {
      * each datum against {@code CONSOLE_METRIC_DATUM_MEMBERS} before storing any metrics;
      * {@code Values} and {@code Counts} use the shared weighted-sample parser and validation. A datum there
      * can name its own {@code Namespace}, which is served when it repeats the request's. Other
-     * nested members are passed on unchecked, nulls included. A {@code DescribeAlarms} answer that would list
+     * nested members are passed on unchecked, nulls included. {@code GetMetricStatistics} may name
+     * {@code Statistics} and {@code ExtendedStatistics} in one request, which the current API
+     * refuses. A {@code DescribeAlarms} answer that would list
      * an alarm defined with {@code Metrics} is refused too, since the console's API gives those
      * items its own shape, with {@code Alias} instead of {@code Id} and {@code MetricStat}. The
      * name matches {@code DynamoDbJsonHandler.handleLegacy}, the entry point of the other JSON-only
@@ -226,7 +213,8 @@ public class CloudWatchMetricsJsonHandler {
                 }
             }
         }
-        Response response = handle(action, served, region);
+        Response response = "GetMetricStatistics".equals(action)
+                ? handleGetMetricStatistics(served, true, region) : handle(action, served, region);
         if ("DescribeAlarms".equals(action) && response.getEntity() instanceof JsonNode body) {
             for (JsonNode alarm : body.path("MetricAlarms")) {
                 if (alarm.has("Metrics")) {
@@ -371,7 +359,7 @@ public class CloudWatchMetricsJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleGetMetricStatistics(JsonNode request, String region) {
+    private Response handleGetMetricStatistics(JsonNode request, boolean console, String region) {
         String namespace = JsonNodes.asText(request.path("Namespace"));
         String metricName = JsonNodes.asText(request.path("MetricName"));
         List<Dimension> dimensions = parseDimensionsJson(request.path("Dimensions"));
@@ -386,7 +374,8 @@ public class CloudWatchMetricsJsonHandler {
         }
         List<String> extended = new ArrayList<>();
         request.path("ExtendedStatistics").forEach(stat -> extended.add(JsonNodes.asText(stat)));
-        List<String> selected = MetricPercentiles.selection(statistics, extended);
+        List<String> selected = console ? MetricPercentiles.consoleSelection(statistics, extended)
+                : MetricPercentiles.selection(statistics, extended);
 
         String unit = request.hasNonNull("Unit") ? JsonNodes.asText(request.path("Unit")) : null;
 

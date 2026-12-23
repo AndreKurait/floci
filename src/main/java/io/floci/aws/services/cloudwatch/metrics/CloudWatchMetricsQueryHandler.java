@@ -209,8 +209,10 @@ public class CloudWatchMetricsQueryHandler {
         Instant endTime = parseInstant(params.getFirst("EndTime"));
 
         List<String> statistics = memberValues(params, params.keySet(), "Statistics");
-        List<String> selected = MetricPercentiles.selection(statistics,
-                memberValues(params, params.keySet(), "ExtendedStatistics"));
+        List<String> extended = memberValues(params, params.keySet(), "ExtendedStatistics");
+        List<String> selected = CloudWatchLegacyProtocol.VERSION.equals(params.getFirst("Version"))
+                ? MetricPercentiles.consoleSelection(statistics, extended)
+                : MetricPercentiles.selection(statistics, extended);
 
         List<CloudWatchMetricsService.Datapoint> datapoints =
                 metricsService.getMetricStatistics(namespace, metricName, dimensions,
