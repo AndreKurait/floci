@@ -611,21 +611,39 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void rejectsSigV4SecurityUntilHttpApiIamEnforcementIsSupported() throws Exception {
-        StackResource resource = provision(body("""
-                {
-                  "components":{"securitySchemes":{"SigV4":{
-                    "type":"apiKey",
-                    "x-amazon-apigateway-authtype":"awsSigv4"
-                  }}},
-                  "security":[{"SigV4":[]}],
-                  "paths":{"/iam":{"get":{}}}
-                }
-                """), null, Map.of());
+    void sigV4SecurityAsksForASignedCallerOnTheRoute() throws Exception {
+        when(apiGatewayV2Service.createRoute(eq(REGION), eq(API_ID), anyMap()))
+                .thenReturn(route("iam", "GET /iam"));
+
+        StackResource resource = provision(sigV4Body("awsSigv4"), null, Map.of());
+
+        assertEquals("CREATE_COMPLETE", resource.getStatus());
+        verify(apiGatewayV2Service, never()).createAuthorizer(eq(REGION), eq(API_ID), anyMap());
+        verify(apiGatewayV2Service).createRoute(eq(REGION), eq(API_ID), argThat(request ->
+                "GET /iam".equals(request.get("routeKey"))
+                        && "AWS_IAM".equals(request.get("authorizationType"))));
+    }
+
+    @Test
+    void rejectsASchemeOfAnotherAuthTypeWithoutItsAuthorizer() throws Exception {
+        StackResource resource = provision(sigV4Body("custom"), null, Map.of());
 
         assertEquals("CREATE_FAILED", resource.getStatus());
         verify(apiGatewayV2Service, never()).createAuthorizer(eq(REGION), eq(API_ID), anyMap());
         verify(apiGatewayV2Service, never()).createRoute(eq(REGION), eq(API_ID), anyMap());
+    }
+
+    private JsonNode sigV4Body(String authType) throws Exception {
+        return body("""
+                {
+                  "components":{"securitySchemes":{"SigV4":{
+                    "type":"apiKey",
+                    "x-amazon-apigateway-authtype":"%s"
+                  }}},
+                  "security":[{"SigV4":[]}],
+                  "paths":{"/iam":{"get":{}}}
+                }
+                """.formatted(authType));
     }
 
     @Test

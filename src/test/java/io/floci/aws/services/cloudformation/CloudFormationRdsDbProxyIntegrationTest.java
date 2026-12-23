@@ -68,7 +68,7 @@ class CloudFormationRdsDbProxyIntegrationTest {
         Stack rolledBack = stack.update(template("two", CHANGED, failing), "UPDATE_ROLLBACK_COMPLETE");
         assertSameSettings(before, proxy(name));
         assertEquals(output(created, "Arn"), output(rolledBack, "Arn"));
-        assertEquals(List.of(name), rds().describeDBProxies().dbProxies().stream().map(DBProxy::dbProxyName)
+        assertEquals(List.of(name), rds().describeDBProxies(request -> { }).dbProxies().stream().map(DBProxy::dbProxyName)
                 .filter(proxy -> proxy.startsWith(stack.name())).toList());
     }
 
