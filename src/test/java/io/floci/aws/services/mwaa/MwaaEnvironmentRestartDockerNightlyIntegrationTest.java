@@ -7,20 +7,28 @@ import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
 import io.floci.aws.services.mwaa.model.EnvironmentStatus;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.LogsRequests;
+import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -28,15 +36,19 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -56,7 +68,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(MwaaEnvironmentRestartDockerNightlyIntegrationTest.Profile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-// Bounded waits, for each version: the Airflow image's pull, then the environment starting twice.
+// Bounded waits, for each test: the Airflow images' pull, then the environment starting up to six times.
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
 
@@ -64,12 +76,25 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     public static final class Profile implements QuarkusTestProfile {
         // Its own directory, so the restore finds no environment records but this test's.
         private static final String DATA = "./target/test-data/mwaa-restart-" + UUID.randomUUID();
+        /** The port Floci tells the containers it is at, so what runs in them can call it. */
+        private static final int PORT = freePort();
+
+        private static int freePort() {
+            try {
+                return FreePorts.anyInterfacePorts(1)[0];
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
 
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci.services.mwaa.mock", "false",
                     "floci.storage.mode", "persistent",
-                    "floci.storage.persistent-path", DATA);
+                    "floci.storage.persistent-path", DATA,
+                    "quarkus.http.test-port", String.valueOf(PORT),
+                    "floci.port", String.valueOf(PORT),
+                    "floci.base-url", "http://localhost:" + PORT);
         }
     }
 
@@ -78,9 +103,15 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     private static final Duration ENVIRONMENT_TIMEOUT = Duration.ofMinutes(4);
     private static final Duration DAG_TIMEOUT = Duration.ofMinutes(2);
     private static final String DAG = "read_variable";
-    /** Fails unless its task reads the variable the test set. */
+    private static final String ROLE = "mwaa-restart-check";
+    /** Fails unless its task reads the variable the test set, and calls AWS as the environment's role. */
     private static final String DAG_FILE = """
             import datetime
+            import os
+            import subprocess
+
+            import boto3
+            from floci_check_plugin import GREETING
             try:
                 from airflow.sdk import Variable, dag, task
             except ImportError:
@@ -93,12 +124,20 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                 @task
                 def read():
                     assert Variable.get("%s") == "kept"
+                    assert os.environ["AIRFLOW_HOME"] == "/usr/local/airflow"
+                    assert __file__.startswith("/usr/local/airflow/dags/"), __file__
+                    program = "/usr/local/airflow/plugins/bin/greet"
+                    assert subprocess.check_output([program], text=True).strip() == GREETING
+                    identity = boto3.client("sts").get_caller_identity()["Arn"]
+                    assert identity.endswith(":assumed-role/%s/AmazonMWAA-airflow"), identity
+
+                    print("read by the task")
 
                 read()
 
 
             %s()
-            """.formatted(DAG, VARIABLE, DAG);
+            """.formatted(DAG, VARIABLE, ROLE, DAG);
 
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5)).build();
@@ -130,17 +169,45 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     void anEnvironmentKeepsItsMetadataAcrossARestart(String airflowVersion) throws Exception {
         String name = "restart-" + UUID.randomUUID().toString().substring(0, 8);
         given().when().put("/" + name).then().statusCode(200);
+        given().body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when().put("/" + name + "?versioning").then().statusCode(200);
+        String pluginsVersion = given().contentType("application/zip").body(pluginsZip())
+                .when().put("/" + name + "/plugins.zip")
+                .then().statusCode(200).extract().header("x-amz-version-id");
+        // The latest version is no archive, so Airflow only starts with the one the environment names.
+        given().body("broken").when().put("/" + name + "/plugins.zip").then().statusCode(200);
+        // Installed already, so pip only has to find that the default constraints allow it.
+        given().body("apache-airflow-providers-amazon\n").when().put("/" + name + "/requirements.txt")
+                .then().statusCode(200);
         given().body(DAG_FILE).when().put("/" + name + "/dags/" + DAG + ".py").then().statusCode(200);
+        // Already there for the second version.
+        given().formParam("Action", "CreateRole").formParam("RoleName", ROLE)
+                .formParam("AssumeRolePolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[]}")
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20261223/us-east-1/iam/aws4_request")
+                .when().post("/").then().statusCode(anyOf(equalTo(200), equalTo(409)));
+        // The startup script can call AWS as the role too, and the environment only starts if it does.
+        given().body("""
+                python3 -c 'import boto3; print(boto3.client("sts").get_caller_identity()["Arn"])' \\
+                    | grep ':assumed-role/%s/'
+                """.formatted(ROLE)).when().put("/" + name + "/startup.sh").then().statusCode(200);
         // Airflow looks for new DAG files every 5 minutes by default, and Floci copies them in once it is up.
         String refreshOption = airflowVersion.startsWith("3.")
                 ? "dag_processor.refresh_interval" : "scheduler.dag_dir_list_interval";
         given().contentType(JSON)
                 .body("""
-                        {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/mwaa-execution-role",
+                        {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/%s",
                          "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
                          "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags",
+                         "RequirementsS3Path": "requirements.txt", "StartupScriptS3Path": "startup.sh",
+                         "PluginsS3Path": "plugins.zip", "PluginsS3ObjectVersion": "%s",
+                         "LoggingConfiguration": {
+                             "DagProcessingLogs": {"Enabled": true, "LogLevel": "INFO"},
+                             "SchedulerLogs": {"Enabled": true, "LogLevel": "INFO"},
+                             "TaskLogs": {"Enabled": true, "LogLevel": "INFO"},
+                             "WebserverLogs": {"Enabled": true, "LogLevel": "CRITICAL"},
+                             "WorkerLogs": {"Enabled": false, "LogLevel": "INFO"}},
                          "AirflowVersion": "%s", "AirflowConfigurationOptions": {"%s": "10"}}
-                        """.formatted(name, airflowVersion, refreshOption))
+                        """.formatted(ROLE, name, pluginsVersion, airflowVersion, refreshOption))
                 .when().put("/environments/" + name)
                 .then().statusCode(200);
         try {
@@ -167,11 +234,104 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
             CliResult get = cli(name, "variables get " + VARIABLE);
             assertEquals(200, get.status(), get.toString());
             assertTrue(get.stdout().contains("kept"), get.toString());
+            assertEquals(0, environmentManager.lastRequirementsInstallExitCode(mwaaService.getEnvironment(name)));
             assertADagRuns(name, airflowVersion.startsWith("3."));
+            assertLogsAreInCloudWatch(name, airflowVersion.startsWith("3."));
             assertInvokeRestApi(name, airflowVersion.startsWith("3."));
+            assertTheDefaultConstraintsRefuseAnotherVersion(name);
         } finally {
             given().when().delete("/environments/" + name);
         }
+    }
+
+    /**
+     * An environment moves to Airflow 3 and back with what its metadata database holds. The first move back fails, as
+     * its startup script does, once the database is at the older version's schema, so it only comes back up from the
+     * copy the update made.
+     */
+    @Test
+    void anEnvironmentKeepsItsMetadataAcrossVersionChangesAndAFailedOne() throws Exception {
+        String name = "update-" + UUID.randomUUID().toString().substring(0, 8);
+        given().when().put("/" + name).then().statusCode(200);
+        given().body("exit 1\n").when().put("/" + name + "/broken.sh").then().statusCode(200);
+        given().contentType(JSON)
+                .body("""
+                        {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/mwaa-execution-role",
+                         "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
+                         "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags", "AirflowVersion": "2.11.2"}
+                        """.formatted(name))
+                .when().put("/environments/" + name)
+                .then().statusCode(200);
+        try {
+            String webserverUrl = awaitAvailable(name);
+            CliResult set = cli(name, "variables set " + VARIABLE + " kept");
+            assertEquals(200, set.status(), set.toString());
+
+            update(name, "{\"AirflowVersion\": \"3.3.1\", \"AirflowConfigurationOptions\": {\"core.parallelism\": \"8\"}}");
+            assertEquals(webserverUrl, awaitAvailable(name));
+            assertVersionWithTheVariable(name, "3.3.1");
+
+            update(name, "{\"AirflowVersion\": \"2.11.2\", \"StartupScriptS3Path\": \"broken.sh\"}");
+            awaitStatus(name, "UPDATE_FAILED");
+            given().when().get("/environments/" + name).then().statusCode(200)
+                    .body("Environment.LastUpdate.Status", equalTo("FAILED"))
+                    .body("Environment.LastUpdate.Error.ErrorCode", equalTo("AIRFLOW_COMPONENT_FAILURE"))
+                    .body("Environment.StartupScriptS3Path", nullValue());
+            assertVersionWithTheVariable(name, "3.3.1");
+
+            // The sign-in tables go back to 3.0.6's version too, without which 3.0.6 cannot take the database further.
+            update(name, "{\"AirflowVersion\": \"3.0.6\"}");
+            awaitAvailable(name);
+            assertVersionWithTheVariable(name, "3.0.6");
+
+            update(name, "{\"AirflowVersion\": \"2.11.2\"}");
+            awaitAvailable(name);
+            assertVersionWithTheVariable(name, "2.11.2");
+        } finally {
+            given().when().delete("/environments/" + name);
+        }
+    }
+
+    private static void update(String name, String body) {
+        given().contentType(JSON).body(body).when().patch("/environments/" + name).then().statusCode(200);
+        given().when().get("/environments/" + name).then().statusCode(200)
+                .body("Environment.Status", not(equalTo("AVAILABLE")))
+                .body("Environment.LastUpdate.Status", equalTo("PENDING"));
+    }
+
+    private void assertVersionWithTheVariable(String name, String airflowVersion) throws Exception {
+        given().when().get("/environments/" + name).then().statusCode(200)
+                .body("Environment.AirflowVersion", equalTo(airflowVersion));
+        CliResult version = cli(name, "version");
+        assertTrue(version.stdout().contains(airflowVersion), version.toString());
+        CliResult get = cli(name, "variables get " + VARIABLE);
+        assertTrue(get.stdout().contains("kept"), get.toString());
+    }
+
+    /** A module DAGs import, and a program they run. */
+    private static byte[] pluginsZip() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipArchiveOutputStream zip = new ZipArchiveOutputStream(bytes)) {
+            putFile(zip, "floci_check_plugin.py", 0644, "GREETING = 'from the plugins'\n");
+            putFile(zip, "bin/greet", 0755, "#!/bin/sh\necho from the plugins\n");
+        }
+        return bytes.toByteArray();
+    }
+
+    private static void putFile(ZipArchiveOutputStream zip, String name, int mode, String content) throws IOException {
+        ZipArchiveEntry entry = new ZipArchiveEntry(name);
+        entry.setUnixMode(mode);
+        zip.putArchiveEntry(entry);
+        zip.write(content.getBytes(StandardCharsets.UTF_8));
+        zip.closeArchiveEntry();
+    }
+
+    /** pip installs this version when nothing constrains it, so only the default constraints can refuse it. */
+    private void assertTheDefaultConstraintsRefuseAnotherVersion(String name) {
+        given().body("requests==2.0.0\n").when().put("/" + name + "/requirements.txt").then().statusCode(200);
+        await("requirements refused").atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(3))
+                .until(() -> environmentManager.lastRequirementsInstallExitCode(mwaaService.getEnvironment(name)),
+                        code -> code != null && code != 0);
     }
 
     /**
@@ -220,6 +380,32 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                         });
     }
 
+    /** Each enabled log type has what its component logged, and the web server nothing below its level. */
+    private static void assertLogsAreInCloudWatch(String name, boolean airflow3) {
+        awaitLogged(name, "Task", "dag_id=" + DAG + "/", "read by the task");
+        awaitLogged(name, "Scheduler", "scheduler_", "Starting the scheduler");
+        awaitLogged(name, "Scheduler", "requirements_install_", "apache-airflow-providers-amazon");
+        awaitLogged(name, "WebServer", "requirements_install_", "apache-airflow-providers-amazon");
+        awaitLogged(name, "DAGProcessing",
+                airflow3 ? "scheduler_dag_processor_" + DAG + ".py.log" : "scheduler_" + DAG + ".py.log", DAG);
+        assertEquals(List.of(), logs("FilterLogEvents", """
+                {"logGroupName": "airflow-%s-WebServer", "logStreamNamePrefix": "webserver_"}""".formatted(name))
+                .getList("events"));
+        assertEquals(List.of(), logs("DescribeLogGroups", """
+                {"logGroupNamePrefix": "airflow-%s-Worker"}""".formatted(name)).getList("logGroups"));
+    }
+
+    private static void awaitLogged(String name, String logType, String streamPrefix, String text) {
+        await(text + " in " + logType).atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(2))
+                .until(() -> logs("FilterLogEvents", """
+                        {"logGroupName": "airflow-%s-%s", "logStreamNamePrefix": "%s", "filterPattern": "\\"%s\\""}
+                        """.formatted(name, logType, streamPrefix, text)).getList("events"), events -> !events.isEmpty());
+    }
+
+    private static JsonPath logs(String action, String body) {
+        return LogsRequests.logs(action, body).then().statusCode(200).extract().jsonPath();
+    }
+
     /** Reads, writes and fails through InvokeRestApi, on the DAG the environment now has. */
     private static void assertInvokeRestApi(String name, boolean airflow3) {
         invokeRestApi(name, "GET", "/dags", "\"QueryParameters\": {\"paused\": false}")
@@ -251,16 +437,21 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                 .when().post("/restapi/" + name);
     }
 
-    /** Waits for the environment to be AVAILABLE and returns its webserver URL. */
-    private static String awaitAvailable(String name) {
-        await("environment " + name + " available").atMost(ENVIRONMENT_TIMEOUT).pollInterval(Duration.ofSeconds(3))
+    private static void awaitStatus(String name, String expected) {
+        await("environment " + name + " " + expected).atMost(ENVIRONMENT_TIMEOUT).pollInterval(Duration.ofSeconds(3))
                 .until(() -> given().when().get("/environments/" + name)
                         .then().statusCode(200).extract().<String>path("Environment.Status"), status -> {
-                            if ("CREATE_FAILED".equals(status) || "UNAVAILABLE".equals(status)) {
+                            if (!expected.equals(status)
+                                    && List.of("CREATE_FAILED", "UPDATE_FAILED", "UNAVAILABLE").contains(status)) {
                                 throw new AssertionError("environment " + name + " is " + status);
                             }
-                            return "AVAILABLE".equals(status);
+                            return expected.equals(status);
                         });
+    }
+
+    /** Waits for the environment to be AVAILABLE and returns its webserver URL. */
+    private static String awaitAvailable(String name) {
+        awaitStatus(name, "AVAILABLE");
         return given().when().get("/environments/" + name)
                 .then().statusCode(200).extract().path("Environment.WebserverUrl");
     }
