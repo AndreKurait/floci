@@ -85,6 +85,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RDS runtime",
                 "Redshift zero-ETL consumer",
                 "S3 key paths",
+                "S3 replication",
                 "S3 version history",
                 "SQS pollers",
                 "SageMaker runtime",
@@ -120,6 +121,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RDS proxy",
                 "RabbitMQ",
                 "Redshift zero-ETL consumer",
+                "S3 replication",
                 "S3 server access logs",
                 "Step Functions execution logs")),
                 names(shutdownHooks, ShutdownHook::shutdownHookName));

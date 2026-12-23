@@ -505,6 +505,13 @@ public class S3Service implements Resettable, ResourceProvider {
     @Inject
     Instance<SnsKeyAuthorizer> snsKeyAuthorizers;
 
+    /**
+     * Copies the versions the replication rules of their bucket match. Absent in the package-private test
+     * constructors, where they stay {@link S3Replication#PENDING}.
+     */
+    @Inject
+    Instance<S3Replication> replications;
+
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
                      SqsService sqsService, SnsService snsService,
                      Instance<LambdaService> lambdaServiceProvider, EventBridgeService eventBridgeService,
@@ -1785,24 +1792,9 @@ public class S3Service implements Resettable, ResourceProvider {
         if (bucket.isVersioningEnabled()) {
             String versionId = UUID.randomUUID().toString();
             object.setVersionId(versionId);
-            object.setLatest(true);
             // Doubles as this object's dataGeneration token (see the field's javadoc on
             // S3Object) - reusing versionId needs no extra random value.
             object.setDataGeneration(versionId);
-
-            // Preserve the current null version before replacing its canonical body.
-            String latestKey = objectKey(bucketName, key);
-            S3Object nullVersionToArchive = null;
-            S3Object previous = resolveObjectForAccount(bucketOwnerAccount, latestKey).orElse(null);
-            if (previous != null) {
-                S3Object prev = previous;
-                if (prev.getVersionId() == null && !prev.isDeleteMarker()) {
-                    // Preserve the current null body before the canonical file is replaced. Its
-                    // metadata is copied and published only after the replacement body succeeds,
-                    // so a failed PUT cannot demote or duplicate the still-current null version.
-                    nullVersionToArchive = copyObject(prev);
-                }
-            }
 
             // Apply lock fields from request or bucket default
             applyObjectLock(object, bucket,
@@ -1810,56 +1802,11 @@ public class S3Service implements Resettable, ResourceProvider {
                     effectiveOptions.getRetainUntilDate(),
                     effectiveOptions.getLegalHoldStatus());
 
-            // Write the body before publishing metadata: getObject's optimistic read (see
-            // getLatestObject) relies on a generation only ever becoming visible in objectStore
-            // once its file is fully on disk, or a reader could see the new dataGeneration and
-            // still read the previous write's bytes underneath it. Write the fresh, not-yet-
-            // referenced versioned file first and the shared canonical file last: if the
-            // versioned write fails, the canonical file - which unlocked GETs already associate
-            // with the still-unpublished previous generation - is never touched, so a concurrent
-            // GET can't observe corrupted "latest" bytes paired with the old metadata.
-            S3Object priorNullHistory = nullVersionToArchive != null
-                    ? resolveObjectForAccount(bucketOwnerAccount, versionedKey(bucketName, key, "null"))
-                            .map(S3Service::copyObject).orElse(null)
-                    : null;
-            boolean archived = false;
-            try {
-                if (nullVersionToArchive != null) {
-                    archiveCurrentFile(bucketOwnerAccount, bucketName, key);
-                    archived = true;
-                }
-                if (body instanceof AssembledBody assembled) {
-                    Path versionedPath = resolveVersionedPath(bucketOwnerAccount, bucketName, key, versionId);
-                    moveIntoPlace(assembled.file(), versionedPath);
-                    linkIntoPlace(versionedPath, resolveObjectPath(bucketOwnerAccount, bucketName, key));
-                } else {
-                    writeVersionedFile(bucketOwnerAccount, bucketName, key, versionId, data);
-                    writeFile(bucketOwnerAccount, bucketName, key, data);
-                }
-                if (previous != null && (previous.getVersionId() != null || previous.isDeleteMarker())) {
-                    previous.setLatest(false);
-                    putObjectForAccount(bucketOwnerAccount,
-                            versionedKey(bucketName, key, storedVersionId(previous)), previous);
-                }
-                if (nullVersionToArchive != null) {
-                    nullVersionToArchive.setLatest(false);
-                    putObjectForAccount(bucketOwnerAccount,
-                            versionedKey(bucketName, key, "null"), nullVersionToArchive);
-                }
-                // Release the cached payload before publishing: once objectStore.put makes this
-                // instance visible to other threads, a concurrent getObject can hold a reference to
-                // it (copyObject reads getData() without any lock) and race this null-out otherwise.
-                object.setData(null);
-                // Store versioned copy and update latest pointer
-                putObjectForAccount(bucketOwnerAccount, versionedKey(bucketName, key, versionId), object);
-                putObjectForAccount(bucketOwnerAccount, latestKey, object);
-            } catch (RuntimeException e) {
-                if (archived) {
-                    restoreNullAfterFailedWrite(bucketOwnerAccount, bucketName, key,
-                            previous, priorNullHistory, versionId, e);
-                }
-                throw e;
+            if (!S3ReplicationConfiguration.stored(bucket.getReplicationConfiguration()).rulesFor(object).isEmpty()) {
+                object.setReplicationStatus(S3Replication.PENDING);
             }
+            publishVersion(bucketOwnerAccount, bucketName, key, object, data,
+                    body instanceof AssembledBody assembled ? assembled.file() : null);
             LOG.debugv("Put versioned object: {0}/{1} v={2} ({3} bytes)", bucketName, key, versionId, body.size());
         } else {
             S3Object prev = resolveObjectForAccount(
@@ -1913,6 +1860,80 @@ public class S3Service implements Resettable, ResourceProvider {
             LOG.debugv("Put object: {0}/{1} ({2} bytes)", bucketName, key, body.size());
         }
         return object;
+    }
+
+    /**
+     * Makes {@code object}, which has its version ID, the current version of its key in a versioned bucket, with
+     * {@code file} as its body, or {@code data} where that is null. The caller holds the bucket monitor.
+     */
+    private void publishVersion(String bucketOwnerAccount, String bucketName, String key, S3Object object,
+                                byte[] data, Path file) {
+        String versionId = object.getVersionId();
+        object.setLatest(true);
+        // Preserve the current null version before replacing its canonical body.
+        String latestKey = objectKey(bucketName, key);
+        S3Object nullVersionToArchive = null;
+        S3Object previous = resolveObjectForAccount(bucketOwnerAccount, latestKey).orElse(null);
+        if (previous != null) {
+            S3Object prev = previous;
+            if (prev.getVersionId() == null && !prev.isDeleteMarker()) {
+                // Preserve the current null body before the canonical file is replaced. Its
+                // metadata is copied and published only after the replacement body succeeds,
+                // so a failed PUT cannot demote or duplicate the still-current null version.
+                nullVersionToArchive = copyObject(prev);
+            }
+        }
+
+        // Write the body before publishing metadata: getObject's optimistic read (see
+        // getLatestObject) relies on a generation only ever becoming visible in objectStore
+        // once its file is fully on disk, or a reader could see the new dataGeneration and
+        // still read the previous write's bytes underneath it. Write the fresh, not-yet-
+        // referenced versioned file first and the shared canonical file last: if the
+        // versioned write fails, the canonical file - which unlocked GETs already associate
+        // with the still-unpublished previous generation - is never touched, so a concurrent
+        // GET can't observe corrupted "latest" bytes paired with the old metadata.
+        S3Object priorNullHistory = nullVersionToArchive != null
+                ? resolveObjectForAccount(bucketOwnerAccount, versionedKey(bucketName, key, "null"))
+                        .map(S3Service::copyObject).orElse(null)
+                : null;
+        boolean archived = false;
+        try {
+            if (nullVersionToArchive != null) {
+                archiveCurrentFile(bucketOwnerAccount, bucketName, key);
+                archived = true;
+            }
+            if (file != null) {
+                Path versionedPath = resolveVersionedPath(bucketOwnerAccount, bucketName, key, versionId);
+                moveIntoPlace(file, versionedPath);
+                linkIntoPlace(versionedPath, resolveObjectPath(bucketOwnerAccount, bucketName, key));
+            } else {
+                writeVersionedFile(bucketOwnerAccount, bucketName, key, versionId, data);
+                writeFile(bucketOwnerAccount, bucketName, key, data);
+            }
+            if (previous != null && (previous.getVersionId() != null || previous.isDeleteMarker())) {
+                previous.setLatest(false);
+                putObjectForAccount(bucketOwnerAccount,
+                        versionedKey(bucketName, key, storedVersionId(previous)), previous);
+            }
+            if (nullVersionToArchive != null) {
+                nullVersionToArchive.setLatest(false);
+                putObjectForAccount(bucketOwnerAccount,
+                        versionedKey(bucketName, key, "null"), nullVersionToArchive);
+            }
+            // Release the cached payload before publishing: once objectStore.put makes this
+            // instance visible to other threads, a concurrent getObject can hold a reference to
+            // it (copyObject reads getData() without any lock) and race this null-out otherwise.
+            object.setData(null);
+            // Store versioned copy and update latest pointer
+            putObjectForAccount(bucketOwnerAccount, versionedKey(bucketName, key, versionId), object);
+            putObjectForAccount(bucketOwnerAccount, latestKey, object);
+        } catch (RuntimeException e) {
+            if (archived) {
+                restoreNullAfterFailedWrite(bucketOwnerAccount, bucketName, key,
+                        previous, priorNullHistory, versionId, e);
+            }
+            throw e;
+        }
     }
 
     private S3KmsEncryption kms() {
@@ -3834,42 +3855,18 @@ public class S3Service implements Resettable, ResourceProvider {
     private S3Object deleteObjectLocked(Bucket bucket, String bucketName, String key,
                                         String versionId, boolean bypassGovernance, String removalEvent) {
         if (bucket.isVersioningEnabled() && versionId == null) {
-            // A delete marker preserves the previous version, including its lock settings.
-            S3Object previous = objectStore.get(objectKey(bucketName, key)).orElse(null);
-            boolean preservesNull = previous != null && !previous.isDeleteMarker()
-                    && previous.getVersionId() == null;
-            S3Object priorNullHistory = preservesNull
-                    ? objectStore.get(versionedKey(bucketName, key, "null")).map(S3Service::copyObject).orElse(null)
-                    : null;
             S3Object deleteMarker = new S3Object(bucketName, key, new byte[0], null);
             String markerId = UUID.randomUUID().toString();
             deleteMarker.setVersionId(markerId);
             deleteMarker.setDeleteMarker(true);
-            deleteMarker.setLatest(true);
             deleteMarker.setEventSequencer(nextEventSequencer());
-
-            boolean archived = false;
-            try {
-                if (preservesNull) {
-                    archiveCurrentFile(ownerId(), bucketName, key);
-                    archived = true;
-                    S3Object archivedNull = copyObject(previous);
-                    archivedNull.setLatest(false);
-                    objectStore.put(versionedKey(bucketName, key, "null"), archivedNull);
-                } else if (previous != null && (previous.getVersionId() != null || previous.isDeleteMarker())) {
-                    previous.setLatest(false);
-                    objectStore.put(versionedKey(bucketName, key, storedVersionId(previous)), previous);
-                }
-                objectStore.put(versionedKey(bucketName, key, markerId), deleteMarker);
-                objectStore.put(objectKey(bucketName, key), deleteMarker);
-            } catch (RuntimeException e) {
-                if (archived) {
-                    restoreNullAfterFailedWrite(ownerId(), bucketName, key,
-                            previous, priorNullHistory, markerId, e);
-                }
-                throw e;
+            // "if Amazon S3 deletes an object due to a lifecycle action, the delete marker is not replicated to the
+            // destination buckets" (S3 user guide, "What does Amazon S3 replicate?").
+            if (OBJECT_REMOVED_EVENT.equals(removalEvent) && !S3ReplicationConfiguration
+                    .stored(bucket.getReplicationConfiguration()).rulesForDeleteMarker(key).isEmpty()) {
+                deleteMarker.setReplicationStatus(S3Replication.PENDING);
             }
-            deleteFile(bucketName, key);
+            publishDeleteMarker(bucketName, key, deleteMarker);
             LOG.debugv("Created delete marker: {0}/{1} v={2}", bucketName, key, markerId);
             fireNotifications(bucketName, key, removalEvent + ":DeleteMarkerCreated", deleteMarker);
             return deleteMarker;
@@ -3978,6 +3975,43 @@ public class S3Service implements Resettable, ResourceProvider {
             fireNotifications(bucketName, key, removalEvent + ":Delete", null);
             return null;
         }
+    }
+
+    /**
+     * Makes {@code deleteMarker}, which has its version ID, the current version of its key in a versioned bucket of
+     * the current account. The caller holds the bucket monitor.
+     */
+    private void publishDeleteMarker(String bucketName, String key, S3Object deleteMarker) {
+        deleteMarker.setLatest(true);
+        // A delete marker preserves the previous version, including its lock settings.
+        S3Object previous = objectStore.get(objectKey(bucketName, key)).orElse(null);
+        boolean preservesNull = previous != null && !previous.isDeleteMarker()
+                && previous.getVersionId() == null;
+        S3Object priorNullHistory = preservesNull
+                ? objectStore.get(versionedKey(bucketName, key, "null")).map(S3Service::copyObject).orElse(null)
+                : null;
+        boolean archived = false;
+        try {
+            if (preservesNull) {
+                archiveCurrentFile(ownerId(), bucketName, key);
+                archived = true;
+                S3Object archivedNull = copyObject(previous);
+                archivedNull.setLatest(false);
+                objectStore.put(versionedKey(bucketName, key, "null"), archivedNull);
+            } else if (previous != null && (previous.getVersionId() != null || previous.isDeleteMarker())) {
+                previous.setLatest(false);
+                objectStore.put(versionedKey(bucketName, key, storedVersionId(previous)), previous);
+            }
+            objectStore.put(versionedKey(bucketName, key, deleteMarker.getVersionId()), deleteMarker);
+            objectStore.put(objectKey(bucketName, key), deleteMarker);
+        } catch (RuntimeException e) {
+            if (archived) {
+                restoreNullAfterFailedWrite(ownerId(), bucketName, key,
+                        previous, priorNullHistory, deleteMarker.getVersionId(), e);
+            }
+            throw e;
+        }
+        deleteFile(bucketName, key);
     }
 
     /**
@@ -4974,6 +5008,7 @@ public class S3Service implements Resettable, ResourceProvider {
             tagged.setTags(TagCommits.with(null, tags));
             TagCommits.commit(() -> putObjectMetadataForAccount(ownedObject.account(), bucketName, key, tagged),
                     previous, tagged::setTags);
+            replicateChange(ownedObject.account(), bucket, tagged, S3Replication.Change.TAGS);
             LOG.debugv("{0} tags of object: {1}/{2} version {3}", method, bucketName, key, obj.getVersionId());
             sequencer = nextEventSequencer();
         }
@@ -6412,6 +6447,7 @@ public class S3Service implements Resettable, ResourceProvider {
             obj.setRetainUntilDate(retainUntil);
             obj.setRetentionModifiedAt(Instant.now());
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
+            replicateChange(ownedObject.account(), bucket, obj, S3Replication.Change.RETENTION);
             LOG.debugv("Set retention on {0}/{1}: mode={2}, until={3}", bucketName, key, mode, retainUntil);
         }
     }
@@ -6445,6 +6481,7 @@ public class S3Service implements Resettable, ResourceProvider {
             obj.setLegalHoldStatus(status);
             obj.setLegalHoldModifiedAt(Instant.now());
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
+            replicateChange(ownedObject.account(), bucket, obj, S3Replication.Change.LEGAL_HOLD);
             LOG.debugv("Set legal hold on {0}/{1}: {2}", bucketName, key, status);
         }
     }
@@ -8512,7 +8549,8 @@ public class S3Service implements Resettable, ResourceProvider {
     /**
      * Decides which lifecycle actions are due on one key. A noncurrent version has been noncurrent
      * since its successor, the next newer version, was created. Versions under Object Lock
-     * retention or a legal hold are never planned for deletion.
+     * retention or a legal hold are never planned for deletion, nor is anything planned for versions
+     * that still have to be replicated.
      *
      * <p>A key with no plain-key entry has only noncurrent versions. The newest of them stopped
      * being current when its successor was deleted, a time Floci does not record, so it is not
@@ -8530,7 +8568,7 @@ public class S3Service implements Resettable, ResourceProvider {
         Instant successorCreated = current == null ? null : current.getLastModified();
         for (int newer = 0; newer < noncurrent.size(); newer++) {
             S3Object version = noncurrent.get(newer);
-            if (successorCreated != null && !lockedAgainstDeletion(version)
+            if (successorCreated != null && !awaitsReplication(version) && !lockedAgainstDeletion(version)
                     && lifecycle.expiresNoncurrentVersion(key, version.getTags(), version.getSize(),
                             successorCreated, newer, now)) {
                 deletions.add(storedVersionId(version));
@@ -8541,7 +8579,7 @@ public class S3Service implements Resettable, ResourceProvider {
             return new LifecyclePlan(deletions, false);
         }
         if (current.isDeleteMarker()) {
-            if (noncurrent.isEmpty()
+            if (noncurrent.isEmpty() && !awaitsReplication(current)
                     && lifecycle.removesExpiredObjectDeleteMarker(key, current.getLastModified(), now)) {
                 deletions.add(storedVersionId(current));
             }
@@ -8549,7 +8587,18 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         S3LifecycleConfiguration.Expiry expiry = lifecycle.currentVersionExpiry(
                 key, current.getTags(), current.getSize(), current.getLastModified());
-        return new LifecyclePlan(deletions, expiry != null && !now.isBefore(expiry.date()));
+        return new LifecyclePlan(deletions,
+                expiry != null && !now.isBefore(expiry.date()) && !awaitsReplication(current));
+    }
+
+    /**
+     * Whether replication holds back lifecycle actions on {@code version}: "S3 Lifecycle blocks expiration and
+     * transition actions on objects with PENDING or FAILED replication status" (S3 user guide, "Getting replication
+     * status information").
+     */
+    private static boolean awaitsReplication(S3Object version) {
+        return S3Replication.PENDING.equals(version.getReplicationStatus())
+                || S3Replication.FAILED.equals(version.getReplicationStatus());
     }
 
     private boolean lockedAgainstDeletion(S3Object version) {
@@ -8663,6 +8712,7 @@ public class S3Service implements Resettable, ResourceProvider {
             rejectPublicAclWhenBlocked(bucketName, newAcl);
             obj.setAcl(newAcl);
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
+            replicateChange(ownedObject.account(), bucket, obj, S3Replication.Change.ACL);
         }
     }
 
@@ -9146,6 +9196,249 @@ public class S3Service implements Resettable, ResourceProvider {
 
     public void deleteBucketReplication(String bucketName) {
         mutateBucket(bucketName, bucket -> bucket.setReplicationConfiguration(null));
+    }
+
+    // --- What S3Replication reads and writes. It never holds two bucket monitors at once. ---
+
+    /** A version of {@code bucket}, which the caller keeps with the bucket it is in. */
+    record BucketVersion(S3OwnedBucket bucket, S3Object version) { }
+
+    /** The versions whose replication had not ended when Floci stopped, in the order they were written. */
+    List<BucketVersion> pendingReplications() {
+        Map<String, S3OwnedBucket> sources = new HashMap<>();
+        AccountAwareStorageBackend.entriesOnceInEveryAccount(bucketStore, ownerId(), name -> true).forEach(entry ->
+                sources.put(entry.accountId() + "/" + entry.key(), ownedBucket(entry.accountId(), entry.value())));
+        sources.values().removeIf(source -> source.bucket().getReplicationConfiguration() == null);
+        if (sources.isEmpty()) {
+            return List.of();
+        }
+        List<BucketVersion> pending = new ArrayList<>();
+        AccountAwareStorageBackend.entriesOnceInEveryAccount(objectStore, ownerId(), key -> true).forEach(entry -> {
+            S3Object version = entry.value();
+            S3OwnedBucket source = sources.get(entry.accountId() + "/" + version.getBucketName());
+            // The current version is stored under its own key and once more under the object's.
+            if (source != null && S3Replication.PENDING.equals(version.getReplicationStatus())
+                    && entry.key().equals(versionedKey(source.name(), version.getKey(), storedVersionId(version)))) {
+                pending.add(new BucketVersion(source, version));
+            }
+        });
+        pending.sort(Comparator.comparing(BucketVersion::version, WRITE_ORDER));
+        return pending;
+    }
+
+    /** The version of {@code bucket} as it is now, or empty when it, or the bucket, was deleted. */
+    Optional<S3Object> storedVersion(S3OwnedBucket bucket, String key, String versionId) {
+        synchronized (bucket.bucket()) {
+            return isStored(bucket)
+                    ? resolveObjectForAccount(bucket.account(), versionedKey(bucket.name(), key, versionId))
+                            .map(S3Service::copyObject)
+                    : Optional.empty();
+        }
+    }
+
+    /** Records how the replication of a version ended, unless the version was deleted meanwhile. */
+    void setReplicationStatus(S3OwnedBucket source, String key, String versionId, String status) {
+        synchronized (source.bucket()) {
+            if (!isStored(source)) {
+                return;
+            }
+            // Both entries of a current version are written, as putObjectMetadataForAccount does for objects.
+            for (String storeKey : List.of(versionedKey(source.name(), key, versionId), objectKey(source.name(), key))) {
+                resolveObjectForAccount(source.account(), storeKey)
+                        .filter(version -> versionId.equals(version.getVersionId()))
+                        .ifPresent(version -> {
+                            version.setReplicationStatus(status);
+                            putObjectForAccount(source.account(), storeKey, version);
+                        });
+            }
+        }
+    }
+
+    /** Replicates a change to {@code version}, if it was replicated. The caller holds the bucket monitor. */
+    private void replicateChange(String account, Bucket bucket, S3Object version, S3Replication.Change change) {
+        String status = version.getReplicationStatus();
+        if (replications == null || !S3Replication.PENDING.equals(status) && !S3Replication.COMPLETED.equals(status)
+                || S3ReplicationConfiguration.stored(bucket.getReplicationConfiguration())
+                        .rulesForChange(version).isEmpty()) {
+            return;
+        }
+        S3OwnedBucket source = ownedBucket(account, bucket);
+        setReplicationStatus(source, version.getKey(), version.getVersionId(), S3Replication.PENDING);
+        replications.get().replicateChange(source, version, change);
+    }
+
+    /**
+     * Gives the replica of a version in {@code destination} the {@code changed} parts of {@code replica}, the replica
+     * as it would be written now. Its retention is never shortened or removed. False where the bucket has none.
+     */
+    boolean updateReplica(S3OwnedBucket destination, S3Object replica, Set<S3Replication.Change> changed) {
+        String key = replica.getKey();
+        String versionId = replica.getVersionId();
+        synchronized (destination.bucket()) {
+            requireReplicaBucket(destination);
+            S3Object stored = resolveObjectForAccount(destination.account(),
+                    versionedKey(destination.name(), key, versionId)).orElse(null);
+            if (stored == null) {
+                return false;
+            }
+            if (changed.contains(S3Replication.Change.TAGS)) {
+                stored.setTags(TagCommits.with(null, replica.getTags()));
+            }
+            if (changed.contains(S3Replication.Change.ACL)) {
+                requireReplicaAcl(destination, replica);
+                stored.setAcl(replica.getAcl());
+            }
+            putObjectMetadataForAccount(destination.account(), destination.name(), key, stored);
+            Instant retainUntil = replica.getRetainUntilDate();
+            if (changed.contains(S3Replication.Change.RETENTION) && retainUntil != null
+                    && (stored.getRetainUntilDate() == null || !retainUntil.isBefore(stored.getRetainUntilDate()))) {
+                replicateLock("DstPutRetentionNotPermitted", () -> putObjectRetention(destination.name(), key,
+                        versionId, replica.getObjectLockMode(), retainUntil, false));
+            }
+            if (changed.contains(S3Replication.Change.LEGAL_HOLD) && replica.getLegalHoldStatus() != null) {
+                replicateLock("DstPutLegalHoldNotPermitted", () -> putObjectLegalHold(destination.name(), key,
+                        versionId, replica.getLegalHoldStatus()));
+            }
+            return true;
+        }
+    }
+
+    private static void replicateLock(String reason, Runnable change) {
+        try {
+            change.run();
+        } catch (AwsException e) {
+            throw new S3ReplicationFailure(reason, e.getMessage());
+        }
+    }
+
+    /**
+     * Stores {@code replica} in {@code destination} with the body of {@code version}, the version of {@code source} it
+     * is the replica of. {@code reencryption} turns that body into the replica's as they are stored, null where they
+     * are the same. A version the destination has already stays as it is.
+     */
+    void storeReplica(S3OwnedBucket source, S3Object version, S3OwnedBucket destination, S3Object replica,
+                      UnaryOperator<InputStream> reencryption) {
+        String key = version.getKey();
+        String versionId = version.getVersionId();
+        byte[] data = null;
+        Path file = null;
+        try {
+            if (inMemory) {
+                data = readVersionedFile(source.account(), source.name(), key, versionId);
+                if (data == null) {
+                    throw new S3ReplicationFailure("SrcObjectNotEligible", "The version was deleted");
+                }
+                if (reencryption != null) {
+                    try (InputStream body = reencryption.apply(new ByteArrayInputStream(data))) {
+                        data = body.readAllBytes();
+                    }
+                }
+            } else {
+                file = pinFile(resolveVersionedPathForRead(source.account(), source.name(), key, versionId));
+                if (Files.size(file) != S3KmsEncryption.storedSize(version.getSize(), version.getKmsEnvelope())) {
+                    throw new S3ReplicationFailure("SrcObjectNotEligible", "The stored body does not match its size");
+                }
+                if (reencryption != null) {
+                    Path pinned = file;
+                    try (InputStream body = reencryption.apply(Files.newInputStream(pinned))) {
+                        file = stageBody(body);
+                    } finally {
+                        deleteQuietly(pinned, "pinned body of a version to replicate");
+                    }
+                }
+            }
+            if (!publishReplica(destination, replica, data, file)) {
+                return;
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to read a version to replicate", e);
+        } finally {
+            if (file != null) {
+                deleteQuietly(file, "body of a replica that was not stored");
+            }
+        }
+        LOG.debugv("Replicated {0}/{1} v={2} to {3}", source.name(), key, versionId, destination.name());
+        fireNotifications(destination.name(), key, "ObjectCreated:Put", replica);
+    }
+
+    /** False where {@code destination} has the version already. */
+    private boolean publishReplica(S3OwnedBucket destination, S3Object replica, byte[] data, Path file) {
+        String account = destination.account();
+        String bucketName = destination.name();
+        String key = replica.getKey();
+        synchronized (destination.bucket()) {
+            requireReplicaBucket(destination);
+            requireReplicaAcl(destination, replica);
+            if (replica.getSseCustomerAlgorithm() != null && blocksSseCustomerEncryption(destination.bucket())) {
+                throw new S3ReplicationFailure("DstPutObjectNotPermitted",
+                        "The destination bucket blocks server-side encryption with customer-provided keys");
+            }
+            String historyKey = versionedKey(bucketName, key, replica.getVersionId());
+            if (resolveObjectForAccount(account, historyKey).isPresent()) {
+                return false;
+            }
+            applyObjectLock(replica, destination.bucket(), replica.getObjectLockMode(), replica.getRetainUntilDate(),
+                    replica.getLegalHoldStatus());
+            if (isNewestIn(destination, replica)) {
+                publishVersion(account, bucketName, key, replica, data, file);
+                return true;
+            }
+            replica.setLatest(false);
+            if (file != null) {
+                moveIntoPlace(file, resolveVersionedPath(account, bucketName, key, replica.getVersionId()));
+            } else {
+                writeVersionedFile(account, bucketName, key, replica.getVersionId(), data);
+            }
+            putObjectForAccount(account, historyKey, replica);
+            return true;
+        }
+    }
+
+    /** Stores {@code marker}, the replica of a delete marker, in {@code destination}, unless it has it already. */
+    void storeReplicaDeleteMarker(S3OwnedBucket destination, S3Object marker) {
+        String key = marker.getKey();
+        synchronized (destination.bucket()) {
+            requireReplicaBucket(destination);
+            String historyKey = versionedKey(destination.name(), key, marker.getVersionId());
+            if (objectStore.get(historyKey).isPresent()) {
+                return;
+            }
+            if (isNewestIn(destination, marker)) {
+                publishDeleteMarker(destination.name(), key, marker);
+            } else {
+                marker.setLatest(false);
+                objectStore.put(historyKey, marker);
+            }
+        }
+        fireNotifications(destination.name(), key, OBJECT_REMOVED_EVENT + ":DeleteMarkerCreated", marker);
+    }
+
+    /** Whether a replica, which keeps the time its version was written, is the current version where it goes. */
+    private boolean isNewestIn(S3OwnedBucket destination, S3Object replica) {
+        return resolveObjectForAccount(destination.account(), objectKey(destination.name(), replica.getKey()))
+                .filter(current -> WRITE_ORDER.compare(current, replica) > 0).isEmpty();
+    }
+
+    private void requireReplicaBucket(S3OwnedBucket destination) {
+        if (!isStored(destination)) {
+            throw new S3ReplicationFailure("DstBucketNotFound", "The destination bucket was deleted");
+        }
+        if (!destination.bucket().isVersioningEnabled()) {
+            throw new S3ReplicationFailure("DstBucketUnversioned", "The destination bucket has versioning suspended");
+        }
+    }
+
+    private void requireReplicaAcl(S3OwnedBucket destination, S3Object replica) {
+        if (replica.getAcl() != null && S3AclPublicAccessEvaluator.aclIsPublic(replica.getAcl())
+                && blockPublicAccessFor(destination.bucket(), destination.account()).blockPublicAcls()) {
+            throw new S3ReplicationFailure("DstPutAclNotPermitted", "BlockPublicAcls refuses the object's public ACL");
+        }
+    }
+
+    /** Whether {@code bucket} is still the record its account has, and not one deleted since. */
+    private boolean isStored(S3OwnedBucket bucket) {
+        return AccountAwareStorageBackend.readInAccount(bucketStore, bucket.account(), bucket.name())
+                .orElse(null) == bucket.bucket();
     }
 
     /**
@@ -9779,7 +10072,7 @@ public class S3Service implements Resettable, ResourceProvider {
      * request for a KMS-encrypted object into a bucket with S3 Bucket Keys enabled, your object level operation will
      * automatically use S3 Bucket Keys unless you disable the keys in the request header").
      */
-    private static boolean usesBucketKey(Bucket bucket, S3ObjectEncryption encryption, Boolean requested) {
+    static boolean usesBucketKey(Bucket bucket, S3ObjectEncryption encryption, Boolean requested) {
         return usesBucketKey(bucket, new ObjectEncryption(encryption.algorithm(), encryption.kmsKeyId()), requested);
     }
 
@@ -9938,6 +10231,11 @@ public class S3Service implements Resettable, ResourceProvider {
 
     private void fireBucketNotifications(Bucket bucket, String bucketName, String key, String eventName,
                                          S3Object obj, String sequencer) {
+        // Every write that adds a version ends here, once all of its metadata is stored.
+        if (replications != null && obj != null && S3Replication.PENDING.equals(obj.getReplicationStatus())
+                && (eventName.startsWith("ObjectCreated") || eventName.equals("ObjectRemoved:DeleteMarkerCreated"))) {
+            replications.get().replicate(ownedBucket(getBucketOwnerAccountId(bucketName), bucket), obj);
+        }
         if (s3UpdatedEvent != null && eventName.startsWith("ObjectCreated")) {
             s3UpdatedEvent.fire(new S3ObjectUpdatedEvent(bucketName, key));
         }

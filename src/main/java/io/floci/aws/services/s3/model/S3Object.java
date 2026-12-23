@@ -92,6 +92,13 @@ public class S3Object {
     // dataGeneration, this is persisted because version promotion needs the order after restart.
     private String eventSequencer;
 
+    /**
+     * {@code PENDING}, {@code COMPLETED} or {@code FAILED} for a version a replication rule of its bucket matched when
+     * it was written, {@code REPLICA} for one S3 replication wrote, null for any other.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String replicationStatus;
+
     public S3Object() {
         this.metadata = new HashMap<>();
         this.storageClass = "STANDARD";
@@ -166,6 +173,7 @@ public class S3Object {
         this.uploadingAccountId = source.uploadingAccountId;
         this.dataGeneration = source.dataGeneration;
         this.eventSequencer = source.eventSequencer;
+        this.replicationStatus = source.replicationStatus;
     }
 
     public String getBucketName() { return bucketName; }
@@ -283,6 +291,9 @@ public class S3Object {
 
     public String getEventSequencer() { return eventSequencer; }
     public void setEventSequencer(String eventSequencer) { this.eventSequencer = eventSequencer; }
+
+    public String getReplicationStatus() { return replicationStatus; }
+    public void setReplicationStatus(String replicationStatus) { this.replicationStatus = replicationStatus; }
 
     public static String computeETag(byte[] data) {
         return "\"" + Digests.md5Hex(data) + "\"";

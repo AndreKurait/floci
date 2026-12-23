@@ -65,9 +65,9 @@ import java.util.regex.Pattern;
  * ListBucketMetricsConfigurations to answer, and no metrics are published from them. An update removes the
  * ones the previous template declared by an id the new one drops.
  *
- * <p>{@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations}, {@code InventoryConfigurations} and
- * {@code ReplicationConfiguration} are stored for S3's own calls to answer; no report is written, no object is archived
- * and none is replicated. An update handles the lists as it does the metrics, and removes a dropped replication.
+ * <p>{@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations} and {@code InventoryConfigurations} are
+ * stored for S3's own calls to answer; no report is written and no object is archived. An update handles the lists as
+ * it does the metrics, and removes a dropped {@code ReplicationConfiguration}, by which S3 replicates objects.
  * The replication's {@code Role} is one the stack has to be allowed to pass to S3 ({@link CfnRolePass}).
  * {@code AbacStatus} goes back to {@code Disabled} when an update drops it.
  *

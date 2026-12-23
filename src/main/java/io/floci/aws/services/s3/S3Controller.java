@@ -3651,6 +3651,9 @@ public class S3Controller {
         if (obj.getStorageClass() != null) {
             resp.header("x-amz-storage-class", obj.getStorageClass());
         }
+        if (obj.getReplicationStatus() != null) {
+            resp.header("x-amz-replication-status", obj.getReplicationStatus());
+        }
         S3Service.RestoreStatus restore = s3Service.restoreStatus(obj);
         if (restore != null) {
             String header = "ongoing-request=\"" + restore.inProgress() + "\"";
