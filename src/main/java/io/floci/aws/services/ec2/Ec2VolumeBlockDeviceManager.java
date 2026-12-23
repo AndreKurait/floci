@@ -89,7 +89,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     private volatile Boolean dockerAvailableCached;
     private volatile long dockerAvailableCheckNanos;
-    /** Whether the first helper container this process found was checked against the configured image. */
+    /** Whether the helper container is this process's own, or one it found and checked against the configured image. */
     private boolean helperImageChecked;
 
     @Inject
@@ -458,6 +458,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     private static final String VERIFY_MOUNT_SCRIPT = VERIFY_RAW_SCRIPT + VERIFY_LOOP_SCRIPT;
 
+    // The first word of losetup -f alone: util-linux from 2.40 on prints "/dev/loop8 (lost)" for a device that has no node
+    // here, as one that the host made after the helper had got its nodes.
     private static final String PREPARE_MOUNT_SCRIPT = """
             raw="$1"
             for tool in truncate stat losetup blkid mkfs.ext4; do command -v "$tool" >/dev/null; done
@@ -483,7 +485,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             fi
             loops=$(losetup -j "$raw" | cut -d: -f1)
             if [ -z "$loops" ]; then
-                loop=$(losetup -f)
+                loop=$(losetup -f | cut -d' ' -f1)
                 [ -b "$loop" ] || mknod "$loop" b 7 "${loop#/dev/loop}"
                 losetup "$loop" "$raw"
                 expected="$loop"
@@ -1107,7 +1109,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 + "allocated=0\n"
                 + "loop=$(find_loops \"$file\" | head -n1)\n"
                 + "if [ -z \"$loop\" ]; then\n"
-                + "  loop=$(losetup -f 2>/dev/null)\n"
+                // As in PREPARE_MOUNT_SCRIPT.
+                + "  loop=$(losetup -f 2>/dev/null | cut -d' ' -f1)\n"
                 + "  if [ -n \"$loop\" ]; then\n"
                 + "    minor=$(echo \"$loop\" | sed 's/[^0-9]*//g')\n"
                 + "    if [ -n \"$minor\" ] && [ ! -b \"$loop\" ]; then\n"
@@ -1362,7 +1365,10 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             }
 
             ContainerSpec spec = builder.build();
-            return lifecycleManager.createAndStart(spec).containerId();
+            String created = lifecycleManager.createAndStart(spec).containerId();
+            // Docker may name its image by id. Taken for a leftover, it would be removed under the volumes it prepares.
+            helperImageChecked = true;
+            return created;
         } catch (Exception e) {
             LOG.warnv("Failed to create and start EC2 volume helper container {0}: {1}", helperName, e.getMessage());
             return null;
