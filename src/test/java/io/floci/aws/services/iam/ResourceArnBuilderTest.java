@@ -12,6 +12,7 @@ import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -1767,6 +1768,31 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(new RequestChecks.Check("sqs:SendMessage", everyQueue, Map.of())),
                 builder.requestChecks("sqs:SendMessageBatch", request.put("QueueUrl", url + "-gone"), "aws",
                         "us-east-1", ACCOUNT, new PassedRoleLookups(null, List.of())));
+    }
+
+    /** IAM forms these ARNs from a URL and a service principal, for a request made for a caller as for a direct one. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            CreateOpenIDConnectProvider, Url, https://idp.example.com/one, oidc-provider/idp.example.com/one
+            CreateServiceLinkedRole, AWSServiceName, autoscaling.amazonaws.com, \
+            role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling
+            """)
+    void aForwardedCreateIsCheckedOnTheResourceItCreates(String operation, String member, String value,
+                                                         String resource) {
+        ResourceArnBuilder builder = reading(stored("sqs", "queue", "none", "none"));
+        PassedRoleLookups roles = new PassedRoleLookups(null, List.of());
+        String arn = "arn:aws:iam::" + ACCOUNT + ":" + resource;
+        ObjectNode body = JacksonConfig.jsonMapper().createObjectNode().put(member, value);
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        form.putSingle(member, value);
+
+        for (List<RequestChecks.Check> checks : List.of(
+                builder.requestChecks("iam:" + operation, body, "aws", "us-east-1", ACCOUNT, roles),
+                builder.requestChecks("iam:" + operation, SentRequest.form(form), "aws", "us-east-1", ACCOUNT, roles),
+                builder.requestChecksOfForm("iam:" + operation, form, "aws", "us-east-1", ACCOUNT, null, roles))) {
+            assertEquals(List.of("iam:" + operation + " " + arn),
+                    checks.stream().map(check -> check.action() + " " + check.resource()).toList());
+        }
     }
 
     /** A builder reading the stored ARNs of a namespace, for every request of that namespace. */

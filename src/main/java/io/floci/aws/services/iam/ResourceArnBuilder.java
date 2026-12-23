@@ -728,8 +728,10 @@ public class ResourceArnBuilder {
             return RequestChecks.of(operation, effectiveRequest, target.partition(), target.region(),
                     target.accountId(), storedResourceArns("lambda"), roles, conditions, spelling);
         }
-        return RequestChecks.of(operation, effectiveRequest, partition, region, accountId,
-                storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles, conditions, spelling);
+        return onDerivedIamResource(operation, SentRequest.json(effectiveRequest), partition, accountId,
+                RequestChecks.of(operation, effectiveRequest, partition, region, accountId,
+                        storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles, conditions,
+                        spelling));
     }
 
     /**
@@ -740,8 +742,33 @@ public class ResourceArnBuilder {
                                                          String partition, String region, String accountId,
                                                          RequestConditionSpelling spelling,
                                                          PassedRoleLookups roles) {
-        return RequestChecks.ofForm(operation, request, partition, region, accountId,
-                storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles, null, spelling);
+        return onDerivedIamResource(operation, request == null ? SentRequest.json(null) : SentRequest.form(request),
+                partition, accountId, RequestChecks.ofForm(operation, request, partition, region, accountId,
+                        storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles, null, spelling));
+    }
+
+    /**
+     * {@code checks} on the resource the request creates, where IAM forms its ARN from something else than a name: a
+     * service-linked role's from the service principal and an OIDC provider's from the URL. The tables have no ARN for
+     * either, and a direct request's is formed the same way ({@link #buildResources}), so that a statement naming the
+     * resource holds for both.
+     */
+    private static List<RequestChecks.Check> onDerivedIamResource(String operation, SentRequest request,
+                                                                  String partition, String accountId,
+                                                                  List<RequestChecks.Check> checks) {
+        Optional<String> created = switch (operation) {
+            case "iam:CreateServiceLinkedRole" -> serviceLinkedRoleArn(request.value("AWSServiceName"),
+                    request.value("CustomSuffix"), accountId, partition);
+            case "iam:CreateOpenIDConnectProvider" -> Optional.ofNullable(request.value("Url"))
+                    .filter(url -> !url.isBlank())
+                    .map(url -> AwsArnUtils.Arn.global(partition, "iam", accountId,
+                            IamResourceType.OIDC_PROVIDER.prefix() + oidcProviderName(url)).toString());
+            default -> Optional.empty();
+        };
+        return created.map(arn -> checks.stream()
+                .map(check -> new RequestChecks.Check(check.action(), arn, check.context(), check.part(),
+                        check.anyOf(), check.unresolved()))
+                .distinct().toList()).orElse(checks);
     }
 
     private static JsonNode resolvedInvocationRequest(String operation, JsonNode request, String partition,
@@ -794,8 +821,10 @@ public class ResourceArnBuilder {
         if (request.form().isEmpty()) {
             return requestChecks(operation, request.body(), partition, region, accountId, conditions, spelling, roles);
         }
-        return RequestChecks.of(operation, request, partition, region, accountId,
-                storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles, conditions, spelling);
+        return onDerivedIamResource(operation, request, partition, accountId,
+                RequestChecks.of(operation, request, partition, region, accountId,
+                        storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles, conditions,
+                        spelling));
     }
 
     /**
@@ -1332,20 +1361,20 @@ public class ResourceArnBuilder {
 
     private List<String> serviceLinkedRoleArn(ContainerRequestContext ctx, String region,
                                               String accountId, String partition) {
-        String serviceName = RequestBodyReader.formField(ctx, "AWSServiceName");
+        return List.of(serviceLinkedRoleArn(RequestBodyReader.formField(ctx, "AWSServiceName"),
+                RequestBodyReader.formField(ctx, "CustomSuffix"), accountId, partition).orElse("*"));
+    }
+
+    private static Optional<String> serviceLinkedRoleArn(String serviceName, String suffix, String accountId,
+                                                         String partition) {
         if (serviceName == null || serviceName.isBlank()) {
-            return List.of("*");
+            return Optional.empty();
         }
-        Optional<String> baseName = ServiceLinkedRoles.roleName(serviceName);
-        if (baseName.isEmpty()) {
-            return List.of("*");
-        }
-        String suffix = RequestBodyReader.formField(ctx, "CustomSuffix");
-        String roleName = baseName.get()
-                + (suffix == null || suffix.isBlank() ? "" : "_" + suffix);
         String path = ServiceLinkedRoles.PATH + ServicePrincipals.canonical(serviceName) + "/";
-        return List.of(AwsArnUtils.Arn.global(partition, "iam", accountId,
-                IamResourceType.ROLE.resource(path, roleName)).toString());
+        return ServiceLinkedRoles.roleName(serviceName)
+                .map(baseName -> baseName + (suffix == null || suffix.isBlank() ? "" : "_" + suffix))
+                .map(roleName -> AwsArnUtils.Arn.global(partition, "iam", accountId,
+                        IamResourceType.ROLE.resource(path, roleName)).toString());
     }
 
     /**
