@@ -1,12 +1,15 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -18,7 +21,9 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * End-to-end check that CloudFormation provisions an AWS::Logs::LogGroup for real (into
@@ -32,6 +37,9 @@ class CloudFormationLogsIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final String LOGS_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/logs/aws4_request";
+
+    @Inject
+    KmsService kms;
 
     @Test
     void createStackProvisionsLogGroupVisibleToCloudWatchLogs() {
@@ -600,12 +608,111 @@ class CloudFormationLogsIntegrationTest {
     }
 
     @Test
+    void aLogGroupsResourcePolicyIsAppliedChangedAndRemovedWithTheTemplate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/policy-" + suffix;
+        String stackName = "cfn-logs-policy-" + suffix;
+        stackAction("CreateStack", stackName, policyTemplate(logGroupName, "logs:PutLogEvents"));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+        List<Map<String, Object>> created = resourcePolicies(logGroupName);
+        assertEquals(1, created.size());
+        assertTrue(((String) created.get(0).get("policyDocument")).contains("logs:PutLogEvents"));
+
+        stackAction("UpdateStack", stackName, policyTemplate(logGroupName, "logs:CreateLogStream"));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        List<Map<String, Object>> changed = resourcePolicies(logGroupName);
+        assertEquals(1, changed.size());
+        assertTrue(((String) changed.get(0).get("policyDocument")).contains("logs:CreateLogStream"));
+
+        stackAction("UpdateStack", stackName, logGroupTemplate(logGroupName, 7));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertEquals(List.of(), resourcePolicies(logGroupName));
+    }
+
+    @Test
+    void aFailedUpdatePutsBackTheLogGroupsResourcePolicyAndRetention() {
+        // Catches: a failed update leaving the policy that decides who may act on the group, and its new
+        // retention, in place after the stack reports the rollback.
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/policy-rollback-" + suffix;
+        String stackName = "cfn-logs-policy-rollback-" + suffix;
+        stackAction("CreateStack", stackName, policyAndRetentionTemplate(logGroupName, "logs:PutLogEvents", 7, ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+        stackAction("UpdateStack", stackName, policyAndRetentionTemplate(logGroupName, "logs:CreateLogStream", 14,
+                ",\"ZFail\":{\"Type\":\"AWS::CloudFormation::Stack\",\"DependsOn\":\"LogGroup\",\"Properties\":{}}"));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
+
+        List<Map<String, Object>> policies = resourcePolicies(logGroupName);
+        assertEquals(1, policies.size());
+        String document = (String) policies.get(0).get("policyDocument");
+        assertTrue(document.contains("logs:PutLogEvents"), document);
+        assertFalse(document.contains("logs:CreateLogStream"), document);
+        assertEquals(7, logGroup(logGroupName).get("retentionInDays"));
+    }
+
+    private static String policyAndRetentionTemplate(String logGroupName, String action, int retentionInDays,
+                                                     String extraResources) {
+        return """
+                {"Resources":{
+                  "LogGroup":{"Type":"AWS::Logs::LogGroup","Properties":{
+                    "LogGroupName":"%s",
+                    "RetentionInDays":%d,
+                    "ResourcePolicyDocument":{"Version":"2012-10-17","Statement":[{
+                      "Effect":"Allow","Principal":{"Service":"delivery.logs.amazonaws.com"},
+                      "Action":["%s"],"Resource":"*"}]}}}%s
+                }}
+                """.formatted(logGroupName, retentionInDays, action, extraResources);
+    }
+
+    private static List<Map<String, Object>> resourcePolicies(String logGroupName) {
+        return given()
+            .config(RestAssured.config().encoderConfig(EncoderConfig.encoderConfig()
+                    .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.TEXT)))
+            .header("Authorization", LOGS_AUTH)
+            .header("X-Amz-Target", "Logs_20140328.DescribeResourcePolicies")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"policyScope\":\"RESOURCE\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().jsonPath()
+            .getList("resourcePolicies.findAll { it.resourceArn.endsWith(':log-group:" + logGroupName + "') }");
+    }
+
+    private static String policyTemplate(String logGroupName, String action) {
+        return """
+                {
+                  "Resources": {
+                    "LogGroup": {
+                      "Type": "AWS::Logs::LogGroup",
+                      "Properties": {
+                        "LogGroupName": "%s",
+                        "ResourcePolicyDocument": {
+                          "Version": "2012-10-17",
+                          "Statement": [{
+                            "Effect": "Allow",
+                            "Principal": {"Service": "delivery.logs.amazonaws.com"},
+                            "Action": ["%s"],
+                            "Resource": "*"
+                          }]
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(logGroupName, action);
+    }
+
+    @Test
     void kmsKeyIdIsCreatedChangedAndDroppedOnUpdate() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String logGroupName = "/cfn/test/kms-" + suffix;
         String stackName = "cfn-logs-kms-stack-" + suffix;
-        String firstKey = "arn:aws:kms:us-east-1:000000000000:key/11111111-1111-1111-1111-111111111111";
-        String secondKey = "arn:aws:kms:us-east-1:000000000000:key/22222222-2222-2222-2222-222222222222";
+        String firstKey = createKey("first");
+        String secondKey = createKey("second");
 
         stackAction("CreateStack", stackName, kmsTemplate(logGroupName, firstKey));
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
@@ -618,6 +725,10 @@ class CloudFormationLogsIntegrationTest {
         stackAction("UpdateStack", stackName, logGroupTemplate(logGroupName, 7));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
         assertNull(logGroup(logGroupName).get("kmsKeyId"));
+    }
+
+    private String createKey(String description) {
+        return RequestScopes.callAs("000000000000", "us-east-1", () -> kms.createKey(description, "us-east-1").getArn());
     }
 
     private static String kmsTemplate(String logGroupName, String kmsKeyId) {

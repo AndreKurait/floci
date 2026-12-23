@@ -107,8 +107,6 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
             "ManagedScalingPolicy", "AutoTerminationPolicy", "SessionEnabled", "Tags", "KerberosAttributes",
             "OSReleaseLabel", "EbsRootVolumeIops", "EbsRootVolumeThroughput", "PlacementGroupConfigs",
             "LogEncryptionKmsKeyId", "MonitoringConfiguration");
-    /** The cluster properties Floci's RunJobFlow keeps nothing of: accepted with a warning and not stored. */
-    private static final List<String> CLUSTER_NOT_STORED = List.of("AdditionalInfo");
     /** The members of {@code Instances} Floci's RunJobFlow keeps nothing of, accepted with a warning. */
     private static final List<String> INSTANCES_NOT_STORED = List.of("HadoopVersion");
     private static final String GROUPS = "groups";
@@ -291,14 +289,9 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** Warns of each property, or member of {@code Instances}, RunJobFlow keeps nothing of. */
+    /** Warns of each member of {@code Instances} RunJobFlow keeps nothing of. */
     private static void warnNotStored(String logicalId, JsonNode template) {
         List<String> ignored = new ArrayList<>();
-        for (String name : CLUSTER_NOT_STORED) {
-            if (template.has(name)) {
-                ignored.add(name);
-            }
-        }
         JsonNode instances = template.path("Instances");
         for (String name : INSTANCES_NOT_STORED) {
             if (instances.has(name)) {
@@ -320,6 +313,12 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         }
         if (template.has("Configurations")) {
             request.set("Configurations", configurations(template.get("Configurations")));
+        }
+        JsonNode additionalInfo = template.path("AdditionalInfo");
+        if (!additionalInfo.isMissingNode() && !additionalInfo.isNull()) {
+            // The schema takes a JSON object or its text, RunJobFlow the text.
+            request.put("AdditionalInfo", additionalInfo.isString() ? additionalInfo.stringValue(null)
+                    : additionalInfo.toString());
         }
         if (template.has("Steps")) {
             ArrayNode steps = request.putArray("Steps");
@@ -1072,7 +1071,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
             }
             case CLUSTER -> emrService.terminateJobFlows(List.of(physicalId));
             // The schema's delete handler calls nothing: a step stays in its cluster's history.
-            case STEP -> LOG.debugv("EMR step {0} stays in its cluster's history", physicalId);
+            case STEP -> LOG.debugv("EMR step {0} stays in its cluster''s history", physicalId);
             case INSTANCE_GROUP, INSTANCE_FLEET -> {
                 // Reached by id alone for a replaced group or fleet, whose cluster is found by looking.
                 String clusterId = clusterHolding(resourceType, physicalId, region);

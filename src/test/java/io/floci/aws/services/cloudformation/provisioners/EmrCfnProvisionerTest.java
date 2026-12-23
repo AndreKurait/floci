@@ -279,6 +279,45 @@ class EmrCfnProvisionerTest {
     }
 
     @Test
+    void additionalInfoReachesRunJobFlowAsTextWhetherTheTemplateGivesAnObjectOrItsText() {
+        when(handler.clusterFrom(any(), any())).thenReturn(new EmrCluster());
+        when(emr.runJobFlow(any(), eq("us-east-1"))).thenReturn(emrCluster(CLUSTER_ID, "STARTING"));
+        when(emr.describeCluster(CLUSTER_ID)).thenReturn(emrCluster(CLUSTER_ID, "WAITING"));
+
+        provisioner.provision(cluster(null), json(clusterProps(2, "m5.xlarge",
+                ", \"AdditionalInfo\": {\"clusterType\": \"development\"}")), ctx(null, null));
+        provisioner.provision(cluster(null), json(clusterProps(2, "m5.xlarge",
+                ", \"AdditionalInfo\": \"{\\\"clusterType\\\":\\\"development\\\"}\"")), ctx(null, null));
+        provisioner.provision(cluster(null), json(clusterProps(2, "m5.xlarge", "")), ctx(null, null));
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(handler, times(3)).clusterFrom(request.capture(), eq("us-east-1"));
+        List<JsonNode> sent = request.getAllValues();
+        assertEquals("{\"clusterType\":\"development\"}", sent.get(0).path("AdditionalInfo").asString());
+        assertEquals("{\"clusterType\":\"development\"}", sent.get(1).path("AdditionalInfo").asString());
+        assertFalse(sent.get(2).has("AdditionalInfo"));
+    }
+
+    @Test
+    void anotherAdditionalInfoReplacesTheCluster() {
+        String before = clusterProps(2, "m5.xlarge", ", \"AdditionalInfo\": {\"clusterType\": \"development\"}");
+        String after = clusterProps(2, "m5.xlarge", ", \"AdditionalInfo\": {\"clusterType\": \"production\"}");
+        when(handler.clusterFrom(any(), any())).thenReturn(new EmrCluster());
+        when(emr.runJobFlow(any(), eq("us-east-1"))).thenReturn(emrCluster(CLUSTER_ID, "STARTING"));
+        when(emr.describeCluster(CLUSTER_ID)).thenReturn(emrCluster(CLUSTER_ID, "WAITING"));
+        StackResource previous = cluster(null);
+        provisioner.provision(previous, json(before), ctx(null, null));
+        when(emr.runJobFlow(any(), eq("us-east-1"))).thenReturn(emrCluster("j-REPLACEMENT", "STARTING"));
+        when(emr.describeCluster("j-REPLACEMENT")).thenReturn(emrCluster("j-REPLACEMENT", "WAITING"));
+
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous, json(after),
+                ctx(CLUSTER_ID, before));
+
+        assertEquals("j-REPLACEMENT", r.getPhysicalId());
+        assertEquals(CLUSTER_ID, provisioner.updateCleanupPhysicalId(r));
+    }
+
+    @Test
     void anotherCoreInstanceTypeReplacesTheCluster() {
         StackResource previous = created();
         when(emr.runJobFlow(any(), eq("us-east-1"))).thenReturn(emrCluster("j-REPLACEMENT", "STARTING"));

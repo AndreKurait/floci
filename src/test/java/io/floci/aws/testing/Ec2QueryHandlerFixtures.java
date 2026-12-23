@@ -42,7 +42,7 @@ public final class Ec2QueryHandlerFixtures {
         for (int i = 0; i < params.length; i += 2) {
             form.add(params[i], params[i + 1]);
         }
-        return handler.handle(action, form, REGION);
+        return handler.handle(action, form, REGION, null);
     }
 
     /** As {@link #send}, asserting that the call succeeds, and returns the response body. */

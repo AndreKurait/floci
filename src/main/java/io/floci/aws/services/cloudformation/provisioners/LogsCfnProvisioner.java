@@ -2,29 +2,61 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
+import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import jakarta.enterprise.context.ApplicationScoped;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-/** Provisions {@code AWS::Logs::LogGroup}. */
+/**
+ * Provisions {@code AWS::Logs::LogGroup}.
+ *
+ * <p>{@code ResourcePolicyDocument} is the log group's own resource policy, the one {@code PutResourcePolicy} stores
+ * for a {@code resourceArn}: it is put on create and update, left alone when it is already what the template says,
+ * and removed when an update drops the property. A group that cannot take its policy is removed again on create.
+ *
+ * <p>An in-place update records what it is about to change before it changes anything: the group's retention and
+ * tags, and, when the update writes or drops them, its KMS key, deletion protection and resource policy. A failed
+ * stack update puts them back, the resource policy and the key first because they decide who may act on the group
+ * and what it stores. A policy, key or protection the update never touches is left as the group holds it. A group
+ * the update created again because the one it started from was gone is deleted by the rollback.
+ */
 @ApplicationScoped
 public class LogsCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final Logger LOG = Logger.getLogger(LogsCfnProvisioner.class);
+
     private static final int LOG_GROUP_NAME_MAX_LENGTH = 512;
     private static final String DEFAULT_LOG_GROUP_CLASS = "STANDARD";
+    private static final String SNAPSHOT = CfnRollback.LOG_GROUP_UPDATE_SNAPSHOT_ATTR;
+    private static final String RESOURCE_POLICY = "resourcePolicy";
+    private static final String KMS_KEY = "kmsKeyId";
+    private static final String DELETION_PROTECTION = "deletionProtection";
+    private static final String RETENTION = "retentionInDays";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CloudWatchLogsService logsService;
+    private final LogGroupKeyAuthorizer keys;
 
-    public LogsCfnProvisioner(CloudWatchLogsService logsService) {
+    public LogsCfnProvisioner(CloudWatchLogsService logsService, LogGroupKeyAuthorizer keys) {
         this.logsService = logsService;
+        this.keys = keys;
     }
 
     @Override
@@ -44,21 +76,73 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
         ReplacementCleanup.clear(resource);
     }
 
+    /**
+     * An update that failed after it recorded the group's settings may already have changed them, so the
+     * engine keeps that attempt for {@link #rollbackUpdate} instead of putting the previous resource back over it.
+     */
+    @Override
+    public boolean retainsFailedUpdateState(StackResource resource) {
+        return resource.getAttributes().containsKey(SNAPSHOT);
+    }
+
+    /**
+     * Undoes a replacement, deletes a group the update created again, or puts back what an in-place update
+     * recorded: the resource policy first, since it decides who may act on the group, then the KMS key, the deletion
+     * protection, the retention and the tags. An update that recorded nothing changed nothing in place. A group
+     * the update created again that is already gone is taken as deleted; any other refusal fails the rollback and
+     * keeps the record for a retry.
+     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource, this::delete);
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
+        if (snapshot == null) {
+            return true;
+        }
+        if (CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT, null, this::deleteCreatedByUpdate)) {
+            return true;
+        }
+        String name = CfnRollback.snapshotText(snapshot, "logGroupName");
+        String region = CfnRollback.snapshotText(snapshot, "region");
+        if (snapshot.has(RESOURCE_POLICY)) {
+            String held = CfnRollback.snapshotText(snapshot, RESOURCE_POLICY);
+            reconcileResourcePolicy(name, held, held == null, region);
+        }
+        if (snapshot.has(KMS_KEY)) {
+            restoreKey(name, CfnRollback.snapshotText(snapshot, KMS_KEY), region);
+        }
+        if (snapshot.has(DELETION_PROTECTION)) {
+            logsService.putLogGroupDeletionProtection(name,
+                    JsonNodes.asBoolean(snapshot.path(DELETION_PROTECTION), false), region);
+        }
+        JsonNode retention = snapshot.path(RETENTION);
+        if (retention.isNumber()) {
+            logsService.putRetentionPolicy(name, retention.intValue(), region);
+        } else {
+            logsService.deleteRetentionPolicy(name, region);
+        }
+        CfnRollback.reconcileTags(CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot),
+                dropped -> logsService.untagLogGroup(name, dropped, region),
+                desired -> logsService.tagLogGroup(name, desired, region));
+        resource.getAttributes().remove(SNAPSHOT);
+        return true;
     }
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(SNAPSHOT);
         if (ctx.isUpdate()) {
             // Rolling this update back undoes it alone; only ContinueUpdateRollback retries the
             // delete the last rollback could not make.
@@ -96,8 +180,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 // leave unset
             }
         }
-        String kmsKeyId = ctx.resolveOptionalWritten(props, "KmsKeyId");
-        boolean dropKmsKey = kmsKeyId == null && ctx.changes(r.getResourceType(), props).dropped().contains("KmsKeyId");
         Map<String, String> tags = new HashMap<>();
         JsonNode tagsNode = props != null ? ctx.engine().resolveNode(props.get("Tags")) : null;
         if (tagsNode != null && tagsNode.isArray()) {
@@ -116,20 +198,67 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         // An omitted or AWS::NoValue class is null, the STANDARD default; a blank written in the template is no class.
         String logGroupClass = ctx.resolveOptionalWritten(props, "LogGroupClass");
         CloudWatchLogsService.validateLogGroupClass(logGroupClass);
+        String kmsKeyId = ctx.resolveOptional(props, "KmsKeyId");
+        boolean hasKey = kmsKeyId != null && !kmsKeyId.isBlank();
+        Boolean deletionProtection = ctx.resolveOptionalBoolean(props, "DeletionProtectionEnabled");
+        String resourcePolicy = resourcePolicy(props, ctx);
+        boolean createdByUpdate = false;
         if (priorPhysicalId != null && priorPhysicalId.equals(name)
                 && logsService.logGroupExists(name, ctx.region())) {
-            requireUnchangedClass(name, logGroupClass, ctx.region());
-            reconcileLogGroup(name, retentionInDays, kmsKeyId, dropKmsKey, tags, ctx.region());
+            PropertyChanges changes = ctx.changes("AWS::Logs::LogGroup", props);
+            LogGroup held = heldGroup(name, ctx.region());
+            requireUnchangedClass(held, name, logGroupClass);
+            boolean keyDropped = !hasKey && changes.dropped().contains("KmsKeyId");
+            boolean protectionDropped = deletionProtection == null
+                    && changes.dropped().contains("DeletionProtectionEnabled");
+            boolean policyDropped = resourcePolicy == null && changes.dropped().contains("ResourcePolicyDocument");
+            // Refused before the first change, so an update that is refused records nothing to put back.
+            String heldKey = hasKey || keyDropped ? logsService.logGroupKey(name, ctx.region()) : null;
+            String key = hasKey
+                    ? keys.requireDeclared(kmsKeyId, heldKey, logsService.buildArn(name, ctx.region())) : null;
+            r.getAttributes().put(SNAPSHOT, snapshot(name, held, heldKey, tags,
+                    new Writes(hasKey || keyDropped, deletionProtection != null || protectionDropped,
+                            resourcePolicy != null || policyDropped), ctx.region()).toString());
+            if (hasKey) {
+                // The resource reference gives an update of KmsKeyId no interruption; what was stored under
+                // an earlier key stays encrypted with that.
+                if (!key.equals(heldKey)) {
+                    logsService.associateKmsKey(name, key, ctx.region());
+                }
+            } else if (keyDropped) {
+                logsService.disassociateKmsKey(name, ctx.region());
+            }
+            reconcileLogGroup(name, retentionInDays, tags, ctx.region());
+            // A removed DeletionProtectionEnabled is the schema default, false.
+            if (deletionProtection != null) {
+                logsService.putLogGroupDeletionProtection(name, deletionProtection, ctx.region());
+            } else if (protectionDropped) {
+                logsService.putLogGroupDeletionProtection(name, false, ctx.region());
+            }
+            reconcileResourcePolicy(name, resourcePolicy, policyDropped, ctx.region());
         } else {
-            logsService.createLogGroup(name, retentionInDays, tags, false, kmsKeyId, logGroupClass, ctx.region());
+            logsService.createLogGroup(name, retentionInDays, tags, Boolean.TRUE.equals(deletionProtection),
+                    hasKey ? keys.requireDeclared(kmsKeyId, null, logsService.buildArn(name, ctx.region())) : null,
+                    logGroupClass, ctx.region());
+            try {
+                reconcileResourcePolicy(name, resourcePolicy, false, ctx.region());
+            } catch (RuntimeException e) {
+                removeQuietly(name, ctx.region());
+                throw e;
+            }
+            createdByUpdate = ctx.isUpdate() && priorPhysicalId != null && priorPhysicalId.equals(name);
         }
 
         // Ref returns the log group name; GetAtt Arn is arn:aws:logs:<region>:<account>:log-group:<name>:*
         r.setPhysicalId(name);
+        if (createdByUpdate) {
+            // The group the update started from is gone, so this one is the update's to undo.
+            CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT);
+        }
         // Written by earlier versions to tell a rename from a no-op; the engine decides that now.
         r.getAttributes().remove("FlociLogGroupNameMode");
         r.getAttributes().put("Arn", AwsArnUtils.Arn
-                .of("logs", ctx.region(), ctx.accountId(), "log-group:" + name + ":*").toString());
+                .of("logs", ctx.region(), ctx.accountId(), CloudWatchLogsResourceType.LOG_GROUP.prefix() + name + ":*").toString());
     }
 
     /**
@@ -137,31 +266,146 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
      * are not supported, so an update that asks the same group for another class fails before anything changes.
      * An omitted class is {@code STANDARD}, the default {@code CreateLogGroup} gives.
      */
-    private void requireUnchangedClass(String name, String logGroupClass, String region) {
+    private static void requireUnchangedClass(LogGroup held, String name, String logGroupClass) {
         String requested = logGroupClass != null ? logGroupClass : DEFAULT_LOG_GROUP_CLASS;
-        String current = logsService.describeLogGroups(name, region).stream()
-                .filter(group -> name.equals(group.getLogGroupName()))
-                .map(LogGroup::getLogGroupClass)
-                .filter(Objects::nonNull)
-                .findFirst()
-                .orElse(DEFAULT_LOG_GROUP_CLASS);
+        String current = held == null || held.getLogGroupClass() == null
+                ? DEFAULT_LOG_GROUP_CLASS : held.getLogGroupClass();
         if (!requested.equals(current)) {
             throw new AwsException("ValidationError", "AWS::Logs::LogGroup cannot change the LogGroupClass of log group "
                     + name + " from " + current + " to " + requested, 400);
         }
     }
 
-    private void reconcileLogGroup(String name, Integer retentionInDays, String kmsKeyId,
-                                   boolean dropKmsKey, Map<String, String> tags, String region) {
+    /** The template's {@code ResourcePolicyDocument} as JSON, or null when it has none. */
+    private static String resourcePolicy(JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull("ResourcePolicyDocument")) {
+            return null;
+        }
+        // The raw property goes to the strict resolver: it counts only what it resolves itself, so a Ref or GetAtt
+        // that cannot be read is refused here and never stored as text that voids the statement using it.
+        JsonNode document = ctx.engine().resolveNodeStrict(props.get("ResourcePolicyDocument"));
+        if (document == null || document.isNull() || document.isMissingNode()) {
+            return null;
+        }
+        CfnPropertyTypes.requireType("ResourcePolicyDocument", document, JsonNodeType.OBJECT);
+        return document.toString();
+    }
+
+    /**
+     * Drives the log group's own resource policy to the template: puts {@code document} unless the group already holds
+     * exactly it, and removes the policy when {@code dropped} says the update took the property away.
+     */
+    private void reconcileResourcePolicy(String name, String document, boolean dropped, String region) {
+        if (document == null && !dropped) {
+            return;
+        }
+        String arn = logsService.buildArn(name, region);
+        ResourcePolicy held = heldPolicy(name, region);
+        if (document != null) {
+            if (held == null || !document.equals(held.getPolicyDocument())) {
+                logsService.putResourcePolicy(null, document, arn, held == null ? null : held.getRevisionId(), region);
+            }
+        } else if (held != null) {
+            logsService.deleteResourcePolicyByArn(arn, held.getRevisionId(), region);
+        }
+    }
+
+    /** The resource policy the group holds, or null when it has none. */
+    private ResourcePolicy heldPolicy(String name, String region) {
+        List<ResourcePolicy> current = logsService.describeResourcePolicies(true, logsService.buildArn(name, region),
+                region);
+        return current.isEmpty() ? null : current.getFirst();
+    }
+
+    /** The group named {@code name}, or null when the service does not list it. */
+    private LogGroup heldGroup(String name, String region) {
+        return logsService.describeLogGroups(name, region).stream()
+                .filter(group -> name.equals(group.getLogGroupName()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /** The settings of a group that an update writes or drops, which the snapshot records only for those. */
+    private record Writes(boolean key, boolean protection, boolean policy) { }
+
+    /**
+     * What an in-place update is about to change: the retention and every tag key it manages with the value the
+     * group holds, and, only when the update writes or drops them, the KMS key, the deletion protection and the
+     * resource policy the group holds (JSON null for none), so a setting the update never touches is not put back.
+     */
+    private ObjectNode snapshot(String name, LogGroup held, String heldKey, Map<String, String> desiredTags,
+                                Writes writes, String region) {
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("logGroupName", name);
+        if (held == null || held.getRetentionInDays() == null) {
+            snapshot.putNull(RETENTION);
+        } else {
+            snapshot.put(RETENTION, held.getRetentionInDays());
+        }
+        Map<String, String> current = logsService.listTagsLogGroup(name, region);
+        Set<String> managed = new HashSet<>(current.keySet());
+        managed.addAll(desiredTags.keySet());
+        CfnRollback.putTagSnapshot(snapshot, managed, current);
+        if (writes.key()) {
+            putText(snapshot, KMS_KEY, heldKey);
+        }
+        if (writes.protection()) {
+            snapshot.put(DELETION_PROTECTION, held != null && held.isDeletionProtectionEnabled());
+        }
+        if (writes.policy()) {
+            ResourcePolicy policy = heldPolicy(name, region);
+            putText(snapshot, RESOURCE_POLICY, policy == null ? null : policy.getPolicyDocument());
+        }
+        return snapshot;
+    }
+
+    private static void putText(ObjectNode snapshot, String field, String value) {
+        if (value == null) {
+            snapshot.putNull(field);
+        } else {
+            snapshot.put(field, value);
+        }
+    }
+
+    /** Gives the group the key it held before the update, or none: a key it already holds is left. */
+    private void restoreKey(String name, String heldKey, String region) {
+        if (Objects.equals(logsService.logGroupKey(name, region), heldKey)) {
+            return;
+        }
+        if (heldKey == null) {
+            logsService.disassociateKmsKey(name, region);
+        } else {
+            logsService.associateKmsKey(name, heldKey, region);
+        }
+    }
+
+    /**
+     * Deletes a group the update created because the one it started from was gone. Its deletion protection is
+     * switched off first, as when a create is refused after the group exists, and a group already gone is taken as
+     * deleted: only ResourceNotFoundException is tolerated.
+     */
+    private void deleteCreatedByUpdate(String name, String region) {
+        CfnDeletes.safeDelete("log group", name, () -> {
+            logsService.putLogGroupDeletionProtection(name, false, region);
+            logsService.deleteLogGroup(name, region);
+        }, "ResourceNotFoundException");
+    }
+
+    /** Best effort: the failure being reported is the policy's, not this clean-up's. */
+    private void removeQuietly(String name, String region) {
+        try {
+            logsService.putLogGroupDeletionProtection(name, false, region);
+            logsService.deleteLogGroup(name, region);
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "Could not remove log group {0} after its resource policy was refused", name);
+        }
+    }
+
+    private void reconcileLogGroup(String name, Integer retentionInDays, Map<String, String> tags,
+                                   String region) {
         if (retentionInDays != null) {
             logsService.putRetentionPolicy(name, retentionInDays, region);
         } else {
             logsService.deleteRetentionPolicy(name, region);
-        }
-        if (kmsKeyId != null) {
-            logsService.associateKmsKey(name, kmsKeyId, region);
-        } else if (dropKmsKey) {
-            logsService.disassociateKmsKey(name, region);
         }
         Map<String, String> existingTags = logsService.listTagsLogGroup(name, region);
         List<String> tagsToRemove = existingTags.keySet().stream()

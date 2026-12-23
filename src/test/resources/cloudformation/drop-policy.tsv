@@ -1,25 +1,37 @@
+AWS::ApiGateway::Authorizer	AuthType	clear	the field reads back absent
+AWS::ApiGateway::Authorizer	AuthorizerCredentials	clear	the field reads back absent
 AWS::ApiGateway::Authorizer	AuthorizerResultTtlInSeconds	default:300
 AWS::ApiGateway::Authorizer	AuthorizerUri	keep:the patch cannot remove it
 AWS::ApiGateway::Authorizer	IdentitySource	clear	the field reads back absent; a drop from a TOKEN or COGNITO_USER_POOLS authorizer fails, as AWS requires it there
+AWS::ApiGateway::Authorizer	IdentityValidationExpression	clear	the field reads back absent
 AWS::ApiGateway::Authorizer	Name	keep:required by AWS
 AWS::ApiGateway::Authorizer	ProviderARNs	clear	the field reads back empty
 AWS::ApiGateway::Authorizer	RestApiId	create-only	a drop fails: the rest api is not found
 AWS::ApiGateway::Authorizer	Type	keep:required by AWS
 AWS::ApiGateway::Stage	AccessLogSetting	clear	clear members declared by the prior template, keeping never-declared members
+AWS::ApiGateway::Stage	CacheClusterEnabled	keep:no AWS page says what dropping it does
+AWS::ApiGateway::Stage	CacheClusterSize	keep:no AWS page says what dropping it does
+AWS::ApiGateway::Stage	CanarySetting	keep:no AWS page says what dropping it does
+AWS::ApiGateway::Stage	ClientCertificateId	keep:no AWS page says what dropping it does
 AWS::ApiGateway::Stage	DeploymentId	keep:the patch cannot remove it
 AWS::ApiGateway::Stage	Description	clear	the field reads back absent
+AWS::ApiGateway::Stage	DocumentationVersion	keep:no AWS page says what dropping it does
 AWS::ApiGateway::Stage	MethodSettings	clear	remove methods declared by the prior template, keeping other methods
 AWS::ApiGateway::Stage	RestApiId	create-only	a drop fails: the rest api is not found
 AWS::ApiGateway::Stage	StageName	create-only	a drop fails: the stage name is required
+AWS::ApiGateway::Stage	Tags	clear	remove the tags the stage holds that the template no longer lists
+AWS::ApiGateway::Stage	Variables	clear	remove the variables the prior template declared, keeping the ones it never declared
+AWS::ApiGateway::Stage	TracingEnabled	default:false
 AWS::ApiGatewayV2::Authorizer	ApiId	create-only	a drop fails: the authorizer is not found
 AWS::ApiGatewayV2::Authorizer	AuthorizerCredentialsArn	clear	only credentials previously declared by the stack are cleared
-AWS::ApiGatewayV2::Authorizer	AuthorizerPayloadFormatVersion	clear	a create without it accepts the authorizer
+AWS::ApiGatewayV2::Authorizer	AuthorizerPayloadFormatVersion	clear	kept for an HTTP API REQUEST authorizer; otherwise reads back absent
 AWS::ApiGatewayV2::Authorizer	AuthorizerResultTtlInSeconds	clear	the field reads back absent
 AWS::ApiGatewayV2::Authorizer	AuthorizerType	keep:required by AWS
-AWS::ApiGatewayV2::Authorizer	AuthorizerUri	clear	a create without it accepts the authorizer
+AWS::ApiGatewayV2::Authorizer	AuthorizerUri	clear	kept for a REQUEST authorizer; otherwise reads back absent
 AWS::ApiGatewayV2::Authorizer	EnableSimpleResponses	clear	the field reads back absent
 AWS::ApiGatewayV2::Authorizer	IdentitySource	clear	an update also clears it when the stack never declared it, so a value set outside the stack is lost
-AWS::ApiGatewayV2::Authorizer	JwtConfiguration	clear	a create without it accepts the authorizer
+AWS::ApiGatewayV2::Authorizer	IdentityValidationExpression	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Authorizer	JwtConfiguration	clear	kept for a JWT authorizer; otherwise reads back absent
 AWS::ApiGatewayV2::Authorizer	Name	keep:required by AWS
 AWS::ApiGatewayV2::Integration	ApiId	create-only
 AWS::ApiGatewayV2::Integration	ConnectionId	clear
@@ -38,16 +50,30 @@ AWS::ApiGatewayV2::Integration	RequestTemplates	clear
 AWS::ApiGatewayV2::Integration	ResponseParameters	clear
 AWS::ApiGatewayV2::Integration	TemplateSelectionExpression	clear
 AWS::ApiGatewayV2::Integration	TimeoutInMillis	default:0
+AWS::ApiGatewayV2::Integration	TlsConfig	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Route	ApiId	create-only	a drop fails: the route is not found
+AWS::ApiGatewayV2::Route	ApiKeyRequired	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Route	AuthorizationScopes	clear	an update also clears it when the stack never declared it, so a value set outside the stack is lost
 AWS::ApiGatewayV2::Route	AuthorizationType	default:NONE
 AWS::ApiGatewayV2::Route	AuthorizerId	clear	the field reads back absent, except that a route that stays JWT or CUSTOM keeps it
+AWS::ApiGatewayV2::Route	ModelSelectionExpression	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Route	OperationName	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Route	RequestModels	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Route	RequestParameters	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Route	RouteKey	keep:required by AWS
+AWS::ApiGatewayV2::Route	RouteResponseSelectionExpression	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Route	Target	clear	the field reads back absent
+AWS::ApiGatewayV2::Stage	AccessLogSettings	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Stage	ApiId	create-only	a drop fails: the stage is not found
 AWS::ApiGatewayV2::Stage	AutoDeploy	default:false
+AWS::ApiGatewayV2::Stage	ClientCertificateId	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Stage	DefaultRouteSettings	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Stage	DeploymentId	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Stage	Description	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Stage	RouteSettings	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Stage	StageName	keep:the stage is found by its physical id
 AWS::ApiGatewayV2::Stage	StageVariables	clear	an empty map replaces them
+AWS::ApiGatewayV2::Stage	Tags	clear
 AWS::AppSync::ApiKey	ApiId	create-only
 AWS::AppSync::ApiKey	Description	clear
 AWS::AppSync::ApiKey	Expires	keep:the update parses a date, null is refused
@@ -112,17 +138,28 @@ AWS::AppSync::Resolver	ResponseMappingTemplateS3Location	clear	not stored by the
 AWS::AppSync::Resolver	Runtime	clear
 AWS::AppSync::Resolver	SyncConfig	clear
 AWS::AppSync::Resolver	TypeName	create-only
+AWS::Backup::BackupVault	AccessPolicy	clear	the policy decides who may act on the vault, so one the previous template declared is deleted
+AWS::Backup::BackupVault	BackupVaultName	create-only
+AWS::Backup::BackupVault	BackupVaultTags	clear	every update drives the vault's tags to the template, those added outside the stack included
+AWS::Backup::BackupVault	EncryptionKeyArn	create-only
+AWS::Backup::BackupVault	LockConfiguration	keep:a removed lock stays in force, it grants no access
+AWS::Backup::BackupVault	Notifications	keep:a removed notification target stays set, it grants no access
 AWS::CloudTrail::Trail	AdvancedEventSelectors	keep:the selectors are only put when the template declares them
+AWS::CloudTrail::Trail	CloudWatchLogsLogGroupArn	clear
+AWS::CloudTrail::Trail	CloudWatchLogsRoleArn	clear
 AWS::CloudTrail::Trail	EnableLogFileValidation	keep:the update skips an absent flag, so the stored value stays
 AWS::CloudTrail::Trail	EventSelectors	keep:the selectors are only put when the template declares them
 AWS::CloudTrail::Trail	IncludeGlobalServiceEvents	keep:the update skips an absent flag, so the stored value stays
 AWS::CloudTrail::Trail	IsLogging	keep:logging is only started or stopped when the template declares it
 AWS::CloudTrail::Trail	IsMultiRegionTrail	keep:the update skips an absent flag, so the stored value stays
 AWS::CloudTrail::Trail	IsOrganizationTrail	keep:the update skips an absent flag, so the stored value stays
+AWS::CloudTrail::Trail	KMSKeyId	clear
 AWS::CloudTrail::Trail	S3BucketName	keep:the update skips a null, so the stored bucket stays
 AWS::CloudTrail::Trail	S3KeyPrefix	clear
 AWS::CloudTrail::Trail	SnsTopicName	keep:the update skips a null, so the stored topic stays
+AWS::CloudTrail::Trail	Tags	clear
 AWS::CloudTrail::Trail	TrailName	keep:the update finds the trail by its physical id
+AWS::CloudWatch::OTelEnrichment	EnableTagEnrichment	keep:removing the property does not change the stored value
 AWS::CloudWatch::OTelEnrichment	ExcludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
 AWS::CloudWatch::OTelEnrichment	IncludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
 AWS::CloudWatch::ResourceMetricsConfiguration	MetricSelections	clear	an update without the selections removes the filter, so every detailed metric is collected
@@ -132,22 +169,41 @@ AWS::Cognito::UserPoolGroup	GroupName	create-only	a drop gives the group a gener
 AWS::Cognito::UserPoolGroup	Precedence	keep:the update skips a null, so the stored value stays
 AWS::Cognito::UserPoolGroup	RoleArn	keep:the update skips a null, so the stored value stays
 AWS::Cognito::UserPoolGroup	UserPoolId	create-only	a drop fails: the provisioner requires it
+AWS::EC2::EIP	InstanceId	keep:the association stays as it is, because no AWS page says a drop disassociates
+AWS::EC2::EIP	NetworkBorderGroup	create-only	a drop differs from the declared value, so the address is replaced
+AWS::EC2::EIP	PublicIpv4Pool	keep:read only when the address is allocated, so the allocated address stays
 AWS::EC2::EIP	Tags	clear	only the keys the stack wrote
 AWS::EC2::EgressOnlyInternetGateway	Tags	clear	only the keys the stack wrote
 AWS::EC2::EgressOnlyInternetGateway	VpcId	create-only	a drop is refused
 AWS::EC2::Instance	AvailabilityZone	create-only	a drop differs from the declared value, so the instance is replaced
+AWS::EC2::Instance	AvailabilityZoneId	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	BlockDeviceMappings	keep:read only when an instance launches
+AWS::EC2::Instance	CpuOptions	create-only	a drop differs from the declared value, so the instance is replaced
+AWS::EC2::Instance	CreditSpecification	keep:read only when an instance launches
+AWS::EC2::Instance	DisableApiTermination	default:false
+AWS::EC2::Instance	EbsOptimized	keep:no AWS page gives a default, which depends on the instance type, so the stored value stays
+AWS::EC2::Instance	EnclaveOptions	create-only	a drop differs from the declared value, so the instance is replaced
+AWS::EC2::Instance	HibernationOptions	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	IamInstanceProfile	clear	the profile is disassociated, unless a launch template still supplies one, which takes its place
 AWS::EC2::Instance	ImageId	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different image, which replaces it
+AWS::EC2::Instance	InstanceInitiatedShutdownBehavior	default:stop
 AWS::EC2::Instance	InstanceType	default:t3.micro	when no launch template supplies a type
+AWS::EC2::Instance	Ipv6AddressCount	create-only	a drop differs from the declared value, so the instance is replaced
+AWS::EC2::Instance	Ipv6Addresses	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	KeyName	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different key, which replaces it
 AWS::EC2::Instance	LaunchTemplate	keep:the instance is kept, the instance type and the MetadataOptions members the template supplied go back to their defaults, and the instance profile it supplied is disassociated
 AWS::EC2::Instance	MetadataOptions	default:launch defaults, member by member	a member the launch template still supplies takes the template's value
+AWS::EC2::Instance	Monitoring	default:false
 AWS::EC2::Instance	NetworkInterfaces	keep:read only when an instance launches
+AWS::EC2::Instance	PlacementGroupName	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	PrivateIpAddress	create-only	a drop differs from the declared value, so the instance is replaced
+AWS::EC2::Instance	PropagateTagsToVolumeOnCreation	keep:read only when an instance launches
 AWS::EC2::Instance	SecurityGroupIds	keep:only a declared set is applied
+AWS::EC2::Instance	SecurityGroups	create-only	currently read only to reject instance-level group names with NetworkInterfaces; names are not applied to native instance groups
+AWS::EC2::Instance	SourceDestCheck	default:true
 AWS::EC2::Instance	SubnetId	create-only	a drop is read as no preference and the instance is kept
 AWS::EC2::Instance	Tags	clear	only the keys the stack wrote
+AWS::EC2::Instance	Tenancy	keep:read only when an instance launches
 AWS::EC2::Instance	UserData	clear	a running instance is stopped for the rewrite and started again
 AWS::EC2::InternetGateway	Tags	clear	only the keys the stack wrote
 AWS::EC2::NatGateway	AllocationId	create-only	a drop is refused for a public gateway
@@ -166,48 +222,109 @@ AWS::EC2::PrefixList	PrefixListName	keep:required, a drop is refused
 AWS::EC2::PrefixList	Tags	clear	only the keys the stack wrote
 AWS::EC2::RouteTable	Tags	clear	only the keys the stack wrote
 AWS::EC2::RouteTable	VpcId	create-only	a drop is refused
+AWS::EC2::Subnet	AssignIpv6AddressOnCreation	default:false
 AWS::EC2::Subnet	AvailabilityZone	create-only	a drop is read as no preference and the subnet is kept
 AWS::EC2::Subnet	AvailabilityZoneId	create-only	a drop is read as no preference and the subnet is kept
 AWS::EC2::Subnet	CidrBlock	create-only	a drop never matches the stored block, so the subnet is replaced
+AWS::EC2::Subnet	EnableDns64	keep:no AWS page gives a value a drop returns to, so the stored setting stays
+AWS::EC2::Subnet	EnableLniAtDeviceIndex	keep:no AWS page gives a value a drop returns to, so the stored setting stays
+AWS::EC2::Subnet	Ipv6CidrBlock	keep:the association cannot be removed here, so a drop on a subnet that has one is refused
+AWS::EC2::Subnet	Ipv6Native	create-only	a drop differs from the declared value, so the subnet is replaced
 AWS::EC2::Subnet	MapPublicIpOnLaunch	default:false
+AWS::EC2::Subnet	OutpostArn	create-only	a drop differs from the declared value, so the subnet is replaced
+AWS::EC2::Subnet	PrivateDnsNameOptionsOnLaunch	keep:no AWS page gives a value a drop returns to, so the stored settings stay
 AWS::EC2::Subnet	Tags	clear	only the keys the stack wrote
 AWS::EC2::Subnet	VpcId	create-only	a drop is refused
+AWS::ECS::Service	AvailabilityZoneRebalancing	keep:an update that does not name it keeps the stored value, as AWS defaults it to the existing one
 AWS::ECS::Service	CapacityProviderStrategy	keep:AWS documents a removed strategy as no update; a declared empty list clears it
 AWS::ECS::Service	Cluster	create-only
 AWS::ECS::Service	DeploymentConfiguration	clear	it is stored as none, so it reads back as never set; a declared {} is stored as given
+AWS::ECS::Service	DeploymentController	keep:the update cannot change the deployment controller, so the stored one stays
 AWS::ECS::Service	DesiredCount	keep:AWS omits it from the update, so the stored count stays
+AWS::ECS::Service	EnableECSManagedTags	keep:no AWS page says what removing it does, so the stored value stays
+AWS::ECS::Service	EnableExecuteCommand	default:false
+AWS::ECS::Service	ForceNewDeployment	keep:nothing is stored, so an update that drops it forces no deployment
+AWS::ECS::Service	GatewayConnectors	keep:no AWS page says what removing it does, so the stored value stays; a declared empty list clears it
+AWS::ECS::Service	HealthCheckGracePeriodSeconds	default:0
 AWS::ECS::Service	LaunchType	keep:the provisioner leaves it out of the update, so the stored value stays
-AWS::ECS::Service	LoadBalancers	keep:the provisioner leaves it out of the update, so the stored value stays
+AWS::ECS::Service	LoadBalancers	keep:AWS removes load balancers only through a declared empty list
+AWS::ECS::Service	Monitoring	keep:an update that does not name it keeps the stored value, as AWS defaults it to the existing one
 AWS::ECS::Service	NetworkConfiguration	keep:the update leaves a missing network configuration unchanged
+AWS::ECS::Service	PlacementConstraints	keep:AWS removes placement constraints only through a declared empty list
+AWS::ECS::Service	PlacementStrategies	keep:AWS removes placement strategies only through a declared empty list
+AWS::ECS::Service	PlatformVersion	default:LATEST
+AWS::ECS::Service	PropagateTags	default:NONE
+AWS::ECS::Service	Role	create-only
+AWS::ECS::Service	SchedulingStrategy	create-only
+AWS::ECS::Service	ServiceConnectConfiguration	keep:the update leaves a missing configuration unchanged
 AWS::ECS::Service	ServiceName	keep:the prior name is reused
 AWS::ECS::Service	ServiceRegistries	keep:AWS removes registries only through a declared empty list
+AWS::ECS::Service	Tags	clear	only the keys the stack wrote
 AWS::ECS::Service	TaskDefinition	keep:required for the ECS controller
+AWS::ECS::Service	VolumeConfigurations	keep:AWS removes volume configurations only through a declared empty list
+AWS::ECS::Service	VpcLatticeConfigurations	keep:no AWS page says what removing it does, so the stored value stays; a declared empty list clears it
+AWS::ElasticLoadBalancing::LoadBalancer	AccessLoggingPolicy	default:disabled	disables logging; retained bucket, prefix and emit interval are not cleared
+AWS::ElasticLoadBalancing::LoadBalancer	AppCookieStickinessPolicy	clear	nonempty declarations are rejected as unsupported; no such policy is provisioned
+AWS::ElasticLoadBalancing::LoadBalancer	AvailabilityZones	clear	dropping a nonempty declaration requires replacement; a retained custom name refuses replacement; creation uses remaining subnet/zone inputs
+AWS::ElasticLoadBalancing::LoadBalancer	ConnectionDrainingPolicy	default:disabled with timeout 300	omission in both templates preserves live attributes
+AWS::ElasticLoadBalancing::LoadBalancer	ConnectionSettings	default:IdleTimeout 60	omission in both templates preserves the live timeout
+AWS::ElasticLoadBalancing::LoadBalancer	CrossZone	default:false	omission in both templates preserves the live attribute
+AWS::ElasticLoadBalancing::LoadBalancer	HealthCheck	clear	dropping a nonempty declaration requires replacement; a retained custom name refuses replacement
+AWS::ElasticLoadBalancing::LoadBalancer	Instances	clear	deregisters the previously declared instances; omission in both preserves registrations
+AWS::ElasticLoadBalancing::LoadBalancer	LBCookieStickinessPolicy	clear	nonempty declarations are rejected as unsupported; no such policy is provisioned
+AWS::ElasticLoadBalancing::LoadBalancer	Listeners	keep:at least one listener is required	a drop is rejected before mutation
+AWS::ElasticLoadBalancing::LoadBalancer	LoadBalancerName	create-only	the stable name helper retains an existing physical name unless another change requires replacement
+AWS::ElasticLoadBalancing::LoadBalancer	Policies	clear	deletes recorded managed policies and resets listener bindings to defaults; unowned policy definitions remain
+AWS::ElasticLoadBalancing::LoadBalancer	Scheme	create-only	omission resolves to internet-facing; changing from internal requires replacement and a retained custom name refuses it
+AWS::ElasticLoadBalancing::LoadBalancer	SecurityGroups	keep:in-place removal is unsupported	a drop throws UnsupportedOperation; a simultaneous replacement uses native create defaults
+AWS::ElasticLoadBalancing::LoadBalancer	Subnets	clear	dropping a nonempty declaration requires replacement; a retained custom name refuses replacement; creation uses remaining subnet/zone inputs
+AWS::ElasticLoadBalancing::LoadBalancer	Tags	clear	reconciles the complete tag map, including omission in both templates
 AWS::Events::Connection	AuthParameters	keep:refused with a ValidationError, EventBridge keeps the value it has; a real AWS account fails the update too
 AWS::Events::Connection	AuthorizationType	keep:refused with a ValidationError, EventBridge keeps the value it has; a real AWS account fails the update too
 AWS::Events::Connection	Description	keep:a real AWS account leaves a dropped Description as it is; an empty one clears it
 AWS::Events::Connection	InvocationConnectivityParameters	clear	a real AWS account clears it
 AWS::Events::Connection	KmsKeyIdentifier	clear	a real AWS account clears it
 AWS::Events::Connection	Name	keep:refused with a ValidationError, a different name is a replacement, which a real AWS account performs and Floci does not
+AWS::IAM::Role	AssumeRolePolicyDocument	clear	AWS requires it; without it the role gets a trust policy without statements
+AWS::IAM::Role	Description	clear	emptied, as UpdateRole can only empty it; one set outside a stack that never declared it stays
+AWS::IAM::Role	ManagedPolicyArns	clear	detaches the policies the stack attached; ones attached outside the stack stay
+AWS::IAM::Role	MaxSessionDuration	default:3600	also when the template never declared it, so a duration set outside the stack goes
+AWS::IAM::Role	MaxSigninSessionDuration	clear	also when the template never declared it, so a limit set outside the stack goes
+AWS::IAM::Role	Path	create-only
+AWS::IAM::Role	PermissionsBoundary	clear	also when the template never declared it, so a boundary set outside the stack goes
+AWS::IAM::Role	Policies	clear	removes the inline policies the stack wrote; ones written outside the stack stay
+AWS::IAM::Role	RoleName	create-only
+AWS::IAM::Role	Tags	clear	removes the stack's own tag keys; tags added outside the stack stay
+AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	default:false	the CloudFormation page: BypassPolicyLockoutSafetyCheck defaults to false; each create or update reads it for the check alone and the key keeps nothing of it
 AWS::KMS::Key	Description	clear	cleared to the empty description, KMS's own empty state; the CloudFormation page lists no default
 AWS::KMS::Key	EnableKeyRotation	default:false	the CloudFormation page: EnableKeyRotation defaults to false
 AWS::KMS::Key	Enabled	default:true	the CloudFormation page: Enabled defaults to true
-AWS::KMS::Key	KeyPolicy	keep:no AWS documentation says a dropped policy resets to the default, so the stored policy stays
+AWS::KMS::Key	KeyPolicy	default:account-root	AWS KMS resource provider defaults both prior and desired policies before updating; dropping a managed policy restores the account-root default
 AWS::KMS::Key	KeySpec	keep:a drop names the create default, so a key holding another value fails the update, as a change does
 AWS::KMS::Key	KeyUsage	keep:a drop names the create default, so a key holding another value fails the update, as a change does
 AWS::KMS::Key	MultiRegion	keep:a drop names the create default, so a key holding another value fails the update, as a change does
 AWS::KMS::Key	Origin	keep:a drop names the create default, so a key holding another value fails the update, as a change does
+AWS::KMS::Key	PendingWindowInDays	default:30	the CloudFormation page: the default value is 30 days; the window counts when the key leaves the stack
+AWS::KMS::Key	RotationPeriodInDays	default:365	the CloudFormation page: if no value is specified, the default value is 365 days
 AWS::KMS::Key	Tags	clear	every update drives the stack's own tag keys to the template; tags added outside the stack stay
 AWS::Lambda::Alias	Description	clear
 AWS::Lambda::Alias	FunctionName	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored version stays
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
-AWS::Lambda::Alias	ProvisionedConcurrencyConfig	clear	the alias's allocation is deleted; one set outside a stack that never declared it stays
+AWS::Lambda::Alias	ProvisionedConcurrencyConfig	clear	deletes the alias configuration only when the prior template declared it; omission in both preserves live configuration
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
-AWS::Logs::LogGroup	KmsKeyId	clear	disassociates the key; a key the stack never declared is kept
-AWS::Logs::LogGroup	LogGroupClass	keep:a class change is refused, an omitted class is STANDARD
-AWS::Logs::LogGroup	LogGroupName	default:generated name
-AWS::Logs::LogGroup	RetentionInDays	clear	the retention policy is deleted, so events never expire
-AWS::Logs::LogGroup	Tags	clear	the tags the template no longer lists are removed
+AWS::Logs::LogGroup	DeletionProtectionEnabled	default:false	a removed property is the schema default, so the group can be deleted again
+AWS::Logs::LogGroup	KmsKeyId	clear	the field reads back absent; what was stored under the key stays encrypted with it
+AWS::Logs::LogGroup	LogGroupClass	keep:a drop names the create default, so a log group of another class fails the update, as a change does
+AWS::Logs::LogGroup	LogGroupName	create-only
+AWS::Logs::LogGroup	ResourcePolicyDocument	clear	the schema lists DeleteResourcePolicy among the update permissions
+AWS::Logs::LogGroup	RetentionInDays	clear	the field reads back absent, also when the template never declared it
+AWS::Logs::LogGroup	Tags	clear	every update drives the log group's tags to the template, those added outside the stack included
+AWS::Organizations::Account	AccountName	keep:a drop fails the update, as a change does; AWS's handler cannot change the name
+AWS::Organizations::Account	Email	keep:a drop fails the update, as a change does; AWS's handler cannot change the email
+AWS::Organizations::Account	ParentIds	default:the root	the CloudFormation page says the account goes to the root when ParentIds is not specified, so a drop moves it there
+AWS::Organizations::Account	RoleName	keep:a drop fails the update, as a change does; AWS's handler cannot change the access role
+AWS::Organizations::Account	Tags	clear	every update drives the account's tags to the template, so a dropped property removes them all
 AWS::SES::ConfigurationSet	ArchivingOptions	clear	GetConfigurationSet reads back no ArchivingOptions
 AWS::SES::ConfigurationSet	DeliveryOptions	clear	TlsPolicy, SendingPoolName and MaxDeliverySeconds read back absent; a SharedPoolDeliveryMode set outside the stack stays
 AWS::SES::ConfigurationSet	Name	create-only
@@ -218,16 +335,22 @@ AWS::SES::ConfigurationSet	Tags	clear	only the tag keys the stack declared are r
 AWS::SES::ConfigurationSet	TrackingOptions	clear	GetConfigurationSet reads back no TrackingOptions
 AWS::SES::ConfigurationSet	VdmOptions	clear	GetConfigurationSet reads back no VdmOptions
 AWS::SNS::Topic	ContentBasedDeduplication	default:false	on a FIFO topic
+AWS::SNS::Topic	DeliveryStatusLogging	clear	the feedback attributes of every protocol the template no longer lists are removed once the stack has declared the property
 AWS::SNS::Topic	DisplayName	clear	a declared-then-dropped name goes back to the empty value GetTopicAttributes reports; one the stack never declared is left alone
 AWS::SNS::Topic	FifoThroughputScope	default:Topic	on a FIFO topic
 AWS::SNS::Topic	FifoTopic	create-only
 AWS::SNS::Topic	KmsMasterKeyId	clear	remove the attribute only when the stack drops the key on the same topic
 AWS::SNS::Topic	MaximumMessageSize	default:262144	only where the topic carried the attribute
+AWS::SNS::Topic	SignatureVersion	clear	remove the attribute, so the topic has the default signature version 1
 AWS::SNS::Topic	Subscription	clear	the inline subscriptions the stack created are unsubscribed
+AWS::SNS::Topic	Tags	clear	a key the template drops is untagged, and a template with no Tags leaves the topic untagged
 AWS::SNS::Topic	TopicName	create-only
+AWS::SNS::Topic	TracingConfig	clear	remove the attribute, so the topic has the default PassThrough tracing
 AWS::SecretsManager::Secret	Description	clear
 AWS::SecretsManager::Secret	GenerateSecretString	keep:a dropped configuration adds no version, so the stored value stays
 AWS::SecretsManager::Secret	KmsKeyId	keep:the update skips a null, so the stored key stays
 AWS::SecretsManager::Secret	Name	create-only	a drop of an explicit name replaces the secret with one under a generated name
+AWS::SecretsManager::Secret	ReplicaRegions	clear	an update removes the replicas the previous template declared; a replica made outside the stack stays
 AWS::SecretsManager::Secret	SecretString	keep:a dropped value adds no version, so the stored value stays, unless the template now generates one
 AWS::SecretsManager::Secret	Tags	clear	every update drives the tags to the template, also when the template never declared them
+AWS::SecretsManager::Secret	Type	keep:no AWS page says what dropping it does

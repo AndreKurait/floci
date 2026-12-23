@@ -2,11 +2,9 @@ package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
-import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFiles;
 import io.floci.core.storage.StorageQuarantine;
-import io.floci.core.storage.StorageWorkers;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
@@ -76,7 +74,8 @@ import java.util.stream.Stream;
  *
  * @param <E> the type of one map entry's value
  */
-public class PartitionedFileStorage<E> implements StorageBackend<String, Map<String, E>>, MapEntryWriter<E>, StorageWorkers {
+public class PartitionedFileStorage<E> implements StorageBackend<String, Map<String, E>>, MapEntryWriter<E>,
+        StorageWorkerLifecycle {
 
     private static final Logger LOG = Logger.getLogger(PartitionedFileStorage.class);
 
@@ -288,6 +287,11 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     }
 
     @Override
+    public void flushOrThrow() {
+        checkpoint();
+    }
+
+    @Override
     public synchronized void load() {
         // The flush schedule starts with the constructor: hold compaction off until the journal
         // has been replayed, or it could empty a journal whose records are not yet in memory.
@@ -422,6 +426,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     // ---
 
     /** Stops the flush schedule and writes what is still dirty; a journal is compacted and closed. */
+    @Override
     public void shutdown() {
         if (scheduler != null && !StorageFiles.stop(scheduler)) {
             throw new StorageException("Partitioned storage workers did not stop: " + directory);
@@ -447,6 +452,9 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 released = true;
                 if (journal != null) {
                     journal.close();
+                }
+                if (leftoverJournal != null) {
+                    leftoverJournal.close();
                 }
             }
             return true;

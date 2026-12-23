@@ -5,6 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
@@ -14,8 +16,11 @@ import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.redshiftdata.RedshiftDataTargetSubmitter;
 import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +40,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -58,6 +64,9 @@ class PipesTargetInvokerTest {
     @Mock private StepFunctionsService stepFunctionsService;
     @Mock private RedshiftDataTargetSubmitter redshiftSubmitter;
     @Mock private RedshiftTargetAuthorizer redshiftAuthorizer;
+    @Mock private SqsKeyAuthorizer sqsKeyAuthorizer;
+    @Mock private SnsKeyAuthorizer snsKeyAuthorizer;
+    @Mock private KinesisKeyAuthorizer kinesisKeyAuthorizer;
     @Mock private ServiceRegistry serviceRegistry;
     @Mock private EmulatorConfig config;
 
@@ -67,8 +76,8 @@ class PipesTargetInvokerTest {
     void setUp() {
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         invoker = new PipesTargetInvoker(lambdaService, sqsService, snsService, kinesisService,
-                eventBridgeService, stepFunctionsService, redshiftSubmitter, redshiftAuthorizer, serviceRegistry,
-                MAPPER, config);
+                eventBridgeService, stepFunctionsService, redshiftSubmitter, redshiftAuthorizer,
+                sqsKeyAuthorizer, snsKeyAuthorizer, kinesisKeyAuthorizer, serviceRegistry, MAPPER, config);
     }
 
     private static final String CLUSTER = "arn:aws:redshift:us-east-1:000000000000:cluster:analytics";
@@ -498,6 +507,155 @@ class PipesTargetInvokerTest {
         invoker.publishDeadLetter(topic, "{\"version\":\"1.0\"}", "us-east-1");
 
         verify(snsService).publish(topic, null, "{\"version\":\"1.0\"}", null, "eu-west-1");
+    }
+
+    private static final String KEYED_QUEUE = "arn:aws:sqs:us-east-1:000000000000:keyed";
+    private static final String KEYED_TOPIC = "arn:aws:sns:us-east-1:000000000000:keyed";
+    private static final String KEYED_STREAM = "arn:aws:kinesis:us-east-1:000000000000:stream/keyed";
+    private static final String SOURCE_URL = "http://localhost:4566/000000000000/keyed-source";
+
+    @Test
+    void sqs_aPipeRoleThatMayNotUseTheQueuesKey_failsTheDeliveryAndSendsNothing() {
+        Pipe pipe = createPipe(KEYED_QUEUE, null);
+        pipe.setRoleArn(PIPE_ROLE);
+        when(sqsKeyAuthorizer.roleProducerRefusal(PIPE_ROLE, KEYED_QUEUE))
+                .thenReturn(Optional.of("no kms:GenerateDataKey"));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoker.invoke(pipe, "{}", "us-east-1"));
+
+        assertEquals("AccessDeniedException", thrown.getErrorCode());
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void sqs_aPipeRoleThatMayUseTheQueuesKey_sendsTheMessage() {
+        Pipe pipe = createPipe(KEYED_QUEUE, null);
+        pipe.setRoleArn(PIPE_ROLE);
+
+        invoker.invoke(pipe, "{}", "us-east-1");
+
+        verify(sqsKeyAuthorizer).roleProducerRefusal(PIPE_ROLE, KEYED_QUEUE);
+        verify(sqsService).sendMessage(anyString(), eq("{}"), isNull(), isNull(), isNull(), eq("us-east-1"));
+    }
+
+    @Test
+    void sns_aPipeRoleThatMayNotUseTheTopicsKey_failsTheDeliveryAndPublishesNothing() {
+        Pipe pipe = createPipe(KEYED_TOPIC, null);
+        pipe.setRoleArn(PIPE_ROLE);
+        when(snsKeyAuthorizer.roleProducerRefusal(PIPE_ROLE, KEYED_TOPIC))
+                .thenReturn(Optional.of("no kms:GenerateDataKey"));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoker.invoke(pipe, "{}", "us-east-1"));
+
+        assertEquals("AccessDeniedException", thrown.getErrorCode());
+        verifyNoInteractions(snsService);
+    }
+
+    @Test
+    void sns_aPipeRoleThatMayUseTheTopicsKey_publishesTheMessage() {
+        Pipe pipe = createPipe(KEYED_TOPIC, null);
+        pipe.setRoleArn(PIPE_ROLE);
+
+        invoker.invoke(pipe, "{}", "us-east-1");
+
+        verify(snsKeyAuthorizer).roleProducerRefusal(PIPE_ROLE, KEYED_TOPIC);
+        verify(snsService).publish(KEYED_TOPIC, null, "{}", "Pipes", "us-east-1");
+    }
+
+    @Test
+    void kinesis_aPipeRoleThatMayNotUseTheStreamsKey_failsTheDeliveryAndPutsNothing() {
+        Pipe pipe = kinesisPipe("pk", null);
+        pipe.setRoleArn(PIPE_ROLE);
+        when(kinesisKeyAuthorizer.roleRefusal(PIPE_ROLE, "PutRecord", STREAM_ARN))
+                .thenReturn(Optional.of("no kms:GenerateDataKey"));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoker.invoke(pipe, "{}", "us-east-1"));
+
+        assertEquals("AccessDeniedException", thrown.getErrorCode());
+        verifyNoInteractions(kinesisService);
+    }
+
+    @Test
+    void kinesis_aPipeRoleThatMayUseTheStreamsKey_putsTheRecord() {
+        Pipe pipe = kinesisPipe("pk", null);
+        pipe.setRoleArn(PIPE_ROLE);
+
+        invoker.invoke(pipe, "{}", "us-east-1");
+
+        verify(kinesisKeyAuthorizer).roleRefusal(PIPE_ROLE, "PutRecord", STREAM_ARN);
+        verifyKinesisPut("{}", "pk");
+    }
+
+    @Test
+    void streamSourceKeyRefusal_aStreamTheRoleMayNotDecrypt_isRefusedWithTheReasonAsThePipeRole() {
+        Pipe pipe = createPipe(KEYED_STREAM, null);
+        pipe.setRoleArn(PIPE_ROLE);
+        when(kinesisKeyAuthorizer.roleRefusal(PIPE_ROLE, "GetRecords", KEYED_STREAM))
+                .thenReturn(Optional.of("no kms:Decrypt"));
+
+        assertEquals(Optional.of("no kms:Decrypt"), invoker.streamSourceKeyRefusal(pipe, KEYED_STREAM));
+    }
+
+    @Test
+    void streamSourceKeyRefusal_aRoleThatMayDecrypt_isNotRefused() {
+        Pipe pipe = createPipe(KEYED_STREAM, null);
+        pipe.setRoleArn(PIPE_ROLE);
+
+        assertEquals(Optional.empty(), invoker.streamSourceKeyRefusal(pipe, KEYED_STREAM));
+        verify(kinesisKeyAuthorizer).roleRefusal(PIPE_ROLE, "GetRecords", KEYED_STREAM);
+    }
+
+    @Test
+    void keyRefusal_aDeadLetterQueueOrTopicIsCheckedAsThePipeRole() {
+        Pipe pipe = createPipe(KEYED_QUEUE, null);
+        pipe.setRoleArn(PIPE_ROLE);
+        when(sqsKeyAuthorizer.roleProducerRefusal(PIPE_ROLE, KEYED_QUEUE)).thenReturn(Optional.of("queue refused"));
+        when(snsKeyAuthorizer.roleProducerRefusal(PIPE_ROLE, KEYED_TOPIC)).thenReturn(Optional.of("topic refused"));
+
+        assertEquals(Optional.of("queue refused"), invoker.keyRefusal(pipe, KEYED_QUEUE));
+        assertEquals(Optional.of("topic refused"), invoker.keyRefusal(pipe, KEYED_TOPIC));
+        assertEquals(Optional.empty(), invoker.keyRefusal(pipe, "arn:aws:lambda:us-east-1:000000000000:function:f"));
+    }
+
+    @Test
+    void sourceKeyRefusal_aQueueTheRoleMayNotDecrypt_isRefusedWithTheReasonAsThePipeRole() {
+        Pipe pipe = createPipe(KEYED_QUEUE, null);
+        pipe.setRoleArn(PIPE_ROLE);
+        doThrow(new AwsException("KMS.AccessDeniedException", "no kms:Decrypt", 400))
+                .when(sqsKeyAuthorizer).requireConsumer(Caller.role(PIPE_ROLE), SOURCE_URL, "us-east-1");
+
+        assertEquals(Optional.of("no kms:Decrypt"), invoker.sourceKeyRefusal(pipe, SOURCE_URL, "us-east-1"));
+    }
+
+    @Test
+    void sourceKeyRefusal_aRoleThatMayDecrypt_isNotRefused() {
+        Pipe pipe = createPipe(KEYED_QUEUE, null);
+        pipe.setRoleArn(PIPE_ROLE);
+
+        assertEquals(Optional.empty(), invoker.sourceKeyRefusal(pipe, SOURCE_URL, "us-east-1"));
+        verify(sqsKeyAuthorizer).requireConsumer(Caller.role(PIPE_ROLE), SOURCE_URL, "us-east-1");
+    }
+
+    @Test
+    void receivedKeyRefusal_aMessageTheRoleMayNotDecrypt_isRefusedWithTheReasonAsThePipeRole() {
+        Pipe pipe = createPipe(KEYED_QUEUE, null);
+        pipe.setRoleArn(PIPE_ROLE);
+        List<Message> received = List.of(new Message("body"));
+        doThrow(new AwsException("KMS.AccessDeniedException", "no kms:Decrypt", 400))
+                .when(sqsKeyAuthorizer).requireReceived(Caller.role(PIPE_ROLE), SOURCE_URL, "us-east-1", received);
+
+        assertEquals(Optional.of("no kms:Decrypt"),
+                invoker.receivedKeyRefusal(pipe, SOURCE_URL, "us-east-1", received));
+    }
+
+    @Test
+    void receivedKeyRefusal_aRoleThatMayDecrypt_isNotRefused() {
+        Pipe pipe = createPipe(KEYED_QUEUE, null);
+        pipe.setRoleArn(PIPE_ROLE);
+        List<Message> received = List.of(new Message("body"));
+
+        assertEquals(Optional.empty(), invoker.receivedKeyRefusal(pipe, SOURCE_URL, "us-east-1", received));
+        verify(sqsKeyAuthorizer).requireReceived(Caller.role(PIPE_ROLE), SOURCE_URL, "us-east-1", received);
     }
 
     @Test

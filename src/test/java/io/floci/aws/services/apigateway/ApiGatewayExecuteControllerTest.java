@@ -1,11 +1,16 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
+import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.ParallelLocks;
@@ -28,6 +33,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -40,6 +46,7 @@ import java.util.TimeZone;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -65,7 +72,10 @@ class ApiGatewayExecuteControllerTest {
         return new ApiGatewayExecuteController(
                 null, null, null, null,
                 regionResolver, objectMapper, null,
-                null, null, null, null, routeContext, null, null, null, null, null, null, new HttpProxyInvoker());
+                null, null, null, null, routeContext, null, null, null, null, null, mock(ServiceCallAuthorizer.class),
+                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
     }
 
     @ParameterizedTest
@@ -544,12 +554,52 @@ class ApiGatewayExecuteControllerTest {
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
                 regionResolver, JacksonConfig.jsonMapper(), null,
-                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, null, new HttpProxyInvoker());
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null,
+                mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
 
         Response response = controller.dispatch("GET", "abc123", "prod", "hello", headers, null, null);
 
         assertEquals(404, response.getStatus());
         verify(apiGatewayV2Service).findMatchingRoute("eu-west-1", "abc123", "GET", "/hello");
+    }
+
+    @Test
+    void aStoredJwtRouteNamingNoAuthorizerIsRefusedNotServed() {
+        // Created before CreateRoute refused such a route, it has nothing to check a request with. It is refused, and
+        // its integration is never reached.
+        RegionResolver regionResolver = mock(RegionResolver.class);
+        ApiGatewayV2Service apiGatewayV2Service = mock(ApiGatewayV2Service.class);
+        ApiGatewayService apiGatewayService = mock(ApiGatewayService.class);
+        HttpHeaders headers = mock(HttpHeaders.class);
+
+        when(regionResolver.resolveRegion(headers)).thenReturn("us-east-1");
+        when(apiGatewayService.resolveRestApiRegion("us-east-1", "abc123")).thenReturn("us-east-1");
+        when(apiGatewayService.getRestApi("us-east-1", "abc123")).thenThrow(
+                new AwsException("NotFoundException", "Invalid REST API id specified", 404));
+        when(apiGatewayV2Service.resolveApiRegion("us-east-1", "abc123")).thenReturn("us-east-1");
+        when(apiGatewayV2Service.getApi("us-east-1", "abc123")).thenReturn(new Api());
+        Route stored = new Route();
+        stored.setRouteKey("GET /hello");
+        stored.setAuthorizationType("JWT");
+        stored.setTarget("integrations/i1");
+        when(apiGatewayV2Service.findMatchingRoute("us-east-1", "abc123", "GET", "/hello")).thenReturn(stored);
+
+        ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
+                apiGatewayService, null, apiGatewayV2Service, null,
+                regionResolver, JacksonConfig.jsonMapper(), null,
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null,
+                mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
+
+        Response response = controller.dispatch("GET", "abc123", "prod", "hello", headers, null, null);
+
+        assertEquals(500, response.getStatus());
+        verify(apiGatewayV2Service, never()).getIntegration(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -576,7 +626,11 @@ class ApiGatewayExecuteControllerTest {
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
                 regionResolver, JacksonConfig.jsonMapper(), null,
-                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, requestContext, null, null, null, null, new HttpProxyInvoker());
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, requestContext, null, null, null,
+                mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
 
         controller.dispatch("GET", "abc123", "prod", "hello", headers, null, null);
 
@@ -611,7 +665,11 @@ class ApiGatewayExecuteControllerTest {
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
                 regionResolver, JacksonConfig.jsonMapper(), null,
-                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, null, new HttpProxyInvoker());
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null,
+                mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
 
         controller.dispatch("GET", "restapi1", "prod", "hello", headers, null, null);
 
@@ -835,7 +893,7 @@ class ApiGatewayExecuteControllerTest {
         assertEquals("review", event.path("stageVariables").path("environment").asString());
         assertTrue(event.path("requestContext").path("resourceId").isNull());
         assertTrue(event.path("requestContext").path("requestTime").isString());
-        assertTrue(event.path("requestContext").path("requestTimeEpoch").asLong() > 0);
+        assertTrue(JsonNodes.asLong(event.path("requestContext").path("requestTimeEpoch"), 0L) > 0);
         assertTrue(event.path("requestContext").path("routeKey").isMissingNode());
         assertTrue(event.path("requestContext").path("time").isMissingNode());
         assertTrue(event.path("requestContext").path("timeEpoch").isMissingNode());
@@ -891,7 +949,7 @@ class ApiGatewayExecuteControllerTest {
         assertTrue(time.matches("\\d{2}/[A-Z][a-z]{2}/\\d{4}:\\d{2}:\\d{2}:\\d{2} \\+0000"), time);
         long timeMillis = ZonedDateTime.parse(time, ApiGatewayExecuteController.GATEWAY_REQUEST_TIME)
                 .toInstant().toEpochMilli();
-        long timeEpoch = ctx.path("timeEpoch").asLong();
+        long timeEpoch = JsonNodes.asLong(ctx.path("timeEpoch"), 0L);
         assertTrue(timeEpoch >= timeMillis && timeEpoch - timeMillis < 2000, time + " vs " + timeEpoch);
     }
 
