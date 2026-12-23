@@ -135,7 +135,9 @@ class ElbOverlappingVpcPacketIntegrationTest extends ElbClassicLambdaNatPacketIn
             assertEquals(1, workers.size());
             String helper = namespace(workers.getFirst().getId()).getId();
             InspectContainerResponse inspected = docker.inspectContainerCmd(helper).exec();
-            String controlNetwork = docker.inspectNetworkCmd().withNetworkId(inspected.getHostConfig().getNetworkMode())
+            String mode = inspected.getHostConfig().getNetworkMode();
+            // Docker 25 reports the default bridge as "default", which is not the name of a network.
+            String controlNetwork = docker.inspectNetworkCmd().withNetworkId("default".equals(mode) ? "bridge" : mode)
                     .exec().getName();
             String transport = inspected.getNetworkSettings().getNetworks().get(controlNetwork).getIpAddress();
             assertEquals(account, firewall.vpcForClient(transport).orElseThrow().accountId());
