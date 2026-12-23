@@ -100,7 +100,7 @@ class HttpApiImportedScopesIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {
         "[{\"Jwt\":\"items.any\"}]", "[{\"Jwt\":null}]", "[{\"Jwt\":[{\"items\":\"any\"}]}]", "[\"Jwt\"]",
-        "{\"Jwt\":[\"items.any\"]}",
+        "{\"Jwt\":[\"items.any\"]}", "\"not-an-array\"", "null",
     })
     void aRequirementThatCannotBeReadIsRefused(String security) throws Exception {
         for (String requirement : List.of("items.read", "items.write", "items.any")) {

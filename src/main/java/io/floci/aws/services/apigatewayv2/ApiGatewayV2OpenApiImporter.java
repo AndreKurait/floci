@@ -321,10 +321,10 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     }
 
     private static void requireReadableSecurity(String owner, Map<?, ?> members) {
-        Object security = members.get("security");
-        if (security == null) {
+        if (!members.containsKey("security")) {
             return;
         }
+        Object security = members.get("security");
         boolean readable = security instanceof List<?> requirements && requirements.stream()
                 .allMatch(requirement -> requirement instanceof Map<?, ?> schemes && schemes.values().stream()
                         .allMatch(scopes -> scopes instanceof List<?> names
