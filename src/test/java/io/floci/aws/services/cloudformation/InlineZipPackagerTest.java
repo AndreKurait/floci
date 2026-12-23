@@ -1,14 +1,18 @@
 package io.floci.aws.services.cloudformation;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The injected {@code cfnresponse} shim, packaged alongside inline Python custom-resource code. */
@@ -27,6 +31,23 @@ class InlineZipPackagerTest {
         assertTrue(cfnResponsePy.contains("response_body.encode('utf-8')")
                         || cfnResponsePy.contains("response_body.encode(\"utf-8\")"),
                 "cfnresponse.py must UTF-8 encode the response body before conn.request:\n" + cfnResponsePy);
+    }
+
+    // Catches: entries that carry the time they were packed at, so the code hash of unchanged source changes with
+    // every deployment and a rolled back function does not have its earlier hash again.
+    @ParameterizedTest
+    @ValueSource(strings = {"nodejs22.x", "python3.12"})
+    void everyEntryHasTheSameFixedTime(String runtime) throws Exception {
+        byte[] zipBytes = Base64.getDecoder().decode(
+                InlineZipPackager.sourceToZipBase64("source", "index.handler", runtime));
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+            int entries = 0;
+            for (ZipEntry entry = zis.getNextEntry(); entry != null; entry = zis.getNextEntry()) {
+                assertEquals(LocalDateTime.of(2000, 1, 1, 0, 0), entry.getTimeLocal(), entry.getName());
+                entries++;
+            }
+            assertTrue(entries > 1, "the source and the callback module");
+        }
     }
 
     private static String readZipEntry(String zipBase64, String entryName) throws Exception {

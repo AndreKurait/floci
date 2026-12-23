@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -98,6 +99,8 @@ public final class InlineZipPackager {
                 print("Status code:", response.status)
             """;
 
+    private static final LocalDateTime ENTRY_TIME = LocalDateTime.of(2000, 1, 1, 0, 0);
+
     private InlineZipPackager() {}
 
     public static String sourceToZipBase64(String source, String handler, String runtime) {
@@ -106,23 +109,23 @@ public final class InlineZipPackager {
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             try (ZipOutputStream zos = new ZipOutputStream(baos)) {
-                zos.putNextEntry(new ZipEntry(module + ext));
+                zos.putNextEntry(entry(module + ext));
                 zos.write(source.getBytes(StandardCharsets.UTF_8));
                 zos.closeEntry();
                 if (runtime.startsWith("nodejs")) {
-                    zos.putNextEntry(new ZipEntry("node_modules/cfn-response/package.json"));
+                    zos.putNextEntry(entry("node_modules/cfn-response/package.json"));
                     zos.write("{\"name\":\"cfn-response\",\"main\":\"cfn-response.js\"}"
                             .getBytes(StandardCharsets.UTF_8));
                     zos.closeEntry();
-                    zos.putNextEntry(new ZipEntry("node_modules/cfn-response/cfn-response.js"));
+                    zos.putNextEntry(entry("node_modules/cfn-response/cfn-response.js"));
                     zos.write(CFN_RESPONSE_JS.getBytes(StandardCharsets.UTF_8));
                     zos.closeEntry();
                     // AWS puts the file beside the code, so require('./cfn-response') works there, too.
-                    zos.putNextEntry(new ZipEntry("cfn-response.js"));
+                    zos.putNextEntry(entry("cfn-response.js"));
                     zos.write(CFN_RESPONSE_JS.getBytes(StandardCharsets.UTF_8));
                     zos.closeEntry();
                 } else if (runtime.startsWith("python")) {
-                    zos.putNextEntry(new ZipEntry("cfnresponse.py"));
+                    zos.putNextEntry(entry("cfnresponse.py"));
                     zos.write(CFN_RESPONSE_PY.getBytes(StandardCharsets.UTF_8));
                     zos.closeEntry();
                 }
@@ -131,5 +134,12 @@ public final class InlineZipPackager {
         } catch (Exception e) {
             throw new RuntimeException("Failed to create zip from ZipFile source", e);
         }
+    }
+
+    /** An entry with a fixed time, so the same source always gives the same package and the same code hash. */
+    public static ZipEntry entry(String name) {
+        ZipEntry entry = new ZipEntry(name);
+        entry.setTimeLocal(ENTRY_TIME);
+        return entry;
     }
 }
