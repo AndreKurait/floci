@@ -70,6 +70,62 @@ class CloudFormationVpcEndpointIntegrationTest {
         }
     }
 
+    @Test
+    void dnsOptionsServiceRegionAndLatticeArnsAreStoredOnCreateAndUpdate() {
+        String stack = "cfn-vpce-dns-" + Long.toString(System.nanoTime(), 36);
+        String vpc = XmlParser.extractFirst(given().header("Authorization", EC2_AUTH)
+                .formParam("Action", "CreateVpc").formParam("CidrBlock", "10.65.0.0/16")
+                .post("/").then().statusCode(200).extract().asString(), "vpcId", null);
+        String template = """
+                {"Parameters":{"RecordType":{"Type":"String"}},"Resources":{
+                  "Endpoint":{"Type":"AWS::EC2::VPCEndpoint","Properties":{
+                    "VpcId":"%s","ServiceName":"com.amazonaws.us-east-1.s3","VpcEndpointType":"Interface",
+                    "ServiceRegion":"us-east-1",
+                    "ResourceConfigurationArn":"arn:aws:vpc-lattice:us-east-1:000000000000:resourceconfiguration/rcfg-1",
+                    "ServiceNetworkArn":"arn:aws:vpc-lattice:us-east-1:000000000000:servicenetwork/sn-1",
+                    "DnsOptions":{"DnsRecordIpType":{"Ref":"RecordType"},
+                      "PrivateDnsOnlyForInboundResolverEndpoint":"AllResolvers",
+                      "PrivateDnsPreference":"SPECIFIED_DOMAINS_ONLY",
+                      "PrivateDnsSpecifiedDomains":["a.example.com"]}}}},
+                  "Outputs":{"EndpointId":{"Value":{"Ref":"Endpoint"}}}}
+                """.formatted(vpc);
+        try {
+            String action = "CreateStack";
+            for (String type : new String[]{"dualstack", "ipv4"}) {
+                given().header("Authorization", CFN_AUTH).formParam("Action", action)
+                        .formParam("StackName", stack).formParam("TemplateBody", template)
+                        .formParam("Parameters.member.1.ParameterKey", "RecordType")
+                        .formParam("Parameters.member.1.ParameterValue", type)
+                        .post("/").then().statusCode(200);
+                CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+                assertEquals("CreateStack".equals(action) ? "CREATE_COMPLETE" : "UPDATE_COMPLETE",
+                        state.status(), state.reason());
+                String described = given().header("Authorization", CFN_AUTH)
+                        .formParam("Action", "DescribeStacks").formParam("StackName", stack)
+                        .post("/").then().statusCode(200).extract().asString();
+                String id = XmlParser.extractFirst(described, "OutputValue", null);
+                String endpoint = given().header("Authorization", EC2_AUTH)
+                        .formParam("Action", "DescribeVpcEndpoints").formParam("VpcEndpointId.1", id)
+                        .post("/").then().statusCode(200).extract().asString();
+                assertEquals(type, XmlParser.extractFirst(endpoint, "dnsRecordIpType", null));
+                assertEquals("false",
+                        XmlParser.extractFirst(endpoint, "privateDnsOnlyForInboundResolverEndpoint", null));
+                assertEquals("SPECIFIED_DOMAINS_ONLY", XmlParser.extractFirst(endpoint, "privateDnsPreference", null));
+                assertEquals("us-east-1", XmlParser.extractFirst(endpoint, "serviceRegion", null));
+                assertEquals("arn:aws:vpc-lattice:us-east-1:000000000000:servicenetwork/sn-1",
+                        XmlParser.extractFirst(endpoint, "serviceNetworkArn", null));
+                assertTrue(endpoint.contains("<item>a.example.com</item>"), endpoint);
+                action = "UpdateStack";
+            }
+        } finally {
+            given().header("Authorization", CFN_AUTH).formParam("Action", "DeleteStack")
+                    .formParam("StackName", stack).post("/").then().statusCode(200);
+            CfnStackWaits.awaitStackDeleted(stack, CFN_AUTH);
+            given().header("Authorization", EC2_AUTH).formParam("Action", "DeleteVpc")
+                    .formParam("VpcId", vpc).post("/").then().statusCode(200);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"omit", "dualstack", ""})
     void conditionalAddressTypeOmitsOnlyNoValue(String initialType) {

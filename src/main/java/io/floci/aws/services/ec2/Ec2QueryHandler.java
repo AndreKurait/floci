@@ -96,6 +96,8 @@ import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointDnsEntry;
+import io.floci.aws.services.ec2.model.VpcEndpointDnsOptions;
+import io.floci.aws.services.ec2.model.VpcEndpointExtras;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
 import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
@@ -1003,6 +1005,23 @@ public class Ec2QueryHandler {
                     subnetId, p.getFirst(prefix + ".Ipv4"), p.getFirst(prefix + ".Ipv6")));
         }
         return configurations;
+    }
+
+    /**
+     * Reads the {@code DnsOptions} shared by CreateVpcEndpoint and ModifyVpcEndpoint:
+     * {@code DnsOptions.DnsRecordIpType}, {@code .PrivateDnsOnlyForInboundResolverEndpoint},
+     * {@code .PrivateDnsPreference} and the numbered {@code .PrivateDnsSpecifiedDomain.N}. Null
+     * when the request names none of them.
+     */
+    private VpcEndpointDnsOptions parseVpcEndpointDnsOptions(MultivaluedMap<String, String> p) {
+        VpcEndpointDnsOptions dnsOptions = new VpcEndpointDnsOptions();
+        dnsOptions.setDnsRecordIpType(p.getFirst("DnsOptions.DnsRecordIpType"));
+        String inboundOnly = p.getFirst("DnsOptions.PrivateDnsOnlyForInboundResolverEndpoint");
+        dnsOptions.setPrivateDnsOnlyForInboundResolverEndpoint(
+                inboundOnly != null ? Boolean.valueOf(inboundOnly) : null);
+        dnsOptions.setPrivateDnsPreference(p.getFirst("DnsOptions.PrivateDnsPreference"));
+        dnsOptions.setPrivateDnsSpecifiedDomains(getList(p, "DnsOptions.PrivateDnsSpecifiedDomain"));
+        return dnsOptions.isEmpty() ? null : dnsOptions;
     }
 
     // Apply tags supplied inline on a create call (TagSpecification) to the resource, so
@@ -3319,7 +3338,9 @@ public class Ec2QueryHandler {
                 p.getFirst("PrivateDnsEnabled") != null ? Boolean.valueOf(p.getFirst("PrivateDnsEnabled")) : null,
                 p.getFirst("PolicyDocument"),
                 parseTagsForResource(p, Ec2ResourceType.VPC_ENDPOINT.typeName()),
-                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p));
+                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p),
+                new VpcEndpointExtras(p.getFirst("ServiceRegion"), p.getFirst("ResourceConfigurationArn"),
+                        p.getFirst("ServiceNetworkArn"), parseVpcEndpointDnsOptions(p)));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVpcEndpointResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3341,7 +3362,8 @@ public class Ec2QueryHandler {
                 p.getFirst("PolicyDocument"),
                 p.getFirst("ResetPolicy") != null ? Boolean.valueOf(p.getFirst("ResetPolicy")) : null,
                 p.getFirst("PrivateDnsEnabled") != null ? Boolean.valueOf(p.getFirst("PrivateDnsEnabled")) : null,
-                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p));
+                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p),
+                parseVpcEndpointDnsOptions(p));
         // ModifyVpcEndpoint returns only a boolean; the caller re-reads the endpoint
         // through DescribeVpcEndpoints to see the result.
         XmlBuilder xml = new XmlBuilder()
@@ -8112,6 +8134,37 @@ public class Ec2QueryHandler {
         }
         if (endpoint.getPolicyDocument() != null) {
             xml.elem("policyDocument", endpoint.getPolicyDocument());
+        }
+        if (endpoint.getServiceRegion() != null) {
+            xml.elem("serviceRegion", endpoint.getServiceRegion());
+        }
+        if (endpoint.getResourceConfigurationArn() != null) {
+            xml.elem("resourceConfigurationArn", endpoint.getResourceConfigurationArn());
+        }
+        if (endpoint.getServiceNetworkArn() != null) {
+            xml.elem("serviceNetworkArn", endpoint.getServiceNetworkArn());
+        }
+        VpcEndpointDnsOptions dnsOptions = endpoint.getDnsOptions();
+        if (dnsOptions != null) {
+            xml.start("dnsOptions");
+            if (dnsOptions.getDnsRecordIpType() != null) {
+                xml.elem("dnsRecordIpType", dnsOptions.getDnsRecordIpType());
+            }
+            if (dnsOptions.getPrivateDnsOnlyForInboundResolverEndpoint() != null) {
+                xml.elem("privateDnsOnlyForInboundResolverEndpoint",
+                        String.valueOf(dnsOptions.getPrivateDnsOnlyForInboundResolverEndpoint()));
+            }
+            if (dnsOptions.getPrivateDnsPreference() != null) {
+                xml.elem("privateDnsPreference", dnsOptions.getPrivateDnsPreference());
+            }
+            if (!dnsOptions.getPrivateDnsSpecifiedDomains().isEmpty()) {
+                xml.start("privateDnsSpecifiedDomainSet");
+                for (String domain : dnsOptions.getPrivateDnsSpecifiedDomains()) {
+                    xml.elem("item", domain);
+                }
+                xml.end("privateDnsSpecifiedDomainSet");
+            }
+            xml.end("dnsOptions");
         }
         xml.start("routeTableIdSet");
         for (String routeTableId : endpoint.getRouteTableIds()) {

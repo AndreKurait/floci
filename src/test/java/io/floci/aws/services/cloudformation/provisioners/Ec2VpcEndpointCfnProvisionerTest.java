@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -7,6 +8,8 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointDnsEntry;
+import io.floci.aws.services.ec2.model.VpcEndpointDnsOptions;
+import io.floci.aws.services.ec2.model.VpcEndpointExtras;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -21,8 +24,11 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -118,7 +124,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
     @Test
     void gatewayEndpointSetsPhysicalIdAndResolvesRefs() {
         when(ec2.createVpcEndpoint(eq("us-east-1"), eq("resolved-Vpc"), eq("com.amazonaws.us-east-1.s3"),
-                eq("Gateway"), eq(List.of("resolved-Rt")), eq(List.of()), eq(List.of()), isNull(), isNull(), anyList(), anyList(), any()))
+                eq("Gateway"), eq(List.of("resolved-Rt")), eq(List.of()), eq(List.of()), isNull(), isNull(), anyList(), anyList(), any(), anyBoolean(), any()))
                 .thenReturn(endpoint("vpce-123"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -137,7 +143,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
     @Test
     void dnsEntriesPairTheZoneWithTheNameAndJoinOnCommas() {
         when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
-                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any()))
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any(), anyBoolean(), any()))
                 .thenReturn(endpoint("vpce-entries"));
         when(ec2.endpointDnsEntries(any())).thenReturn(List.of(
                 new VpcEndpointDnsEntry("vpce-entries-ab12cd34.s3.us-east-1.vpce.amazonaws.com", "ZREGIONAL"),
@@ -156,7 +162,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
     @Test
     void privateDnsEnabledResolvesThroughEngine() {
         when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
-                anyList(), anyList(), anyList(), eq(Boolean.TRUE), any(), anyList(), anyList(), any()))
+                anyList(), anyList(), anyList(), eq(Boolean.TRUE), any(), anyList(), anyList(), any(), anyBoolean(), any()))
                 .thenReturn(endpoint("vpce-dns"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -170,7 +176,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
 
         assertEquals("vpce-dns", r.getPhysicalId());
         verify(ec2).createVpcEndpoint(eq("us-east-1"), eq("vpc-1"), eq("com.amazonaws.us-east-1.ecr.api"),
-                eq("Interface"), anyList(), anyList(), anyList(), eq(Boolean.TRUE), any(), anyList(), anyList(), any());
+                eq("Interface"), anyList(), anyList(), anyList(), eq(Boolean.TRUE), any(), anyList(), anyList(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -179,7 +185,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
         // Passing null here would drop a CloudFormation-declared policy exactly as the
         // EC2 API path used to.
         when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
-                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any()))
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any(), anyBoolean(), any()))
                 .thenReturn(endpoint("vpce-policy"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -198,7 +204,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
 
         verify(ec2).createVpcEndpoint(eq("us-east-1"), eq("vpc-1"), eq("com.amazonaws.us-east-1.s3"),
                 anyString(), anyList(), anyList(), anyList(), any(),
-                eq(policy.toString()), anyList(), anyList(), any());
+                eq(policy.toString()), anyList(), anyList(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -206,7 +212,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
         // A PolicyDocument carrying Fn::Sub/Ref must reach Ec2Service resolved, or
         // DescribeVpcEndpoints hands the caller back literal template text.
         when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
-                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any()))
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any(), anyBoolean(), any()))
                 .thenReturn(endpoint("vpce-sub"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -226,7 +232,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
 
         ArgumentCaptor<String> stored = ArgumentCaptor.forClass(String.class);
         verify(ec2).createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
-                anyList(), anyList(), anyList(), any(), stored.capture(), anyList(), anyList(), any());
+                anyList(), anyList(), anyList(), any(), stored.capture(), anyList(), anyList(), any(), anyBoolean(), any());
         String document = stored.getValue();
         assertTrue(document.contains("arn:aws:s3:::us-east-1-artifacts/*"), document);
         assertTrue(document.contains("resolved-AppRole"), document);
@@ -237,7 +243,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
     @Test
     void anAbsentPolicyDocumentStaysNull() {
         when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
-                anyList(), anyList(), anyList(), any(), isNull(), anyList(), anyList(), any()))
+                anyList(), anyList(), anyList(), any(), isNull(), anyList(), anyList(), any(), anyBoolean(), any()))
                 .thenReturn(endpoint("vpce-nopolicy"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -247,13 +253,13 @@ class Ec2VpcEndpointCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         verify(ec2).createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
-                anyList(), anyList(), anyList(), any(), isNull(), anyList(), anyList(), any());
+                anyList(), anyList(), anyList(), any(), isNull(), anyList(), anyList(), any(), anyBoolean(), any());
     }
 
     @Test
     void updateReplacesTheEndpointAndDeletesThePreviousOneOnlyOnCommit() {
         when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
-                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any()))
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any(), anyBoolean(), any()))
                 .thenReturn(endpoint("vpce-new"));
         StackResource r = resource();
         r.setPhysicalId("vpce-old");
@@ -272,7 +278,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
     @Test
     void aRolledBackUpdateDeletesTheReplacementAndKeepsThePreviousEndpoint() {
         when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
-                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any()))
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any(), anyBoolean(), any()))
                 .thenReturn(endpoint("vpce-new"));
         StackResource r = resource();
         r.setPhysicalId("vpce-old");
@@ -291,7 +297,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
     @Test
     void tagsAreCreatedWithTheEndpointAndAnUpdateSendsTheTemplatesTags() {
         when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
-                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any()))
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any(), anyBoolean(), any()))
                 .thenReturn(endpoint("vpce-tagged"));
         ObjectNode props = mapper.createObjectNode()
                 .put("VpcId", "vpc-1")
@@ -303,7 +309,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
                 anyList(), anyList(), anyList(), any(), isNull(),
                 argThat((List<Tag> tags) -> tags.size() == 1 && "env".equals(tags.getFirst().getKey())
                         && "prod".equals(tags.getFirst().getValue())),
-                anyList(), any());
+                anyList(), any(), anyBoolean(), any());
 
         StackResource r = resource();
         r.setPhysicalId("vpce-tagged");
@@ -313,7 +319,100 @@ class Ec2VpcEndpointCfnProvisionerTest {
         provisioner.provision(r, untagged, updateCtx("vpce-tagged"));
         verify(ec2).createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
                 anyList(), anyList(), anyList(), any(), isNull(),
-                argThat((List<Tag> tags) -> tags.isEmpty()), anyList(), any());
+                argThat((List<Tag> tags) -> tags.isEmpty()), anyList(), any(), anyBoolean(), any());
+    }
+
+    private VpcEndpointExtras provisionedExtras(ObjectNode props) {
+        when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any(), anyBoolean(), any()))
+                .thenReturn(endpoint("vpce-extras"));
+        provisioner.provision(resource(), props, ctx());
+        ArgumentCaptor<VpcEndpointExtras> extras = ArgumentCaptor.forClass(VpcEndpointExtras.class);
+        verify(ec2).createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any(), eq(false),
+                extras.capture());
+        return extras.getValue();
+    }
+
+    private ObjectNode interfaceEndpoint() {
+        return mapper.createObjectNode()
+                .put("VpcId", "vpc-1")
+                .put("ServiceName", "com.amazonaws.us-east-1.ecr.api")
+                .put("VpcEndpointType", "Interface");
+    }
+
+    @Test
+    void serviceRegionLatticeArnsAndDnsOptionsReachTheService() {
+        ObjectNode props = interfaceEndpoint()
+                .put("ServiceRegion", "us-west-2")
+                .put("ResourceConfigurationArn", "arn:aws:vpc-lattice:us-east-1:000000000000:resourceconfiguration/rcfg-1")
+                .put("ServiceNetworkArn", "arn:aws:vpc-lattice:us-east-1:000000000000:servicenetwork/sn-1");
+        ObjectNode dns = props.putObject("DnsOptions")
+                .put("DnsRecordIpType", "dualstack")
+                .put("PrivateDnsOnlyForInboundResolverEndpoint", "OnlyInboundResolver")
+                .put("PrivateDnsPreference", "SPECIFIED_DOMAINS_ONLY");
+        dns.putArray("PrivateDnsSpecifiedDomains").add("a.example.com").add("b.example.com");
+
+        VpcEndpointExtras extras = provisionedExtras(props);
+
+        assertEquals("us-west-2", extras.serviceRegion());
+        assertEquals("arn:aws:vpc-lattice:us-east-1:000000000000:resourceconfiguration/rcfg-1",
+                extras.resourceConfigurationArn());
+        assertEquals("arn:aws:vpc-lattice:us-east-1:000000000000:servicenetwork/sn-1", extras.serviceNetworkArn());
+        VpcEndpointDnsOptions options = extras.dnsOptions();
+        assertEquals("dualstack", options.getDnsRecordIpType());
+        assertEquals(Boolean.TRUE, options.getPrivateDnsOnlyForInboundResolverEndpoint());
+        assertEquals("SPECIFIED_DOMAINS_ONLY", options.getPrivateDnsPreference());
+        assertEquals(List.of("a.example.com", "b.example.com"), options.getPrivateDnsSpecifiedDomains());
+    }
+
+    @Test
+    void dnsOptionsResolveIntrinsicsThroughTheEngine() {
+        ObjectNode props = interfaceEndpoint();
+        props.putObject("DnsOptions").set("PrivateDnsPreference", mapper.createObjectNode().put("Ref", "Preference"));
+
+        assertEquals("resolved-Preference", provisionedExtras(props).dnsOptions().getPrivateDnsPreference());
+    }
+
+    @Test
+    void allResolversIsTheBooleanFalse() {
+        ObjectNode props = interfaceEndpoint();
+        props.putObject("DnsOptions").put("PrivateDnsOnlyForInboundResolverEndpoint", "AllResolvers");
+
+        assertEquals(Boolean.FALSE, provisionedExtras(props).dnsOptions().getPrivateDnsOnlyForInboundResolverEndpoint());
+    }
+
+    @Test
+    void notSpecifiedDnsOptionsAreLeftUnset() {
+        ObjectNode props = interfaceEndpoint();
+        props.putObject("DnsOptions")
+                .put("DnsRecordIpType", "not-specified")
+                .put("PrivateDnsOnlyForInboundResolverEndpoint", "NotSpecified");
+
+        assertNull(provisionedExtras(props).dnsOptions());
+    }
+
+    @Test
+    void aTemplateWithNoneOfThemPassesNoExtras() {
+        VpcEndpointExtras extras = provisionedExtras(interfaceEndpoint());
+
+        assertNull(extras.serviceRegion());
+        assertNull(extras.resourceConfigurationArn());
+        assertNull(extras.serviceNetworkArn());
+        assertNull(extras.dnsOptions());
+    }
+
+    @Test
+    void anUnknownInboundResolverSettingIsRefusedBeforeAnyEndpointIsCreated() {
+        ObjectNode props = interfaceEndpoint();
+        props.putObject("DnsOptions").put("PrivateDnsOnlyForInboundResolverEndpoint", "Sometimes");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), props, ctx()));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verify(ec2, never()).createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any(), anyBoolean(), any());
     }
 
     private ProvisionContext updateCtx(String priorPhysicalId) {

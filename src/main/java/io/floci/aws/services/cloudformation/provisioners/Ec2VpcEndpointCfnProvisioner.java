@@ -1,10 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.aws.services.ec2.model.VpcEndpointDnsOptions;
+import io.floci.aws.services.ec2.model.VpcEndpointExtras;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -70,7 +73,10 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
                 resolveIdList(props, "SecurityGroupIds", ctx),
                 privateDnsEnabled,
                 policyDocument(props, ctx),
-                Ec2Tags.validatedTags(ctx.resolveTags(props, "Tags")), List.of(), ipAddressType);
+                Ec2Tags.validatedTags(ctx.resolveTags(props, "Tags")), List.of(), ipAddressType, false,
+                new VpcEndpointExtras(ctx.resolveOptional(props, "ServiceRegion"),
+                        ctx.resolveOptional(props, "ResourceConfigurationArn"),
+                        ctx.resolveOptional(props, "ServiceNetworkArn"), dnsOptions(props, ctx)));
         r.setPhysicalId(endpoint.getVpcEndpointId());
         r.getAttributes().put("Id", endpoint.getVpcEndpointId());
         // An unset attribute resolves to the literal "LogicalId.CreationTimestamp" rather than
@@ -131,6 +137,52 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         return ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
+    }
+
+    /**
+     * {@code DnsOptions} as the endpoint stores it, or null when the template names none. A member left at its
+     * not-specified value is left unset, as the service treats an absent one; the template's inbound-resolver setting,
+     * a three-way string, becomes the boolean the EC2 API takes.
+     */
+    private VpcEndpointDnsOptions dnsOptions(JsonNode props, ProvisionContext ctx) {
+        JsonNode node = ctx.engine().resolveNodeOmittingNoValue(props.get("DnsOptions"));
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        VpcEndpointDnsOptions options = new VpcEndpointDnsOptions();
+        String recordIpType = member(node, "DnsRecordIpType");
+        options.setDnsRecordIpType("not-specified".equals(recordIpType) ? null : recordIpType);
+        options.setPrivateDnsOnlyForInboundResolverEndpoint(
+                inboundResolverOnly(member(node, "PrivateDnsOnlyForInboundResolverEndpoint")));
+        options.setPrivateDnsPreference(member(node, "PrivateDnsPreference"));
+        JsonNode domains = node.path("PrivateDnsSpecifiedDomains");
+        if (domains.isArray()) {
+            for (JsonNode domain : domains) {
+                String name = JsonNodes.asText(domain, null);
+                if (name != null && !name.isBlank()) {
+                    options.getPrivateDnsSpecifiedDomains().add(name);
+                }
+            }
+        }
+        return options.isEmpty() ? null : options;
+    }
+
+    private static String member(JsonNode node, String name) {
+        String value = JsonNodes.asText(node.path(name), null);
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private static Boolean inboundResolverOnly(String setting) {
+        if (setting == null || "NotSpecified".equals(setting)) {
+            return null;
+        }
+        return switch (setting) {
+            case "OnlyInboundResolver" -> Boolean.TRUE;
+            case "AllResolvers" -> Boolean.FALSE;
+            default -> throw new AwsException("ValidationError",
+                    "Value of property PrivateDnsOnlyForInboundResolverEndpoint must be one of: "
+                            + "OnlyInboundResolver, AllResolvers, NotSpecified", 400);
+        };
     }
 
     /** Resolve an array property of Ref/GetAtt entries into plain id strings. */

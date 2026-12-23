@@ -117,6 +117,8 @@ import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointDnsEntry;
+import io.floci.aws.services.ec2.model.VpcEndpointDnsOptions;
+import io.floci.aws.services.ec2.model.VpcEndpointExtras;
 import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
@@ -12267,7 +12269,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                          String policyDocument, List<Tag> endpointTags,
                                          List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType,
                                          boolean dryRun) {
+        return createVpcEndpoint(region, vpcId, serviceName, endpointType, routeTableIds, subnetIds,
+                securityGroupIds, privateDnsEnabled, policyDocument, endpointTags, subnetConfigurations, ipAddressType,
+                dryRun, VpcEndpointExtras.NONE);
+    }
+
+    /**
+     * As above, with the members an endpoint keeps only to report them back: its service Region, the resource
+     * configuration or service network it names, and its DNS options. They are stored as given and checked for
+     * shape only, as no VPC Lattice or Resolver state is held to check them against.
+     */
+    public VpcEndpoint createVpcEndpoint(String region, String vpcId, String serviceName, String endpointType,
+                                         List<String> routeTableIds, List<String> subnetIds,
+                                         List<String> securityGroupIds, Boolean privateDnsEnabled,
+                                         String policyDocument, List<Tag> endpointTags,
+                                         List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType,
+                                         boolean dryRun, VpcEndpointExtras extras) {
         validateVpcEndpointIpAddressType(ipAddressType);
+        validateVpcEndpointDnsOptions(extras.dnsOptions());
         ensureDefaultResources(region);
         getRequiredVpc(region, vpcId);
         for (String routeTableId : routeTableIds) {
@@ -12313,6 +12332,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         endpoint.setSecurityGroupIds(new ArrayList<>(securityGroupIds));
         endpoint.setSubnetConfigurations(new ArrayList<>(subnetConfigurations));
         endpoint.setPolicyDocument(policyDocument);
+        endpoint.setServiceRegion(extras.serviceRegion());
+        endpoint.setResourceConfigurationArn(extras.resourceConfigurationArn());
+        endpoint.setServiceNetworkArn(extras.serviceNetworkArn());
+        if (extras.dnsOptions() != null && !extras.dnsOptions().isEmpty()) {
+            endpoint.setDnsOptions(extras.dnsOptions());
+        }
         if (endpointTags != null && !endpointTags.isEmpty()) {
             endpoint.setTags(new ArrayList<>(endpointTags));
         }
@@ -12382,6 +12407,52 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    private static final Set<String> VPC_ENDPOINT_DNS_RECORD_IP_TYPES =
+            Set.of("ipv4", "dualstack", "ipv6", "service-defined");
+
+    private static final Set<String> VPC_ENDPOINT_PRIVATE_DNS_PREFERENCES = Set.of(
+            "VERIFIED_DOMAINS_ONLY", "ALL_DOMAINS", "VERIFIED_DOMAINS_AND_SPECIFIED_DOMAINS",
+            "SPECIFIED_DOMAINS_ONLY");
+
+    /** The values the DnsOptionsSpecification reference lists for its two enumerated members. */
+    private static void validateVpcEndpointDnsOptions(VpcEndpointDnsOptions dnsOptions) {
+        if (dnsOptions == null) {
+            return;
+        }
+        if (dnsOptions.getDnsRecordIpType() != null
+                && !VPC_ENDPOINT_DNS_RECORD_IP_TYPES.contains(dnsOptions.getDnsRecordIpType())) {
+            throw new AwsException("InvalidParameterValue", "Value (" + dnsOptions.getDnsRecordIpType()
+                    + ") for parameter DnsRecordIpType is invalid.", 400);
+        }
+        if (dnsOptions.getPrivateDnsPreference() != null
+                && !VPC_ENDPOINT_PRIVATE_DNS_PREFERENCES.contains(dnsOptions.getPrivateDnsPreference())) {
+            throw new AwsException("InvalidParameterValue", "Value (" + dnsOptions.getPrivateDnsPreference()
+                    + ") for parameter PrivateDnsPreference is invalid.", 400);
+        }
+    }
+
+    /** Applies the members a ModifyVpcEndpoint request names; one it leaves out keeps its value. */
+    private static void applyVpcEndpointDnsOptions(VpcEndpoint endpoint, VpcEndpointDnsOptions requested) {
+        if (requested == null || requested.isEmpty()) {
+            return;
+        }
+        VpcEndpointDnsOptions current = endpoint.getDnsOptions() != null
+                ? endpoint.getDnsOptions() : new VpcEndpointDnsOptions();
+        if (requested.getDnsRecordIpType() != null) {
+            current.setDnsRecordIpType(requested.getDnsRecordIpType());
+        }
+        if (requested.getPrivateDnsOnlyForInboundResolverEndpoint() != null) {
+            current.setPrivateDnsOnlyForInboundResolverEndpoint(requested.getPrivateDnsOnlyForInboundResolverEndpoint());
+        }
+        if (requested.getPrivateDnsPreference() != null) {
+            current.setPrivateDnsPreference(requested.getPrivateDnsPreference());
+        }
+        if (!requested.getPrivateDnsSpecifiedDomains().isEmpty()) {
+            current.setPrivateDnsSpecifiedDomains(new ArrayList<>(requested.getPrivateDnsSpecifiedDomains()));
+        }
+        endpoint.setDnsOptions(current);
+    }
+
     /**
      * Applies a ModifyVpcEndpoint request. Every parameter is optional and each applies
      * independently, so one request may move route tables and rewrite the policy.
@@ -12435,6 +12506,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                          String policyDocument, Boolean resetPolicy, Boolean privateDnsEnabled,
                                          List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType,
                                          boolean dryRun) {
+        return modifyVpcEndpoint(region, endpointId, addRouteTableIds, removeRouteTableIds,
+                addSubnetIds, removeSubnetIds, addSecurityGroupIds, removeSecurityGroupIds,
+                policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType, dryRun, null);
+    }
+
+    /** As above, with the {@code DnsOptions} the request names (null when it names none). */
+    public VpcEndpoint modifyVpcEndpoint(String region, String endpointId,
+                                         List<String> addRouteTableIds, List<String> removeRouteTableIds,
+                                         List<String> addSubnetIds, List<String> removeSubnetIds,
+                                         List<String> addSecurityGroupIds, List<String> removeSecurityGroupIds,
+                                         String policyDocument, Boolean resetPolicy, Boolean privateDnsEnabled,
+                                         List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType,
+                                         boolean dryRun, VpcEndpointDnsOptions dnsOptions) {
         // VpcEndpointId is the one required member of ModifyVpcEndpointRequest. The model
         // requires it to be present, not to be non-empty, so only an absent value is a
         // MissingParameter; a present-but-unknown id is an InvalidVpcEndpointId.NotFound.
@@ -12443,6 +12527,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "The request must contain the parameter VpcEndpointId", 400);
         }
         validateVpcEndpointIpAddressType(ipAddressType);
+        validateVpcEndpointDnsOptions(dnsOptions);
         ensureDefaultResources(region);
         // Terraform declares each aws_vpc_endpoint_route_table_association as its own
         // resource and applies them in parallel, so several ModifyVpcEndpoint calls land
@@ -12456,7 +12541,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 modified = modifyVpcEndpointLocked(region, endpointId,
                         addRouteTableIds, removeRouteTableIds, addSubnetIds, removeSubnetIds,
                         addSecurityGroupIds, removeSecurityGroupIds,
-                        policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType, dryRun);
+                        policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType, dryRun,
+                        dnsOptions);
             }
         }
         syncPrivateLink(callerAccountId(), modified);
@@ -12471,7 +12557,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                 String policyDocument, Boolean resetPolicy,
                                                 Boolean privateDnsEnabled,
                                                 List<VpcEndpointSubnetConfiguration> subnetConfigurations,
-                                                String ipAddressType, boolean dryRun) {
+                                                String ipAddressType, boolean dryRun,
+                                                VpcEndpointDnsOptions dnsOptions) {
         VpcEndpoint endpoint = getRequiredVpcEndpoint(region, endpointId);
 
         // Validate every referenced id before mutating anything, so a request naming one
@@ -12507,6 +12594,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (privateDnsEnabled != null) {
             endpoint.setPrivateDnsEnabled(privateDns);
         }
+        applyVpcEndpointDnsOptions(endpoint, dnsOptions);
 
         vpcEndpoints.put(key(region, endpointId), endpoint);
         return endpoint;
@@ -24965,7 +25053,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "subnet-id" -> endpoint.getSubnetIds().stream()
                         .anyMatch(subnetId -> matchesValue(values, subnetId));
                 case "ip-address-type" -> matchesValue(values, endpoint.getIpAddressType());
-                // "service-region" is documented, but an endpoint here does not record one.
+                // Only an endpoint that named a ServiceRegion has one to match.
+                case "service-region" -> endpoint.getServiceRegion() != null
+                        && matchesValue(values, endpoint.getServiceRegion());
                 default -> false;
             };
         }

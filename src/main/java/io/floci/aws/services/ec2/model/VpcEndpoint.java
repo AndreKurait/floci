@@ -31,6 +31,14 @@ public class VpcEndpoint {
      * synthesizes for it.
      */
     private List<VpcEndpointSubnetConfiguration> subnetConfigurations = new ArrayList<>();
+    /**
+     * What the caller named at create or modify, kept to be read back: Floci reaches no service
+     * through them and builds no private hosted zones from the DNS options.
+     */
+    private VpcEndpointDnsOptions dnsOptions;
+    private String serviceRegion;
+    private String resourceConfigurationArn;
+    private String serviceNetworkArn;
     private List<Tag> tags = new ArrayList<>();
 
     public VpcEndpoint() {}
@@ -78,6 +86,20 @@ public class VpcEndpoint {
     public void setSubnetConfigurations(List<VpcEndpointSubnetConfiguration> subnetConfigurations) {
         this.subnetConfigurations = subnetConfigurations;
     }
+
+    public VpcEndpointDnsOptions getDnsOptions() { return dnsOptions; }
+    public void setDnsOptions(VpcEndpointDnsOptions dnsOptions) { this.dnsOptions = dnsOptions; }
+
+    public String getServiceRegion() { return serviceRegion; }
+    public void setServiceRegion(String serviceRegion) { this.serviceRegion = serviceRegion; }
+
+    public String getResourceConfigurationArn() { return resourceConfigurationArn; }
+    public void setResourceConfigurationArn(String resourceConfigurationArn) {
+        this.resourceConfigurationArn = resourceConfigurationArn;
+    }
+
+    public String getServiceNetworkArn() { return serviceNetworkArn; }
+    public void setServiceNetworkArn(String serviceNetworkArn) { this.serviceNetworkArn = serviceNetworkArn; }
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
