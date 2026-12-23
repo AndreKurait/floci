@@ -64,6 +64,48 @@ public final class InvocationLogTail {
         }
     }
 
+    /** A pause between two reads of a settling tail, which may be interrupted. */
+    @FunctionalInterface
+    public interface Pause {
+        void millis(long millis) throws InterruptedException;
+    }
+
+    /** The gap between two reads of a tail that is still settling, and the number of gaps a tail is given in all. */
+    static final long SETTLE_GAP_MILLIS = 10;
+    static final int SETTLE_MAX_GAPS = 25;
+
+    /**
+     * Reads a tail again after the response, until two reads in a row agree. Docker and the kubelet store a record
+     * a moment after the process writes it, so a read taken as the response arrives can miss the last output. A
+     * tail is given at most {@link #SETTLE_MAX_GAPS} gaps of {@link #SETTLE_GAP_MILLIS}, about 250 ms, and the latest
+     * read is returned when it runs out. A read that fails after an earlier one succeeded keeps the earlier read,
+     * since that read is already the most complete tail there is. An interrupt returns the latest read and restores
+     * the thread's interrupt status. A failing first read propagates.
+     */
+    public static String settled(Supplier<String> reads, Pause pause) {
+        String latest = reads.get();
+        for (int gap = 0; gap < SETTLE_MAX_GAPS; gap++) {
+            try {
+                pause.millis(SETTLE_GAP_MILLIS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return latest;
+            }
+            String next;
+            try {
+                next = reads.get();
+            } catch (RuntimeException ignored) {
+                // The earlier read is already the fullest tail there is, so a later failure keeps it.
+                return latest;
+            }
+            if (next.equals(latest)) {
+                return next;
+            }
+            latest = next;
+        }
+        return latest;
+    }
+
     public static String read(InputStream logs) throws IOException {
         InvocationLogTail tail = new InvocationLogTail();
         byte[] chunk = new byte[LIMIT];

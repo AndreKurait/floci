@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
+import io.floci.aws.services.lambda.launcher.InvocationLogTail;
 import io.floci.aws.services.lambda.launcher.LambdaInitException;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.InvocationTimer;
@@ -692,7 +693,8 @@ public class LambdaExecutorService implements Resettable {
     private void includeLogTail(InvokeResult result, ContainerHandle handle, Supplier<String> logs) {
         if (logs != null) {
             try {
-                result.setLogResult(logs.get());
+                // The response can arrive before the last output is stored, so the tail is read until it settles.
+                result.setLogResult(InvocationLogTail.settled(logs, millis -> TimeUnit.MILLISECONDS.sleep(millis)));
             } catch (IllegalStateException | UncheckedIOException e) {
                 LOG.warnv(e, "Could not read invocation logs for function {0}", handle.getFunctionName());
             }
