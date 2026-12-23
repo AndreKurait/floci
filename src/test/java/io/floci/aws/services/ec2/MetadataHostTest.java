@@ -46,13 +46,23 @@ class MetadataHostTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "", "true", "[]", "{", "{}",
-            "{\"accountId\":\"111122223333\",\"region\":\"eu-west-1\",\"instanceId\":\"i-0123456789abcdef0\"}",
+            "{\"accountId\":\"111122223333\",\"region\":\"eu-west-1\"}",
             "{\"accountId\":\"111122223333\",\"region\":\"eu-west-1\",\"instanceId\":\"i-0123456789abcdef0\",\"roles\":{}}",
-            "{\"accountId\":\"111122223333\",\"region\":\"eu-west-1\",\"instanceId\":\"i-0123456789abcdef0\",\"roles\":[]}",
             "{\"accountId\":\"111122223333\",\"region\":\"eu-west-1\",\"instanceId\":\"i-0123456789abcdef0\",\"roles\":[\"web\"]}"
     })
     void refusesALabelThatIsNoHost(String label) {
         assertThrows(IllegalArgumentException.class, () -> MetadataHost.parse(label));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"roles\":[]"})
+    void readsAHostWithoutARole(String roles) {
+        MetadataHost host = MetadataHost.parse("""
+                {"accountId":"111122223333","region":"eu-west-1","instanceId":"i-0123456789abcdef0"%s}
+                """.formatted(roles));
+
+        assertEquals("i-0123456789abcdef0", host.getInstanceId());
+        assertEquals(List.of(), host.roles());
     }
 
     @ParameterizedTest

@@ -16,6 +16,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.testing.MutableClock;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -35,6 +36,7 @@ import static org.mockito.Mockito.when;
 final class MetadataHostsFixture {
 
     static final String ACCOUNT = "111122223333";
+    static final Instant CREATED = Instant.parse("2026-01-02T03:04:05Z");
     static final String EC2_TRUST = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},
              "Action":"sts:AssumeRole"}]}
@@ -141,6 +143,7 @@ final class MetadataHostsFixture {
         Container container = mock(Container.class);
         when(container.getId()).thenReturn(name);
         when(container.getImageId()).thenReturn(name);
+        when(container.getCreated()).thenReturn(CREATED.getEpochSecond());
         when(container.getLabels()).thenReturn(labels);
         when(container.getNetworkSettings()).thenReturn(new ContainerNetworkSettings().withNetworks(networks));
         running.put(name, container);
@@ -155,8 +158,12 @@ final class MetadataHostsFixture {
     }
 
     IamRole role(String name, String trustPolicy) {
-        IamRole role = new IamRole("AROA" + name.toUpperCase(), name, "/app/",
-                "arn:aws:iam::" + ACCOUNT + ":role/app/" + name, trustPolicy);
+        return role("/app/", name, trustPolicy);
+    }
+
+    IamRole role(String path, String name, String trustPolicy) {
+        IamRole role = new IamRole("AROA" + name.toUpperCase(), name, path,
+                "arn:aws:iam::" + ACCOUNT + ":role" + path + name, trustPolicy);
         roles.add(role);
         return role;
     }

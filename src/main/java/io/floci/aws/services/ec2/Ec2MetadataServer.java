@@ -1461,7 +1461,8 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     /** Whether {@code holder} is what a token was issued to. A host outside EC2 is its container, whatever ID it gives itself. */
     private static boolean isIssuedTo(Instance holder, Instance caller) {
-        return holder instanceof MetadataHost || caller instanceof MetadataHost ? holder == caller
+        return holder instanceof MetadataHost || caller instanceof MetadataHost
+                ? Objects.equals(caller.getDockerContainerId(), holder.getDockerContainerId())
                 : Objects.equals(caller.getInstanceId(), holder.getInstanceId());
     }
 
