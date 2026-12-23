@@ -4,9 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
+import io.floci.aws.services.iam.model.ContextProvider;
 import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
+import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.PolicyVersion;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,7 +76,8 @@ class CfnIamTest {
     /** Every method of the facade that writes, so one added later is tried too. */
     private Stream<Method> writes() {
         return Arrays.stream(CfnIam.class.getDeclaredMethods())
-                .filter(method -> !Modifier.isPrivate(method.getModifiers()) && !method.isSynthetic())
+                .filter(method -> !Modifier.isPrivate(method.getModifiers()) && !Modifier.isStatic(method.getModifiers())
+                        && !method.isSynthetic())
                 .filter(method -> READS.stream().noneMatch(method.getName()::startsWith));
     }
 
@@ -105,6 +108,9 @@ class CfnIamTest {
         IamUser user = new IamUser();
         user.setTags(Map.of("team", "a"));
         when(iam.getUser(anyString())).thenReturn(user);
+        OpenIDConnectProvider provider = new OpenIDConnectProvider();
+        provider.setTags(Map.of("team", "a"));
+        when(iam.getOpenIDConnectProvider(anyString())).thenReturn(provider);
         PolicyVersion version = new PolicyVersion();
         version.setVersionId("v1");
         when(iam.listPolicyVersions(anyString())).thenReturn(List.of(version));
@@ -116,7 +122,8 @@ class CfnIamTest {
         for (int i = 0; i < types.length; i++) {
             arguments[i] = types[i] == boolean.class ? false : types[i] == Boolean.class ? Boolean.TRUE
                     : types[i] == int.class || types[i] == Integer.class ? 7200 : types[i] == Map.class ? Map.of("team", "b")
-                    : types[i] == List.class ? List.of("team") : ROLE_ID;
+                    : types[i] == List.class ? List.of("team")
+                    : types[i] == ContextProvider.class ? new ContextProvider() : ROLE_ID;
         }
         if ("createPolicy".equals(write.getName())) {
             // The ARN of a policy the stack has under the name already, which is then not created.
