@@ -1302,7 +1302,9 @@ class IamPolicyEvaluatorTest {
                 resourceDecision(resourcePolicy("Allow", notPrincipal), alice));
         assertEquals(ResourcePolicyDecision.NEUTRAL,
                 resourceDecision(resourcePolicy("Allow", notPrincipal), RequestPrincipal.anonymous()));
-        assertEquals(ResourcePolicyDecision.NEUTRAL,
+        // A Deny reads a number as the account it was written for, and spares only that one.
+        assertEquals(notPrincipal.contains("123") ? ResourcePolicyDecision.EXPLICIT_DENY
+                        : ResourcePolicyDecision.NEUTRAL,
                 resourceDecision(resourcePolicy("Deny", notPrincipal), alice));
     }
 
