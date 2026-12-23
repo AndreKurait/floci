@@ -52,7 +52,8 @@ class CloudFormationTemplateUrlSecretsTest {
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenReturn(ACCOUNT);
-        service = new CloudFormationService(mock(CfnResourceDispatcher.class), s3, mock(CfnReadAccess.class),
+        service = new CloudFormationService(mock(CfnResourceDispatcher.class),
+                CfnResourceAccesses.uncheckedDocuments(s3), mock(CfnReadAccess.class),
                 mock(GetStackOutputRoleAuthorizer.class), mock(CfnDynamicReferences.class),
                 JacksonConfig.jsonMapper(), config, resolver, Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT));
     }
@@ -68,7 +69,7 @@ class CloudFormationTemplateUrlSecretsTest {
         List<RuntimeException> thrown = new ArrayList<>();
 
         List<String> logged = logged(() -> thrown.add(assertThrows(RuntimeException.class,
-                () -> service.resolveTemplateBody(null, PRESIGNED))));
+                () -> service.resolveTemplateBody(null, PRESIGNED, "us-east-1"))));
 
         assertFalse(logged.isEmpty(), "the failure is logged");
         assertTrue(logged.stream().anyMatch(line -> line.contains("my-bucket") && line.contains("templates/app.json")),
@@ -85,7 +86,7 @@ class CloudFormationTemplateUrlSecretsTest {
         List<RuntimeException> thrown = new ArrayList<>();
 
         List<String> logged = logged(() -> thrown.add(assertThrows(RuntimeException.class,
-                () -> service.resolveTemplateBody(null, PRESIGNED))));
+                () -> service.resolveTemplateBody(null, PRESIGNED, "us-east-1"))));
 
         assertNoSecret(logged.toString());
         assertNoSecret(allMessages(thrown.get(0)));
@@ -99,7 +100,8 @@ class CloudFormationTemplateUrlSecretsTest {
         String malformed = "https://my-bucket.s3.amazonaws.com/a b.json?X-Amz-Security-Token=" + TOKEN
                 + "&X-Amz-Signature=" + SIGNATURE;
 
-        AwsException refused = assertThrows(AwsException.class, () -> service.resolveTemplateBody(null, malformed));
+        AwsException refused = assertThrows(AwsException.class, () -> service.resolveTemplateBody(null, malformed,
+                "us-east-1"));
 
         assertEquals("ValidationError", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
@@ -110,7 +112,7 @@ class CloudFormationTemplateUrlSecretsTest {
     @Test
     void aTemplateUrlWithNoHostIsRefusedWithAwsWording() {
         AwsException refused = assertThrows(AwsException.class,
-                () -> service.resolveTemplateBody(null, "https:///t.json?X-Amz-Signature=" + SIGNATURE));
+                () -> service.resolveTemplateBody(null, "https:///t.json?X-Amz-Signature=" + SIGNATURE, "us-east-1"));
 
         assertEquals("ValidationError", refused.getErrorCode());
         assertEquals("TemplateURL must be a supported URL.", refused.getMessage());
@@ -123,13 +125,14 @@ class CloudFormationTemplateUrlSecretsTest {
         when(template.getData()).thenReturn("{}".getBytes(StandardCharsets.UTF_8));
         when(s3.getObject("my-bucket", "templates/app.json")).thenReturn(template);
 
-        assertEquals("{}", service.resolveTemplateBody(null, "http://floci_app:4566/my-bucket/templates/app.json"));
+        assertEquals("{}", service.resolveTemplateBody(null, "http://floci_app:4566/my-bucket/templates/app.json",
+                "us-east-1"));
     }
 
     @Test
     void aTemplateUrlWithNoSchemeIsRefusedWithAwsWording() {
         AwsException refused = assertThrows(AwsException.class,
-                () -> service.resolveTemplateBody(null, "not a url?X-Amz-Signature=" + SIGNATURE));
+                () -> service.resolveTemplateBody(null, "not a url?X-Amz-Signature=" + SIGNATURE, "us-east-1"));
 
         assertEquals("ValidationError", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
@@ -142,7 +145,7 @@ class CloudFormationTemplateUrlSecretsTest {
         when(s3.getObject(anyString(), anyString())).thenThrow(new AwsException("AccessDenied", "Access Denied", 403));
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> service.resolveTemplateBody(null, PRESIGNED));
+                () -> service.resolveTemplateBody(null, PRESIGNED, "us-east-1"));
 
         assertEquals("ValidationError", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());

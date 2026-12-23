@@ -36,8 +36,6 @@ import io.floci.aws.services.cloudformation.provisioners.ReplacementCleanup;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
 import io.floci.aws.services.lambda.LambdaResourceType;
-import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.s3.model.S3Object;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -209,7 +207,7 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private final CfnResourceDispatcher dispatcher;
-    private final S3Service s3Service;
+    private final CfnS3Documents documents;
     private final CfnReadAccess reads;
     private final GetStackOutputRoleAuthorizer stackOutputRoles;
     private final CfnDynamicReferences dynamicReferences;
@@ -229,29 +227,29 @@ public class CloudFormationService implements ResourceProvider {
     private final AccountAwareStorageBackend<String> exportBackend;
 
 
-    public CloudFormationService(CfnResourceDispatcher dispatcher, S3Service s3Service,
+    public CloudFormationService(CfnResourceDispatcher dispatcher, CfnS3Documents documents,
                                  CfnReadAccess reads, GetStackOutputRoleAuthorizer stackOutputRoles,
                                  CfnDynamicReferences dynamicReferences,
                                  ObjectMapper objectMapper, EmulatorConfig config,
                                  RegionResolver regionResolver, Clock clock,
                                  StorageFactory storageFactory) {
-        this(dispatcher, s3Service, reads, stackOutputRoles, dynamicReferences, objectMapper, config,
+        this(dispatcher, documents, reads, stackOutputRoles, dynamicReferences, objectMapper, config,
                 regionResolver, clock, storageFactory, null, new WaitConditionSignals());
     }
 
-    public CloudFormationService(CfnResourceDispatcher dispatcher, S3Service s3Service,
+    public CloudFormationService(CfnResourceDispatcher dispatcher, CfnS3Documents documents,
                                  CfnReadAccess reads, GetStackOutputRoleAuthorizer stackOutputRoles,
                                  CfnDynamicReferences dynamicReferences,
                                  ObjectMapper objectMapper, EmulatorConfig config,
                                  RegionResolver regionResolver, Clock clock,
                                  StorageFactory storageFactory,
                                  CloudFormationEventPublisher eventPublisher) {
-        this(dispatcher, s3Service, reads, stackOutputRoles, dynamicReferences, objectMapper, config,
+        this(dispatcher, documents, reads, stackOutputRoles, dynamicReferences, objectMapper, config,
                 regionResolver, clock, storageFactory, eventPublisher, new WaitConditionSignals());
     }
 
     @Inject
-    public CloudFormationService(CfnResourceDispatcher dispatcher, S3Service s3Service,
+    public CloudFormationService(CfnResourceDispatcher dispatcher, CfnS3Documents documents,
                                  CfnReadAccess reads, GetStackOutputRoleAuthorizer stackOutputRoles,
                                  CfnDynamicReferences dynamicReferences,
                                  ObjectMapper objectMapper, EmulatorConfig config,
@@ -262,7 +260,7 @@ public class CloudFormationService implements ResourceProvider {
         this.dispatcher = dispatcher;
         this.waitConditionSignals = waitConditionSignals;
         waitConditionSignals.setWaitListener(executor);
-        this.s3Service = s3Service;
+        this.documents = documents;
         this.reads = reads;
         this.stackOutputRoles = stackOutputRoles;
         this.dynamicReferences = dynamicReferences;
@@ -270,7 +268,7 @@ public class CloudFormationService implements ResourceProvider {
         this.config = config;
         this.regionResolver = regionResolver;
         this.samTransformProcessor = new SamTransformProcessor(objectMapper);
-        this.awsIncludeProcessor = new AwsIncludeProcessor(objectMapper, s3Service);
+        this.awsIncludeProcessor = new AwsIncludeProcessor(objectMapper, documents);
         this.clock = clock;
         this.eventPublisher = eventPublisher;
         this.stackBackend = storageFactory.create(
@@ -388,7 +386,7 @@ public class CloudFormationService implements ResourceProvider {
         rejectBothPolicySources(body, url);
         Stack stack = stackForPolicy(stackName, region);
         refuseStackPolicyIn(stack);
-        String policy = resolveStackPolicy(body, url, "");
+        String policy = resolveStackPolicy(body, url, "", region);
         // Reading a StackPolicyURL takes time, so the state is checked again under the lock an
         // update or delete claims.
         stacks.compute(stackKey(ownerAccount(stack), stack.getStackName(), stack.getRegion()), (key, live) -> {
@@ -423,12 +421,12 @@ public class CloudFormationService implements ResourceProvider {
      * message for a policy that is not one. The check is structural: Floci stores a policy but does
      * not enforce it.
      */
-    public String resolveStackPolicy(String body, String url, String appliedWhen) {
+    public String resolveStackPolicy(String body, String url, String appliedWhen, String region) {
         rejectBothPolicySources(body, url);
         if (isNullOrEmpty(body) && isNullOrEmpty(url)) {
             return null;
         }
-        String policy = isNullOrEmpty(url) ? body : fetchTemplateFromS3(url);
+        String policy = isNullOrEmpty(url) ? body : fetchTemplateFromS3(url, region);
         if (!isStackPolicy(policy)) {
             throw new AwsException("ValidationError",
                     "Error validating stack policy" + appliedWhen + ": Invalid stack policy", 400);
@@ -1165,7 +1163,7 @@ public class CloudFormationService implements ResourceProvider {
                                       boolean explicitChangeSet, boolean fromPreviousTemplate,
                                       String roleArn, List<ResourceToImport> resourcesToImport,
                                       boolean enableTerminationProtection, String stackPolicy) {
-        String resolvedTemplate = resolveTemplate(templateBody, templateUrl);
+        String resolvedTemplate = resolveTemplate(templateBody, templateUrl, region);
         JsonNode submitted = requireValidTemplate(resolvedTemplate);
         boolean isCreateType = "CREATE".equalsIgnoreCase(changeSetType);
         boolean isImportType = "IMPORT".equalsIgnoreCase(changeSetType);
@@ -1627,7 +1625,7 @@ public class CloudFormationService implements ResourceProvider {
         JsonNode template = readTemplate(templateBody);
         JsonNode expanded;
         try {
-            expanded = awsIncludeProcessor.mergeIncludes(template);
+            expanded = awsIncludeProcessor.mergeIncludes(template, region);
         } catch (AwsException e) {
             // An Include failure is not a SAM validation error.
             return new PreparedChangeSetTemplate(null, e.getMessage());
@@ -3699,7 +3697,7 @@ public class CloudFormationService implements ResourceProvider {
                     ? stack.getOriginalTemplateBody()
                     : stack.getTemplateBody() != null ? stack.getTemplateBody() : "{}";
         } else {
-            resolvedBody = resolveTemplateBody(templateBody, templateUrl);
+            resolvedBody = resolveTemplateBody(templateBody, templateUrl, region);
             if (resolvedBody == null) {
                 throw new AwsException("ValidationError",
                         "One of StackName, TemplateBody or TemplateURL must be specified.", 400);
@@ -4223,7 +4221,8 @@ public class CloudFormationService implements ResourceProvider {
             throw importValidation("An IMPORT change set cannot change the existing stack tags");
         }
 
-        JsonNode template = awsIncludeProcessor.mergeIncludes(readTemplate(changeSetExecutionTemplate(changeSet)));
+        JsonNode template = awsIncludeProcessor.mergeIncludes(readTemplate(changeSetExecutionTemplate(changeSet)),
+                region);
         Map<String, String> supplied = changeSet.getParameters() == null ? Map.of() : changeSet.getParameters();
         if (samTransformProcessor.hasSamTransform(template)) {
             template = samTransformProcessor.expandSamTemplate(template, samTransformParameters(template, supplied, region),
@@ -7329,12 +7328,12 @@ public class CloudFormationService implements ResourceProvider {
         return parsed;
     }
 
-    private String resolveTemplate(String templateBody, String templateUrl) {
+    private String resolveTemplate(String templateBody, String templateUrl, String region) {
         if (templateBody != null && !templateBody.isBlank()) {
             return templateBody;
         }
         if (templateUrl != null && !templateUrl.isBlank()) {
-            return fetchTemplateFromS3(templateUrl);
+            return fetchTemplateFromS3(templateUrl, region);
         }
         return "{}";
     }
@@ -7342,16 +7341,21 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * Resolves a template body from an inline body or a TemplateURL (fetched from S3), for callers
      * outside this service such as the StackSets handler. Returns {@code null} when neither is given.
+     * {@code region} is that of the stack or stack set, or of the request.
      */
-    public String resolveTemplateBody(String templateBody, String templateUrl) {
+    public String resolveTemplateBody(String templateBody, String templateUrl, String region) {
         if ((templateBody == null || templateBody.isBlank())
                 && (templateUrl == null || templateUrl.isBlank())) {
             return null;
         }
-        return resolveTemplate(templateBody, templateUrl);
+        return resolveTemplate(templateBody, templateUrl, region);
     }
 
-    private String fetchTemplateFromS3(String url) {
+    /**
+     * The template or stack policy at {@code url}, read for who runs the stack operation or, before one runs, for the
+     * caller of the request. A presigned URL gives them nothing of its signer's: its query is not read.
+     */
+    private String fetchTemplateFromS3(String url, String region) {
         // Measured (us-east-1, 2026-12-17), alike for CreateStack and ValidateTemplate; no message echoes the URL, whose
         // query may hold a presigned URL's token and signature.
         if (!url.contains("://")) {
@@ -7373,8 +7377,7 @@ public class CloudFormationService implements ResourceProvider {
         // the security token and the credential.
         String source = ref.bucket() + "/" + ref.key();
         try {
-            S3Object obj = s3Service.getObject(ref.bucket(), ref.key());
-            return new String(obj.getData());
+            return documents.read(new CfnS3Documents.Location(ref.bucket(), ref.key(), null), region);
         } catch (AwsException e) {
             // Measured (eu-west-1, 2026-10-20), alike for ValidateTemplate, CreateStack and GetTemplateSummary.
             if ("NoSuchBucket".equals(e.getErrorCode())) {
@@ -7580,12 +7583,15 @@ public class CloudFormationService implements ResourceProvider {
         childTags.putAll(ProvisionContext.resolveTags(props, "Tags", engine));
         String childTemplate;
         try {
-            childTemplate = fetchTemplateFromS3(templateUrl);
+            childTemplate = fetchTemplateFromS3(templateUrl, region);
         } catch (RuntimeException e) {
-            if (childCreate) {
-                throw e;
+            if (!childCreate) {
+                return unappliedNestedUpdate(previousResource, e);
             }
-            return unappliedNestedUpdate(previousResource, e);
+            // As for the refusals below: the resource fails, so the parent rolls back what it made before.
+            resource.setStatus("CREATE_FAILED");
+            resource.setStatusReason(e.getMessage());
+            return resource;
         }
         // CloudFormation creates or updates the child with these values, so the call fails as a
         // CreateStack or UpdateStack would, before the child is created or changed: a parameter
@@ -8025,8 +8031,8 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /** ValidateTemplate's check of a template: one that is no template, and the null values AWS refuses there. */
-    public void validateTemplate(String templateBody, String templateUrl) {
-        String resolvedBody = resolveTemplateBody(templateBody, templateUrl);
+    public void validateTemplate(String templateBody, String templateUrl, String region) {
+        String resolvedBody = resolveTemplateBody(templateBody, templateUrl, region);
         if (resolvedBody != null) {
             requireValidTemplate(resolvedBody);
         }

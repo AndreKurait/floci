@@ -2108,6 +2108,13 @@ or `S3 object does not exist. Bucket: <bucket>, Key: <key>. Error: NoSuchKey`. A
 URL that is not an S3 one (`TemplateURL must be a supported URL.`); Floci reads any host as S3, so
 the URL can name Floci by whatever host reaches it.
 
+With IAM enforcement on, a `TemplateURL` or `StackPolicyURL` is read for the caller of the request, and the
+`TemplateURL` of an `AWS::CloudFormation::Stack` or `AWS::CloudFormation::StackSet` for who runs the stack operation:
+its service role, or else its caller. It needs
+the [permissions of a document in S3](#permissions-for-a-stacks-resources); without them the request fails with
+`ValidationError` `S3 error: Access Denied`. A presigned URL is read the same way: Floci takes only the bucket and key
+from it, so it does not lend its signer's permissions.
+
 ## Template Parameters
 
 Parameters passed to `CreateStack` / `UpdateStack` (and echoed back by `DescribeStacks`) are resolved
@@ -2165,7 +2172,8 @@ a `ValidationError` naming it, rather than silently dropping the include. A `Loc
 well-formed `s3://` URI but cannot be read (the bucket or key does not exist) fails the stack with
 the underlying S3 error naming it, for example `NoSuchKey` at HTTP 404, instead of a
 `ValidationError`, since that error is what S3 itself already reports and floci has no more specific
-answer to give.
+answer to give. With IAM enforcement on, a snippet that the caller of the request
+[may not read](#permissions-for-a-stacks-resources) fails it with `AccessDenied`.
 
 `CreateChangeSet` stores the expanded snippet with the change set. `DescribeChangeSet` and
 `ExecuteChangeSet` use that copy even if the S3 object is overwritten or deleted. Create a new

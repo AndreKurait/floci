@@ -375,7 +375,7 @@ class AppSyncCfnProvisionerTest {
     }
 
     private void inS3(String key, String text) {
-        when(s3.getObject("texts", key, null)).thenReturn(
+        when(s3.getObject("texts", key)).thenReturn(
                 new S3Object("texts", key, text.getBytes(StandardCharsets.UTF_8), "text/plain"));
     }
 
