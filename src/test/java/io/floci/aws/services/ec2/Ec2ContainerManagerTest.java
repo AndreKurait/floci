@@ -456,6 +456,7 @@ class Ec2ContainerManagerTest {
                 mock(ContainerBuilder.class), firewallLifecycle,
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(EmbeddedDnsServer.class)));
         doNothing().when(firewall).reconcileAll();
+        doNothing().when(firewall).refreshSurvivors();
         doNothing().when(firewall).admit(anyString(), anyBoolean());
         doReturn(true).when(firewall).enabled();
         firewall.register(new SecurityGroupNftCompiler.Endpoint("111111111111", "us-east-1", "vpc-old",
@@ -7995,6 +7996,7 @@ class Ec2ContainerManagerTest {
                 policyDocker, mock(ContainerBuilder.class), firewallLifecycle,
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(EmbeddedDnsServer.class)));
         doNothing().when(firewall).reconcileAll();
+        doNothing().when(firewall).refreshSurvivors();
         doNothing().when(firewall).admit(anyString(), anyBoolean());
         doReturn(true).when(firewall).enabled();
         firewall.register(new SecurityGroupNftCompiler.Endpoint("111122223333", "us-west-2", "vpc-old",

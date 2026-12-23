@@ -472,6 +472,15 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             removeRequestedHelper(helpers.iterator().next());
             return;
         }
+        if (!helpers.isEmpty() && vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+            try {
+                vpcRouting.get().prepareNamespaceRemovals(helpers);
+            } catch (RuntimeException failure) {
+                // Each removal prepares its own helper again and reports what keeps failing.
+                LOG.debugv(failure, "Could not withdraw the routes of {0} retiring namespaces together",
+                        helpers.size());
+            }
+        }
         ContainerTeardowns.stopEach(List.copyOf(helpers), this::removeRequestedHelper,
                 "Could not remove every retired security-group helper");
     }
@@ -1648,7 +1657,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted while preparing security-group retirement", error);
             }
-            reconcileAll();
+            refreshSurvivors();
             peerPoliciesNeedRefresh = false;
         } catch (RuntimeException failure) {
             if (!leftToShutdown()) {
@@ -1685,7 +1694,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         try {
             removeRequestedHelpers(helpers);
             synchronized (this) {
-                capturedEndpoints.forEach(this::unregisterRouting);
+                unregisterRouting(capturedEndpoints);
                 if (!previousPublicAddresses.equals(publicInstanceAddresses())) {
                     peerPoliciesNeedRefresh = true;
                 }
@@ -1699,12 +1708,22 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
     }
 
-    private void unregisterRouting(String eniId, ProtectedEndpoint captured) {
-        ProtectedEndpoint current = endpoints.get(eniId);
-        boolean owned = captured != null && current != null && current.dnsOrigin() == captured.dnsOrigin();
-        if ((current == null || owned) && vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+    private void unregisterRouting(Map<String, ProtectedEndpoint> capturedEndpoints) {
+        if (vpcRouting == null || vpcRouting.isUnsatisfied()) {
+            return;
+        }
+        List<String> left = new ArrayList<>();
+        capturedEndpoints.forEach((eniId, captured) -> {
+            ProtectedEndpoint current = endpoints.get(eniId);
             // A replacement registered while Docker removed the captured helper keeps its routes.
-            vpcRouting.get().unregister(eniId);
+            if (current == null || captured != null && current.dnsOrigin() == captured.dnsOrigin()) {
+                left.add(eniId);
+            }
+        });
+        if (left.size() == 1) {
+            vpcRouting.get().unregister(left.getFirst());
+        } else if (!left.isEmpty()) {
+            vpcRouting.get().unregisterAll(left);
         }
     }
 
@@ -1928,6 +1947,14 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
 
     public synchronized void reconcileAll() {
         policyPass(true);
+    }
+
+    /**
+     * The pass after a retirement. Not forced: a namespace whose verdicts never depended on what left keeps its policy,
+     * as it does when a peer comes.
+     */
+    synchronized void refreshSurvivors() {
+        policyPass(false);
     }
 
     private int policyWriteConcurrency() {

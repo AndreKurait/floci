@@ -43,6 +43,7 @@ public final class SecurityGroupDnsFixture {
                 mock(ContainerBuilder.class), lifecycle, config,
                 mock(EmbeddedDnsServer.class)));
         doNothing().when(manager).reconcileAll();
+        doNothing().when(manager).refreshSurvivors();
         doNothing().when(manager).admit(anyString(), anyBoolean());
         if (routing != null) {
             Instance<VpcRoutingManager> reference = mock(Instance.class);

@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -370,8 +371,7 @@ class SecurityGroupFirewallRetirementTest {
         Instance<VpcRoutingManager> routingInstance = mock(Instance.class);
         when(routingInstance.get()).thenReturn(routing);
         manager.vpcRouting = routingInstance;
-        doThrow(new IllegalStateException("Route retirement failed")).doNothing()
-                .when(routing).unregister("eni-1");
+        doThrow(new IllegalStateException("Route retirement failed")).when(routing).unregisterAll(List.of("eni-0", "eni-1"));
 
         assertThrows(IllegalStateException.class, () -> manager.unregisterAll(List.of("eni-0", "eni-1")));
 
@@ -384,6 +384,8 @@ class SecurityGroupFirewallRetirementTest {
         verify(fixture.lifecycle, never()).removeIfExistsStrict(fixture.helper(2));
         assertFalse(fixture.installed.get(fixture.helper(2)).contains("172.18.0.2"));
         assertFalse(fixture.installed.get(fixture.helper(2)).contains("172.18.0.3"));
-        verify(routing, times(2)).unregister("eni-1");
+        verify(routing).prepareNamespaceRemovals(Set.of(fixture.helper(0), fixture.helper(1)));
+        verify(routing).unregister("eni-0");
+        verify(routing).unregister("eni-1");
     }
 }

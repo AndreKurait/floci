@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
@@ -64,6 +65,65 @@ class SecurityGroupFirewallSettledPeerTest extends SecurityGroupFirewallPeerFixt
         List<SecurityGroupNftCompiler.Endpoint> all = List.of(member(0, database), member(1, functions), member(2, functions));
         for (int index = 0; index < 3; index++) {
             assertDecidesAsComplete(index, all.get(index), all);
+        }
+    }
+
+    @Test
+    void aRetirementWritesOnlyThePeersWhoseVerdictsItChanges() {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroup functions = outboundOnly("sg-functions");
+        SecurityGroup database = outboundOnly("sg-database");
+        IpPermission fromFunctions = new IpPermission();
+        fromFunctions.setIpProtocol("tcp");
+        fromFunctions.setFromPort(5432);
+        fromFunctions.setToPort(5432);
+        UserIdGroupPair source = new UserIdGroupPair();
+        source.setGroupId("sg-functions");
+        fromFunctions.setUserIdGroupPairs(List.of(source));
+        database.setIpPermissions(List.of(fromFunctions));
+        List<SecurityGroupNftCompiler.Endpoint> all = new ArrayList<>(List.of(member(0, database)));
+        for (int index = 1; index <= 8; index++) {
+            all.add(member(index, functions));
+        }
+        for (int index = 0; index <= 8; index++) {
+            manager.register(all.get(index), helper(index), Map.of());
+        }
+        installs.clear();
+
+        manager.unregisterAll(List.of("eni-7", "eni-8"));
+
+        assertEquals(Set.of(helper(0), helper(7), helper(8)), written(),
+                "the two that left are closed, and only the peer that admitted them is written");
+        assertEquals(3, installs.size());
+        assertFalse(installed.get(helper(0)).contains("172.18.0.9"));
+        assertFalse(installed.get(helper(0)).contains("172.18.0.10"));
+        List<SecurityGroupNftCompiler.Endpoint> left = all.subList(0, 7);
+        for (int index = 0; index < 7; index++) {
+            assertDecidesAsComplete(index, all.get(index), left);
+        }
+    }
+
+    /** A retired address decides as any other outside address does, so its next holder starts from nothing. */
+    @Test
+    void anAddressARetiredPeerHeldIsNoPeerOfTheNamespacesThatKeptTheirPolicy() {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroup outbound = outboundOnly("sg-functions");
+        for (int index = 0; index < 3; index++) {
+            manager.register(member(index, outbound), helper(index), Map.of());
+        }
+        installs.clear();
+
+        manager.unregister("eni-2");
+
+        assertEquals(Set.of(helper(2)), written());
+        String kept = installed.get(helper(0));
+        String complete = SecurityGroupNftCompiler.compile(member(0, outbound),
+                List.of(member(0, outbound), member(1, outbound)), Map.of(), List.of(), false);
+        for (String chain : List.of("ingress", "egress", "fwd_ingress", "fwd_egress")) {
+            for (SecurityGroupDecisionsTest.Packet packet : SecurityGroupDecisionsTest.PACKETS) {
+                assertEquals(SecurityGroupDecisionsTest.accepts(complete, chain, "172.18.0.4", packet),
+                        SecurityGroupDecisionsTest.accepts(kept, chain, "172.18.0.4", packet), chain + " " + packet);
+            }
         }
     }
 

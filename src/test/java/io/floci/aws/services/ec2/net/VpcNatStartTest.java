@@ -399,6 +399,23 @@ class VpcNatStartTest {
     }
 
     @Test
+    void theNextRetirementWithdrawsTheRoutesToAGatewayWhoseDeletionFailed() throws Exception {
+        declare(1, "nat-1").setState("available");
+        register(1).get(15, TimeUnit.SECONDS);
+        assertTrue(routedThroughNat(1), latest(1));
+        IllegalStateException busy = new IllegalStateException("Docker is busy");
+        onRemove = helper -> {
+            throw busy;
+        };
+        assertSame(busy, assertThrows(IllegalStateException.class,
+                () -> manager.prepareNatDeletion(ACCOUNT, REGION, "nat-1")));
+
+        manager.unregister(ACCOUNT, REGION, "eni-unknown");
+
+        assertFalse(routedThroughNat(1), latest(1));
+    }
+
+    @Test
     void teardownRetiresAGatewayThatWasStarting() throws Exception {
         Block block = blockStarts();
         CompletableFuture<Void> creation = create(1);

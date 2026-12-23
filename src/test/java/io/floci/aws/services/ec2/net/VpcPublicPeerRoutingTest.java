@@ -961,6 +961,91 @@ class VpcPublicPeerRoutingTest {
         assertTrue(manager.publicAddress(ACCOUNT, REGION, "frontend").isEmpty());
     }
 
+    /** Each address that leaves changes every other namespace's routes, so those that leave together share the passes. */
+    @Test
+    void frontendsThatLeaveTogetherAreWithdrawnInOnePassAndForgottenInOne() {
+        List<String> frontends = List.of("zone-a", "zone-b", "zone-c");
+        for (int index = 0; index < frontends.size(); index++) {
+            frontend(frontends.get(index), 2 + index);
+        }
+        frontend("peer", 9);
+        assertTrue(latest("peer").contains("ip -4 route replace 198.51.100.3/32 via 240.0.0.4"));
+        int written = scripts.get("peer").size();
+        clearInvocations(ec2);
+
+        manager.prepareNamespaceRemovals(Set.copyOf(frontends));
+
+        assertEquals(1, passes());
+        assertEquals(written + 1, scripts.get("peer").size());
+        for (int host = 1; host <= 3; host++) {
+            assertTrue(latest("peer").contains("egress ip daddr 198.51.100." + host + " counter drop"));
+        }
+        for (String helper : frontends) {
+            manager.prepareNamespaceRemoval(helper);
+            missing(helper);
+        }
+        assertEquals(1, passes(), "the removal of each helper finds its routes withdrawn already");
+
+        manager.unregisterAll(frontends);
+
+        assertEquals(2, passes());
+        assertEquals(written + 2, scripts.get("peer").size());
+        for (int host = 1; host <= 3; host++) {
+            assertFalse(latest("peer").contains("198.51.100." + host));
+        }
+        frontends.forEach(helper -> assertTrue(manager.publicAddress(ACCOUNT, REGION, helper).isEmpty()));
+        assertEquals("198.51.100.1", frontend("next", 5), "the addresses are free again");
+    }
+
+    @Test
+    void oneFrontendThatIsStillThereKeepsItsAddressWhileTheOthersLeave() {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        admit("peer", 9, true);
+        manager.prepareNamespaceRemovals(Set.of("zone-a", "zone-b"));
+        missing("zone-a");
+
+        assertThrows(IllegalStateException.class, () -> manager.unregisterAll(List.of("zone-b", "zone-a")));
+
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-a").isEmpty());
+        assertEquals(Optional.of("198.51.100.2"), manager.publicAddress(ACCOUNT, REGION, "zone-b"));
+        assertTrue(latest("peer").contains("egress ip daddr 198.51.100.2 counter drop"));
+        missing("zone-b");
+        manager.unregisterAll(List.of("zone-b", "zone-a"));
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-b").isEmpty());
+    }
+
+    @Test
+    void anInterfaceThatWasNeverRoutedCostsAPassOnlyAfterOneFailed() {
+        admit("peer", 9, true);
+        clearInvocations(ec2);
+
+        manager.unregister(ACCOUNT, REGION, "eni-unknown");
+
+        assertEquals(0, passes());
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of()))
+                .thenThrow(new IllegalStateException("topology unavailable")).thenReturn(List.of(gateway));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        assertFalse(latest("peer").contains("accept"));
+
+        manager.unregister(ACCOUNT, REGION, "eni-unknown");
+
+        assertTrue(latest("peer").contains("accept"), "what the failed pass closed is routed again");
+    }
+
+    private String frontend(String helper, int host) {
+        prepareNamespace(helper, host, true);
+        String address = manager.attachPublicFrontend(ACCOUNT, REGION, interfaceFor(helper, host), helper);
+        manager.register(identity(helper, host), helper, List.of());
+        return address;
+    }
+
+    /** Route passes since the invocations of {@code ec2} were cleared: each reads the route tables once. */
+    private long passes() {
+        return mockingDetails(ec2).getInvocations().stream()
+                .filter(call -> call.getMethod().getName().equals("describeRouteTables")).count();
+    }
+
     @Test
     void frontendPortsRequireExactOwnershipAndFollowRouteWithdrawal() {
         prepareNamespace("frontend", 2, true);

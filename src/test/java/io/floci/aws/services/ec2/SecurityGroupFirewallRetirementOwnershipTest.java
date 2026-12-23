@@ -74,7 +74,7 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         peerRefreshes.clear();
         manager = spy(new SecurityGroupFirewallManager(docker, mock(ContainerBuilder.class),
                 lifecycle, config, mock(EmbeddedDnsServer.class), journal, peerRefreshes::add));
-        doNothing().when(manager).reconcileAll();
+        doNothing().when(manager).refreshSurvivors();
         doNothing().when(manager).admit(anyString(), anyBoolean());
         routing = mock(VpcRoutingManager.class);
         manager.vpcRouting = mock(Instance.class);
@@ -208,7 +208,7 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         doAnswer(ignored -> {
             reconciledAddresses.add(routing.publicInstanceAddresses());
             return null;
-        }).when(manager).reconcileAll();
+        }).when(manager).refreshSurvivors();
         doAnswer(ignored -> {
             publicAddresses.set(Set.of());
             return null;
@@ -235,7 +235,7 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         doAnswer(ignored -> {
             reconciledAddresses.add(routing.publicInstanceAddresses());
             return null;
-        }).when(manager).reconcileAll();
+        }).when(manager).refreshSurvivors();
         AtomicBoolean first = new AtomicBoolean(true);
         doAnswer(ignored -> {
             publicAddresses.set(Set.of());

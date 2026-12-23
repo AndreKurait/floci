@@ -67,6 +67,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Materializes native IPv4 NAT and internet routes between isolated, managed public endpoints. */
 @ApplicationScoped
@@ -114,6 +115,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private volatile boolean shuttingDown;
     /** Whether the pass in progress ends when a shutdown begins, guarded by this monitor. */
     private boolean endsAtShutdown;
+    /** Whether the last pass that was due ran to its end. Used with the monitor held. */
+    private boolean lastPassFinished = true;
     @Inject
     RelayLogs relayLogs;
 
@@ -274,25 +277,81 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     /** Stops routing to an owner's captured helper before Docker removal can interrupt a policy command. */
-    public synchronized void prepareNamespaceRemoval(String helper) {
+    public void prepareNamespaceRemoval(String helper) {
+        prepareNamespaceRemovals(Set.of(helper));
+    }
+
+    /** {@link #prepareNamespaceRemoval} for helpers that leave together, in one pass. */
+    public synchronized void prepareNamespaceRemovals(Set<String> helpers) {
         if (!enabled()) {
             return;
         }
-        boolean owned = endpoints.values().stream().anyMatch(endpoint -> helper.equals(endpoint.helper))
-                || publicAddresses.values().stream().anyMatch(address -> helper.equals(address.namespace.id()));
-        if (owned) {
-            // Retain the endpoint and its address until the owner confirms removal through unregister.
-            unavailableNamespaces.add(helper);
+        // Retain the endpoints and their addresses until the owner confirms removal through unregister.
+        Set<String> owned = Stream.concat(endpoints.values().stream().map(endpoint -> endpoint.helper),
+                        publicAddresses.values().stream().map(address -> address.namespace.id()))
+                .filter(helpers::contains).collect(Collectors.toSet());
+        if (unavailableNamespaces.addAll(owned) || !owned.isEmpty() && !settled()) {
             reconcileUnlessStopping();
         }
     }
 
     /** The owning service removes the namespace before releasing its native interface. */
     public synchronized void unregister(String account, String region, String eni) {
-        if (!enabled()) {
-            return;
+        if (enabled()) {
+            unregisterKeys(List.of(key(account, region, eni)));
         }
-        String key = key(account, region, eni);
+    }
+
+    public synchronized void unregister(String eni) {
+        unregisterAll(List.of(eni));
+    }
+
+    /** {@link #unregister(String)} for interfaces whose namespaces left together, in one pass. */
+    public synchronized void unregisterAll(List<String> enis) {
+        List<String> keys = endpoints.entrySet().stream()
+                .filter(entry -> enis.contains(entry.getValue().identity.eniId())).map(Map.Entry::getKey).toList();
+        if (enabled() && !keys.isEmpty()) {
+            unregisterKeys(keys);
+        }
+    }
+
+    private void unregisterKeys(List<String> keys) {
+        boolean released = false;
+        RuntimeException failure = null;
+        for (String key : keys) {
+            try {
+                released |= release(key);
+            } catch (RuntimeException refused) {
+                if (failure == null) {
+                    failure = refused;
+                } else {
+                    failure.addSuppressed(refused);
+                }
+            }
+        }
+        if (failure != null && !released) {
+            throw failure;
+        }
+        try {
+            forgetUnownedNamespaces();
+            // An interface that was never routed here, or already left, changes no route.
+            if (released || !settled()) {
+                reconcileUnlessStopping();
+            }
+            removeEmptyPublicNetwork();
+        } catch (RuntimeException unrouted) {
+            if (failure != null) {
+                unrouted.addSuppressed(failure);
+            }
+            throw unrouted;
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    /** Gives up an interface's routes and public address; false when it has neither. */
+    private boolean release(String key) {
         Endpoint endpoint = endpoints.get(key);
         PublicAddress address = publicAddresses.get(key);
         if (address != null) {
@@ -306,17 +365,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
         endpoints.remove(key, endpoint);
         publicAddresses.remove(key, address);
-        forgetUnownedNamespaces();
-        reconcileUnlessStopping();
-        removeEmptyPublicNetwork();
+        return endpoint != null || address != null;
     }
 
-    public synchronized void unregister(String eni) {
-        for (Endpoint endpoint : List.copyOf(endpoints.values())) {
-            if (eni.equals(endpoint.identity.eniId())) {
-                unregister(endpoint.identity.accountId(), endpoint.identity.region(), eni);
-            }
-        }
+    /** Whether the last pass finished and nothing it routed to has changed since, so another would write nothing. */
+    private boolean settled() {
+        return lastPassFinished && activeEndpoints().stream().allMatch(endpoint -> endpoint.applied != null)
+                && nats.values().stream().allMatch(nat -> nat.applied != null && !nat.retiring);
     }
 
     public synchronized void attachPublicInstance(SecurityGroupNftCompiler.Endpoint identity, String helper,
@@ -758,6 +813,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
      */
     private void reconcileUnlessStopping() {
         if (shuttingDown) {
+            lastPassFinished = false;
             publishPublicInstances();
             return;
         }
@@ -794,12 +850,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         long started = System.nanoTime();
         int attempts = 0;
         admitArrivals();
+        lastPassFinished = false;
         try {
             while (true) {
                 try {
                     attempts++;
                     reconcilePresentNamespaces(overtaken, unfinished);
                     coveredRequest = covers;
+                    lastPassFinished = true;
                     return;
                 } catch (NotFoundException | ConflictException | InvalidPublicInterfaceException
                         | RoutingCommandException | UnavailableNamespaceException unavailable) {

@@ -146,7 +146,7 @@ class SecurityGroupFirewallManagerTest {
 
         manager.retireDnsOrigins();
 
-        verify(manager).reconcileAll();
+        verify(manager).refreshSurvivors();
         assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-live")),
                 manager.vpcForClient("172.18.0.2"));
         assertTrue(manager.vpcForClient("172.18.0.3").isEmpty(), "a stopped helper no longer owns queries");
@@ -222,7 +222,7 @@ class SecurityGroupFirewallManagerTest {
         SecurityGroupFirewallManager manager = dnsManager(listingDocker(listing));
         registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
         clearInvocations(manager);
-        doThrow(new IllegalStateException("nft installation failed")).doNothing().when(manager).reconcileAll();
+        doThrow(new IllegalStateException("nft installation failed")).doNothing().when(manager).refreshSurvivors();
         doNothing().when(manager).admit(anyString(), anyBoolean());
 
         assertThrows(IllegalStateException.class, manager::retireDnsOrigins);
@@ -231,7 +231,7 @@ class SecurityGroupFirewallManagerTest {
         manager.retireDnsOrigins();
         manager.retireDnsOrigins();
 
-        verify(manager, times(2)).reconcileAll();
+        verify(manager, times(2)).refreshSurvivors();
         verifyNoInteractions(listing);
     }
 
@@ -348,7 +348,7 @@ class SecurityGroupFirewallManagerTest {
         doAnswer(ignored -> {
             verify(dockerClient).copyArchiveToContainerCmd("helper-a");
             throw new IllegalStateException("peer failure");
-        }).when(manager).reconcileAll();
+        }).when(manager).refreshSurvivors();
 
         assertThrows(IllegalStateException.class, () -> manager.unregister("eni-a"));
         assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
@@ -372,7 +372,7 @@ class SecurityGroupFirewallManagerTest {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         SecurityGroupFirewallManager manager = dnsManager(lifecycle);
         registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
-        doThrow(new IllegalStateException("peer failure")).when(manager).reconcileAll();
+        doThrow(new IllegalStateException("peer failure")).when(manager).refreshSurvivors();
         assertThrows(IllegalStateException.class, () -> manager.unregister("eni-a"));
 
         assertThrows(IllegalStateException.class, manager::retireDnsOrigins);
@@ -1233,6 +1233,6 @@ class SecurityGroupFirewallManagerTest {
         manager.retireDnsOrigins();
 
         assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
-        verify(manager).reconcileAll();
+        verify(manager).refreshSurvivors();
     }
 }

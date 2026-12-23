@@ -95,6 +95,7 @@ class SecurityGroupAccountRefreshTest {
             manager = spy(SecurityGroupDnsFixture.rawManager(docker, mock(ContainerBuilder.class),
                     mock(ContainerLifecycleManager.class), config, dns));
             doNothing().when(manager).reconcileAll();
+            doNothing().when(manager).refreshSurvivors();
             doNothing().when(manager).admit(anyString(), anyBoolean());
             SecurityGroup otherGroup = group(8080);
             SecurityGroup ownerGroup = group(8080);
