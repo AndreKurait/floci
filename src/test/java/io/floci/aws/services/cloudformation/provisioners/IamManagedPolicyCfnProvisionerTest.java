@@ -9,6 +9,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamUser;
+import io.floci.aws.services.iam.model.PolicyVersion;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -21,6 +22,7 @@ import java.util.Map;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -44,6 +46,8 @@ class IamManagedPolicyCfnProvisionerTest {
 
     private static final String TYPE = "AWS::IAM::ManagedPolicy";
     private static final String ARN = "arn:aws:iam::000000000000:policy/app-policy";
+    private static final String SNAPSHOT = CfnRollback.IAM_MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR;
+    private static final String PRUNED_DOCUMENT = "{\"v\":2}";
 
     private final IamService iam = mock(IamService.class);
     private final IamManagedPolicyCfnProvisioner provisioner =
@@ -240,6 +244,133 @@ class IamManagedPolicyCfnProvisionerTest {
         verify(iam, never()).detachRolePolicy(eq("old-role"), any());
         verify(iam, never()).deletePolicy(ARN);
         assertEquals(Map.of("ManagedPolicyRoleTargets", "old-role"), previous.getAttributes());
+    }
+
+    /**
+     * Catches: a failed stack update that left a managed policy on the new default version, with the new
+     * role attached and the old one detached, because the rollback replayed nothing for it.
+     */
+    @Test
+    void rollbackOfAnUpdateInPlaceRestoresTheVersionsAndPrincipals() throws Exception {
+        StackResource r = updateInPlace();
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).detachRolePolicy("new-role", ARN);
+        order.verify(iam).attachRolePolicy("old-role", ARN);
+        order.verify(iam).setDefaultPolicyVersion(ARN, "v1");
+        order.verify(iam).deletePolicyVersion(ARN, "v6");
+        order.verify(iam).restorePolicyVersion(ARN, PRUNED_DOCUMENT, false);
+        assertEquals("old-role", r.getAttributes().get("ManagedPolicyRoleTargets"));
+        assertFalse(r.getAttributes().containsKey("ManagedPolicyUserTargets"));
+        assertFalse(r.getAttributes().containsKey("ManagedPolicyGroupTargets"));
+        assertEquals("v1", r.getAttributes().get("DefaultVersionId"));
+        assertFalse(r.getAttributes().containsKey(SNAPSHOT));
+        assertEquals(ARN, r.getPhysicalId());
+    }
+
+    /**
+     * Catches: a retried rollback that attached, detached and recreated again what the first attempt had
+     * restored, which recreates a pruned version over IAM's cap, or stops on an entity already gone.
+     */
+    @Test
+    void aFailedRollbackKeepsTheSnapshotAndTheRetryDoesOnlyWhatIsLeft() throws Exception {
+        StackResource r = updateInPlace();
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .when(iam).detachRolePolicy("new-role", ARN);
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("ServiceFailure", failure.getErrorCode());
+        assertTrue(r.getAttributes().containsKey(SNAPSHOT));
+        assertEquals("v6", r.getAttributes().get("DefaultVersionId"));
+        doThrow(new AwsException("NoSuchEntity", "gone", 404)).when(iam).detachRolePolicy("new-role", ARN);
+        doThrow(new AwsException("NoSuchEntity", "gone", 404)).when(iam).deletePolicyVersion(ARN, "v6");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam, times(1)).restorePolicyVersion(ARN, PRUNED_DOCUMENT, false);
+        verify(iam, times(2)).setDefaultPolicyVersion(ARN, "v1");
+        assertEquals("old-role", r.getAttributes().get("ManagedPolicyRoleTargets"));
+        assertEquals("v1", r.getAttributes().get("DefaultVersionId"));
+        assertFalse(r.getAttributes().containsKey(SNAPSHOT));
+    }
+
+    /** Catches: a snapshot of an update that committed, which a later stack's rollback would undo. */
+    @Test
+    void aCommittedUpdateDropsItsSnapshot() throws Exception {
+        StackResource completed = updateInPlace();
+        assertTrue(completed.getAttributes().containsKey(SNAPSHOT));
+
+        assertTrue(provisioner.completeUpdate(completed).complete());
+
+        assertFalse(completed.getAttributes().containsKey(SNAPSHOT));
+        StackResource cleared = resource();
+        cleared.getAttributes().put(SNAPSHOT, "{}");
+        provisioner.clearUpdate(cleared);
+        assertFalse(cleared.getAttributes().containsKey(SNAPSHOT));
+    }
+
+    /** Catches: a snapshot of an earlier update that a replacement keeps, and a rollback then undoes the wrong policy. */
+    @Test
+    void aReplacementDoesNotKeepTheSnapshotOfAnEarlierUpdate() throws Exception {
+        String newArn = "arn:aws:iam::000000000000:policy/renamed-policy";
+        IamPolicy policy = mock(IamPolicy.class);
+        when(policy.getArn()).thenReturn(newArn);
+        when(policy.getPolicyId()).thenReturn("AID2");
+        when(iam.createPolicy(eq("renamed-policy"), eq("/"), eq(null), any(), eq(Map.of()))).thenReturn(policy);
+        StackResource r = resource();
+        r.setPhysicalId(ARN);
+        r.getAttributes().put(SNAPSHOT, "{\"defaultVersionId\":\"v1\"}");
+
+        provisioner.provision(r, props("""
+                {"ManagedPolicyName": "renamed-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []}}
+                """), ctx(ARN));
+
+        assertEquals(newArn, r.getPhysicalId());
+        assertFalse(r.getAttributes().containsKey(SNAPSHOT));
+    }
+
+    /**
+     * Runs an update in place that swaps the attached role, publishes a sixth version and so prunes the
+     * oldest one: the state a rollback of a later failure has to undo.
+     */
+    private StackResource updateInPlace() throws Exception {
+        IamPolicy policy = mock(IamPolicy.class);
+        when(policy.getArn()).thenReturn(ARN);
+        when(policy.getPolicyId()).thenReturn("AID1");
+        when(policy.getDefaultVersionId()).thenReturn("v1", "v6");
+        when(iam.createPolicy(eq("app-policy"), eq("/"), eq(null), any(), eq(Map.of())))
+                .thenThrow(new AwsException("EntityAlreadyExists", "already exists", 409));
+        when(iam.getPolicy(ARN)).thenReturn(policy);
+        when(iam.listEntitiesForPolicy(ARN))
+                .thenReturn(new IamService.PolicyEntities(List.of(), List.of(), List.of()));
+        when(iam.listPolicyVersions(ARN)).thenReturn(List.of(
+                new PolicyVersion("v1", "{\"v\":1}", true), new PolicyVersion("v2", PRUNED_DOCUMENT, false),
+                new PolicyVersion("v3", "{\"v\":3}", false), new PolicyVersion("v4", "{\"v\":4}", false),
+                new PolicyVersion("v5", "{\"v\":5}", false)));
+        when(iam.createPolicyVersion(eq(ARN), any(), eq(true)))
+                .thenReturn(new PolicyVersion("v6", "{\"v\":6}", true));
+        StackResource r = resource();
+        r.setPhysicalId(ARN);
+        r.getAttributes().put("PolicyId", "AID1");
+        r.getAttributes().put("DefaultVersionId", "v1");
+        r.getAttributes().put("ManagedPolicyRoleTargets", "old-role");
+
+        provisioner.provision(r, props("""
+                {"ManagedPolicyName": "app-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Sid": "New"}]},
+                 "Roles": ["new-role"]}
+                """), ctx(ARN));
+
+        verify(iam).deletePolicyVersion(ARN, "v2");
+        verify(iam).detachRolePolicy("old-role", ARN);
+        verify(iam).attachRolePolicy("new-role", ARN);
+        assertEquals("v6", r.getAttributes().get("DefaultVersionId"));
+        assertEquals("new-role", r.getAttributes().get("ManagedPolicyRoleTargets"));
+        return r;
     }
 
     @Test
