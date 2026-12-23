@@ -2,11 +2,22 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
+import io.floci.aws.services.cloudformation.provisioners.LambdaCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
@@ -19,8 +30,10 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -29,12 +42,15 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.AbstractSet;
 import java.util.ArrayList;
@@ -47,6 +63,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -87,7 +104,25 @@ class LambdaServiceTest {
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
-        service = new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory);
+        Ec2Service ec2 = mock(Ec2Service.class);
+        doAnswer(call -> {
+            Runnable save = call.getArgument(1);
+            save.run();
+            return null;
+        }).when(ec2).runWithSubnetReferencesHeld(eq(REGION), any());
+        for (String suffix : List.of("0", "1")) {
+            Subnet subnet = new Subnet();
+            subnet.setSubnetId("subnet-0123456789abcdef" + suffix);
+            subnet.setVpcId("vpc-0123456789abcdef" + suffix);
+            SecurityGroup group = new SecurityGroup();
+            group.setGroupId("sg-0123456789abcdef" + suffix);
+            group.setVpcId(subnet.getVpcId());
+            when(ec2.describeSubnets(REGION, List.of(subnet.getSubnetId()), Map.of()))
+                    .thenReturn(List.of(subnet));
+            when(ec2.describeSecurityGroups(REGION, List.of(group.getGroupId()), List.of(), Map.of()))
+                    .thenReturn(List.of(group));
+        }
+        service = new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory, ec2);
     }
 
     private Map<String, Object> baseRequest(String name) {
@@ -249,8 +284,8 @@ class LambdaServiceTest {
                 Map.of(
                         "FileSystemConfigs", List.of(),
                         "VpcConfig", Map.of(
-                                "SubnetIds", List.of("subnet-updated"),
-                                "SecurityGroupIds", List.of("sg-updated"))));
+                                "SubnetIds", List.of("subnet-0123456789abcdef1"),
+                                "SecurityGroupIds", List.of("sg-0123456789abcdef1"))));
 
         assertEquals(vpcConfig(), version.getVpcConfig());
         assertEquals(1, version.getFileSystemConfigs().size());
@@ -1081,22 +1116,23 @@ class LambdaServiceTest {
         service.putFunctionConcurrency(REGION, "persisted-b", 200);
 
         // Build a second service over the same store with a fresh limiter.
-        LambdaFunctionStore store = new LambdaFunctionStore(new InMemoryStorage<>());
-        // Copy the two persisted functions into the new store to emulate a
-        // restart with the same disk state.
+        InMemoryStorage<String, LambdaFunction> persisted = new InMemoryStorage<>();
+        // Seed the persisted rows before construction, as a restart loads existing state
+        // without issuing a guarded update or assigning a new function lifetime.
         for (LambdaFunction fn : new ArrayList<>(
                 service.listFunctions(REGION))) {
-            store.save(REGION, fn);
+            persisted.put("lambda::" + REGION + "::" + fn.getFunctionName() + "::" + fn.getVersion(), fn);
         }
+        LambdaFunctionStore store = new LambdaFunctionStore(persisted);
         LambdaService rebooted = new LambdaService(store, new WarmPool(),
                 new CodeStore(Path.of("target/test-data/lambda-code")),
                 new ZipExtractor(), new RegionResolver(REGION, "000000000000"));
 
         // Starts empty…
-        assertEquals(0, rebooted.concurrencyLimiter().totalReserved(REGION));
+        assertEquals(0, rebooted.concurrencyLimiter().totalReserved("000000000000", REGION));
         // …until rehydrate walks the store and re-registers the reserved values.
         rebooted.rehydrateConcurrency();
-        assertEquals(500, rebooted.concurrencyLimiter().totalReserved(REGION));
+        assertEquals(500, rebooted.concurrencyLimiter().totalReserved("000000000000", REGION));
     }
 
     @Test
@@ -1140,7 +1176,7 @@ class LambdaServiceTest {
                             && "LimitExceededException".equals(((AwsException) rejected).getErrorCode()),
                     "other Put must be rejected, got " + rejected);
             assertEquals(500,
-                    service.concurrencyLimiter().totalReserved(REGION),
+                    service.concurrencyLimiter().totalReserved("000000000000", REGION),
                     "limiter total must reflect only the winning Put");
         } finally {
             pool.shutdownNow();
@@ -1159,7 +1195,7 @@ class LambdaServiceTest {
         svc.createFunction(REGION, baseRequest("rb-fn"));
         // Baseline: Put of 300 succeeds
         svc.putFunctionConcurrency(REGION, "rb-fn", 300);
-        assertEquals(300, svc.concurrencyLimiter().totalReserved(REGION));
+        assertEquals(300, svc.concurrencyLimiter().totalReserved("000000000000", REGION));
 
         // Now make the next save() explode and try to Put 500
         failing.shouldFail = true;
@@ -1167,8 +1203,25 @@ class LambdaServiceTest {
                 () -> svc.putFunctionConcurrency(REGION, "rb-fn", 500));
 
         // Limiter must have rolled back to the previous 300
-        assertEquals(300, svc.concurrencyLimiter().totalReserved(REGION),
+        assertEquals(300, svc.concurrencyLimiter().totalReserved("000000000000", REGION),
                 "limiter must unwind on save failure");
+        assertEquals(300, svc.getFunctionConcurrency(REGION, "rb-fn"));
+    }
+
+    @Test
+    void deleteFunctionConcurrencyPreservesTheReservationWhenSaveFails() {
+        FailingStore failing = new FailingStore();
+        LambdaService svc = new LambdaService(failing, new WarmPool(),
+                new CodeStore(Path.of("target/test-data/lambda-code")),
+                new ZipExtractor(), new RegionResolver(REGION, "000000000000"));
+        svc.createFunction(REGION, baseRequest("delete-reservation-failure"));
+        svc.putFunctionConcurrency(REGION, "delete-reservation-failure", 300);
+        failing.shouldFail = true;
+
+        assertThrows(RuntimeException.class, () -> svc.deleteFunctionConcurrency(REGION, "delete-reservation-failure"));
+
+        assertEquals(300, svc.getFunctionConcurrency(REGION, "delete-reservation-failure"));
+        assertEquals(300, svc.concurrencyLimiter().totalReserved("000000000000", REGION));
     }
 
     @Test
@@ -1189,7 +1242,7 @@ class LambdaServiceTest {
 
         // Reserved is cleared from the limiter, but the inflight counter
         // must still be live for the held permit to decrement into.
-        assertEquals(0, service.concurrencyLimiter().totalReserved(REGION));
+        assertEquals(0, service.concurrencyLimiter().totalReserved("000000000000", REGION));
         assertEquals(1, service.concurrencyLimiter().inflightCount(arn),
                 "inflight must survive delete until the permit closes");
 
@@ -1216,6 +1269,7 @@ class LambdaServiceTest {
         EmulatorConfig.LambdaServiceConfig.HotReload hr = mock(EmulatorConfig.LambdaServiceConfig.HotReload.class);
 
         when(cfg.services()).thenReturn(svc);
+        when(svc.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(svc.lambda()).thenReturn(lambdaCfg);
         when(lambdaCfg.hotReload()).thenReturn(hr);
         when(lambdaCfg.defaultTimeoutSeconds()).thenReturn(3);
@@ -1642,7 +1696,7 @@ class LambdaServiceTest {
                 // both read the same LambdaFunction field — so assert
                 // against the limiter's independently-maintained total.
                 assertEquals(stored.intValue(),
-                        service.concurrencyLimiter().totalReserved(REGION),
+                        service.concurrencyLimiter().totalReserved("000000000000", REGION),
                         "limiter totalReserved must match persisted reserved value");
             }
         } finally {
@@ -1751,10 +1805,14 @@ class LambdaServiceTest {
             holder.start();
             assertTrue(acquired.await(2, TimeUnit.SECONDS));
 
-            Future<LambdaFunction> publishFuture = pool.submit(
-                    () -> service.publishVersion(REGION, "lock-race-fn", null));
-            assertThrows(TimeoutException.class,
-                    () -> publishFuture.get(200, TimeUnit.MILLISECONDS),
+            AtomicReference<Thread> publisher = new AtomicReference<>();
+            Future<LambdaFunction> publishFuture = pool.submit(() -> {
+                publisher.set(Thread.currentThread());
+                return service.publishVersion(REGION, "lock-race-fn", null);
+            });
+            // Fails if publishVersion finishes instead of waiting behind the lock's holder.
+            LockWaits.awaitBlockedBehind(publisher, new AtomicReference<>(holder), publishFuture);
+            assertFalse(publishFuture.isDone(),
                     "publishVersion must block while another operation holds this function's lock");
 
             release.countDown();
@@ -2552,9 +2610,7 @@ class LambdaServiceTest {
 
         assertTrue(Files.isDirectory(v1Path), "a published version must have its own code directory");
         assertEquals("v1", Files.readString(v1Path.resolve("index.js")).trim());
-        assertFalse(Files.isSameFile(v1Path.resolve("index.js"),
-                Path.of(service.getFunction(REGION, "version-code-isolation-fn").getCodeLocalPath())
-                        .resolve("index.js")));
+        assertNotEquals(v1Path.toString(), service.getFunction(REGION, "version-code-isolation-fn").getCodeLocalPath());
 
         // Redeploy $LATEST. Extraction replaces its directory wholesale, which is what used to take
         // the published version's code with it.
@@ -2679,6 +2735,7 @@ class LambdaServiceTest {
         LambdaFunction first = backed.createFunction(REGION, firstRequest);
         LambdaFunction second = backed.createFunction(REGION, secondRequest);
         String bucket = LambdaService.tasksBucketName(REGION);
+        assertTrue(s3.isServiceOwnedBucket(bucket));
         assertEquals(List.of("customer-code"), s3.listBuckets().stream().map(b -> b.getName()).toList());
         assertArrayEquals(Base64.getDecoder().decode(zip),
                 s3.getObject(bucket, LambdaService.codeObjectKey(first)).getData());
@@ -2688,7 +2745,38 @@ class LambdaServiceTest {
                 s3.getObject(bucket, LambdaService.codeObjectKey(second)).getData());
         backed.deleteFunction(REGION, second.getFunctionName());
         assertTrue(s3.listObjects(bucket, "", null, 100).isEmpty());
+        assertTrue(s3.isServiceOwnedBucket(bucket));
         assertEquals(List.of("customer-code"), s3.listBuckets().stream().map(b -> b.getName()).toList());
+    }
+
+    /** The warm pool may start environments ahead of the calls, so it hears of everything new that calls reach. */
+    @Test
+    void theWarmPoolHearsOfEveryDeployment() throws Exception {
+        S3Service s3 = singleAccountS3();
+        String zip = createZipBase64("index.js");
+        when(s3.openObject("code-bucket", "function.zip", null)).thenAnswer(call -> heldObject(zip));
+        WarmPool pool = mock(WarmPool.class);
+        List<String> deployed = new ArrayList<>();
+        doAnswer(call -> deployed.add(call.<LambdaFunction>getArgument(0).getVersion() + " as " + call.getArgument(1)))
+                .when(pool).deployed(any(), any());
+        LambdaService backed = s3BackedService(s3, pool, new ZipExtractor());
+        String name = "deployed-" + UUID.randomUUID();
+        Map<String, Object> request = baseRequest(name);
+        request.put("Code", Map.of("S3Bucket", "code-bucket", "S3Key", "function.zip"));
+
+        backed.createFunction(REGION, request);
+        assertEquals(List.of("$LATEST as null"), deployed);
+        backed.onS3ObjectUpdated(new S3ObjectUpdatedEvent("code-bucket", "function.zip"));
+        backed.updateFunctionConfiguration(REGION, name, Map.of("MemorySize", 512));
+        backed.publishVersion(REGION, name, null);
+        backed.createAlias(REGION, name, "live", "1", null, null);
+        assertEquals(List.of("$LATEST as null", "$LATEST as null", "$LATEST as null", "1 as 1", "1 as live"), deployed);
+
+        deployed.clear();
+        backed.updateFunctionCode(REGION, name, Map.of("ZipFile", zipWithBody("second"), "Publish", true));
+        backed.updateAlias(REGION, name, "live", null, "described", null);
+        backed.updateAlias(REGION, name, "live", "2", null, null);
+        assertEquals(List.of("$LATEST as null", "2 as 2", "2 as live"), deployed);
     }
 
     /** An S3 mock where one account owns every bucket, so a function and the upload name the same bucket. */
@@ -2709,11 +2797,13 @@ class LambdaServiceTest {
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
         LambdaFunctionStore functionStore = new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>());
         LambdaAliasStore aliasStore = new LambdaAliasStore(storageFactory);
+        RegionResolver regions = new RegionResolver(REGION, "000000000000");
         return new LambdaService(functionStore, null, new LambdaConcurrencyLimiter(),
                 warmPool, new CodeStore(Path.of("target/test-data/lambda-code")), extractor, config,
-                new RegionResolver(REGION, "000000000000"), null, aliasStore,
+                regions, null, aliasStore,
                 new LambdaTargetResolver(functionStore, aliasStore), s3, null, null, null, null,
-                storageFactory, null, null, null, null, JacksonConfig.jsonMapper());
+                storageFactory, null, null, null, null, JacksonConfig.jsonMapper(), null, null, null, null, null,
+                new LambdaPackageAccess(mock(IamEnforcementFilter.class), null, null, s3, regions), null);
     }
 
     /** What S3 in memory mode returns: the body is already in the heap. */
@@ -2751,6 +2841,76 @@ class LambdaServiceTest {
             }
             assertEquals(create.get(5, TimeUnit.SECONDS).getRevisionId(), backed.getFunction(REGION, name).getRevisionId());
         }
+    }
+
+    /**
+     * A stack's create and a direct one of the same name, the second while the first still stores its code: the first
+     * makes the function, and the second fails and changes nothing, its stack's rollback owning no function to delete.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStackAndADirectCreateOfOneNameHaveOneWinner(boolean stackFirst) throws Exception {
+        ZipExtractor extractor = spy(new ZipExtractor());
+        LambdaService backed = s3BackedService(singleAccountS3(), new WarmPool(), extractor);
+        CountDownLatch extracting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            extracting.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return invocation.callRealMethod();
+        }).when(extractor).extractTo(any(byte[].class), any(Path.class), anyInt(), any(Runnable.class));
+        String name = "raced-" + UUID.randomUUID();
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Worker");
+        resource.setResourceType("AWS::Lambda::Function");
+        resource.setAttributes(new HashMap<>());
+        Callable<LambdaFunction> direct = () -> {
+            Map<String, Object> request = baseRequest(name);
+            request.put("Description", "direct");
+            request.put("Code", Map.of("ZipFile", zipWithBody("// direct")));
+            return backed.createFunction(REGION, request);
+        };
+        Callable<LambdaFunction> stack = () -> {
+            ObjectNode properties = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", name)
+                    .put("Runtime", "nodejs20.x").put("Handler", "index.handler").put("Description", "stack")
+                    .put("Role", "arn:aws:iam::000000000000:role/test-role");
+            properties.putObject("Code").put("ZipFile", "// stack");
+            new LambdaCfnProvisioner(backed, null, null, null, mock(CfnOperationCaller.class)).provision(resource, properties,
+                    new ProvisionContext(literalEngine(), REGION, "000000000000", "raced-stack"));
+            return backed.getFunction(REGION, name);
+        };
+
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<LambdaFunction> winner = workers.submit(stackFirst ? stack : direct);
+            try {
+                assertTrue(extracting.await(5, TimeUnit.SECONDS));
+                AwsException conflict = assertThrows(AwsException.class, (stackFirst ? direct : stack)::call);
+                assertEquals("ResourceConflictException", conflict.getErrorCode());
+            } finally {
+                release.countDown();
+            }
+            LambdaFunction made = winner.get(5, TimeUnit.SECONDS);
+            LambdaFunction stored = backed.getFunction(REGION, name);
+            assertEquals(made.getRevisionId(), stored.getRevisionId());
+            String owner = stackFirst ? "stack" : "direct";
+            assertEquals(owner, stored.getDescription());
+            assertTrue(Files.readString(Path.of(stored.getCodeLocalPath(), "index.js")).contains("// " + owner));
+        }
+        verify(extractor, times(1)).extractTo(any(byte[].class), any(Path.class), anyInt(), any(Runnable.class));
+        assertEquals(stackFirst ? name : null, resource.getPhysicalId());
+        assertFalse(resource.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    /** An engine for properties that are literals. */
+    private static CloudFormationTemplateEngine literalEngine() {
+        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.resolve(any())).thenAnswer(call -> {
+            JsonNode node = call.getArgument(0);
+            return node == null || node.isMissingNode() ? null : JsonNodes.asText(node);
+        });
+        when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
+        when(engine.omitNoValue(any())).thenAnswer(call -> call.getArgument(0));
+        return engine;
     }
 
     @Test
@@ -2920,6 +3080,45 @@ class LambdaServiceTest {
     }
 
     @Test
+    void s3Code_isTheVersionTheRequestNamesAndADryRunReadsItToo() throws Exception {
+        S3Service s3 = singleAccountS3();
+        LambdaService s3Backed = s3BackedService(s3, mock(WarmPool.class), new ZipExtractor(),
+                reactiveS3SyncConfig(true, false));
+        String name = "s3-version-" + UUID.randomUUID();
+        when(s3.openObject("code-bucket", "function.zip", "v1")).thenReturn(heldObject(zipWithBody("v1")));
+        when(s3.openObject("code-bucket", "function.zip", "v2")).thenReturn(heldObject(zipWithBody("v2")));
+        when(s3.openObject("code-bucket", "function.zip", "gone")).thenThrow(
+                new AwsException("NoSuchVersion", "The specified version does not exist.", 404));
+        Map<String, Object> request = baseRequest(name);
+        request.put("Code", Map.of("S3Bucket", "code-bucket", "S3Key", "function.zip", "S3ObjectVersion", "v1"));
+
+        LambdaFunction fn = s3Backed.createFunction(REGION, request);
+        assertEquals("v1", Files.readString(Path.of(fn.getCodeLocalPath()).resolve("index.js")).trim());
+
+        s3Backed.updateFunctionCode(REGION, name, s3CodeVersion("v2", true));
+        assertEquals("v1", Files.readString(Path.of(fn.getCodeLocalPath()).resolve("index.js")).trim());
+        AwsException gone = assertThrows(AwsException.class,
+                () -> s3Backed.updateFunctionCode(REGION, name, s3CodeVersion("gone", true)));
+        assertEquals("InvalidParameterValueException", gone.getErrorCode());
+
+        s3Backed.updateFunctionCode(REGION, name, s3CodeVersion("v2", false));
+        assertEquals("v2", Files.readString(Path.of(fn.getCodeLocalPath()).resolve("index.js")).trim());
+        AwsException empty = assertThrows(AwsException.class,
+                () -> s3Backed.updateFunctionCode(REGION, name, s3CodeVersion("", false)));
+        assertEquals("ValidationException", empty.getErrorCode());
+
+        // A later upload to the key is another version.
+        s3Backed.onS3ObjectUpdated(new S3ObjectUpdatedEvent("code-bucket", "function.zip"));
+        assertEquals("v2", Files.readString(Path.of(fn.getCodeLocalPath()).resolve("index.js")).trim());
+        verify(s3, never()).openObject("code-bucket", "function.zip", null);
+    }
+
+    private static Map<String, Object> s3CodeVersion(String version, boolean dryRun) {
+        return Map.of("S3Bucket", "code-bucket", "S3Key", "function.zip", "S3ObjectVersion", version,
+                "DryRun", dryRun);
+    }
+
+    @Test
     void failedReactiveSync_reportsFailedUntilTheNextCodeUpdate() throws Exception {
         S3Service s3 = singleAccountS3();
         WarmPool warmPool = mock(WarmPool.class);
@@ -2975,6 +3174,7 @@ class LambdaServiceTest {
         EmulatorConfig.LambdaServiceConfig.ReactiveS3Sync sync =
                 mock(EmulatorConfig.LambdaServiceConfig.ReactiveS3Sync.class);
         when(cfg.services()).thenReturn(svc);
+        when(svc.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(svc.lambda()).thenReturn(lambdaCfg);
         when(lambdaCfg.reactiveS3Sync()).thenReturn(sync);
         when(lambdaCfg.defaultTimeoutSeconds()).thenReturn(3);
@@ -2986,13 +3186,10 @@ class LambdaServiceTest {
         return cfg;
     }
 
-    private static void awaitLastUpdateStatus(LambdaService service, LambdaFunction fn, String expected)
-            throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!expected.equals(service.lastUpdateStatus(fn)) && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-        assertEquals(expected, service.lastUpdateStatus(fn));
+    private static void awaitLastUpdateStatus(LambdaService service, LambdaFunction fn, String expected) {
+        Awaitility.await().atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .untilAsserted(() -> assertEquals(expected, service.lastUpdateStatus(fn)));
     }
 
     @Test
@@ -3007,8 +3204,8 @@ class LambdaServiceTest {
         Path firstFile = Path.of(first.getCodeLocalPath()).resolve("index.js");
         Path secondFile = Path.of(second.getCodeLocalPath()).resolve("index.js");
         Path latestFile = Path.of(latest.getCodeLocalPath()).resolve("index.js");
-        assertFalse(Files.isSameFile(firstFile, secondFile));
-        assertFalse(Files.isSameFile(secondFile, latestFile));
+        assertNotEquals(firstFile, secondFile);
+        assertNotEquals(secondFile, latestFile);
 
         service.deleteFunction(REGION, name, first.getVersion());
 
@@ -3030,8 +3227,8 @@ class LambdaServiceTest {
                 Map.of("ZipFile", zipWithBody("v2")));
         Path latestPath = Path.of(latest.getCodeLocalPath());
         Path firstPath = Path.of(first.getCodeLocalPath());
-        Path unreadable = Files.createSymbolicLink(latestPath.resolve("unreadable"),
-                Path.of("missing-file"));
+        Path latestPackage = latestPath.toRealPath();
+        Path missing = Files.move(latestPackage, latestPackage.resolveSibling(name));
         try {
             AwsException failure = assertThrows(AwsException.class,
                     () -> service.publishVersion(REGION, name, null));
@@ -3041,14 +3238,14 @@ class LambdaServiceTest {
                             .map(LambdaFunction::getVersion).collect(Collectors.toSet()));
             assertEquals(first.getVersion(), service.getAlias(REGION, name, "live").getFunctionVersion());
             assertEquals("v1", Files.readString(firstPath.resolve("index.js")).trim());
-            assertEquals("v2", Files.readString(latestPath.resolve("index.js")).trim());
             try (Stream<Path> versions = Files.list(firstPath.getParent())) {
                 assertEquals(List.of(firstPath), versions.toList(),
                         "a failed snapshot must not leave a partial version directory");
             }
         } finally {
-            Files.delete(unreadable);
+            Files.move(missing, latestPackage);
         }
+        assertEquals("v2", Files.readString(latestPath.resolve("index.js")).trim());
         LambdaFunction retry = service.publishVersion(REGION, name, null);
         assertEquals("2", retry.getVersion(), "failed publication must not consume a version number");
         assertNotEquals(latestPath, Path.of(retry.getCodeLocalPath()));
@@ -3145,9 +3342,14 @@ class LambdaServiceTest {
             holder.start();
             assertTrue(acquired.await(2, TimeUnit.SECONDS));
 
-            Future<LambdaFunction> updateFuture = pool.submit(() -> updater.apply(service, functionName));
-            assertThrows(TimeoutException.class,
-                    () -> updateFuture.get(200, TimeUnit.MILLISECONDS),
+            AtomicReference<Thread> updating = new AtomicReference<>();
+            Future<LambdaFunction> updateFuture = pool.submit(() -> {
+                updating.set(Thread.currentThread());
+                return updater.apply(service, functionName);
+            });
+            // Fails if the updater finishes instead of waiting behind the lock's holder.
+            LockWaits.awaitBlockedBehind(updating, new AtomicReference<>(holder), updateFuture);
+            assertFalse(updateFuture.isDone(),
                     "the updater must block while another operation holds this function's lock");
 
             release.countDown();

@@ -41,38 +41,70 @@ import argparse
 import io
 import json
 import sys
-import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/cfn-property-types.json"
 ARCHIVE_URL = "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip"
 FETCH_TIMEOUT_SECONDS = 60
 
-# The resource types whose provisioners read their properties through CfnPropertyTypes.
-RESOURCE_TYPES = ["AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTelEnrichment",
-                  "AWS::CloudWatch::ResourceMetricsConfiguration", "AWS::DSQL::Cluster", "AWS::EC2::Instance",
-                  "AWS::EC2::LaunchTemplate", "AWS::ECS::TaskDefinition", "AWS::EKS::Cluster",
-                  "AWS::EMR::Cluster", "AWS::EMR::InstanceFleetConfig", "AWS::EMR::InstanceGroupConfig",
-                  "AWS::EMR::SecurityConfiguration", "AWS::EMR::Step", "AWS::EMR::Studio",
-                  "AWS::EMR::StudioSessionMapping",
-                  "AWS::EMRContainers::VirtualCluster", "AWS::EMRServerless::Application",
-                  "AWS::Events::Connection", "AWS::Events::Rule", "AWS::EventsV2::ResourcePolicy",
-                  "AWS::Lambda::Function", "AWS::Lambda::LayerVersion", "AWS::Lambda::ResourcePolicy",
-                  "AWS::MWAA::Environment",
-                  "AWS::ObservabilityAdmin::TelemetryEnrichment", "AWS::SES::ConfigurationSetEventDestination",
-                  "AWS::SQS::QueuePolicy"]
+# The resource types whose provisioners read their properties through CfnPropertyTypes, or whose properties are
+# converted to their schema's types when an update is compared (CfnPropertyCoercion).
+RESOURCE_TYPES = [
+    'AWS::AutoScaling::LaunchConfiguration',
+    'AWS::CloudWatch::OTelEnrichment',
+    'AWS::CloudWatch::ResourceMetricsConfiguration',
+    'AWS::CodeDeploy::DeploymentConfig',
+    'AWS::DSQL::Cluster',
+    'AWS::DynamoDB::Table',
+    'AWS::EC2::Instance',
+    'AWS::EC2::LaunchTemplate',
+    'AWS::ECS::TaskDefinition',
+    'AWS::EKS::AccessEntry',
+    'AWS::EKS::Addon',
+    'AWS::EKS::Cluster',
+    'AWS::EKS::FargateProfile',
+    'AWS::EKS::IdentityProviderConfig',
+    'AWS::EKS::Nodegroup',
+    'AWS::EKS::PodIdentityAssociation',
+    'AWS::EMR::Cluster',
+    'AWS::EMR::InstanceFleetConfig',
+    'AWS::EMR::InstanceGroupConfig',
+    'AWS::EMR::SecurityConfiguration',
+    'AWS::EMR::Step',
+    'AWS::EMR::Studio',
+    'AWS::EMR::StudioSessionMapping',
+    'AWS::EMRContainers::VirtualCluster',
+    'AWS::EMRServerless::Application',
+    'AWS::ElasticLoadBalancingV2::LoadBalancer',
+    'AWS::ElasticLoadBalancingV2::TargetGroup',
+    'AWS::Events::Connection',
+    'AWS::Events::Rule',
+    'AWS::EventsV2::ResourcePolicy',
+    'AWS::Lambda::Function',
+    'AWS::Lambda::LayerVersion',
+    'AWS::Lambda::ResourcePolicy',
+    'AWS::MWAA::Environment',
+    'AWS::ObservabilityAdmin::TelemetryEnrichment',
+    'AWS::SES::ConfigurationSetEventDestination',
+    'AWS::SQS::QueuePolicy',
+    'AWS::SSM::PatchBaseline',
+    'AWS::SSM::ResourceDataSync',
+]
 
 # The shared shape each unconstrained scalar body is written as, inline; a definition keeps its own name.
 SCALAR_SHAPES = {"string": "String", "integer": "Integer", "boolean": "Boolean", "double": "Double", "json": "Json"}
 SCHEMA_SCALARS = {"string": "string", "integer": "integer", "boolean": "boolean", "number": "double"}
 SHAPE_TYPES = {"structure", "list", "map", *SCALAR_SHAPES}
 
-# Types the provisioners rely on, each measured on CloudFormation: (shape, member) -> member shape,
+# Types the provisioners rely on: (shape, member) -> member shape,
 # and for a list or a map the shape of its items or values.
 ANCHORS = {
+    ("AWS::DynamoDB::Table", "DeletionProtectionEnabled"): "Boolean",
     ("AWS::Events::Rule/RetryPolicy", "MaximumRetryAttempts"): "Integer",
     ("AWS::Events::Rule/EcsParameters", "EnableECSManagedTags"): "Boolean",
     ("AWS::Events::Rule/AwsVpcConfiguration", "Subnets"): ["String"],
@@ -88,6 +120,17 @@ ANCHORS = {
     ("AWS::ECS::TaskDefinition/KernelCapabilities", "Add"): ["String"],
     ("AWS::SES::ConfigurationSetEventDestination/EventDestination", "Enabled"): "Boolean",
     ("AWS::SES::ConfigurationSetEventDestination/EventDestination", "MatchingEventTypes"): ["String"],
+    ("AWS::ElasticLoadBalancingV2::TargetGroup", "TargetGroupAttributes"): [
+        "AWS::ElasticLoadBalancingV2::TargetGroup/TargetGroupAttribute"],
+    ("AWS::ElasticLoadBalancingV2::TargetGroup/TargetGroupAttribute", "Key"): "String",
+    ("AWS::ElasticLoadBalancingV2::TargetGroup/TargetGroupAttribute", "Value"): "String",
+    ("AWS::ElasticLoadBalancingV2::TargetGroup/TargetDescription", "Port"): "Integer",
+    ("AWS::ElasticLoadBalancingV2::LoadBalancer/LoadBalancerAttribute", "Value"): "String",
+    ("AWS::CodeDeploy::DeploymentConfig/TimeBasedCanary", "CanaryPercentage"): "Integer",
+    ("AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHosts", "Value"): "Integer",
+    ("AWS::SSM::PatchBaseline", "DefaultBaseline"): "Boolean",
+    ("AWS::SSM::PatchBaseline/Rule", "ApproveAfterDays"): "Integer",
+    ("AWS::SSM::ResourceDataSync/S3Destination", "BucketRegion"): "AWS::SSM::ResourceDataSync/S3Destination.BucketRegion",
 }
 
 # List constraints the provisioners rely on, as the schemas declare them: (shape, member) -> the list's constraints.
@@ -113,6 +156,10 @@ REQUIRED_ANCHORS = {
     "AWS::SES::ConfigurationSetEventDestination/EventBridgeDestination": ["EventBusArn"],
     "AWS::SES::ConfigurationSetEventDestination/DimensionConfiguration": [
         "DimensionValueSource", "DefaultDimensionValue", "DimensionName"],
+    "AWS::ElasticLoadBalancingV2::TargetGroup/TargetDescription": ["Id"],
+    "AWS::SSM::PatchBaseline": ["Name"],
+    "AWS::SSM::ResourceDataSync": ["SyncName"],
+    "AWS::SSM::ResourceDataSync/S3Destination": ["BucketName", "BucketRegion", "SyncFormat"],
 }
 
 
@@ -126,8 +173,7 @@ def fetch_schemas(source_dir: Path | None) -> tuple[dict[str, dict], str]:
     if source_dir is not None:
         return ({resource_type: json.loads((source_dir / file_name(resource_type)).read_text(encoding="utf-8"))
                  for resource_type in RESOURCE_TYPES}, f"--source-dir {source_dir}")
-    with urllib.request.urlopen(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        archive = zipfile.ZipFile(io.BytesIO(response.read()))
+    archive = zipfile.ZipFile(io.BytesIO(http_fetch.get(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS)))
     schemas = {}
     for resource_type in RESOURCE_TYPES:
         try:
@@ -323,4 +369,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

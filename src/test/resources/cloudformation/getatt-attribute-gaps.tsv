@@ -1,4 +1,4 @@
-AWS::AppConfig::ConfigurationProfile	KmsKeyArn	Floci's AppConfig keeps no KMS key on a profile, so KmsKeyIdentifier is accepted and not stored
+AWS::AppConfig::ConfigurationProfile	KmsKeyArn	Floci's AppConfig keeps the KmsKeyIdentifier a profile is given as written and does not resolve it to a key ARN
 AWS::BedrockAgentCore::Runtime	WorkloadIdentityDetails	the dotted WorkloadIdentityDetails.WorkloadIdentityArn is set instead, the form AWS's GetAtt exposes for the nested object
 AWS::CloudFront::DistributionTenant	DomainResults	a list of objects, which attributes as Floci keeps them (text) cannot hold; the tenant's domains read back through GetDistributionTenant
 AWS::CodePipeline::CustomActionType	Id	schema gives no description; the custom action has no separate id in Floci
@@ -36,6 +36,7 @@ AWS::RDS::DBCluster	StorageThroughput	provisioned storage throughput is not emul
 AWS::RDS::DBInstance	AutomaticRestartTime	instance restart scheduling is not emulated
 AWS::RDS::DBInstance	CertificateDetails	the dotted CertificateDetails.CAIdentifier and CertificateDetails.ValidTill are set instead, the form AWS's GetAtt exposes for the nested object
 AWS::RDS::DBInstance	DBInstanceStatus	the model carries no lifecycle status; instances reach available synchronously
+AWS::RDS::DBInstance	Endpoint	the dotted Endpoint.Address and Endpoint.Port are set instead, the form AWS's GetAtt exposes for the nested object
 AWS::RDS::DBInstance	InstanceCreateTime	creation timestamps are not recorded on the instance
 AWS::RDS::DBInstance	IsStorageConfigUpgradeAvailable	storage configuration upgrades are not emulated
 AWS::RDS::DBInstance	LatestRestorableTime	point-in-time restore windows are not emulated
@@ -48,6 +49,8 @@ AWS::RDS::DBInstance	SecondaryAvailabilityZone	multi-AZ secondary placement is n
 AWS::RDS::DBInstance	StatusInfos	read-replica status detail is not emulated
 AWS::RDS::DBInstance	StorageOperationPercentProgress	storage operations (scaling, type changes) are not emulated; storage changes apply synchronously
 AWS::RDS::DBInstance	StorageOperationStatus	storage operations (scaling, type changes) are not emulated; storage changes apply synchronously
+AWS::RDS::GlobalCluster	GlobalEndpoint	the global writer endpoint, which follows the primary cluster, is not emulated
+AWS::RDS::Integration	Statistics	the replication lag and table counts AWS gives for an Amazon S3 Tables target, which Floci's integrations do not have
 AWS::Redshift::Cluster	DeferMaintenanceIdentifier	Floci does not emulate deferred maintenance windows
 AWS::RedshiftServerless::Namespace	Namespace	the whole Namespace object has no scalar GetAtt form; its members are set under the dotted Namespace.* attributes instead, the form AWS's GetAtt exposes
 AWS::Transfer::Server	As2ServiceManagedEgressIpAddresses	AS2 managed egress IP allocation is not emulated by the Transfer management-plane service
@@ -67,5 +70,5 @@ AWS::IAM::ManagedPolicy	CreateDate	not published: Floci does not surface the pol
 AWS::IAM::ManagedPolicy	IsAttachable	not modeled: Floci does not track policy attachability
 AWS::IAM::ManagedPolicy	PermissionsBoundaryUsageCount	not modeled: Floci does not track permissions-boundary usage
 AWS::IAM::ManagedPolicy	UpdateDate	not published: Floci does not surface the policy update date as an Fn::GetAtt value
-AWS::Lambda::Function	SnapStartResponse	not modeled: Floci does not emulate Lambda SnapStart, so it exposes no ApplyOn/OptimizationStatus response
+AWS::Lambda::Function	SnapStartResponse	the dotted SnapStartResponse.ApplyOn and SnapStartResponse.OptimizationStatus are set instead, the form AWS's GetAtt exposes for the nested object
 AWS::CloudFormation::CustomResource	Id	not published: Id is the primary identifier returned by Ref (the physical resource id); Floci does not expose it as a separate Fn::GetAtt attribute

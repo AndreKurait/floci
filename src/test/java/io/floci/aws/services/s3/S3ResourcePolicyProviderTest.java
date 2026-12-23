@@ -141,6 +141,37 @@ class S3ResourcePolicyProviderTest {
         verify(s3Service, never()).findBucketPolicyInfo("audit-source");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"s3:CreateBucket", "s3:PutBucketOwnershipControls", "s3:PutBucketAcl",
+            "s3:PutBucketObjectLockConfiguration", "s3:PutBucketVersioning"})
+    void foreignBucketPolicyCannotDecidePermissionsOfANewBucket(String action) {
+        S3Service service = mock(S3Service.class);
+        when(service.findBucketPolicyInfo("shared"))
+                .thenReturn(Optional.of(new S3Service.BucketPolicyInfo("deny", "111122223333")));
+        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(service);
+
+        assertEquals(List.of(), provider.getResourcePolicies(
+                "s3", action, "s3:CreateBucket", "arn:aws:s3:::shared"));
+
+        when(service.ownsBucket("shared")).thenReturn(true);
+        assertEquals(List.of(new ResourcePolicy("deny", "111122223333")), provider.getResourcePolicies(
+                "s3", action, "s3:CreateBucket", "arn:aws:s3:::shared"));
+    }
+
+    @Test
+    void changingAnExistingForeignBucketsSettingsStillUsesItsPolicy() {
+        S3Service service = mock(S3Service.class);
+        when(service.findBucketPolicyInfo("shared"))
+                .thenReturn(Optional.of(new S3Service.BucketPolicyInfo("deny", "111122223333")));
+        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(service);
+        List<ResourcePolicy> expected = List.of(new ResourcePolicy("deny", "111122223333"));
+
+        assertEquals(expected, provider.getResourcePolicies("s3", "s3:PutBucketOwnershipControls",
+                "s3:PutBucketOwnershipControls", "arn:aws:s3:::shared"));
+        assertEquals(expected, provider.getResourcePolicies("s3", "s3:PutBucketOwnershipControls",
+                "arn:aws:s3:::shared"));
+    }
+
     /**
      * An ACL grant names the caller's account, never the caller, so the request is decided as a policy naming the
      * account decides it. A request naming a version is decided by that version's ACL, and an object key holding a

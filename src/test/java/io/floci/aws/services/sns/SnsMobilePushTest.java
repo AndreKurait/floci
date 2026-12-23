@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.sns.model.PlatformApplication;
 import io.floci.aws.services.sns.model.PlatformEndpoint;
 import io.floci.aws.services.sns.model.PushNotification;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,6 +17,7 @@ import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -39,7 +41,8 @@ class SnsMobilePushTest {
                 new InMemoryStorage<>(),
                 regionResolver,
                 null,
-                null);
+                null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
     }
 
     // --- CreatePlatformApplication ---

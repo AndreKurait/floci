@@ -579,6 +579,32 @@ class S3AuthEnforcementIntegrationTest {
         .then()
             .statusCode(404)
             .body("Error.Code", equalTo("NoSuchKey"));
+
+        // The listing is checked under the missing object's own key.
+        given()
+            .filter(LOCAL_SIGNER)
+            .contentType("application/json")
+            .body("""
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%1$s/*"},
+                      {"Effect":"Allow","Principal":"*","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%1$s",
+                       "Condition":{"StringLike":{"s3:prefix":"listed/*"}}}]}""".formatted(GET_ONLY_BUCKET))
+        .when()
+            .put("/" + GET_ONLY_BUCKET + "?policy")
+        .then()
+            .statusCode(200);
+        given()
+        .when()
+            .get("/" + GET_ONLY_BUCKET + "/listed/missing.txt")
+        .then()
+            .statusCode(404)
+            .body("Error.Code", equalTo("NoSuchKey"));
+        given()
+        .when()
+            .get("/" + GET_ONLY_BUCKET + "/missing.txt")
+        .then()
+            .statusCode(403)
+            .body("Error.Code", equalTo("AccessDenied"));
     }
 
     @Test

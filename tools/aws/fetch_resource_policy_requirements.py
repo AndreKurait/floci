@@ -86,6 +86,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 import regen_aps_prometheus_apis
 import vendored_sources
 from fetch_eks_conditions import fetch_url
@@ -155,6 +156,7 @@ PAGES = {
 # Each service whose resources take no resource-based policy, by its namespace, with the page saying so: the sentences
 # of a paragraph of its own guide, or its row of the IAM User Guide's table of the services that work with IAM.
 UNSUPPORTING = {
+    "account": {"page": SERVICES_TABLE, "row": "AWS Account Management"},
     "ram": {"page": SERVICES_TABLE, "row": "AWS Resource Access Manager (AWS RAM)"},
     "redshift": {
         "page": REDSHIFT_IAM,
@@ -367,4 +369,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

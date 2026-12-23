@@ -3,6 +3,7 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsAnswer;
+import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcAddressRelays;
 import io.floci.aws.services.ec2.VpcRelayFixture;
@@ -10,7 +11,6 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
-import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -31,6 +31,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -82,6 +84,48 @@ class ElbV2AddressesInVpcTest {
     }
 
     @Test
+    void protectedFrontendsDoNotCreateASecondUnprotectedNodePath() {
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        when(networks.enabled()).thenReturn(true);
+        when(networks.frontendsEnabled()).thenReturn(true);
+        service = serviceWithNetworks(networks);
+
+        LoadBalancer lb = createLoadBalancer("guarded", "application");
+        createListener(lb, "HTTP", 80);
+
+        assertTrue(fixture.placements.all().isEmpty());
+        verify(dataPlane, never()).dedicatedPort(anyString(), any());
+        verify(dataPlane, atLeastOnce()).closeDedicatedSocketsForLoadBalancer(lb.getLoadBalancerArn());
+    }
+
+    @Test
+    void selectingProtectedFrontendsRetiresExistingUnprotectedNodes() {
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        service = serviceWithNetworks(networks);
+        LoadBalancer lb = createLoadBalancer("guarded", "application");
+        createListener(lb, "HTTP", 80);
+        assertFalse(fixture.placements.all().isEmpty());
+        clearInvocations(dataPlane);
+        when(networks.enabled()).thenReturn(true);
+        when(networks.frontendsEnabled()).thenReturn(true);
+
+        service.setSubnets(REGION, lb.getLoadBalancerArn(), SUBNETS);
+
+        assertTrue(fixture.placements.all().isEmpty());
+        verify(dataPlane, never()).dedicatedPort(anyString(), any());
+        verify(dataPlane).closeDedicatedSocketsForLoadBalancer(lb.getLoadBalancerArn());
+    }
+
+    private ElbV2Service serviceWithNetworks(ElbV2VpcNetworkManager networks) {
+        ElbV2Service created = new ElbV2Service(networks, addresses);
+        created.dataPlane = dataPlane;
+        created.healthChecker = mock(ElbV2HealthChecker.class);
+        created.regionResolver = new RegionResolver(REGION, ACCOUNT);
+        created.ec2Service = ec2;
+        return created;
+    }
+
+    @Test
     void anApplicationLoadBalancerHasAnAddressInEachSubnetBeforeItHasListeners() {
         LoadBalancer lb = createLoadBalancer("web", "application");
 
@@ -126,6 +170,43 @@ class ElbV2AddressesInVpcTest {
         assertEquals(expected, forwardsOf(lb, "subnet-a"));
         assertEquals(expected, forwardsOf(lb, "subnet-b"));
         assertEquals(List.of("10.0.1.20", "10.0.1.21"), addresses.addresses(lb, null));
+    }
+
+    // Catches: a relay that sends no preface to a socket that waits for one, as one an earlier version started does.
+    @Test
+    void aRestartReplacesTheRelaysThatHideTheirClientsFromASocketThatReadsTheirNames() {
+        LoadBalancer lb = createLoadBalancer("web", "application");
+        Listener listener = createListener(lb, "HTTP", 80);
+        int port = dedicatedPorts.get(listener.getListenerArn());
+        assertEquals(List.of(new VpcAddressRelays.Forward(80, port)), forwardsOf(lb, "subnet-a"));
+        List<String> hiding = List.copyOf(fixture.present);
+        when(dataPlane.readsPreface(listener.getListenerArn(), port)).thenReturn(true);
+
+        service.restorePersistedRuntime();
+
+        assertEquals(List.of(new VpcAddressRelays.Forward(80, port, null, true)), forwardsOf(lb, "subnet-a"));
+        assertEquals(2, fixture.present.size());
+        for (String relay : fixture.present) {
+            assertFalse(hiding.contains(relay));
+            assertTrue(service.isNodeRelay(relay, port));
+            assertFalse(service.isNodeRelay(relay, port + 1));
+        }
+        assertFalse(service.isNodeRelay(hiding.getFirst(), port));
+        for (String address : addresses.addresses(lb, null)) {
+            assertTrue(service.isNodeAddress(address, port));
+            assertFalse(service.isNodeAddress(address, port + 1));
+        }
+        assertFalse(service.isNodeAddress("172.18.0.9", port));
+    }
+
+    // Catches: a relay believed on loopback, where every container of Docker Desktop has its address.
+    @Test
+    void aRelayNamesItsClientsOnlyWhereItCanBeToldFromOtherPeers() {
+        assertTrue(service.relaysNameClients("172.17.0.1"));
+        assertTrue(service.relaysNameClients("172.18.0.2"));
+        assertFalse(service.relaysNameClients("127.0.0.1"));
+        assertFalse(service.relaysNameClients("::1"));
+        assertFalse(new ElbV2Service().relaysNameClients("172.17.0.1"));
     }
 
     @Test

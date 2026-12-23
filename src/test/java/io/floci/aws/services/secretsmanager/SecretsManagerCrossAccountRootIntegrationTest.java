@@ -9,6 +9,7 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.SecretsManagerException;
 
@@ -40,8 +41,16 @@ class SecretsManagerCrossAccountRootIntegrationTest {
     @Test
     void anotherAccountsRootReadsASecretOnlyAsItsPolicyAllows() {
         String name = "cross-root-" + UUID.randomUUID().toString().substring(0, 8);
-        try (SecretsManagerClient owner = client(OWNER); SecretsManagerClient other = client(OTHER)) {
-            String arn = owner.createSecret(request -> request.name(name).secretString("shared")).arn();
+        try (SecretsManagerClient owner = client(OWNER); SecretsManagerClient other = client(OTHER);
+             KmsClient keys = AwsTestClients.create(KmsClient.builder(), OWNER, Region.US_EAST_1, baseUri)) {
+            // The policy of the AWS managed key aws/secretsmanager lets no other account decrypt, so a secret two
+            // accounts share is encrypted with a customer managed key whose policy names the other account.
+            String key = keys.createKey(request -> request.policy("""
+                    {"Version":"2012-10-17","Statement":[\
+                    {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"},\
+                    {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:Decrypt",\
+                    "Resource":"*"}]}""".formatted(OWNER, OTHER))).keyMetadata().arn();
+            String arn = owner.createSecret(request -> request.name(name).kmsKeyId(key).secretString("shared")).arn();
             cleanup.register(() -> {
                 try (SecretsManagerClient admin = client(OWNER)) {
                     admin.deleteSecret(request -> request.secretId(name).forceDeleteWithoutRecovery(true));

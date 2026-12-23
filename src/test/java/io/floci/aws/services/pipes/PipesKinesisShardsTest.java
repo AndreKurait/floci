@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -60,6 +61,7 @@ class PipesKinesisShardsTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().findAndAddModules().build();
     private final List<String> deliveredEventIds = new ArrayList<>();
     private KinesisService kinesis;
+    private PipesTargetInvoker target;
     private PipesPoller poller;
 
     @BeforeEach
@@ -71,7 +73,7 @@ class PipesKinesisShardsTest {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         kinesis = spy(new KinesisService(factory, regionResolver));
 
-        PipesTargetInvoker target = mock(PipesTargetInvoker.class);
+        target = mock(PipesTargetInvoker.class);
         doAnswer(inv -> {
             for (JsonNode record : mapper.readTree(inv.<String>getArgument(1)).get("Records")) {
                 deliveredEventIds.add(record.get("eventID").asString());
@@ -105,6 +107,22 @@ class PipesKinesisShardsTest {
         String laterOnSecond = put(HIGHEST_HASH_KEY, SECOND_SHARD);
         poller.pollKinesis(pipe, REGION);
         assertEquals(List.of(first, second, laterOnSecond), deliveredEventIds);
+    }
+
+    @Test
+    void aPipeWhoseRoleMayNotDecryptTheStreamsKeyReadsNothingUntilItMay() {
+        kinesis.createStream(STREAM, 1, REGION);
+        Pipe pipe = pipe(true);
+        String first = put(LOWEST_HASH_KEY, FIRST_SHARD);
+        when(target.streamSourceKeyRefusal(eq(pipe), anyString())).thenReturn(Optional.of("no kms:Decrypt"));
+
+        poller.pollKinesis(pipe, REGION);
+        poller.pollKinesis(pipe, REGION);
+        assertEquals(List.of(), deliveredEventIds);
+
+        when(target.streamSourceKeyRefusal(eq(pipe), anyString())).thenReturn(Optional.empty());
+        poller.pollKinesis(pipe, REGION);
+        assertEquals(List.of(first), deliveredEventIds);
     }
 
     @Test
