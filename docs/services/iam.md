@@ -1002,10 +1002,14 @@ Allow and a `NotPrincipal` in a Deny, the membership counts for the callers and 
 match refuses, a `Principal` in a Deny and a `NotPrincipal` in an Allow, it counts for every caller of
 the account, as a plain membership does, and brings the same condition keys, so a Deny that names the
 service applies to a caller the membership does not name, and an Allow that carves the service out
-does not grant that caller what its name did not. A trust policy that allows the account and denies
-the service refuses the account's callers whatever `callers` and `roles` say. Every path that assumes
-a role on someone's behalf gives the role to the evaluation, so `roles` counts there as it does for
-`AssumeRole`.
+does not grant that caller what its name did not. A caller the membership names, and every caller of
+a membership without `callers` or `roles`, is judged with the keys it brings. A caller the membership
+is narrowed away from is not the service, so a Deny does not rest on those keys for it: it applies
+where its condition holds with them or without them, and a `StringNotEquals` or a `Null` on such a
+key does not spare it. An Allow always has to hold with the keys. A trust
+policy that allows the account and denies the service refuses the account's callers whatever `callers`
+and `roles` say. Every path that assumes a role on someone's behalf gives the role to the evaluation,
+so `roles` counts there as it does for `AssumeRole`.
 
 A matching `Principal.Service` delegates to the authenticated caller's account in resource
 and role-trust policies. It does not issue credentials or grant an action by itself:
