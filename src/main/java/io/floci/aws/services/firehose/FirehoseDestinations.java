@@ -1,5 +1,7 @@
 package io.floci.aws.services.firehose;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.HttpEndpointDestination;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
@@ -100,6 +102,50 @@ public final class FirehoseDestinations {
         FirehoseRequestShapes.checkSecrets(httpEndpoint, shape);
         S3DestinationValidator.validateWireShape(httpEndpoint.getS3(), shape + "." + s3Member);
         return httpEndpoint;
+    }
+
+    /**
+     * "If the destination type is not the same, [...] all parameters must be specified": refuses an update to another type
+     * that lacks a member a new stream needs.
+     */
+    static void requireWhole(DeliveryStreamDescription.Destination destination) {
+        List<String> missing = new ArrayList<>();
+        RedshiftDestination redshift = destination.getRedshiftDestinationDescription();
+        HttpEndpointDestination http = destination.getHttpEndpointDestinationDescription();
+        if (redshift != null) {
+            addMissing(redshift.getRoleArn(), "RoleARN", missing);
+            addMissing(redshift.getClusterJdbcUrl(), "ClusterJDBCURL", missing);
+            addMissing(redshift.getCopyCommand(), "CopyCommand", missing);
+            addMissingLocation(redshift.getS3(), "S3Update.", missing);
+            if (redshift.getS3Backup() != null || "Enabled".equals(redshift.getS3BackupMode())) {
+                addMissingLocation(redshift.getS3Backup(), "S3BackupUpdate.", missing);
+            }
+        } else if (http != null) {
+            addMissing(http.getEndpointConfiguration(), "EndpointConfiguration", missing);
+            addMissingLocation(http.getS3(), "S3Update.", missing);
+        } else {
+            S3Destination s3 = destination.getExtendedS3DestinationDescription();
+            addMissingLocation(s3, "", missing);
+            if (s3.getS3Backup() != null) {
+                addMissingLocation(s3.getS3Backup(), "S3BackupUpdate.", missing);
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new AwsException("InvalidArgumentException",
+                    "An update to another destination type needs all its parameters; missing: "
+                            + String.join(", ", missing) + ".", 400);
+        }
+    }
+
+    private static void addMissingLocation(S3Destination s3, String prefix, List<String> missing) {
+        addMissing(s3 == null ? null : s3.getBucketArn(), prefix + "BucketARN", missing);
+        addMissing(s3 == null ? null : s3.getRoleArn(), prefix + "RoleARN", missing);
+    }
+
+    private static void addMissing(Object value, String member, List<String> missing) {
+        if (value == null) {
+            missing.add(member);
+        }
     }
 
     /**

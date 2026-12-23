@@ -888,6 +888,24 @@ class FirehoseServiceTest {
         assertEquals("b\nd\n", new String(body.getAllValues().get(1), StandardCharsets.UTF_8));
     }
 
+    @Test
+    void recordsBufferedBeforeAChangeOfDestinationTypeGoToTheNewDestination() {
+        S3Destination backup = destination("arn:aws:s3:::undelivered", null);
+        backup.setRoleArn("arn:aws:iam::000000000000:role/delivery");
+        HttpEndpointDestination http = new HttpEndpointDestination();
+        http.setEndpointConfiguration(new HttpEndpointDestination.EndpointConfiguration());
+        http.setS3(backup);
+        firehoseService.createHttpEndpointDeliveryStream("us-east-1", "changed", http, List.of(), null, null);
+        putRecords("changed", 5);
+        S3Destination s3 = destination("arn:aws:s3:::custom-bucket", null);
+        s3.setRoleArn("arn:aws:iam::000000000000:role/delivery");
+
+        firehoseService.updateDestination("changed", "1", "destinationId-000000000001", s3);
+        firehoseService.flush("changed");
+
+        assertEquals(FIVE_RECORDS, delivered("custom-bucket").text());
+    }
+
     /** "Amazon Data Firehose can back up all untransformed records to your S3 bucket". */
     @Test
     void theUntransformedSourceRecordsAreBackedUpOnce() {

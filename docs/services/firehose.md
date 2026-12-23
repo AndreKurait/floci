@@ -41,6 +41,16 @@ Floci emulates Amazon Data Firehose for streaming data ingestion and delivery to
     - **Record separator.** Floci appends a newline after any record that does not already end with one, so the delivered object is newline-delimited. Real AWS concatenates the record bytes verbatim and inserts no separator. Three records of `abc` are delivered as the 9 bytes `abcabcabc`, not as 12 bytes with separators. Producers that rely on the delimiter therefore work against Floci and not against AWS, which is why AWS's own guidance is to put the delimiter inside the record. The newline also breaks binary records, such as a processor that gzips each record into one member of a multi-member gzip object. Set `floci.services.firehose.append-record-newline` (env: `FLOCI_SERVICES_FIREHOSE_APPEND_RECORD_NEWLINE`) to `false` to concatenate records verbatim, as AWS does.
     - **Optional destination.** Floci accepts a delivery stream with no destination configuration at all, and one whose destination omits `BucketARN` or `RoleARN`; with no destination it delivers to `floci-firehose-results`. AWS requires exactly one complete destination: it answers `InvalidArgumentException` ("Exactly one destination configuration is supported for a Firehose") when none is given, and `ValidationException` ("Member must not be null") for a destination missing `bucketARN` or `roleARN`. The default bucket is a local-development convenience with no AWS equivalent.
 
+### Changing the destination type
+
+`UpdateDestination` can replace a stream's S3, HTTP endpoint or Redshift destination with one of another type, and so can
+an update of a stack's delivery stream. As [on
+AWS](https://docs.aws.amazon.com/firehose/latest/APIReference/API_UpdateDestination.html), nothing of the old destination is
+merged into the new one, so an update that lacks a parameter the new type requires is refused with
+`InvalidArgumentException`; the wording is Floci's. The destination ID stays, and buffered records go to the new
+destination. A batch staged for a Redshift `COPY` that has not succeeded by then stays in the intermediate bucket and is
+not loaded.
+
 ### Source record backup
 
 With `S3BackupMode` set to `Enabled`, an extended S3 destination also writes the records as the producers sent them,
@@ -231,8 +241,7 @@ For a local receiver, use a certificate for its host and set `FLOCI_TLS_EXTRA_CA
 of its issuing CA if needed. Floci accepts custom HTTPS ports. AWS requires port 443.
 
 Floci does not implement the AWS retry schedule or S3 backup for HTTP destinations. It keeps records
-buffered if Lambda processing or Secrets Manager credentials are enabled. You cannot change the
-destination type with `UpdateDestination`.
+buffered if Lambda processing or Secrets Manager credentials are enabled.
 
 ## Redshift destination
 

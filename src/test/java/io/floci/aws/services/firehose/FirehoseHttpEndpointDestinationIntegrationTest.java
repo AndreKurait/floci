@@ -118,8 +118,44 @@ class FirehoseHttpEndpointDestinationIntegrationTest {
                 .statusCode(200);
     }
 
+    /** "If the destination type is not the same, [...] Firehose does not merge any parameters." */
     @Test
-    void anotherDestinationTypeCannotUpdateTheStream() {
+    void anotherDestinationTypeTakesNothingFromTheOldOne() {
+        String location = "\"BucketARN\": \"arn:aws:s3:::typed\", \"RoleARN\": \"arn:aws:iam::000000000000:role/firehose\"";
+        String s3 = "DeliveryStreamDescription.Destinations[0].ExtendedS3DestinationDescription";
+        post("CreateDeliveryStream", """
+                {"DeliveryStreamName": "http-typed", "Tags": [{"Key": "team", "Value": "data"}],
+                 "ExtendedS3DestinationConfiguration": {%s, "Prefix": "old/", "CompressionFormat": "GZIP"}}
+                """.formatted(location)).statusCode(200);
+
+        update("http-typed", "1", "HttpEndpointDestinationUpdate", """
+                {"EndpointConfiguration": {"Url": "https://example.com/ingest"}, "S3Update": {%s}}
+                """.formatted(location)).statusCode(200);
+        describe("http-typed")
+                .body("DeliveryStreamDescription.VersionId", equalTo("2"))
+                .body("DeliveryStreamDescription.Destinations.size()", equalTo(1))
+                .body("DeliveryStreamDescription.Destinations[0].DestinationId", equalTo("destinationId-000000000001"))
+                .body(DESTINATION + ".EndpointConfiguration.Url", equalTo("https://example.com/ingest"))
+                .body(DESTINATION + ".BufferingHints.SizeInMBs", equalTo(5))
+                .body(DESTINATION + ".S3DestinationDescription.Prefix", nullValue())
+                .body(s3, nullValue());
+
+        update("http-typed", "2", "ExtendedS3DestinationUpdate", "{" + location + "}").statusCode(200);
+        describe("http-typed")
+                .body("DeliveryStreamDescription.VersionId", equalTo("3"))
+                .body(DESTINATION, nullValue())
+                .body(s3 + ".CompressionFormat", equalTo("UNCOMPRESSED"))
+                .body(s3 + ".Prefix", nullValue());
+        post("ListTagsForDeliveryStream", "{\"DeliveryStreamName\": \"http-typed\"}")
+                .body("Tags[0].Value", equalTo("data"));
+
+        update("http-typed", "3", "RedshiftDestinationUpdate", "{\"CopyCommand\": {\"DataTableName\": \"events\"}}")
+                .statusCode(400)
+                .body("message", containsString("RoleARN, ClusterJDBCURL, S3Update.BucketARN, S3Update.RoleARN"));
+    }
+
+    @Test
+    void anUpdateToAnotherTypeNeedsAllItsParameters() {
         post("CreateDeliveryStream", CONFIG.formatted("http-type", "https://example.com/ingest"))
                 .statusCode(200);
 

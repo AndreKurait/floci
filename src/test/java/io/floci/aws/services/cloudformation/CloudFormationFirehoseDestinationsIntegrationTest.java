@@ -103,6 +103,19 @@ class CloudFormationFirehoseDestinationsIntegrationTest {
                 .redshiftDestinationDescription().copyCommand().dataTableName());
     }
 
+    @Test
+    void anUpdateChangesTheDestinationType() {
+        Stack created = stack.create(template(TO_S3, ""));
+
+        stack.update(template(redshift("events"), ""), "UPDATE_COMPLETE");
+        assertEquals("events", describe(output(created, "Name")).destinations().getFirst()
+                .redshiftDestinationDescription().copyCommand().dataTableName());
+
+        stack.update(template(http("https://one.example.com/hook", "60"), ""), "UPDATE_COMPLETE");
+        assertEquals("https://one.example.com/hook", describe(output(created, "Name")).destinations().getFirst()
+                .httpEndpointDestinationDescription().endpointConfiguration().url());
+    }
+
     /** iam:PassRole is asked for the role of S3Configuration, the only one the type defines. */
     @Test
     void anUpdateTakesNoRoleFromAMemberTheTypeDoesNotDefine() {
