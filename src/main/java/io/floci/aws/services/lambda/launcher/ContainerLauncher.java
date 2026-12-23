@@ -508,6 +508,11 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     }
 
     @Override
+    public boolean givesNetworkInterface(LambdaFunction fn) {
+        return vpcNetworkManager != null && vpcNetworkManager.protects(fn);
+    }
+
+    @Override
     public ContainerHandle launchProvisioned(LambdaFunction fn) {
         return launch(fn, true);
     }

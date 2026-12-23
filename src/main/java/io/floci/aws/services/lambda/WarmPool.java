@@ -83,6 +83,8 @@ public class WarmPool implements ContainerTeardown, Resettable {
     private final ConcurrentHashMap<String, PoolState> poolStates = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<ContainerHandle, Lease> activeLeases = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<ContainerHandle, String> owned = new ConcurrentHashMap<>();
+    /** The launches under way, by the key of their environment. What a launch starts is {@link #owned} before it ends. */
+    private final ConcurrentHashMap<Object, String> launches = new ConcurrentHashMap<>();
     private final Set<ContainerHandle> pendingTeardown = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<ContainerHandle, CountDownLatch> stoppingHandles = new ConcurrentHashMap<>();
     /** Environments whose first init {@link #initializeEnvironment} is running, by environment key. */
@@ -421,6 +423,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
     private ContainerHandle lend(LambdaFunction fn, ContainerHandle handle, Lease lease, LifecycleState admission,
                                  boolean ahead) {
         boolean launching = handle == null;
+        Object launch = new Object();
         if (launching) {
             synchronized (capLock) {
                 requireCurrentAdmission(admission);
@@ -432,9 +435,11 @@ public class WarmPool implements ContainerTeardown, Resettable {
             if (launching) {
                 LOG.debugv(lease == null ? "Ephemeral start for function: {0}" : "Cold start for function: {0}",
                         fn.getFunctionName());
+                String environmentKey = executionEnvironmentKey(fn);
+                launches.put(launch, environmentKey);
                 // Only a call may cost another function its idle container.
                 handle = ahead ? lambdaRuntimeLauncher.launch(fn) : launchWithinBudget(fn);
-                owned.put(handle, executionEnvironmentKey(fn));
+                owned.put(handle, environmentKey);
             } else {
                 LOG.debugv("Reusing warm container for function: {0}", fn.getFunctionName());
             }
@@ -462,6 +467,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
             return handle;
         } finally {
             if (launching) {
+                launches.remove(launch);
                 synchronized (capLock) {
                     admission.activeLaunches--;
                     admission.callLaunches -= ahead ? 0 : 1;
@@ -830,6 +836,21 @@ public class WarmPool implements ContainerTeardown, Resettable {
     public void drainFunction(LambdaFunction fn) {
         String scope = functionScope(fn);
         drainFunction(fn.getFunctionName(), key -> matchesFunctionScope(key, scope));
+    }
+
+    /**
+     * Whether environments of {@code fn} hold network interfaces in its VPC, or are starting and will. Once the function
+     * is deleted, those are the ones whose call still runs or that are being stopped.
+     */
+    boolean holdsNetworkInterfaces(LambdaFunction fn) {
+        if (lambdaRuntimeLauncher == null || !lambdaRuntimeLauncher.givesNetworkInterface(fn)) {
+            return false;
+        }
+        String scope = functionScope(fn);
+        // The launches first: one that ends in between has its container among the owned ones.
+        return launches.values().stream().anyMatch(key -> matchesFunctionScope(key, scope))
+                || owned.values().stream().anyMatch(key -> matchesFunctionScope(key, scope))
+                || provisioned != null && provisioned.hasEnvironments(fn);
     }
 
     private static String functionScope(LambdaFunction fn) {

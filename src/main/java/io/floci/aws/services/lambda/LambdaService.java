@@ -1938,6 +1938,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
+     * Whether a function that has been deleted still has network interfaces in its VPC. Its environments keep theirs
+     * while they answer the calls that were running, and until they have been stopped.
+     */
+    public boolean holdsNetworkInterfaces(LambdaFunction deleted) {
+        return warmPool.holdsNetworkInterfaces(deleted);
+    }
+
+    /**
      * The {@code $LATEST} record of the function {@code fn} belongs to, whichever version {@code fn} is.
      * Looked up in the account and region of its ARN rather than the caller's.
      */

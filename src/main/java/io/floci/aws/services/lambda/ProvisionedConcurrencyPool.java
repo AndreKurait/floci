@@ -418,6 +418,16 @@ public class ProvisionedConcurrencyPool implements Resettable {
         deleteMatching(baseArn(fn), null);
     }
 
+    /** Whether the function has environments here, or some are starting: also those a deletion left to their calls. */
+    boolean hasEnvironments(LambdaFunction fn) {
+        String functionArn = baseArn(fn);
+        synchronized (lock) {
+            return owned.values().stream().anyMatch(value -> value.functionArn().equals(functionArn))
+                    || launchingAllocations.stream()
+                            .anyMatch(value -> value.configuration.functionArn().equals(functionArn));
+        }
+    }
+
     void deleteQualifier(LambdaFunction fn, String qualifier) {
         deleteMatching(baseArn(fn), qualifier);
     }

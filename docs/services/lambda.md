@@ -1846,6 +1846,10 @@ while its helper is still present, and the ENI remains reserved until helper rem
 is confirmed. Concurrent retirements share the peer-policy refresh and wait for its
 result. Startup retires surviving owned helpers and their workloads.
 
+`DeleteFunction` answers at once, and an environment that serves a call keeps its ENI until
+the call has ended. A CloudFormation stack waits for that, up to 20 minutes, before it deletes
+the function's security groups, subnets and VPC.
+
 This currently allocates an ENI per execution environment. Hyperplane ENI sharing,
 attachment-time IAM permission checks and NACLs are not emulated by this path.
 The security-group flag is opt-in and applies to Docker execution.
