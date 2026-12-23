@@ -42,9 +42,6 @@ AWS::AutoScaling::ScalingPolicy	MetricAggregationType	accepted and ignored, as t
 AWS::AutoScaling::ScalingPolicy	MinAdjustmentMagnitude	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
 AWS::AutoScaling::ScalingPolicy	PredictiveScalingConfiguration	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
 AWS::AutoScaling::ScalingPolicy	StepAdjustments	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
-AWS::Backup::BackupVault	AccessPolicy	accepted and ignored, as the BackupVaultCfnProvisioner javadoc records
-AWS::Backup::BackupVault	LockConfiguration	accepted and ignored, as the BackupVaultCfnProvisioner javadoc records
-AWS::Backup::BackupVault	Notifications	accepted and ignored, as the BackupVaultCfnProvisioner javadoc records
 AWS::Batch::ComputeEnvironment	Context	accepted and ignored
 AWS::Batch::ComputeEnvironment	EcsSettings	accepted and ignored
 AWS::Batch::ComputeEnvironment	EksConfiguration	accepted and ignored

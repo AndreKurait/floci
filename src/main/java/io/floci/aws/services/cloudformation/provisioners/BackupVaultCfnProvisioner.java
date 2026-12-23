@@ -8,6 +8,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeType;
 
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -26,11 +27,14 @@ import java.util.UUID;
  * updates instead of getting a second vault, and a rename is refused as a replacement. EncryptionKeyArn
  * is createOnly too. BackupVaultTags update in place.
  *
- * <p>AccessPolicy, Notifications and LockConfiguration are still accepted without effect here,
- * but they are no longer without a counterpart: the API now implements all three, so a template
- * declaring one reports CREATE_COMPLETE with nothing attached, and a later Get of that
- * sub-resource answers as though it was never configured. Wiring them through is tracked
- * separately; until then this is a gap in the provisioner, not in the service.
+ * <p>AccessPolicy, Notifications and LockConfiguration go to the vault's own sub-resource calls on
+ * create and update. A property the template leaves out is not touched, and one an update removes
+ * leaves what the vault holds in place: the property pages do not say that removal clears it.
+ * The settings are applied after the vault exists and before it is recorded, so one that is refused
+ * removes the vault it was creating instead of leaving it behind, and the lock goes last so no
+ * refused setting can follow it. A lock the vault already carries with the same retention bounds and
+ * mode is left alone, since a second put would only move a compliance lock's date and, once that date
+ * has passed, the service refuses it and every later update of the stack would fail.
  */
 @ApplicationScoped
 public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
@@ -60,6 +64,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                 r.getLogicalId(), VAULT_NAME_MAX, false);
         String encryptionKeyArn = blankToNull(ctx.resolveOptional(props, "EncryptionKeyArn"));
         Map<String, String> tags = vaultTags(props, ctx);
+        Settings settings = Settings.read(props, ctx);
 
         if (ctx.isUpdate()) {
             if (!ctx.reusesPriorEntity(name)) {
@@ -69,12 +74,105 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             if (existing != null) {
                 rejectIfChanged("EncryptionKeyArn", existing.getEncryptionKeyArn(), encryptionKeyArn);
                 reconcileTags(existing, tags);
+                applySettings(existing, settings, ctx.region(), true);
                 record(r, existing);
                 return;
             }
         }
-        record(r, backupService.createBackupVault(name, encryptionKeyArn, UUID.randomUUID().toString(),
-                tags, ctx.region()));
+        BackupVault created = backupService.createBackupVault(name, encryptionKeyArn,
+                UUID.randomUUID().toString(), tags, ctx.region());
+        try {
+            applySettings(created, settings, ctx.region(), false);
+        } catch (RuntimeException e) {
+            removeQuietly(created, ctx.region());
+            throw e;
+        }
+        record(r, created);
+    }
+
+    /**
+     * Sends the template's access policy, notification target and lock to the vault, each only when
+     * the template declares it.
+     */
+    private void applySettings(BackupVault vault, Settings settings, String region, boolean existing) {
+        String name = vault.getBackupVaultName();
+        if (settings.accessPolicy() != null) {
+            backupService.putBackupVaultAccessPolicy(name, region, settings.accessPolicy());
+        }
+        if (settings.notified()) {
+            backupService.putBackupVaultNotifications(name, region, settings.snsTopicArn(), settings.events());
+        }
+        if (settings.locked() && !(existing && carriesLock(vault, settings))) {
+            backupService.putBackupVaultLockConfiguration(name, region, settings.minRetentionDays(),
+                    settings.maxRetentionDays(), settings.changeableForDays());
+        }
+    }
+
+    /** Whether the vault is already locked with these bounds and in the mode the template asks for. */
+    private static boolean carriesLock(BackupVault vault, Settings settings) {
+        return vault.isLocked()
+                && Objects.equals(settings.minRetentionDays(), vault.getMinRetentionDays())
+                && Objects.equals(settings.maxRetentionDays(), vault.getMaxRetentionDays())
+                && (settings.changeableForDays() == null) == (vault.getLockDate() == null);
+    }
+
+    /**
+     * What the template declares for the vault's access policy, notifications and lock. All of it is
+     * read and type-checked before the vault is touched, so a malformed property is refused before a
+     * vault is created or any setting is applied.
+     */
+    private record Settings(String accessPolicy, boolean notified, String snsTopicArn, List<String> events,
+                            boolean locked, Long minRetentionDays, Long maxRetentionDays,
+                            Long changeableForDays) {
+
+        static Settings read(JsonNode props, ProvisionContext ctx) {
+            String policy = declaredAccessPolicy(props, ctx);
+            JsonNode notifications = settingNode(props, "Notifications", ctx);
+            JsonNode lock = settingNode(props, "LockConfiguration", ctx);
+            List<String> events = notifications != null && notifications.has("BackupVaultEvents")
+                    ? ctx.resolveStringList(notifications, "BackupVaultEvents") : null;
+            String snsTopicArn = notifications == null ? null : ctx.resolveOptional(notifications, "SNSTopicArn");
+            return new Settings(policy, notifications != null, snsTopicArn, events, lock != null,
+                    lock == null ? null : days(lock, "MinRetentionDays", ctx),
+                    lock == null ? null : days(lock, "MaxRetentionDays", ctx),
+                    lock == null ? null : days(lock, "ChangeableForDays", ctx));
+        }
+    }
+
+    /** The template's AccessPolicy as JSON, or null when it has none. */
+    private static String declaredAccessPolicy(JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull("AccessPolicy")) {
+            return null;
+        }
+        String policy = ctx.engine().resolveJsonAttributeStrict(props.get("AccessPolicy"));
+        return policy == null || policy.isBlank() ? null : policy;
+    }
+
+    /** A declared object-valued property, resolved, or null when the template leaves it out. */
+    private static JsonNode settingNode(JsonNode props, String property, ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull(property)) {
+            return null;
+        }
+        JsonNode node = ctx.engine().resolveNode(props.get(property));
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        CfnPropertyTypes.requireType(property, node, JsonNodeType.OBJECT);
+        return node;
+    }
+
+    private static Long days(JsonNode lock, String property, ProvisionContext ctx) {
+        Integer value = ctx.resolveOptionalInt(lock, property);
+        return value == null ? null : value.longValue();
+    }
+
+    /** Best effort: the failure being reported is the setting's, not this clean-up's. */
+    private void removeQuietly(BackupVault vault, String region) {
+        try {
+            backupService.deleteBackupVault(vault.getBackupVaultName(), region);
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "Could not remove backup vault {0} after a refused setting", vault.getBackupVaultName());
+        }
     }
 
     /**
