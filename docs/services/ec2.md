@@ -1991,8 +1991,9 @@ gateway](#traffic-through-a-transit-gateway).
 | SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` and a filter are given, before anything is looked up, as AWS answers it. |
 | ExportTransitGatewayRoutes | Reports the S3 object a route-table export would be written to. `DryRun=true` is answered with `DryRunOperation`. |
 
-A route table asked for by name is never a default one; only the table a gateway mints for itself
-carries `defaultAssociationRouteTable` or `defaultPropagationRouteTable`. Deleting a route table is
+A route table starts as a default one only when a gateway mints it for itself; `ModifyTransitGateway`
+can name another, which then carries `defaultAssociationRouteTable` or `defaultPropagationRouteTable`
+instead of the earlier one. Deleting a route table is
 refused with `IncorrectState` while it is a gateway's default association table, and again while
 attachments are still associated with it; the two cases carry different messages. Once it does go,
 its propagations and static routes go with it.
