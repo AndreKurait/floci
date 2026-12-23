@@ -11,6 +11,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -1030,12 +1031,32 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 String key = prefix.isBlank() ? relative : prefix + "/" + relative;
                 byte[] data = Files.readAllBytes(file);
                 String contentType = guessContentType(file.getFileName().toString());
-                s3Service.putObject(bucket, key, data, contentType, Map.of());
+                putArtifact(region, project, bucket, key, data, contentType);
             }
         } else {
             String key = prefix.isBlank() ? artifactName + ".zip" : prefix + "/" + artifactName + ".zip";
             byte[] zipBytes = zipFiles(baseDir, matchedFiles, artifacts.discardPaths());
-            s3Service.putObject(bucket, key, zipBytes, "application/zip", Map.of());
+            putArtifact(region, project, bucket, key, zipBytes, "application/zip");
+        }
+    }
+
+    /**
+     * Writes one artifact object. The build runs on a thread of its own, which carries no request context, so the
+     * write is made in the project's account: an artifact bucket is the project's own account's, whichever account
+     * the emulator falls back to.
+     */
+    private void putArtifact(String region, Project project, String bucket, String key, byte[] data,
+                             String contentType) {
+        RequestScopes.runAs(projectAccount(project), region,
+                () -> s3Service.putObject(bucket, key, data, contentType, Map.of()));
+    }
+
+    /** The account in the project's ARN, or null for a project that has none. */
+    private static String projectAccount(Project project) {
+        try {
+            return AwsArnUtils.parse(project.getArn()).accountId();
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 
