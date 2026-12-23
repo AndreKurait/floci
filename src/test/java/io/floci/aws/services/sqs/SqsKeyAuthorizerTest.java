@@ -479,15 +479,23 @@ class SqsKeyAuthorizerTest {
     }
 
     @Test
-    void aMessageOfAQueueThatIsGoneIsNotCheckedOrPutBack() {
+    void aMessageOfAQueueThatIsGoneIsRefusedAsNonExistentQueueWithoutAskingKms() {
         when(sqsService.receiveContext(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(null, 300, Set.of()));
-        refuseEveryone();
 
-        assertDoesNotThrow(() -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION,
-                List.of(received("one", KEY))));
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION, List.of(received("one", KEY))));
+
+        assertThat(refused.getErrorCode(), is("AWS.SimpleQueueService.NonExistentQueue"));
+        verifyNoInteractions(forwarded, kmsService);
+    }
+
+    @Test
+    void aReceiveOfAQueueThatIsGoneChecksNoKey() {
+        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(null, 300, Set.of()));
+
+        assertDoesNotThrow(() -> authorizer.requireConsumer(SIGNER, QUEUE_URL, REGION));
 
         verifyNoInteractions(forwarded, kmsService);
-        verify(sqsService, never()).putBackReceived(anyString(), anyString(), anyString());
     }
 
     @Test
