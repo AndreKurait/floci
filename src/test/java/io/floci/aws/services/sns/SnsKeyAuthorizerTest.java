@@ -216,6 +216,39 @@ class SnsKeyAuthorizerTest {
     }
 
     @Test
+    void aServiceTheKeyPolicyNamesIsRefusedWhenTheKeyIsNotEnabled() {
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", "us-east-1"))
+                .thenReturn(Optional.of(keyState("Disabled", "DisabledException")));
+
+        assertThat(authorizer.serviceRefusal("s3", TOPIC, BUCKET, "000000000000"), is(Optional.of("Key is Disabled")));
+    }
+
+    @Test
+    void aServiceTheKeyPolicyNamesIsRefusedWhenTheKeyIsPendingDeletion() {
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", "us-east-1"))
+                .thenReturn(Optional.of(keyState("PendingDeletion", "KMSInvalidStateException")));
+
+        assertThat(authorizer.serviceRefusal("events", TOPIC, null, null),
+                is(Optional.of("Key is PendingDeletion")));
+    }
+
+    @Test
+    void aServiceTheKeyPolicyRefusesIsRefusedForThePolicyWhateverTheStateOfTheKey() {
+        refuseEveryone();
+
+        assertThat(authorizer.serviceRefusal("s3", TOPIC, BUCKET, "000000000000"), is(Optional.of(DENIED)));
+        verifyNoInteractions(kmsService);
+    }
+
+    @Test
+    void aServiceUnderAKeyKmsHoldsNoStateForIsNotRefusedByTheKeyState() {
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", "us-east-1"))
+                .thenReturn(Optional.of(new KeyRefusal(null, new AwsException("NotFoundException", "No key", 400))));
+
+        assertThat(authorizer.serviceRefusal("s3", TOPIC, BUCKET, "000000000000"), is(Optional.empty()));
+    }
+
+    @Test
     void aServiceAsksTheTableForTheSameRequestsAsAPublisher() {
         authorizer.serviceRefusal("events", TOPIC, null, null);
 

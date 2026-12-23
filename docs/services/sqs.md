@@ -320,7 +320,8 @@ Services that send to an encrypted queue for the account are checked on the key'
 guide's ["Configuring AWS KMS permissions"](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html)
 sections ask of EventBridge, S3 and SNS (`kms:GenerateDataKey`, `kms:Decrypt`); the service's request is decided by the
 key policy alone, with the source ARN and account the service sends for, and a data key SQS holds for a service is not
-reused:
+reused. A key that is disabled or pending deletion refuses the service as it refuses any send, with IAM enforcement on
+or off, so nothing is delivered to the queue until the key is enabled again:
 
 - S3 event notifications: `PutBucketNotificationConfiguration` refuses a queue whose key policy does not allow
   `s3.amazonaws.com`, and an event is not delivered to one that stops allowing it.

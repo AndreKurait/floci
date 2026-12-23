@@ -114,7 +114,9 @@ is its `KmsMasterKeyId` attribute: a key ID, an alias name or an ARN of a key or
 
 Services that publish to an encrypted topic for the account are checked on the key's policy naming the service, as the
 guide's table of event sources asks (`kms:GenerateDataKey*`, `kms:Decrypt`); the service's request is decided by the
-key policy alone, with the source ARN and account the service publishes for, except for EventBridge:
+key policy alone, with the source ARN and account the service publishes for, except for EventBridge. A key that is
+disabled or pending deletion refuses the service as it refuses any publish, with IAM enforcement on or off, so nothing
+is published to the topic until the key is enabled again:
 
 - S3 event notifications (`s3.amazonaws.com`): `PutBucketNotificationConfiguration` refuses a topic whose key policy
   does not allow S3, and an event is not delivered to one that stops allowing it.
