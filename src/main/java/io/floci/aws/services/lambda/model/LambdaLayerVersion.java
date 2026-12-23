@@ -26,6 +26,8 @@ public class LambdaLayerVersion {
     private String codeSha256;
     private String codeLocalPath;
     private boolean archiveStored;
+    /** Deleted while functions had it. They run with its content as before, and nothing else finds it any more. */
+    private boolean deleted;
     /**
      * The statements of the version's resource-based policy, in the order they were added: null for a version no
      * permission was ever added to, empty for one whose every statement was removed, which Lambda tells apart ("No
@@ -46,6 +48,9 @@ public class LambdaLayerVersion {
 
     public boolean isArchiveStored() { return archiveStored; }
     public void setArchiveStored(boolean archiveStored) { this.archiveStored = archiveStored; }
+
+    public boolean isDeleted() { return deleted; }
+    public void setDeleted(boolean deleted) { this.deleted = deleted; }
 
     public String getLayerName() { return layerName; }
     public void setLayerName(String layerName) { this.layerName = layerName; }

@@ -904,8 +904,12 @@ real AWS - an unresolvable one is rejected with `InvalidParameterValueException:
 
 `DeleteLayerVersion` accepts either a layer name or an unversioned layer ARN, with
 `VersionNumber` supplied separately. ARN deletion resolves the stored version in the ARN's
-region and removes its archive. IAM checks use that same layer-version ARN; another
+region. IAM checks use that same layer-version ARN; another
 account's ARN cannot select a same-named layer in the caller's account.
+
+A deleted layer version can no longer be read, listed or attached. As on AWS, the functions and published versions
+that have it keep its content, until the last of them is deleted or gets other layers. A layer's version number is never
+used again, also when all of its versions are deleted.
 
 An ARN naming another account or another partition is answered on the live service by the layer's
 resource policy: an AWS-managed public layer resolves, and everything else is

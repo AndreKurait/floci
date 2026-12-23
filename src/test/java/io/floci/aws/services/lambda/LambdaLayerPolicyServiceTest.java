@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,7 +45,8 @@ class LambdaLayerPolicyServiceTest {
         storage.putForAccount(ACCOUNT, "layer::" + REGION + "::" + NAME + "::1", layer(ACCOUNT, REGION, NAME, 1));
         store = new LambdaLayerStore(storage);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        layers = new LambdaLayerService(store, null, null, regionResolver, null, null);
+        layers = new LambdaLayerService(store, new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()), null,
+                null, regionResolver, null, null);
         policies = new LambdaLayerPolicyService(layers, store, regionResolver, JacksonConfig.jsonMapper());
     }
 
