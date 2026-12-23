@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -14,6 +15,10 @@ import java.net.URI;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.queueArn;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -31,6 +36,7 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
 
     private static final String OWNER = "264190000001";
     private static final String OTHER = "264190000002";
+    private static final String STRANGER = "264190000003";
     private static final String OTHER_ROOT = "arn:aws:iam::" + OTHER + ":root";
 
     @TestHTTPResource
@@ -91,6 +97,53 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
     }
 
     @Test
+    void anotherAccountsTopicLeavesASubscriberItsOwnSubscription() {
+        String topic = EnforcementFixtures.createTopic(cleanup, port(), auth(OWNER, "sns"), uniqueName("root-across"));
+        String queue = EnforcementFixtures.createQueue(cleanup, port(), auth(OTHER, "sqs"), uniqueName("root-across"));
+        query("sns", OWNER, "AddPermission", "TopicArn", topic, "Label", "other", "AWSAccountId.member.1", OTHER,
+                "ActionName.member.1", "Subscribe").statusCode(200);
+        String subscription = query("sns", OTHER, "Subscribe", "TopicArn", topic, "Protocol", "sqs",
+                "Endpoint", queueArn("us-east-1", queue)).statusCode(200)
+                .extract().path("SubscribeResponse.SubscribeResult.SubscriptionArn");
+        String[] itself = {"SubscriptionArn", subscription};
+        String[] raw = {"SubscriptionArn", subscription, "AttributeName", "RawMessageDelivery",
+                "AttributeValue", "true"};
+        String user = userOf(OTHER);
+        String allowed = userOf(OTHER, "sns:GetSubscriptionAttributes");
+
+        for (String caller : new String[] {STRANGER, user}) {
+            query("sns", caller, "GetSubscriptionAttributes", itself).statusCode(403);
+            query("sns", caller, "SetSubscriptionAttributes", raw).statusCode(403);
+            query("sns", caller, "Unsubscribe", itself).statusCode(403);
+        }
+        for (String caller : new String[] {OTHER, OWNER, allowed}) {
+            query("sns", caller, "GetSubscriptionAttributes", itself).statusCode(200);
+        }
+        query("sns", allowed, "Unsubscribe", itself).statusCode(403);
+        query("sns", OTHER, "SetSubscriptionAttributes", raw).statusCode(200);
+        query("sns", OTHER, "Unsubscribe", itself).statusCode(200);
+    }
+
+    @Test
+    void aDelegationRequestForAnotherAccountIsCreatedOnTheCreatorsOwnPolicies() {
+        query("iam", OTHER, "CreateDelegationRequest", delegationFor(OWNER)).statusCode(200);
+        query("iam", userOf(OTHER, "iam:CreateDelegationRequest"), "CreateDelegationRequest", delegationFor(OWNER))
+                .statusCode(200);
+        query("iam", userOf(OTHER), "CreateDelegationRequest", delegationFor(OWNER)).statusCode(403);
+    }
+
+    @Test
+    void anotherAccountsUserIsNotTheRootsToSimulate() {
+        String user = uniqueName("root-across");
+        EnforcementFixtures.createUser(cleanup, port(), auth(OWNER, "iam"), user);
+        String[] simulation = {"PolicySourceArn", "arn:aws:iam::" + OWNER + ":user/" + user,
+                "ActionNames.member.1", "iam:GetUser"};
+
+        query("iam", OTHER, "SimulatePrincipalPolicy", simulation).statusCode(403);
+        query("iam", OWNER, "SimulatePrincipalPolicy", simulation).statusCode(200);
+    }
+
+    @Test
     void itsOwnAccountsBucketStaysOpenToTheRootWhateverItsPolicySays() {
         String bucket = bucket(OWNER);
         s3(OWNER).body("held").put("/" + bucket + "/object").then().statusCode(200);
@@ -102,6 +155,32 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
 
     private static void refused(ValidatableResponse response) {
         response.statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    /** The access key of a new user of {@code account}, whose one policy allows {@code actions} on everything. */
+    private String userOf(String account, String... actions) {
+        String name = uniqueName("root-across");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(account, "iam"), name).accessKeyId();
+        for (String action : actions) {
+            EnforcementFixtures.putUserPolicy(port(), auth(account, "iam"), name, "allow",
+                    policyOf(statement("Allow", action, "*")));
+        }
+        return key;
+    }
+
+    private static String[] delegationFor(String account) {
+        return new String[] {"Version", "2010-05-08", "Description", "Set up the integration",
+                "NotificationChannel", "arn:aws:sns:us-east-1:" + OTHER + ":partner-notifications",
+                "RequestorWorkflowId", uniqueName("workflow"), "SessionDuration", "3600", "OwnerAccountId", account,
+                "Permissions.PolicyTemplateArn", "arn:aws:iam::partner:policy/template/example"};
+    }
+
+    private ValidatableResponse query(String service, String caller, String action, String... parameters) {
+        return EnforcementFixtures.query(port(), auth(caller, service), action, parameters);
+    }
+
+    private int port() {
+        return baseUri.getPort();
     }
 
     private ValidatableResponse copy(String source, String destination) {

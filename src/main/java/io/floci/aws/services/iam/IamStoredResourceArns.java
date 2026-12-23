@@ -37,6 +37,7 @@ public class IamStoredResourceArns implements StoredResourceArns {
 
     private static final String DELEGATION_REQUEST = IamResourceType.DELEGATION_REQUEST.prefix();
     private static final String OWNER = "OwnerId";
+    private static final String CREATE_DELEGATION_REQUEST = "iam:CreateDelegationRequest";
     private static final String ROOT = ":root";
 
     private final Instance<DelegationRequestOwnership> delegationRequests;
@@ -188,6 +189,20 @@ public class IamStoredResourceArns implements StoredResourceArns {
             tags = Optional.of(iam.heldTags(arn));
         }
         return tags.map(Map::copyOf).orElse(Map.of());
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>A delegation request being created for another account, which its {@code OwnerAccountId} names and its ARN is
+     * of, is still the creating account's: it starts out "not yet associated with a customer account", also when it was
+     * created "with a target account ID but not yet claimed by the account owner" (IAM User Guide, "Building your
+     * integration"). AWS Partners create it "from your registered accounts", so no policy of the customer's is asked.
+     */
+    @Override
+    public boolean ownedByCaller(String action, String arn, String accountId) {
+        return CREATE_DELEGATION_REQUEST.equals(action) && AwsArnUtils.isArnFor(arn, namespace())
+                && AwsArnUtils.parse(arn).resource().startsWith(DELEGATION_REQUEST);
     }
 
     /** Whether {@code stored} is an ARN of the account, Region and resource {@code requested} names, as a role's is matched. */

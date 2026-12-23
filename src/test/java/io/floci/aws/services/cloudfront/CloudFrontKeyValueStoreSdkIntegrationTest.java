@@ -127,8 +127,8 @@ class CloudFrontKeyValueStoreSdkIntegrationTest {
                 assertNotEquals(arnA, arnB);
                 assertEquals(arnA, firstData.describeKeyValueStore(r -> r.kvsARN(arnA)).kvsARN());
                 assertEquals(arnB, otherData.describeKeyValueStore(r -> r.kvsARN(arnB)).kvsARN());
-                assertDataError("ResourceNotFoundException", 404, () -> firstData.describeKeyValueStore(r -> r.kvsARN(arnB)));
-                assertDataError("ResourceNotFoundException", 404, () -> otherData.describeKeyValueStore(r -> r.kvsARN(arnA)));
+                assertDataError("AccessDeniedException", 403, () -> firstData.describeKeyValueStore(r -> r.kvsARN(arnB)));
+                assertDataError("AccessDeniedException", 403, () -> otherData.describeKeyValueStore(r -> r.kvsARN(arnA)));
                 String unknown = "arn:aws:cloudfront::000000000000:key-value-store/" + UUID.randomUUID();
                 assertDataError("ResourceNotFoundException", 404,
                         () -> firstData.describeKeyValueStore(r -> r.kvsARN(unknown)));

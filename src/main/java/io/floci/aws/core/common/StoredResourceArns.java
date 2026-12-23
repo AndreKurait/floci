@@ -428,6 +428,16 @@ public interface StoredResourceArns {
     }
 
     /**
+     * Whether the caller's account, {@code accountId}, owns what a request for {@code action} acts on although its ARN,
+     * {@code arn}, names another account (its subscription to another account's topic, whose ARN is the topic's with an
+     * ID), so the caller's own policies decide the request; false when the account the ARN names owns it, or nothing is
+     * held under the ARN.
+     */
+    default boolean ownedByCaller(String action, String arn, String accountId) {
+        return false;
+    }
+
+    /**
      * Resolves an explicit {@code find} selector. An empty list indicates an incomplete selector, which a service
      * may reject before IAM evaluation. This is distinct from an ordinary name filling an ARN's variables:
      * callback tokens require validation, but state-machine names do not name callback tokens.

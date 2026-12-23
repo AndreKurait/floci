@@ -50,4 +50,11 @@ public class SnsStoredResourceArns implements StoredResourceArns {
         }
         return StoredResourceArns.withEmptyValues(sns.topicTagsInAccount(account, arn));
     }
+
+    /** A subscription is its {@code Owner}'s, the account that subscribed, under the ARN of the topic's account. */
+    @Override
+    public boolean ownedByCaller(String action, String arn, String accountId) {
+        return AwsArnUtils.isArnFor(arn, NAMESPACE)
+                && sns.subscriptionOwner(arn).filter(accountId::equals).isPresent();
+    }
 }

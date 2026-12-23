@@ -803,13 +803,25 @@ public class ResourceArnBuilder {
         return stored != null && stored.reachedInItsAccount(arn, accountId);
     }
 
+    /**
+     * Whether the caller's {@code accountId} owns what a request for {@code action} acts on although {@code arn} names
+     * another account, as the service of {@code namespace} answers ({@link StoredResourceArns#ownedByCaller}).
+     */
+    public boolean ownedByCaller(String namespace, String action, String arn, String accountId) {
+        if (!AwsArnUtils.isArn(arn) || AwsArnUtils.parse(arn).accountId().equals(accountId)) {
+            return false;
+        }
+        StoredResourceArns stored = storedResourceArns(namespace);
+        return stored != null && stored.ownedByCaller(action, arn, accountId);
+    }
+
     /** The registered finder of the namespace's stored ARNs; null when there is none. */
     public StoredResourceArns storedResourceArns(String namespace) {
         if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
             return null;
         }
         for (StoredResourceArns stored : storedResourceArns) {
-            if (stored.namespace().equals(namespace)) {
+            if (Objects.equals(stored.namespace(), namespace)) {
                 return stored;
             }
         }

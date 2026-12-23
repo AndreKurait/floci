@@ -2195,6 +2195,13 @@ public class SnsService implements Resettable, ResourceProvider {
                 .map(Topic::getTags).orElse(Map.of());
     }
 
+    /** The account that made the subscription, as the topic's account holds it; empty when it holds none. */
+    Optional<String> subscriptionOwner(String subscriptionArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(subscriptionArn);
+        return AccountAwareStorageBackend.readInAccount(subscriptionStore, arn.accountId(),
+                subKey(arn.region(), subscriptionArn)).map(Subscription::getOwner);
+    }
+
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)

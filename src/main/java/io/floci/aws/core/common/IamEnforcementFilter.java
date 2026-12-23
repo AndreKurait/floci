@@ -3274,10 +3274,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * policies"), and that the service of {@code namespace} acts on in that account (a RAM invitation sent to the
      * caller, an SSM document another account owns), as {@link StoredResourceArns#reachedInItsAccount} looks it up:
      * that account has no policy to judge the request by, its service sharing the resource by its own means, so the
-     * request is judged within the caller's account and the handler answers whether it was shared.
+     * request is judged within the caller's account and the handler answers whether it was shared. So is a request on
+     * what the caller's account owns under another account's ARN ({@link StoredResourceArns#ownedByCaller}).
      */
     private String resourceOwner(String namespace, String action, List<ResourcePolicyProvider.ResourcePolicy> policies,
                                  String resource, String accountId) {
+        if (arnBuilder.ownedByCaller(namespace, action, resource, accountId)) {
+            return accountId;
+        }
         boolean noPolicy = policies.stream().map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                 .allMatch(document -> document == null || document.isBlank());
         return noPolicy && ResourcePolicyRequirements.givenByNoPolicy(action, resource)

@@ -53,25 +53,13 @@ class AppConfigResourceTagsIntegrationTest {
                 client.untagResource(request -> request.resourceArn(resource.arn()).tagKeys(List.of()));
                 assertEquals(Map.of("team", "billing", "empty", ""),
                         client.listTagsForResource(request -> request.resourceArn(resource.arn())).tags());
-                for (String invalid : List.of(resource.arn().replace(ACCOUNT, "111111111111"),
-                        resource.arn().replace("us-east-1", "us-west-2"))) {
-                    assertThrows(ResourceNotFoundException.class,
-                            () -> client.listTagsForResource(request -> request.resourceArn(invalid)));
-                    assertThrows(ResourceNotFoundException.class,
-                            () -> client.tagResource(request -> request.resourceArn(invalid).tags(Map.of("bad", "yes"))));
-                    assertThrows(ResourceNotFoundException.class,
-                            () -> client.untagResource(request -> request.resourceArn(invalid).tagKeys("team")));
-                }
+                // Another account's resource is refused, no resource policy allowing it; another Region's is not found.
+                assertTagCallsFail(403, client, resource.arn().replace(ACCOUNT, "111111111111"));
+                assertTagCallsFail(404, client, resource.arn().replace("us-east-1", "us-west-2"));
                 try (AppConfigClient otherAccount = AwsTestClients.create(AppConfigClient.builder(), "111111111111", Region.US_EAST_1);
                         AppConfigClient otherRegion = AwsTestClients.create(AppConfigClient.builder(), ACCOUNT, Region.US_WEST_2)) {
-                    for (AppConfigClient foreign : List.of(otherAccount, otherRegion)) {
-                        assertThrows(ResourceNotFoundException.class,
-                                () -> foreign.listTagsForResource(request -> request.resourceArn(resource.arn())));
-                        assertThrows(ResourceNotFoundException.class,
-                                () -> foreign.tagResource(request -> request.resourceArn(resource.arn()).tags(Map.of("bad", "yes"))));
-                        assertThrows(ResourceNotFoundException.class,
-                                () -> foreign.untagResource(request -> request.resourceArn(resource.arn()).tagKeys("team")));
-                    }
+                    assertTagCallsFail(403, otherAccount, resource.arn());
+                    assertTagCallsFail(404, otherRegion, resource.arn());
                 }
                 assertEquals(Map.of("team", "billing", "empty", ""),
                         client.listTagsForResource(request -> request.resourceArn(resource.arn())).tags());
@@ -87,6 +75,15 @@ class AppConfigResourceTagsIntegrationTest {
                 client.deleteApplication(request -> request.applicationId(resource.parent()));
             }
         }
+    }
+
+    private static void assertTagCallsFail(int status, AppConfigClient client, String arn) {
+        assertEquals(status, assertThrows(AppConfigException.class,
+                () -> client.listTagsForResource(request -> request.resourceArn(arn))).statusCode());
+        assertEquals(status, assertThrows(AppConfigException.class,
+                () -> client.tagResource(request -> request.resourceArn(arn).tags(Map.of("bad", "yes")))).statusCode());
+        assertEquals(status, assertThrows(AppConfigException.class,
+                () -> client.untagResource(request -> request.resourceArn(arn).tagKeys("team"))).statusCode());
     }
 
     @ParameterizedTest

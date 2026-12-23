@@ -1,7 +1,9 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SmithyValidationErrors;
 
+import java.util.List;
 import java.util.regex.Pattern;
 
 /** The immutable source identity passed into an STS role session. */
@@ -16,6 +18,11 @@ public final class StsSourceIdentity {
     }
 
     public static String resolve(String requested, String inherited) {
+        List<String> violations = requested == null ? List.of()
+                : StsRequestShapes.valueViolations("AssumeRole", "SourceIdentity", requested);
+        if (!violations.isEmpty()) {
+            throw new AwsException("ValidationError", SmithyValidationErrors.message(violations), 400);
+        }
         if (requested != null && !isValid(requested)) {
             throw new AwsException("ValidationError", "SourceIdentity must contain 2 to 64 permitted characters.", 400);
         }
