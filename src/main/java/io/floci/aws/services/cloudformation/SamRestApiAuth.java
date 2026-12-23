@@ -8,6 +8,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -21,7 +22,13 @@ final class SamRestApiAuth {
     private static final Set<String> METHODS = Set.of(
             "get", "put", "post", "delete", "options", "head", "patch", "trace",
             "x-amazon-apigateway-any-method");
-    private static final Set<String> SUPPORTED = Set.of("DefaultAuthorizer", "ApiKeyRequired", "ResourcePolicy");
+    private static final Set<String> SUPPORTED = Set.of("DefaultAuthorizer", "ApiKeyRequired", "InvokeRole",
+            "ResourcePolicy");
+    private static final Set<String> EVENT_PROPERTIES = Set.of("ApiKeyRequired", "AuthorizationScopes", "Authorizer",
+            "InvokeRole", "OverrideApiAuth", "ResourcePolicy");
+    /** What SAM writes into {@code security} for an event that leaves a default of the API out. */
+    private static final String NO_AUTHORIZER = "NONE";
+    private static final String NO_API_KEY = "api_key_false";
     private static final Set<String> RESOURCE_POLICY_PROPERTIES = Set.of(
             "AwsAccountWhitelist", "AwsAccountBlacklist", "CustomStatements");
     private static final Pattern OPENAPI_3 = Pattern.compile("3(\\.\\d)(\\.\\d)?");
@@ -36,12 +43,88 @@ final class SamRestApiAuth {
     void apply(JsonNode auth, JsonNode body, JsonNode stage) {
         applyDefaults(auth, body);
         if (SamTransformProcessor.isTruthy(auth.path("ResourcePolicy"))) {
-            applyResourcePolicy(auth.path("ResourcePolicy"), (ObjectNode) body, stage);
+            applyResourcePolicy(auth.path("ResourcePolicy"), (ObjectNode) body, body.path("paths").propertyNames(),
+                    stage);
         }
         relocateOpenApiSchemes(body);
     }
 
-    private void applyResourcePolicy(JsonNode settings, ObjectNode document, JsonNode stage) {
+    /**
+     * Has {@code operation} ask for what the event's own {@code Auth} asks for, besides what it asks for already. The
+     * defaults of the API are added later, except for those the event leaves out.
+     */
+    void guard(SamFunctionEvent event, JsonNode eventAuth, JsonNode apiAuth, ObjectNode document,
+               ObjectNode operation) {
+        for (String property : eventAuth.propertyNames()) {
+            if (!EVENT_PROPERTIES.contains(property)) {
+                throw event.invalid("Unsupported Auth property: " + property + ".");
+            }
+        }
+        JsonNode authorizer = eventAuth.path("Authorizer");
+        boolean named = SamTransformProcessor.isTruthy(authorizer);
+        if (!named && SamTransformProcessor.isTruthy(eventAuth.path("AuthorizationScopes"))) {
+            throw event.invalid("AuthorizationScopes works only when Authorizer is set");
+        }
+        if (named) {
+            String name = JsonNodes.asText(authorizer, null);
+            if (NO_AUTHORIZER.equals(name)) {
+                if (!SamTransformProcessor.isTruthy(apiAuth.path("DefaultAuthorizer"))) {
+                    throw event.invalid("Unable to set Authorizer because 'NONE' is only a valid value when a "
+                            + "DefaultAuthorizer on the API is specified.");
+                }
+            } else if ("AWS_IAM".equals(name)) {
+                addScheme(document, name, true);
+            } else {
+                throw event.invalid("Unable to set Authorizer [" + name + "] because it wasn't defined in the API's "
+                        + "Authorizers.");
+            }
+            require(operation, name);
+        }
+        if (eventAuth.hasNonNull("ApiKeyRequired")) {
+            if (SamTransformProcessor.isTruthy(eventAuth.path("ApiKeyRequired"))) {
+                addScheme(document, "api_key", false);
+                require(operation, "api_key");
+            } else if (SamTransformProcessor.isTruthy(apiAuth.path("ApiKeyRequired"))) {
+                require(operation, NO_API_KEY);
+            } else {
+                throw event.invalid("Unable to set ApiKeyRequired [False] because the related API does not specify "
+                        + "any ApiKeyRequired.");
+            }
+        }
+    }
+
+    private void require(ObjectNode operation, String scheme) {
+        JsonNode existing = operation.path("security");
+        if (!existing.isMissingNode() && !existing.isArray()) {
+            throw invalid("Operation security must be an array.");
+        }
+        ArrayNode security = existing.isArray() ? (ArrayNode) existing : operation.putArray("security");
+        if (!hasScheme(security, scheme)) {
+            security.addObject().putArray(scheme);
+        }
+    }
+
+    /** What the operation called {@code name} may turn out to be, or nothing when the path has none. */
+    List<ObjectNode> operations(JsonNode pathItem, String name) {
+        List<ObjectNode> operations = new ArrayList<>();
+        for (JsonNode path : branches(pathItem)) {
+            for (JsonNode operation : path.has(name) ? branches(path.path(name)) : List.<JsonNode>of()) {
+                if (!(operation instanceof ObjectNode object)) {
+                    throw invalid("Auth requires inline operation objects.");
+                }
+                operations.add(object);
+            }
+        }
+        return operations;
+    }
+
+    /** Whether the operation called {@code name} is written as an {@code Fn::If}. */
+    boolean isConditional(JsonNode pathItem, String name) {
+        return branches(pathItem).stream().anyMatch(path -> path.path(name).has("Fn::If"));
+    }
+
+    /** Adds the statements of {@code settings} for the operations {@code paths} have to the document's policy. */
+    void applyResourcePolicy(JsonNode settings, ObjectNode document, Collection<String> paths, JsonNode stage) {
         if (!settings.isObject()) {
             throw invalid("ResourcePolicy must be an object.");
         }
@@ -62,10 +145,8 @@ final class SamRestApiAuth {
             }
             policy = object.deepCopy();
         }
-        Iterator<Map.Entry<String, JsonNode>> paths = document.path("paths").properties().iterator();
-        while (paths.hasNext()) {
-            Map.Entry<String, JsonNode> path = paths.next();
-            ArrayNode resources = policyResources(path.getKey(), path.getValue(), stage);
+        for (String path : paths) {
+            ArrayNode resources = policyResources(path, document.path("paths").path(path), stage);
             addAccountPolicy(policy, settings.path("AwsAccountWhitelist"), "Allow", resources);
             addAccountPolicy(policy, settings.path("AwsAccountBlacklist"), "Deny", resources);
             document.set("x-amazon-apigateway-policy", policy);
@@ -202,10 +283,10 @@ final class SamRestApiAuth {
         ObjectNode definitions = swagger ? object(document, "securityDefinitions")
                 : object(object(document, "components"), "securitySchemes");
         if (iam) {
-            addScheme(definitions, "AWS_IAM", true);
+            addScheme(document, "AWS_IAM", true);
         }
         if (keyRequired) {
-            addScheme(definitions, "api_key", false);
+            addScheme(document, "api_key", false);
         }
         Iterator<Map.Entry<String, JsonNode>> paths = document.path("paths").properties().iterator();
         while (paths.hasNext()) {
@@ -233,28 +314,17 @@ final class SamRestApiAuth {
                 }
             }
         }
-        if (!swagger) {
-            addOpenApiDefaultSchemes(document, iam, keyRequired);
-        }
-    }
-
-    private void addOpenApiDefaultSchemes(ObjectNode document, boolean iam, boolean keyRequired) {
-        ObjectNode definitions = object(document, "securityDefinitions");
-        if (iam) {
-            addScheme(definitions, "AWS_IAM", true);
-        }
-        if (keyRequired) {
-            addScheme(definitions, "api_key", false);
-        }
     }
 
     private void applyDefaults(ObjectNode operation, ObjectNode definitions, boolean iam, boolean keyRequired) {
         // SAM starts from the operation's own security, never the document's root security.
         ArrayNode security = security(operation.path("security"), definitions);
-        if (iam && !hasScheme(security, "AWS_IAM")) {
+        boolean open = removeMarker(security, NO_AUTHORIZER, definitions);
+        boolean keyless = removeMarker(security, NO_API_KEY, definitions);
+        if (iam && !open && !hasScheme(security, "AWS_IAM")) {
             security.add(mapper.createObjectNode().set("AWS_IAM", mapper.createArrayNode()));
         }
-        if (keyRequired && !hasScheme(security, "api_key")) {
+        if (keyRequired && !keyless && !hasScheme(security, "api_key")) {
             security.add(mapper.createObjectNode().set("api_key", mapper.createArrayNode()));
         }
         operation.set("security", security);
@@ -337,7 +407,7 @@ final class SamRestApiAuth {
             requirement.properties().iterator().forEachRemaining(entry -> {
                 JsonNode scopes = entry.getValue();
                 JsonNode scheme = definitions.path(entry.getKey());
-                if (!scopes.isArray() || !scheme.isObject()) {
+                if (!scopes.isArray() || !scheme.isObject() && !isMarker(entry.getKey())) {
                     throw invalid("Security requirements must reference defined schemes with an array of scopes.");
                 }
                 for (JsonNode scope : scopes) {
@@ -350,6 +420,22 @@ final class SamRestApiAuth {
         return (ArrayNode) value.deepCopy();
     }
 
+    private static boolean isMarker(String name) {
+        return NO_AUTHORIZER.equals(name) || NO_API_KEY.equals(name);
+    }
+
+    /** Takes {@code marker} out of {@code security}, unless a scheme has that name; says whether it was there. */
+    private static boolean removeMarker(ArrayNode security, String marker, ObjectNode definitions) {
+        boolean marked = false;
+        for (int i = security.size() - 1; i >= 0; i--) {
+            if (security.get(i).has(marker) && !definitions.has(marker)) {
+                security.remove(i);
+                marked = true;
+            }
+        }
+        return marked;
+    }
+
     private boolean hasScheme(ArrayNode security, String name) {
         for (JsonNode requirement : security) {
             if (requirement.has(name)) {
@@ -359,7 +445,15 @@ final class SamRestApiAuth {
         return false;
     }
 
-    private void addScheme(ObjectNode definitions, String name, boolean iam) {
+    /** SAM adds a scheme to {@code securityDefinitions}, which replace the schemes of an OpenAPI 3 document. */
+    private void addScheme(ObjectNode document, String name, boolean iam) {
+        if (!document.hasNonNull("swagger")) {
+            defineScheme(object(object(document, "components"), "securitySchemes"), name, iam);
+        }
+        defineScheme(object(document, "securityDefinitions"), name, iam);
+    }
+
+    private void defineScheme(ObjectNode definitions, String name, boolean iam) {
         if (definitions.has(name)) {
             if (!isScheme(definitions.get(name), iam)) {
                 throw invalid("Auth conflicts with an existing security scheme.");

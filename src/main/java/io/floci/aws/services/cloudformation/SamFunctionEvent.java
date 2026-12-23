@@ -66,6 +66,17 @@ record SamFunctionEvent(String functionId, String id, String type, JsonNode prop
         }
     }
 
+    /** The text of a property SAM requires, from {@code value}, in which parameters are resolved. */
+    String requiredText(String property, JsonNode value) {
+        if (!SamTransformProcessor.isTruthy(value)) {
+            throw invalid("Property '" + property + "' is required.");
+        }
+        if (!value.isString()) {
+            throw invalid("Property '" + property + "' should be a string.");
+        }
+        return JsonNodes.asText(value);
+    }
+
     AwsException invalid(String reason) {
         return SamTransformProcessor.invalidResource(functionId,
                 "Event with id [" + id + "] is invalid. " + reason);

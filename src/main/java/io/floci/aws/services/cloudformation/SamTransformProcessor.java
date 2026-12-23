@@ -64,7 +64,7 @@ class SamTransformProcessor {
 
     /** The key of an HTTP API's catch-all route, and the name of the stage SAM gives it by default. */
     private static final String DEFAULT_ROUTE = "$default";
-    private static final String ANY_METHOD = "x-amazon-apigateway-any-method";
+    static final String ANY_METHOD = "x-amazon-apigateway-any-method";
     private static final Set<String> CORS_PROPERTIES = Set.of("AllowCredentials", "AllowHeaders", "AllowMethods",
             "AllowOrigins", "ExposeHeaders", "MaxAge");
 
@@ -156,13 +156,15 @@ class SamTransformProcessor {
         List<SamFunctionEvent> events = samLogicalIds.stream()
                 .filter(id -> "AWS::Serverless::Function".equals(JsonNodes.asText(resources.path(id).path("Type"))))
                 .flatMap(id -> SamFunctionEvent.of(id, resources.get(id)).stream()).toList();
-        List<ApiRoute> apiRoutes = collectApiRoutes(events);
+        List<ApiRoute> apiRoutes = collectApiRoutes(events, resources);
 
         // Collect HttpApi routes (Function Events of Type HttpApi) before either side is expanded,
         // so expansion order between the Function and the HttpApi resource doesn't matter.
         UnaryOperator<JsonNode> parameters = node -> resolveParameterRefs(node, expanded, parameterValues);
         List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(events, resources, parameters);
         SamConditions conditions = new SamConditions(objectMapper, expanded);
+        List<SamRestApiEvents.Route> restApiRoutes = SamRestApiEvents.collect(events, resources, parameters);
+        SamRestApiEvents restApiEvents = new SamRestApiEvents(objectMapper, parameters, conditions);
         Set<JsonNode> sharingFunctions = httpApiRoutes.stream()
                 .filter(route -> SamImplicitHttpApi.ID.equals(route.apiLogicalId()))
                 .map(route -> resources.get(route.functionLogicalId()))
@@ -209,7 +211,7 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::Api" -> {
-                    String stageId = expandServerlessApi(logicalId, resDef,
+                    String stageId = expandServerlessApi(logicalId, resDef, restApiEvents, restApiRoutes,
                             mergeGlobals(globals, "Api", properties), expandedResources, apiStageDependencies);
                     generatedReferences.put(logicalId + ".Stage", stageId);
                     // The deployment expandServerlessApi generated, as its stage names it.
@@ -239,6 +241,13 @@ class SamTransformProcessor {
                 default -> LOG.warnv("Unsupported SAM resource type {0} ({1}): left in the "
                         + "template for the CloudFormation provisioner.", type, logicalId);
             }
+        }
+
+        for (SamRestApiEvents.Route route : restApiRoutes) {
+            setCondition(conditions.both(route.condition(), SamConditions.of(expandedResources.path(route.apiId()))),
+                    addInvokePermission(route.event().functionId() + "ApiPermission" + sanitize(route.apiId()),
+                            ref(route.event().functionId()), route.apiId(),
+                            invokedRoute(route.method(), route.path()), expandedResources));
         }
 
         deployments.finish();
@@ -480,17 +489,13 @@ class SamTransformProcessor {
 
     private record ApiRoute(String functionLogicalId, String path, String httpMethod, String authorizerName) {}
 
-    private List<ApiRoute> collectApiRoutes(List<SamFunctionEvent> events) {
+    private List<ApiRoute> collectApiRoutes(List<SamFunctionEvent> events, JsonNode resources) {
         List<ApiRoute> routes = new ArrayList<>();
         for (SamFunctionEvent event : events) {
-            if (!"Api".equals(event.type())) {
+            if (!"Api".equals(event.type()) || !SamRestApiEvents.sharesImplicitApi(event, resources)) {
                 continue;
             }
             JsonNode p = event.properties();
-            JsonNode restApiId = p.path("RestApiId");
-            if (!restApiId.isMissingNode() && !restApiId.isNull()) {
-                continue; // bound to an explicit API — not an implicit-API route (null == implicit)
-            }
             JsonNode pathNode = p.path("Path");
             if (!pathNode.isString()) {
                 continue; // implicit routing needs a literal path; skip intrinsics (Ref/Fn::Sub)
@@ -539,23 +544,13 @@ class SamTransformProcessor {
                 path = StringNode.valueOf(DEFAULT_ROUTE);
                 method = StringNode.valueOf(ANY_METHOD);
             }
-            String routePath = requiredText(event, "Path", path);
-            String httpMethod = requiredText(event, "Method", method);
+            String routePath = event.requiredText("Path", path);
+            String httpMethod = event.requiredText("Method", method);
             routes.add(new HttpApiRoute(event.functionId(), SamConditions.of(resources.get(event.functionId())),
                     event.id(), apiLogicalId, routePath,
                     ANY_METHOD.equalsIgnoreCase(httpMethod) ? "ANY" : httpMethod, p));
         }
         return routes;
-    }
-
-    private static String requiredText(SamFunctionEvent event, String property, JsonNode value) {
-        if (!isTruthy(value)) {
-            throw event.invalid("Property '" + property + "' is required.");
-        }
-        if (!value.isString()) {
-            throw event.invalid("Property '" + property + "' should be a string.");
-        }
-        return JsonNodes.asText(value);
     }
 
     /** The logical ID of the API an event is bound to, or {@code null} when its {@code ApiId} refers to none. */
@@ -911,9 +906,13 @@ class SamTransformProcessor {
         if (DEFAULT_ROUTE.equals(route.path())) {
             return "/*/*";
         }
-        String method = "ANY".equalsIgnoreCase(route.httpMethod()) ? "*" : route.httpMethod().toUpperCase(Locale.ROOT);
-        String path = route.path().length() > 1 && route.path().endsWith("/")
-                ? route.path().substring(0, route.path().length() - 1) : route.path();
+        return invokedRoute(route.httpMethod(), route.path());
+    }
+
+    private static String invokedRoute(String httpMethod, String routePath) {
+        String method = "ANY".equalsIgnoreCase(httpMethod) ? "*" : httpMethod.toUpperCase(Locale.ROOT);
+        String path = routePath.length() > 1 && routePath.endsWith("/")
+                ? routePath.substring(0, routePath.length() - 1) : routePath;
         return "/*/" + method + PATH_PARAMETER.matcher(path).replaceAll("*");
     }
 
@@ -1089,7 +1088,7 @@ class SamTransformProcessor {
     private void generateImplicitApi(List<ApiRoute> routes, JsonNode globals, ObjectNode resources) {
         // Collision-safe: reuse "ServerlessRestApi" when free, otherwise a suffixed id, so an existing
         // resource with that logical id is never silently overwritten.
-        final String apiId = uniqueId("ServerlessRestApi", resources);
+        final String apiId = uniqueId(SamRestApiEvents.IMPLICIT_API, resources);
 
         ObjectNode api = objectMapper.createObjectNode();
         api.put("Type", "AWS::ApiGateway::RestApi");
@@ -2415,7 +2414,8 @@ class SamTransformProcessor {
         resources.set(logicalId, tableDef);
     }
 
-    private String expandServerlessApi(String logicalId, JsonNode source, JsonNode properties, ObjectNode resources,
+    private String expandServerlessApi(String logicalId, JsonNode source, SamRestApiEvents events,
+                                       List<SamRestApiEvents.Route> routes, JsonNode properties, ObjectNode resources,
                                        Map<String, List<String>> stageDependencies) {
         resources.remove(logicalId);
 
@@ -2436,12 +2436,15 @@ class SamTransformProcessor {
         // DefinitionBody nor DefinitionUri is also accepted: measured against real AWS,
         // us-east-1, create-change-set, it synthesizes a Body of {"swagger": "2.0", "info": {
         // "version": "1.0", "title": {"Ref": "AWS::StackName"}}, "paths": {}}, while floci emits
-        // no Body and no BodyS3Location for that case. The paths are empty either way, so the
-        // runtime outcome (no method reachable) is the same, even though the stored Body differs.
+        // no Body and no BodyS3Location for such an API without events and Auth. No method is
+        // reachable either way, even though the stored Body differs.
         applyDefinitionSource(logicalId, properties, apiProps);
         JsonNode stageName = properties.path("StageName");
-        new SamRestApiAuth(objectMapper).apply(properties.path("Auth"), apiProps.path("Body"),
-                stageName.isMissingNode() ? objectMapper.getNodeFactory().textNode("Prod") : stageName);
+        JsonNode policyStage = stageName.isMissingNode() ? StringNode.valueOf("Prod") : stageName;
+        SamRestApiAuth auth = new SamRestApiAuth(objectMapper);
+        events.apply(logicalId, properties, apiProps,
+                routes.stream().filter(route -> logicalId.equals(route.apiId())).toList(), auth, policyStage);
+        auth.apply(properties.path("Auth"), apiProps.path("Body"), policyStage);
         applyRestApiSettings(logicalId, properties, apiProps);
 
         apiDef.set("Properties", apiProps);
