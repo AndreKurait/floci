@@ -90,9 +90,10 @@ public class CodeStore {
     }
 
     /**
-     * Copies a function's current code into its own directory for {@code version}, replacing any
-     * directory already there. Returns null when there is nothing to copy, which is the case for
-     * image-backed and hot-reload functions.
+     * Gives {@code version} a directory of its own with the function's current files, replacing any directory already
+     * there. The files are shared with the function as links ({@link FileTrees#link}), which a deployment leaves to the
+     * version, since it moves a new directory into place and writes into no file. Returns null when there is no code
+     * directory, which is the case for image-backed and hot-reload functions.
      */
     public Path copyForVersion(String accountId, String region, String functionName, String version, Path source)
             throws IOException {
@@ -102,7 +103,7 @@ public class CodeStore {
         Path target = getVersionCodePath(accountId, region, functionName, version);
         deleteDirectory(target, functionName);
         try {
-            FileTrees.copy(source, target);
+            FileTrees.link(source, target);
         } catch (IOException e) {
             deleteDirectory(target, functionName);
             throw e;
