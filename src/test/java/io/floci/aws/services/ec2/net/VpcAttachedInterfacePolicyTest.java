@@ -51,7 +51,7 @@ class VpcAttachedInterfacePolicyTest {
     private static final String ATTACHED = "10.87.2.10";
     /** A rule of the egress chain that decides by device and destination alone. */
     private static final Pattern RULE = Pattern.compile("add rule inet floci_vpc_routes egress"
-            + "(?: oifname \"?(?<device>\\w+)\"?)?(?: ip daddr (?<range>[0-9./]+))? counter (?<verdict>accept|drop)");
+            + "(?: oifname \"?(?<device>[\\w*]+)\"?)?(?: oifname != \\{ (?<open>[^}]*) })?(?: ip daddr (?<range>[0-9./]+))? counter (?<verdict>accept|drop)");
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final Ec2Service ec2 = mock(Ec2Service.class);
@@ -129,24 +129,59 @@ class VpcAttachedInterfacePolicyTest {
     }
 
     @Test
-    void aDetachedInterfacesRulesGoWithIt() {
+    void aDetachedInterfacesRulesGoWithItAndItsDeviceIsClosed() {
         attach("172.30.0.0/16", "10.87.0.0/16");
 
-        manager.detachInterface(primary(), "eni-attached");
+        manager.detachInterface(primary(), "eni-attached", new ClosedDevices(Set.of("eth3"), Set.of()));
 
         assertEquals("drop", leaving("eth3", "10.87.2.20"));
+        assertEquals("drop", leaving("eth3", "172.30.2.20"));
         assertEquals("accept", leaving("eth1", "172.30.2.20"));
     }
 
+    // Catches: a device that nothing has restored let out by the primary interface's rules, which name no device.
+    @Test
+    void theFirstPolicyAfterARestartLetsNothingOutByADeviceItDoesNotName() {
+        vpcs("10.87.0.0/16", "10.87.0.0/16");
+        manager.closeDevices(HELPER, new ClosedDevices(Set.of("eth3"), Set.of()));
+
+        manager.register(primary(), HELPER, List.of());
+
+        assertEquals("drop", leaving("eth3", "10.87.2.20"));
+        assertEquals("accept", leaving("eth1", "10.87.2.20"));
+        manager.attachInterface(primary(), endpoint("customer", "eni-attached", ATTACHED), "eth3", ClosedDevices.NONE);
+        assertEquals("accept", leaving("eth3", "10.87.2.20"));
+    }
+
+    @Test
+    void thePolicyWrittenBeforeAnAttachLetsNothingOutByTheDeviceThatFollows() {
+        vpcs("10.87.0.0/16", "10.87.0.0/16");
+        manager.register(primary(), HELPER, List.of());
+        assertEquals("accept", leaving("eth3", "10.87.2.20"));
+
+        manager.closeDevices(HELPER, new ClosedDevices(Set.of(), Set.of("eth0", "eth1")));
+
+        assertEquals("drop", leaving("eth3", "10.87.2.20"));
+        assertEquals("accept", leaving("eth1", "10.87.2.20"));
+        manager.attachInterface(primary(), endpoint("customer", "eni-attached", ATTACHED), "eth3",
+                new ClosedDevices(Set.of(), Set.of("eth0", "eth1")));
+        assertEquals("accept", leaving("eth3", "10.87.2.20"));
+        assertEquals("drop", leaving("eth4", "10.87.2.20"));
+    }
+
     private void attach(String homeRange, String customerRange) {
+        vpcs(homeRange, customerRange);
+        manager.register(primary(), HELPER, List.of());
+        manager.attachInterface(primary(), endpoint("customer", "eni-attached", ATTACHED), "eth3", ClosedDevices.NONE);
+    }
+
+    private void vpcs(String homeRange, String customerRange) {
         when(vpcs.effectiveVpcCidr(ACCOUNT, REGION, "home")).thenReturn(Optional.of(homeRange));
         when(vpcs.effectiveVpcCidr(ACCOUNT, REGION, "customer")).thenReturn(Optional.of(customerRange));
         customer = table("customer", customerRange);
         when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(List.of(table("home", homeRange), customer));
         recorded("eni-primary", "home", PRIMARY);
         recorded("eni-attached", "customer", ATTACHED);
-        manager.register(primary(), HELPER, List.of());
-        manager.attachInterface(primary(), endpoint("customer", "eni-attached", ATTACHED), "eth3");
     }
 
     private static SecurityGroupNftCompiler.Endpoint primary() {
@@ -193,7 +228,9 @@ class VpcAttachedInterfacePolicyTest {
     private String leaving(String device, String address) {
         long destination = VpcRouteSelection.cidr(address + "/32").network();
         return scripts.getLast().lines().map(RULE::matcher).filter(Matcher::matches)
-                .filter(rule -> rule.group("device") == null || rule.group("device").equals(device))
+                .filter(rule -> rule.group("device") == null || rule.group("device").equals(device)
+                        || rule.group("device").equals("eth*"))
+                .filter(rule -> rule.group("open") == null || !rule.group("open").contains("\"" + device + "\""))
                 .filter(rule -> rule.group("range") == null || VpcRouteSelection.cidr(rule.group("range").contains("/")
                         ? rule.group("range") : rule.group("range") + "/32").containsAddress(destination))
                 .findFirst().orElseThrow().group("verdict");

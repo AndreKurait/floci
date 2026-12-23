@@ -21,7 +21,7 @@ class NativeVpcAttachedDeviceTest {
 
     @Test
     void theDeviceGetsItsAddressItsOwnTableAndASourceRuleButNoConnectedRouteInMain() {
-        String commands = NativeVpcAddressSpace.attachedCommands("eth2", "172.31.5.9", SUBNET, VPC, 10_007, false);
+        String commands = NativeVpcAddressSpace.attachedCommands("eth2", 41, "172.31.5.9", SUBNET, VPC, 10_007, false);
         assertTrue(commands.contains("ip -4 address replace 172.31.5.9/20 dev eth2 noprefixroute\n"));
         assertTrue(commands.contains("ip -4 route replace 172.31.0.0/16 dev eth2 src 172.31.5.9 proto 185 table 10007\n"));
         assertTrue(commands.contains("while ip -4 rule del priority 10007 2>/dev/null; do :; done\n"
@@ -34,9 +34,31 @@ class NativeVpcAttachedDeviceTest {
         assertTrue(commands.contains("add rule inet floci_vpc_attached_7 forwarding oifname \"eth2\" drop\n"));
     }
 
+    // Catches: a connection that an earlier device of the namespace opened, taken for an established one of this device.
+    @Test
+    void whatCrossesTheDeviceIsTrackedInAZoneOfItsOwn() throws Exception {
+        String commands = NativeVpcAddressSpace.attachedCommands("eth2", 41, "172.31.5.9", SUBNET, VPC, 10_007, false);
+        assertTrue(commands.contains("""
+                add rule inet floci_vpc_attached_7 arriving iifname "eth2" ct zone set 41
+                add rule inet floci_vpc_attached_7 leaving oifname "eth2" ct zone set 41
+                """), commands);
+        // Before the kernel looks the connection up.
+        assertTrue(commands.contains("arriving { type filter hook prerouting priority raw; policy accept; }"));
+        assertTrue(commands.contains("leaving { type filter hook output priority raw; policy accept; }"));
+
+        JsonNode links = JacksonConfig.jsonMapper().readTree("""
+                [{"ifindex":1,"ifname":"lo"},{"ifindex":70001,"ifname":"eth2"},{"ifindex":65535,"ifname":"eth3"},
+                 {"ifname":"eth4"}]""");
+        assertEquals(4467, NativeVpcAddressSpace.trackingZone(links, "eth2"));
+        // Never the zone of everything else.
+        assertEquals(1, NativeVpcAddressSpace.trackingZone(links, "eth3"));
+        assertThrows(IllegalStateException.class, () -> NativeVpcAddressSpace.trackingZone(links, "eth4"));
+        assertThrows(IllegalStateException.class, () -> NativeVpcAddressSpace.trackingZone(links, "eth5"));
+    }
+
     @Test
     void aVpcRangeNoOtherRouteCoversAlsoGoesInTheMainTable() {
-        String commands = NativeVpcAddressSpace.attachedCommands("eth2", "172.31.5.9", SUBNET, VPC, 10_007, true);
+        String commands = NativeVpcAddressSpace.attachedCommands("eth2", 41, "172.31.5.9", SUBNET, VPC, 10_007, true);
         assertTrue(commands.endsWith("ip -4 route replace 172.31.0.0/16 dev eth2 src 172.31.5.9 proto 185\n"), commands);
     }
 
@@ -72,14 +94,14 @@ class NativeVpcAttachedDeviceTest {
     @Test
     void attachedCommandsRefuseWhatIsNotTheInterfacesOwn() {
         assertThrows(IllegalArgumentException.class,
-                () -> NativeVpcAddressSpace.attachedCommands("eth2", "10.0.0.9", SUBNET, VPC, 10_007, false));
+                () -> NativeVpcAddressSpace.attachedCommands("eth2", 41, "10.0.0.9", SUBNET, VPC, 10_007, false));
         assertThrows(IllegalArgumentException.class,
-                () -> NativeVpcAddressSpace.attachedCommands("eth2", "172.31.5.9", SUBNET, VPC, 254, false));
+                () -> NativeVpcAddressSpace.attachedCommands("eth2", 41, "172.31.5.9", SUBNET, VPC, 254, false));
         // The kernel's main rule: a source rule at or after it would never be consulted.
         assertThrows(IllegalArgumentException.class,
-                () -> NativeVpcAddressSpace.attachedCommands("eth2", "172.31.5.9", SUBNET, VPC, 32_766, false));
+                () -> NativeVpcAddressSpace.attachedCommands("eth2", 41, "172.31.5.9", SUBNET, VPC, 32_766, false));
         assertThrows(IllegalArgumentException.class,
-                () -> NativeVpcAddressSpace.attachedCommands("eth2; reboot", "172.31.5.9", SUBNET, VPC, 10_007, false));
+                () -> NativeVpcAddressSpace.attachedCommands("eth2; reboot", 41, "172.31.5.9", SUBNET, VPC, 10_007, false));
     }
 
     @Test

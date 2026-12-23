@@ -14,6 +14,8 @@ import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -99,6 +101,8 @@ class SecurityGroupFirewallPeerFixture {
     final Map<String, String> installed = new ConcurrentHashMap<>();
     /** Each helper's last exec command, and the helpers in which deleting the interfaces fails. */
     final Map<String, String> lastExec = new ConcurrentHashMap<>();
+    /** What {@code ip -j link} prints in each helper. */
+    final Map<String, String> links = new ConcurrentHashMap<>();
     final Set<String> keepInterfaces = ConcurrentHashMap.newKeySet();
     final Set<String> stoppedHelpers = ConcurrentHashMap.newKeySet();
     final Set<String> missingHelpers = ConcurrentHashMap.newKeySet();
@@ -192,13 +196,21 @@ class SecurityGroupFirewallPeerFixture {
             when(create.exec()).thenReturn(response);
             return create;
         });
-        ExecStartCmd start = mock(ExecStartCmd.class);
-        when(docker.execStartCmd(anyString())).thenReturn(start);
-        when(start.exec(any())).thenAnswer(invocation -> {
-            ResultCallback.Adapter<?> callback = invocation.getArgument(0);
-            callback.onComplete();
-            return callback;
-        });
+        Map<String, ExecStartCmd> execStarts = new ConcurrentHashMap<>();
+        when(docker.execStartCmd(anyString())).thenAnswer(invocation -> execStarts.computeIfAbsent(
+                invocation.getArgument(0), execId -> {
+            String helper = execId.replaceFirst("^exec-", "");
+            ExecStartCmd start = mock(ExecStartCmd.class);
+            when(start.exec(any())).thenAnswer(call -> {
+                ResultCallback.Adapter<Frame> callback = call.getArgument(0);
+                if (lastExec.getOrDefault(helper, "").contains("ip, -j, link")) {
+                    callback.onNext(new Frame(StreamType.STDOUT, links.get(helper).getBytes(StandardCharsets.UTF_8)));
+                }
+                callback.onComplete();
+                return callback;
+            });
+            return start;
+                }));
         Map<String, InspectExecCmd> execInspections = new ConcurrentHashMap<>();
         when(docker.inspectExecCmd(anyString())).thenAnswer(invocation -> execInspections.computeIfAbsent(
                 invocation.getArgument(0), execId -> {
