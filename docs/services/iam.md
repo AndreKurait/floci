@@ -1349,9 +1349,10 @@ so none of these keys are populated for it, and a level keyed on one of them mat
 `aws:PrincipalTag/<key>` must be supplied in `ContextEntries`, even when the policy source is a
 tagged user or role. The simulator does not populate stored identity tags.
 
-With [enforcement](#iam-enforcement-mode) on, `SimulatePrincipalPolicy` needs permission on its `PolicySourceArn` and its
-`CallerArn`, not on the `ResourceArns` it evaluates or the policies it leaves out
-([Permissions for using the policy simulator](https://docs.aws.amazon.com/IAM/latest/UserGuide/permissions-required_policy-simulator.html)).
+With [enforcement](#iam-enforcement-mode) on, `SimulatePrincipalPolicy` needs permission on its `PolicySourceArn`
+([Permissions for using the policy simulator](https://docs.aws.amazon.com/IAM/latest/UserGuide/permissions-required_policy-simulator.html)),
+not on the `ResourceArns` it evaluates or the policies it leaves out. Floci also asks for it on a `CallerArn`, which that
+page does not mention.
 
 `PolicySourceArn` on `SimulatePrincipalPolicy` and `GetContextKeysForPrincipalPolicy` resolves an
 IAM user or role only, not a group. It is held to the 20 characters `arnType` declares before it
