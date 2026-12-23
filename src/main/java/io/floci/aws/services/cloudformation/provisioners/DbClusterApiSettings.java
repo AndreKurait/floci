@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -13,16 +14,18 @@ import java.util.List;
 /**
  * The DB cluster settings a template sets that {@link RdsService} stores through a setter of its own,
  * once the cluster exists: the backup retention period, copying tags to snapshots, the log types
- * exported to CloudWatch Logs, and the Performance Insights and Database Insights members. A null
+ * exported to CloudWatch Logs, the Performance Insights and Database Insights members, and the
+ * storage, network, lifecycle and backtrack members of {@link DbClusterEngineSettings}. A null
  * member is one the template does not declare, which is left as it is; a log type list is the whole
  * set wanted, so an empty one clears it. The Enhanced Monitoring pair is not here: it names a role,
  * which this does not check the stack's caller may pass.
  */
 record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSnapshot, List<String> logExports,
                             Boolean performanceInsightsEnabled, Integer performanceInsightsRetentionPeriod,
-                            String databaseInsightsMode) {
+                            String databaseInsightsMode, DbClusterEngineSettings engineSettings) {
 
-    static final DbClusterApiSettings NONE = new DbClusterApiSettings(null, null, null, null, null, null);
+    static final DbClusterApiSettings NONE =
+            new DbClusterApiSettings(null, null, null, null, null, null, DbClusterEngineSettings.NONE);
 
     private static final String KEY = "settings";
 
@@ -34,12 +37,14 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
     /**
      * Refuses what the API refuses, before anything is created or changed: a retention period outside
      * its range, and Performance Insights or Database Insights values that are invalid on their own or
-     * with the ones the cluster has ({@code create}: a cluster with none).
+     * with the ones the cluster has ({@code create}: a cluster with none), and engine settings the
+     * database {@code engine} does not take.
      */
-    void validate(RdsService rds, String region, String id, boolean create) {
+    void validate(RdsService rds, String region, String id, boolean create, String engine) {
         if (backupRetentionPeriod != null) {
             RdsService.validateBackupRetentionPeriod(backupRetentionPeriod);
         }
+        engineSettings.validate(engine);
         DbClusterMonitoringSettings monitoring = monitoring();
         if (monitoring.isEmpty()) {
             return;
@@ -62,6 +67,9 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
         DbClusterMonitoringSettings monitoring = monitoring();
         if (!monitoring.isEmpty()) {
             rds.setClusterMonitoringSettings(region, id, monitoring, create);
+        }
+        if (!engineSettings.isEmpty()) {
+            rds.setClusterEngineSettings(region, id, engineSettings);
         }
     }
 
@@ -87,6 +95,32 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
         if (databaseInsightsMode != null) {
             node.put("databaseInsightsMode", databaseInsightsMode);
         }
+        putText(node, "storageType", engineSettings.storageType());
+        putText(node, "networkType", engineSettings.networkType());
+        putText(node, "engineLifecycleSupport", engineSettings.engineLifecycleSupport());
+        if (engineSettings.autoMinorVersionUpgrade() != null) {
+            node.put("autoMinorVersionUpgrade", engineSettings.autoMinorVersionUpgrade());
+        }
+        if (engineSettings.backtrackWindow() != null) {
+            node.put("backtrackWindow", engineSettings.backtrackWindow());
+        }
+        if (engineSettings.allocatedStorage() != null) {
+            node.put("allocatedStorage", engineSettings.allocatedStorage());
+        }
+        if (engineSettings.iops() != null) {
+            node.put("iops", engineSettings.iops());
+        }
+        putText(node, "dbClusterInstanceClass", engineSettings.dbClusterInstanceClass());
+    }
+
+    private static void putText(ObjectNode node, String name, String value) {
+        if (value != null) {
+            node.put(name, value);
+        }
+    }
+
+    private static String text(JsonNode node, String name) {
+        return node.has(name) ? JsonNodes.asText(node.get(name)) : null;
     }
 
     /** The settings {@link #writeTo} added to {@code record}; none for a record from before they were kept. */
@@ -107,6 +141,16 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                         ? JsonNodes.asBoolean(node.get("performanceInsightsEnabled"), false) : null,
                 node.has("performanceInsightsRetentionPeriod")
                         ? JsonNodes.intValue(node.get("performanceInsightsRetentionPeriod")) : null,
-                node.has("databaseInsightsMode") ? JsonNodes.asText(node.get("databaseInsightsMode")) : null);
+                node.has("databaseInsightsMode") ? JsonNodes.asText(node.get("databaseInsightsMode")) : null,
+                new DbClusterEngineSettings(
+                        text(node, "storageType"),
+                        text(node, "networkType"),
+                        text(node, "engineLifecycleSupport"),
+                        node.has("autoMinorVersionUpgrade")
+                                ? JsonNodes.asBoolean(node.get("autoMinorVersionUpgrade"), false) : null,
+                        node.has("backtrackWindow") ? JsonNodes.longValue(node.get("backtrackWindow")) : null,
+                        node.has("allocatedStorage") ? JsonNodes.intValue(node.get("allocatedStorage")) : null,
+                        node.has("iops") ? JsonNodes.intValue(node.get("iops")) : null,
+                        text(node, "dbClusterInstanceClass")));
     }
 }

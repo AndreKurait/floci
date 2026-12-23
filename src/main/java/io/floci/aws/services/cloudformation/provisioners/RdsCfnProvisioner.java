@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
+import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
@@ -1543,7 +1544,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         List<String> securityGroupIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
         // refused before a cluster is created or modified, as the API refuses a request it cannot take
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
-        apiSettings.validate(rdsService, region, id, created);
+        apiSettings.validate(rdsService, region, id, created,
+                created ? resolveOptional(props, "Engine", engine) : cluster.getEngineIdentifier());
         // the port and the global cluster are set when the cluster is created; ModifyDBCluster has neither
         Integer requestedPort = parseOptionalIntProp(props, "Port", engine);
         String globalClusterId = resolveOptional(props, "GlobalClusterIdentifier", engine);
@@ -1720,7 +1722,20 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 exportsDeclared ? resolveStringList(props, "EnableCloudwatchLogsExports", engine) : null,
                 parseOptionalStrictBoolProp(props, "PerformanceInsightsEnabled", engine),
                 parseOptionalIntProp(props, "PerformanceInsightsRetentionPeriod", engine),
-                resolveOptional(props, "DatabaseInsightsMode", engine));
+                resolveOptional(props, "DatabaseInsightsMode", engine),
+                new DbClusterEngineSettings(
+                        resolveOptional(props, "StorageType", engine),
+                        resolveOptional(props, "NetworkType", engine),
+                        resolveOptional(props, "EngineLifecycleSupport", engine),
+                        parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine),
+                        toLong(parseOptionalIntProp(props, "BacktrackWindow", engine)),
+                        parseOptionalIntProp(props, "AllocatedStorage", engine),
+                        parseOptionalIntProp(props, "Iops", engine),
+                        resolveOptional(props, "DBClusterInstanceClass", engine)));
+    }
+
+    private static Long toLong(Integer value) {
+        return value == null ? null : Long.valueOf(value);
     }
 
     /**

@@ -175,4 +175,40 @@ class DbClusterPersistenceTest {
 
         assertTrue(reader.get("protected-cluster").orElseThrow().isDeletionProtection());
     }
+
+    @Test
+    void engineSettingsPersistAcrossInstancesAndLegacyStateHasNone(@TempDir Path directory) throws Exception {
+        Path file = directory.resolve("rds-clusters.json");
+        DbCluster cluster = new DbCluster();
+        cluster.setDbClusterIdentifier("engine-settings-cluster");
+        new DbClusterEngineSettings("aurora-iopt1", "DUAL", "open-source-rds-extended-support", true, 86400L,
+                100, 3000, "db.r6g.large").applyTo(cluster);
+        PersistentStorage<String, DbCluster> writer = new PersistentStorage<>(
+                file, new TypeReference<Map<String, DbCluster>>() {});
+        writer.put(cluster.getDbClusterIdentifier(), cluster);
+
+        PersistentStorage<String, DbCluster> reader = new PersistentStorage<>(
+                file, new TypeReference<Map<String, DbCluster>>() {});
+        reader.load();
+        DbCluster restored = reader.get("engine-settings-cluster").orElseThrow();
+        assertEquals("aurora-iopt1", restored.getStorageType());
+        assertEquals("DUAL", restored.getNetworkType());
+        assertEquals("open-source-rds-extended-support", restored.getEngineLifecycleSupport());
+        assertEquals(Boolean.TRUE, restored.getAutoMinorVersionUpgrade());
+        assertEquals(86400L, restored.getBacktrackWindow());
+        assertEquals(100, restored.getAllocatedStorage());
+        assertEquals(3000, restored.getIops());
+        assertEquals("db.r6g.large", restored.getDbClusterInstanceClass());
+
+        Path legacyFile = directory.resolve("legacy-clusters.json");
+        Files.writeString(legacyFile, "{\"legacy\":{\"dbClusterIdentifier\":\"legacy\"}}");
+        PersistentStorage<String, DbCluster> legacyReader = new PersistentStorage<>(
+                legacyFile, new TypeReference<Map<String, DbCluster>>() {});
+        legacyReader.load();
+        DbCluster legacy = legacyReader.get("legacy").orElseThrow();
+        assertNull(legacy.getStorageType());
+        assertNull(legacy.getAutoMinorVersionUpgrade());
+        assertNull(legacy.getBacktrackWindow());
+        assertNull(legacy.getIops());
+    }
 }

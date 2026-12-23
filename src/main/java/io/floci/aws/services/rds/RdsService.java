@@ -40,6 +40,7 @@ import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterAutomatedBackup;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
+import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
@@ -14601,6 +14602,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         cluster.setPerformanceInsightsEnabled(insightsEnabled);
         cluster.setPerformanceInsightsRetentionPeriod(insightsEnabled ? retention : null);
         cluster.setDatabaseInsightsMode(mode);
+    }
+
+    /**
+     * Stores the storage, network, lifecycle and backtrack members of a Create/ModifyDBCluster request
+     * after the checks {@link DbClusterEngineSettings#validate} makes for the cluster's engine; a member
+     * left out keeps the cluster's value.
+     */
+    public synchronized DbCluster setClusterEngineSettings(String region, String clusterId,
+                                                           DbClusterEngineSettings settings) {
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
+        settings.validate(engineName(cluster));
+        settings.applyTo(cluster);
+        putClusterForScope(currentAccountId(), effectiveRegion, cluster.getDbClusterIdentifier(), cluster);
+        return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
     }
 
     /** Stores what a Create/ModifyDBCluster request carries; a null argument leaves that field as it is. */

@@ -287,10 +287,6 @@ AWS::Logs::SubscriptionFilter	RoleArn	explicitly rejected; native subscription f
 AWS::Organizations::Account	RoleName	accepted and ignored
 AWS::Pipes::Pipe	KmsKeyIdentifier	accepted and ignored
 AWS::Pipes::Pipe	LogConfiguration	accepted and ignored
-AWS::RDS::DBCluster	AllocatedStorage	accepted and ignored
-AWS::RDS::DBCluster	AutoMinorVersionUpgrade	accepted and ignored
-AWS::RDS::DBCluster	BacktrackWindow	accepted and ignored
-AWS::RDS::DBCluster	DBClusterInstanceClass	accepted and ignored
 AWS::RDS::DBCluster	DBInstanceParameterGroupName	accepted and ignored
 AWS::RDS::DBCluster	DeleteAutomatedBackups	accepted and ignored
 AWS::RDS::DBCluster	Domain	accepted and ignored
@@ -299,16 +295,12 @@ AWS::RDS::DBCluster	EnableGlobalWriteForwarding	accepted and ignored
 AWS::RDS::DBCluster	EnableInternetAccessGateway	accepted and ignored
 AWS::RDS::DBCluster	EnableLocalWriteForwarding	accepted and ignored
 AWS::RDS::DBCluster	EnableVPCNetworking	accepted and ignored
-AWS::RDS::DBCluster	EngineLifecycleSupport	accepted and ignored
-AWS::RDS::DBCluster	Iops	accepted and ignored
 AWS::RDS::DBCluster	MasterUserAuthenticationType	accepted and ignored
 AWS::RDS::DBCluster	MonitoringInterval	accepted and ignored
 AWS::RDS::DBCluster	MonitoringRoleArn	accepted and ignored
-AWS::RDS::DBCluster	NetworkType	accepted and ignored
 AWS::RDS::DBCluster	PerformanceInsightsKmsKeyId	accepted and ignored
 AWS::RDS::DBCluster	ReplicationSourceIdentifier	accepted and ignored
 AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored
-AWS::RDS::DBCluster	StorageType	accepted and ignored
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
 AWS::RDS::DBInstance	AdditionalStorageVolumes	accepted and ignored
 AWS::RDS::DBInstance	ApplyImmediately	accepted and ignored

@@ -45,6 +45,15 @@ public class DbCluster {
     private Integer performanceInsightsRetentionPeriod;
     // Null on a cluster stored before it was kept; the response then leaves it out.
     private String databaseInsightsMode;
+    // Null until a request names them (DbClusterEngineSettings); the response then leaves each out.
+    private String storageType;
+    private String networkType;
+    private String engineLifecycleSupport;
+    private Boolean autoMinorVersionUpgrade;
+    private Long backtrackWindow;
+    private Integer allocatedStorage;
+    private Integer iops;
+    private String dbClusterInstanceClass;
     private String availabilityZone;
     // Empty on a cluster stored before the list was kept; the response then derives the default.
     private List<String> availabilityZones = new ArrayList<>();
@@ -330,4 +339,34 @@ public class DbCluster {
 
     public String getDatabaseInsightsMode() { return databaseInsightsMode; }
     public void setDatabaseInsightsMode(String databaseInsightsMode) { this.databaseInsightsMode = databaseInsightsMode; }
+
+    public String getStorageType() { return storageType; }
+    public void setStorageType(String storageType) { this.storageType = storageType; }
+
+    public String getNetworkType() { return networkType; }
+    public void setNetworkType(String networkType) { this.networkType = networkType; }
+
+    public String getEngineLifecycleSupport() { return engineLifecycleSupport; }
+    public void setEngineLifecycleSupport(String engineLifecycleSupport) {
+        this.engineLifecycleSupport = engineLifecycleSupport;
+    }
+
+    public Boolean getAutoMinorVersionUpgrade() { return autoMinorVersionUpgrade; }
+    public void setAutoMinorVersionUpgrade(Boolean autoMinorVersionUpgrade) {
+        this.autoMinorVersionUpgrade = autoMinorVersionUpgrade;
+    }
+
+    public Long getBacktrackWindow() { return backtrackWindow; }
+    public void setBacktrackWindow(Long backtrackWindow) { this.backtrackWindow = backtrackWindow; }
+
+    public Integer getAllocatedStorage() { return allocatedStorage; }
+    public void setAllocatedStorage(Integer allocatedStorage) { this.allocatedStorage = allocatedStorage; }
+
+    public Integer getIops() { return iops; }
+    public void setIops(Integer iops) { this.iops = iops; }
+
+    public String getDbClusterInstanceClass() { return dbClusterInstanceClass; }
+    public void setDbClusterInstanceClass(String dbClusterInstanceClass) {
+        this.dbClusterInstanceClass = dbClusterInstanceClass;
+    }
 }

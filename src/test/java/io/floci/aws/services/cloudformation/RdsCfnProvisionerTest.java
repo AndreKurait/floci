@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
+import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbEndpoint;
@@ -2935,6 +2936,160 @@ class RdsCfnProvisionerTest {
         when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
         doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400))
                 .when(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 7);
+
+        assertFalse(provisioner.rollbackUpdate(r));
+
+        assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retried rollback tries again");
+    }
+
+
+    private static final String ENGINE_SETTINGS = "\"StorageType\":\"aurora\",\"NetworkType\":\"IPV4\","
+            + "\"EngineLifecycleSupport\":\"open-source-rds-extended-support\",\"AutoMinorVersionUpgrade\":true,"
+            + "\"AllocatedStorage\":100,\"Iops\":3000,\"DBClusterInstanceClass\":\"db.r6g.large\"";
+
+    private static final DbClusterEngineSettings DECLARED_ENGINE_SETTINGS = new DbClusterEngineSettings(
+            "aurora", "IPV4", "open-source-rds-extended-support", true, null, 100, 3000, "db.r6g.large");
+
+    private static final DbClusterEngineSettings OTHER_ENGINE_SETTINGS = new DbClusterEngineSettings(
+            "aurora-iopt1", "DUAL", null, false, null, null, 4000, null);
+
+    private static final String OTHER_ENGINE_SETTINGS_JSON = "\"StorageType\":\"aurora-iopt1\","
+            + "\"NetworkType\":\"DUAL\",\"AutoMinorVersionUpgrade\":false,\"Iops\":4000";
+
+    @Test
+    void dbClusterAppliesTheStorageNetworkAndSizeSettingsAtCreate() {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + "," + ENGINE_SETTINGS + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster", DECLARED_ENGINE_SETTINGS);
+    }
+
+    @Test
+    void dbClusterAppliesTheBacktrackWindowOfAnAuroraMysqlClusterAtCreate() {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster",
+                "{\"DBClusterIdentifier\":\"mycluster\",\"Engine\":\"aurora-mysql\",\"BacktrackWindow\":86400}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster",
+                new DbClusterEngineSettings(null, null, null, null, 86400L, null, null, null));
+    }
+
+    @Test
+    void dbClusterThatDeclaresNoneOfTheEngineSettingsStoresNoneOfThem() {
+        createDbClusterEchoesRequestedId();
+
+        provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + "}");
+
+        verify(rdsService, never()).setClusterEngineSettings(any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"StorageType\":\"gp2\"",
+            "\"StorageType\":\"io1\"",
+            "\"NetworkType\":\"IPV6\"",
+            "\"EngineLifecycleSupport\":\"forever\"",
+            "\"BacktrackWindow\":259201",
+            "\"BacktrackWindow\":3600",
+            "\"AllocatedStorage\":0",
+            "\"Iops\":0",
+    })
+    void dbClusterWithAnEngineSettingTheApiRefusesIsRefusedBeforeItIsCreated(String setting) {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + "," + setting + "}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(),
+                any(), any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                anyBoolean(), any(), anyBoolean(), any(), any());
+        verify(rdsService, never()).setClusterEngineSettings(any(), any(), any());
+    }
+
+    @Test
+    void anUpdateAppliesTheEngineSettingsTheNewTemplateDeclares() {
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "}", "{" + CLUSTER_BASE + "," + ENGINE_SETTINGS + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster", DECLARED_ENGINE_SETTINGS);
+    }
+
+    @Test
+    void anUpdateThatLeavesOutADeclaredEngineSettingLeavesItAsItIs() {
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "," + ENGINE_SETTINGS + "}", "{" + CLUSTER_BASE + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService, never()).setClusterEngineSettings(any(), any(), any());
+    }
+
+    @Test
+    void anUpdateWithAStorageTypeTheClustersEngineRefusesChangesNothing() {
+        DbCluster aurora = mock(DbCluster.class);
+        when(aurora.getEngineIdentifier()).thenReturn("aurora-postgresql");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(aurora);
+
+        StackResource r = provisioner.provision("Cluster", "AWS::RDS::DBCluster",
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\",\"StorageType\":\"io2\"}"),
+                engine(), "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
+                props("{" + CLUSTER_BASE + "}"), null, null, engine());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService, never()).modifyDbCluster(any(), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
+        verify(rdsService, never()).setClusterEngineSettings(any(), any(), any());
+    }
+
+    @Test
+    void anUpdateThatFailsPartwayThroughTheEngineSettingsPutsTheOnesThePreviousTemplateDeclaredBackAtOnce() {
+        doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400))
+                .when(rdsService).setClusterEngineSettings("us-east-1", "mycluster", OTHER_ENGINE_SETTINGS);
+
+        StackResource r = tryUpdatingCluster(
+                "{" + CLUSTER_BASE + "," + ENGINE_SETTINGS + "}",
+                "{" + CLUSTER_BASE + "," + OTHER_ENGINE_SETTINGS_JSON + "}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster", OTHER_ENGINE_SETTINGS);
+        verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster", DECLARED_ENGINE_SETTINGS);
+        assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void aRollbackPutsBackTheEngineSettingsThePreviousTemplateDeclared() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class),
+                "{" + CLUSTER_BASE + "," + ENGINE_SETTINGS + "}",
+                "{" + CLUSTER_BASE + "," + OTHER_ENGINE_SETTINGS_JSON + "}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster", DECLARED_ENGINE_SETTINGS);
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+    }
+
+    @Test
+    void aRollbackPutsBackNoEngineSettingThePreviousTemplateLeftOut() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class), "{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + "," + ENGINE_SETTINGS + "}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        Mockito.clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService, never()).setClusterEngineSettings(any(), any(), any());
+    }
+
+    @Test
+    void aRollbackThatCannotPutTheEngineSettingsBackIsIncompleteAndKeepsWhatItOwes() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class),
+                "{" + CLUSTER_BASE + "," + ENGINE_SETTINGS + "}",
+                "{" + CLUSTER_BASE + "," + OTHER_ENGINE_SETTINGS_JSON + "}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400))
+                .when(rdsService).setClusterEngineSettings("us-east-1", "mycluster", DECLARED_ENGINE_SETTINGS);
 
         assertFalse(provisioner.rollbackUpdate(r));
 

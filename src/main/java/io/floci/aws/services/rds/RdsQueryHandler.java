@@ -24,6 +24,7 @@ import io.floci.aws.services.rds.model.BlueGreenDeployment;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterAutomatedBackup;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
+import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
@@ -1527,6 +1528,8 @@ public class RdsQueryHandler {
                     ? vpcSecurityGroupIds(params) : null;
             DbClusterMonitoringSettings monitoring = clusterMonitoringSettings(params);
             monitoring.validate();
+            DbClusterEngineSettings engineSettings = clusterEngineSettings(params);
+            engineSettings.validate(engine);
             List<String> availabilityZones = service.requireClusterAvailabilityZones(region, dbSubnetGroupName,
                     availabilityZone, clusterAvailabilityZones(params));
             availabilityZone = RdsService.clusterWriterZone(availabilityZone, multiAz, availabilityZones);
@@ -1559,6 +1562,9 @@ public class RdsQueryHandler {
                 service.requireClusterSecurityGroups(region, id, securityGroupIds);
                 service.setClusterAvailabilityZones(region, id, availabilityZones);
                 service.setClusterMonitoringSettings(region, id, monitoring, true);
+                if (!engineSettings.isEmpty()) {
+                    service.setClusterEngineSettings(region, id, engineSettings);
+                }
                 if (!associatedRoles.isEmpty()) {
                     cluster = service.addRolesToNewDbCluster(region, id, associatedRoles);
                 }
@@ -1598,6 +1604,20 @@ public class RdsQueryHandler {
                 parseOptionalBoolean(params, "EnablePerformanceInsights"),
                 parseIntegerParam(params, "PerformanceInsightsRetentionPeriod"),
                 params.getFirst("DatabaseInsightsMode"));
+    }
+
+    /** The storage, network, backtrack and lifecycle members of a Create/ModifyDBCluster. */
+    private static DbClusterEngineSettings clusterEngineSettings(MultivaluedMap<String, String> params) {
+        Integer backtrackWindow = parseIntegerParam(params, "BacktrackWindow");
+        return new DbClusterEngineSettings(
+                params.getFirst("StorageType"),
+                params.getFirst("NetworkType"),
+                params.getFirst("EngineLifecycleSupport"),
+                parseOptionalBoolean(params, "AutoMinorVersionUpgrade"),
+                backtrackWindow == null ? null : Long.valueOf(backtrackWindow),
+                parseIntegerParam(params, "AllocatedStorage"),
+                parseIntegerParam(params, "Iops"),
+                params.getFirst("DBClusterInstanceClass"));
     }
 
     private static Double parseDoubleParam(MultivaluedMap<String, String> params, String name) {
@@ -1735,6 +1755,8 @@ public class RdsQueryHandler {
             if (!monitoring.isEmpty()) {
                 service.validateClusterMonitoringSettings(region, id, monitoring);
             }
+            DbClusterEngineSettings engineSettings = clusterEngineSettings(params);
+            engineSettings.validate(current.getEngineIdentifier());
             DbCluster cluster = service.modifyDbCluster(id, newPassword, iamEnabled,
                     serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
                     manageMasterUserPassword, masterUserSecretKmsKeyId,
@@ -1754,6 +1776,9 @@ public class RdsQueryHandler {
                     params.getFirst("PreferredBackupWindow"), params.getFirst("PreferredMaintenanceWindow"));
             if (!monitoring.isEmpty()) {
                 cluster = service.setClusterMonitoringSettings(region, id, monitoring, false);
+            }
+            if (!engineSettings.isEmpty()) {
+                cluster = service.setClusterEngineSettings(region, id, engineSettings);
             }
             if (deletionProtection != null) {
                 cluster = service.setDeletionProtection(region, id, deletionProtection);
@@ -3914,6 +3939,26 @@ public class RdsQueryHandler {
         return new XmlBuilder().start("DBCluster").raw(dbClusterInnerXml(c)).end("DBCluster").build();
     }
 
+    /** The members a request named: a cluster that never had one carries none of them. */
+    private static void appendClusterEngineSettings(XmlBuilder xml, DbCluster c) {
+        if (c.getAllocatedStorage() != null) {
+            xml.elem("AllocatedStorage", c.getAllocatedStorage());
+        }
+        if (c.getAutoMinorVersionUpgrade() != null) {
+            xml.elem("AutoMinorVersionUpgrade", c.getAutoMinorVersionUpgrade());
+        }
+        if (c.getBacktrackWindow() != null) {
+            xml.elem("BacktrackWindow", c.getBacktrackWindow());
+        }
+        xml.elem("DBClusterInstanceClass", c.getDbClusterInstanceClass())
+           .elem("StorageType", c.getStorageType());
+        if (c.getIops() != null) {
+            xml.elem("Iops", c.getIops());
+        }
+        xml.elem("NetworkType", c.getNetworkType())
+           .elem("EngineLifecycleSupport", c.getEngineLifecycleSupport());
+    }
+
     private String dbClusterInnerXml(DbCluster c) {
         DbEndpoint ep = c.getEndpoint();
         DbEndpoint readerEp = c.getReaderEndpoint();
@@ -3975,6 +4020,7 @@ public class RdsQueryHandler {
         if (c.getDatabaseInsightsMode() != null) {
             xml.elem("DatabaseInsightsMode", c.getDatabaseInsightsMode());
         }
+        appendClusterEngineSettings(xml, c);
         xml.elem("DBSubnetGroup", c.getDbSubnetGroupName() != null ? c.getDbSubnetGroupName() : "default");
         String clusterParameterGroup = dbClusterParameterGroupName(c, engineStr);
         if (clusterParameterGroup != null) {
