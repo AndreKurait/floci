@@ -23,6 +23,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -212,6 +213,60 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString(policyArn(policyName)));
+    }
+
+    /** An update that made a second policy would leave the role what the template takes away. */
+    @Test
+    void anUpdateOfAPolicyWithoutANameChangesThatPolicy() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-mp-unnamed-" + suffix;
+        String roleName = "mp-unnamed-role-" + suffix;
+
+        createStack(stackName, unnamed(managedPolicyTemplate("ignored", roleName, "s3:GetObject")));
+        assertStackStatus(stackName, "CREATE_COMPLETE");
+        String arn = onlyAttachedPolicy(roleName);
+        updateStack(stackName, unnamed(managedPolicyTemplate("ignored", roleName, "s3:PutObject")));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+
+        assertEquals(arn, onlyAttachedPolicy(roleName));
+        String version = iam("GetPolicyVersion", "PolicyArn", arn, "VersionId", "v2");
+        assertTrue(version.contains("PutObject") && !version.contains("GetObject"), version);
+    }
+
+    /** Description is create-only, so the policy is replaced, and the old one goes with the commit. */
+    @Test
+    void anUpdateThatReplacesAPolicyWithoutANameDeletesTheOldOne() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-mp-replaced-" + suffix;
+        String roleName = "mp-replaced-role-" + suffix;
+        String template = unnamed(managedPolicyTemplate("ignored", roleName, "s3:GetObject"));
+
+        createStack(stackName, template);
+        assertStackStatus(stackName, "CREATE_COMPLETE");
+        String arn = onlyAttachedPolicy(roleName);
+        updateStack(stackName, template.replace("\"PolicyDocument\"", "\"Description\": \"new\", \"PolicyDocument\""));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+
+        assertNotEquals(arn, onlyAttachedPolicy(roleName));
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", IAM_AUTH)
+            .formParam("Action", "GetPolicy")
+            .formParam("PolicyArn", arn)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(404);
+    }
+
+    private static String unnamed(String template) {
+        return template.replace("\"ManagedPolicyName\": \"ignored\",", "");
+    }
+
+    private String onlyAttachedPolicy(String roleName) {
+        String attached = iam("ListAttachedRolePolicies", "RoleName", roleName);
+        assertEquals(2, attached.split("<PolicyArn>").length, attached);
+        return attached.split("<PolicyArn>")[1].split("</PolicyArn>")[0];
     }
 
     /** The ARN carries the path, which a role or a policy elsewhere names it by, and an update keeps it. */
