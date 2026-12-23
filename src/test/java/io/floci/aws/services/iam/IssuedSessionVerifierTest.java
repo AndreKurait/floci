@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
@@ -9,6 +10,7 @@ import io.floci.aws.services.iam.IssuedSessionVerifier.Identity;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.testutil.SigV4aSigning;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -311,6 +313,70 @@ class IssuedSessionVerifierTest {
         issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
         assertEquals("ECS_TASK_ROLE", verifier.verify(proof()).kind());
         assertEquals(List.of(), verifier.eligible(KEY));
+    }
+
+    @Test
+    void aTaskRoleSessionIsCurrentButNotEligible() {
+        runningTasks.put(TASK, SERVICE);
+        issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
+        assertEquals("ECS_TASK_ROLE", verifier.current(KEY).getFirst().kind());
+        assertEquals(List.of(), verifier.eligible(KEY));
+    }
+
+    @Test
+    void anInstanceProfileSessionWithoutTheIssuanceMarkIsNeitherCurrentNorEligible() {
+        SessionCredential session = issueInstanceProfile();
+        assertEquals(List.of(), verifier.current(KEY), "a stored record is no live IMDS issuance");
+        assertEquals(List.of(), verifier.eligible(KEY));
+        session.setEc2InstanceArn("arn:aws-us-gov:ec2:us-gov-west-1:" + ACCOUNT + ":instance/"
+                + session.getEc2InstanceId());
+        assertEquals(1, verifier.current(KEY).size());
+        assertEquals(verifier.current(KEY), verifier.eligible(KEY));
+    }
+
+    @Test
+    void currentAndEligibleAgreeOnAnAssumedRoleSessionAndRefuseAnUnknownKey() {
+        assertEquals(verifier.current(KEY), verifier.eligible(KEY));
+        assertEquals(List.of(), verifier.current(SECOND_KEY));
+        assertEquals(List.of(), verifier.eligible(SECOND_KEY));
+        assertEquals(List.of(), verifier.current(null));
+        assertEquals(List.of(), verifier.eligible(null));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void close(String accountId) {
+        Instance<ClosedAccountLookup> lookup = mock(Instance.class);
+        when(lookup.isResolvable()).thenReturn(true);
+        when(lookup.get()).thenReturn(accountId::equals);
+        iam.closedAccountLookup = lookup;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"assumed-role", "instance-profile", "task-role"})
+    void aSessionOfAClosedAccountIsRefusedEverywhereTheVerifierAdmitsOne(String kind) throws Exception {
+        switch (kind) {
+            case "instance-profile" -> issueInstanceProfile().setEc2InstanceArn("arn:aws-us-gov:ec2:us-gov-west-1:"
+                    + ACCOUNT + ":instance/i-0123456789abcdef0");
+            case "task-role" -> {
+                runningTasks.put(TASK, SERVICE);
+                issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
+            }
+            default -> { }
+        }
+        Map<String, String> request = proof();
+        Map<String, String> lookup = Map.of("correlationId", "lookup", "accessKeyId", KEY);
+        assertEquals(1, verifier.current(KEY).size());
+        assertEquals(verifier.current(KEY).getFirst().principalArn(), verifier.verify(request).principalArn());
+        assertEquals(verifier.current(KEY).getFirst().principalArn(), verifier.lookup(lookup).principalArn());
+
+        close("999999999999");
+        assertEquals(1, verifier.current(KEY).size(), "another account's closing leaves this one's sessions");
+
+        close(ACCOUNT);
+        assertEquals(List.of(), verifier.current(KEY));
+        assertEquals(List.of(), verifier.eligible(KEY));
+        assertThrows(IllegalArgumentException.class, () -> verifier.verify(request));
+        assertThrows(IllegalArgumentException.class, () -> verifier.lookup(lookup));
     }
 
     @ParameterizedTest

@@ -161,6 +161,19 @@ class EcrRegistryAuthorizationTest {
     }
 
     @Test
+    void tokenOfAClosedAccountIsRefusedHoweverLongItHasLeft() {
+        EcrRegistryAuthorization.IssuedToken token = auth.issue(REGION);
+        String header = "Basic " + token.authorizationToken();
+        assertNotNull(auth.authenticate(header, REGION));
+        when(iam.accountClosed(ACCOUNT)).thenReturn(true);
+        assertEquals(401, assertThrows(AwsException.class, () -> auth.authenticate(header, REGION)).getHttpStatus());
+        assertEquals(401, assertThrows(AwsException.class,
+                () -> auth.authenticateLoginProbe(header)).getHttpStatus());
+        when(iam.accountClosed(ACCOUNT)).thenReturn(false);
+        assertNotNull(auth.authenticate(header, REGION));
+    }
+
+    @Test
     void crossAccountRequiresResourceGrantAndScpStillDenies() {
         EcrRegistryAuthorization.IssuedToken token = auth.issue(REGION);
         EcrRegistryAuthorization.Identity identity = auth.authenticate("Basic " + token.authorizationToken(), REGION);

@@ -81,6 +81,12 @@ call `LeaveOrganization`. An account in no organization gets
   not the error, so Floci answers as it does for a credential it does not recognize:
   `InvalidClientTokenId` or `UnrecognizedClientException`, `InvalidAccessKeyId` on S3 and
   `AuthFailure` on EC2.
+- A session of a closed account is refused from that moment wherever Floci accepts one without a
+  SigV4 request: the credential lookups behind EC2 instance, EKS and Lambda identity, the verifier
+  of issued sessions, CodeArtifact authorization tokens (by the account that owns the domain and by
+  the account of the caller they were issued to, including one got before the account closed) and
+  ECR registry tokens and pull grants. CodeArtifact drops those tokens when the account is
+  permanently closed.
 - The post-closure period lasts 90 days, as on AWS, or the number of days in
   `FLOCI_SERVICES_ORGANIZATIONS_POST_CLOSURE_PERIOD_DAYS`. Floci checks once a minute, so `0` ends
   the period at the next check. An account closed by a Floci version that did not record the time

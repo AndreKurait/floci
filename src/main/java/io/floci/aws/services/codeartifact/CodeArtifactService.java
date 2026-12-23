@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.PaginatedResult;
@@ -30,6 +31,7 @@ import io.floci.aws.services.iam.TokenCreator;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -484,6 +486,14 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
      */
     private record PackageVersionStatusOverride(String status, String revision, Long publishedEpochSeconds,
             List<String> pendingAssetNames) {}
+
+    /**
+     * Which accounts are closed, whose authorization tokens are refused ({@link #resolveAuthorizationToken}). Lazy so
+     * this service never depends on Organizations at construction; null when it is built by hand, where no account is
+     * closed.
+     */
+    @Inject
+    Instance<ClosedAccountLookup> closedAccountLookup;
 
     @Inject
     public CodeArtifactService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
@@ -5560,7 +5570,9 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
      * was issued under. A Maven request carries no SigV4 header, so there is nothing else to
      * derive the caller's Region or account from: the token itself is both the credential and, on
      * this path, the only source of that scope, the same way a real CodeArtifact authorization
-     * token is.
+     * token is. No SigV4 header also means no account check on the request, so the token is refused here once the
+     * account that owns the domain, or the account of the caller it was issued to, is closed or purged, however long it
+     * has left.
      */
     public Optional<AuthorizationTokenScope> resolveAuthorizationToken(String token, String domain) {
         if (token == null) {
@@ -5577,7 +5589,15 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
         if (!record.domain().equals(domain)) {
             return Optional.empty();
         }
+        if (accountClosed(record.owner()) || record.creator() != null && accountClosed(record.creator().accountId())) {
+            return Optional.empty();
+        }
         return Optional.of(new AuthorizationTokenScope(record.owner(), record.region(), record.creator()));
+    }
+
+    private boolean accountClosed(String accountId) {
+        return accountId != null && closedAccountLookup != null && closedAccountLookup.isResolvable()
+                && closedAccountLookup.get().isClosed(accountId);
     }
 
     /**
@@ -6128,14 +6148,16 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
     }
 
     /**
-     * Drops what a closed account holds outside the stores: its authorization tokens, the asset files and the
-     * in-memory package bookkeeping keyed under its account, and the sidecar storage of every repository it owns.
-     * Each repository's sidecar is released on its own, so one that fails leaves the others released, and the
-     * failures are thrown together for a retry. The repository records stay for the storage purge.
+     * Drops what a closed account holds outside the stores: the authorization tokens of its domains and those issued
+     * to its callers, the asset files and the in-memory package bookkeeping keyed under its account, and the sidecar
+     * storage of every repository it owns. Each repository's sidecar is released on its own, so one that fails leaves
+     * the others released, and the failures are thrown together for a retry. The repository records stay for the
+     * storage purge.
      */
     @Override
     public synchronized void purgeAccount(String accountId) {
-        authorizationTokens.values().removeIf(token -> accountId.equals(token.owner()));
+        authorizationTokens.values().removeIf(token -> accountId.equals(token.owner())
+                || token.creator() != null && accountId.equals(token.creator().accountId()));
         String prefix = ownerScopedKey(accountId, "");
         removeOwnedBy(prefix, memoryAssetStore);
         removeOwnedBy(prefix, containerBackedAssetBytes);

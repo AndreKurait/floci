@@ -197,21 +197,35 @@ public class IssuedSessionVerifier {
         return List.copyOf(result);
     }
 
-    /** Current sessions of this exact access key, the one of a running ECS task's role included. */
+    /**
+     * Current sessions of this exact access key, the one of a running ECS task's role included, that this verifier
+     * admits ({@link #admitted}): an EC2 instance-profile session carries the issuance mark, as for {@link #eligible}.
+     */
     List<Snapshot> current(String accessKeyId) {
-        return snapshots("accessKeyId", accessKeyId);
+        return admitted(accessKeyId, true);
     }
 
     /**
-     * Current sessions of this exact access key that the derived signing key endpoint may derive for:
-     * the snapshots this verifier admits, where an EC2 instance-profile session must also carry the
-     * in-process issuance mark that live IMDS minting sets (never restored from storage), and an ECS
-     * task-role session is never eligible.
+     * Current sessions of this exact access key that the derived signing key endpoint may derive for: the snapshots
+     * {@link #current} returns, but for an ECS task-role session, which is never eligible.
      */
     List<Snapshot> eligible(String accessKeyId) {
+        return admitted(accessKeyId, false);
+    }
+
+    /**
+     * The one admission both {@link #current} and {@link #eligible} go through, so they cannot drift apart: a session
+     * of this exact access key that {@link #snapshot} verifies, where an EC2 instance-profile session must also carry
+     * the in-process issuance mark that live IMDS minting sets (never restored from storage), and an ECS task-role
+     * session is admitted only with {@code ecsTask}.
+     */
+    private List<Snapshot> admitted(String accessKeyId, boolean ecsTask) {
         List<Snapshot> result = new ArrayList<>();
+        if (accessKeyId == null) {
+            return result;
+        }
         for (SessionCredential candidate : iam.issuedSessionCandidates(accessKeyId)) {
-            Snapshot snapshot = candidate.getEcsTaskArn() == null ? snapshot(candidate) : null;
+            Snapshot snapshot = ecsTask || candidate.getEcsTaskArn() == null ? snapshot(candidate) : null;
             if (snapshot == null || !accessKeyId.equals(snapshot.accessKey())
                     || ("EC2_INSTANCE_PROFILE".equals(snapshot.kind()) && candidate.getEc2InstanceArn() == null)) {
                 continue;
@@ -260,6 +274,10 @@ public class IssuedSessionVerifier {
         if (!arn.partition().matches(AwsArnUtils.PARTITION_REGEX) || !arn.service().equals("iam")
                 || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
                 || !arn.resource().startsWith(IamResourceType.ROLE.prefix())) {
+            return null;
+        }
+        // A closed account's sessions are refused from the moment it closes, whatever time they have left.
+        if (iam.accountClosed(arn.accountId())) {
             return null;
         }
         String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
