@@ -53,6 +53,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -102,6 +103,8 @@ class ProvisionedConcurrencyPoolTest {
     private final LambdaFunctionStore functions = new LambdaFunctionStore(functionStorage);
     private final LambdaAliasStore aliases = new LambdaAliasStore(aliasStorage);
     private final Launcher launcher = new Launcher();
+    private final Semaphore onDemandStarts = new Semaphore(0);
+    private final CountDownLatch ended = new CountDownLatch(1);
     private ProvisionedConcurrencyPool pool;
     private LambdaFunction version;
 
@@ -115,6 +118,7 @@ class ProvisionedConcurrencyPoolTest {
 
     @AfterEach
     void tearDown() {
+        ended.countDown();
         launcher.launchGate.complete(null);
         pool.shutdown();
     }
@@ -937,7 +941,7 @@ class ProvisionedConcurrencyPoolTest {
         List<Environment> added = List.of(launched(), launched());
         assertStatus("IN_PROGRESS", 3, 1, 0);
         added.forEach(environment -> environment.initialized.complete(null));
-        ready();
+        awaitAvailable(2);
 
         assertStatus("READY", 3, 3, 2);
         assertTrue(pool.release(first.handle, false));
@@ -951,7 +955,7 @@ class ProvisionedConcurrencyPoolTest {
         put(3);
         List<Environment> environments = List.of(launched(), launched(), launched());
         environments.forEach(environment -> environment.initialized.complete(null));
-        ready();
+        awaitAvailable(3);
         ContainerHandle used = pool.acquire(version, "live");
         ContainerHandle alsoUsed = pool.acquire(version, "live");
 
@@ -974,7 +978,7 @@ class ProvisionedConcurrencyPoolTest {
 
         put(1);
         environments.getFirst().initialized.complete(null);
-        ready();
+        awaitAvailable(1);
         environments.forEach(environment -> environment.initialized.complete(null));
         await().atMost(Duration.ofSeconds(5)).until(() -> stops(environments) == 2);
 
@@ -992,6 +996,7 @@ class ProvisionedConcurrencyPoolTest {
         if (limit > 0) {
             launched().initialized.complete(null);
         }
+        awaitAvailable(1);
         ready();
 
         new LambdaCapacityAdjuster(pool, new RegionResolver(REGION, ACCOUNT))
@@ -1000,6 +1005,78 @@ class ProvisionedConcurrencyPoolTest {
         assertStatus("READY", 10, 10, 10);
         assertNull(launcher.launched.poll(300, TimeUnit.MILLISECONDS));
         assertEquals(limit, launcher.starts.get());
+    }
+
+    /**
+     * Calls that name the alias and find its environment busy start one of their own, and none of these ever starts here. The
+     * alias's one serves them all, one after the other. A call that names no alias doesn't get it.
+     */
+    @Test
+    void callsThatFindTheirEnvironmentBusyTakeItOnceItIsFree() throws Exception {
+        put(1);
+        Environment provisioned = launched();
+        provisioned.initialized.complete(null);
+        awaitAvailable(1);
+        WarmPool onDemand = onDemandPool();
+        ContainerHandle busy = onDemand.acquireProvisioned(version, "live");
+        assertNull(onDemand.acquireProvisioned(version, "live"));
+
+        CompletableFuture<ContainerHandle> unqualified = waitingCall(onDemand, "1");
+        CompletableFuture<ContainerHandle> second = waitingCall(onDemand, "live");
+        CompletableFuture<ContainerHandle> third = waitingCall(onDemand, "live");
+        onDemand.release(busy);
+        assertSame(provisioned.handle, second.get(5, TimeUnit.SECONDS));
+        assertEquals(ContainerState.BUSY, provisioned.handle.getState());
+        assertStatus("READY", 1, 1, 0);
+        assertFalse(third.isDone());
+
+        onDemand.release(provisioned.handle);
+        assertSame(provisioned.handle, third.get(5, TimeUnit.SECONDS));
+        onDemand.release(provisioned.handle);
+        assertStatus("READY", 1, 1, 1);
+        assertFalse(unqualified.isDone());
+        assertEquals(0, provisioned.stops.get());
+    }
+
+    @Test
+    void aCallTakesTheProvisionedEnvironmentThatIsReadyBeforeItsOwn() throws Exception {
+        put(1);
+        Environment provisioned = launched();
+        WarmPool onDemand = onDemandPool();
+        CompletableFuture<ContainerHandle> call = waitingCall(onDemand, "live");
+
+        provisioned.initialized.complete(null);
+
+        assertSame(provisioned.handle, call.get(5, TimeUnit.SECONDS));
+        assertStatus("READY", 1, 1, 0);
+        onDemand.release(provisioned.handle);
+        assertStatus("READY", 1, 1, 1);
+    }
+
+    /** The environments that calls start on demand, none of which starts before the test ends. */
+    private WarmPool onDemandPool() {
+        EmulatorConfig config = drainConfig(15);
+        when(config.services().lambda().preInitializedFunctions()).thenReturn(Optional.empty());
+        LambdaRuntimeLauncher never = mock(LambdaRuntimeLauncher.class);
+        when(never.launch(any())).thenAnswer(call -> {
+            onDemandStarts.release();
+            assertTrue(ended.await(30, TimeUnit.SECONDS));
+            throw new IllegalStateException("the test has ended");
+        });
+        return new WarmPool(never, config, Clock.systemUTC(), pool);
+    }
+
+    private CompletableFuture<ContainerHandle> waitingCall(WarmPool onDemand, String qualifier) throws InterruptedException {
+        CompletableFuture<ContainerHandle> call = new CompletableFuture<>();
+        Thread.ofVirtual().start(() -> {
+            try {
+                call.complete(onDemand.acquire(version, qualifier));
+            } catch (Throwable failure) {
+                call.completeExceptionally(failure);
+            }
+        });
+        assertTrue(onDemandStarts.tryAcquire(5, TimeUnit.SECONDS));
+        return call;
     }
 
     private void assertStatus(String status, int requested, int allocated, int available) {

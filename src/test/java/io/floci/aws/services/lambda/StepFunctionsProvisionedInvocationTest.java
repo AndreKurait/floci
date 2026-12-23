@@ -94,7 +94,7 @@ class StepFunctionsProvisionedInvocationTest {
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         verify(warmPool).acquireProvisioned(function, qualifier);
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
         verify(warmPool).release(handle);
     }
 }

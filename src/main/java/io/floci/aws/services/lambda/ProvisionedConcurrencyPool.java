@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -77,6 +78,8 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
     private final boolean ephemeral;
     private final long drainTimeoutNanos;
     private final DeadlineWaits waits;
+    /** Finds a call to serve with an environment that has none. */
+    private volatile WaitingCalls waitingCalls = (functionName, environmentKey, qualifier) -> null;
     private final Map<String, Allocation> allocations = new HashMap<>();
     private final SignedMarkers listMarkers = new SignedMarkers();
     private final Map<ContainerHandle, Allocation> leases = new HashMap<>();
@@ -107,6 +110,12 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                          String reason, String lastModified) {}
 
     public record ListedConfiguration(String functionArn, Status status) {}
+
+    /** The calls that found every environment of their version or alias busy, and are starting one on demand. */
+    interface WaitingCalls {
+        /** Takes one of them, for the caller to complete with an environment; null when none waits. */
+        CompletableFuture<ContainerHandle> take(String functionName, String environmentKey, String qualifier);
+    }
 
     private static final class Allocation {
         /** Replaced by one that differs in its number at most: what another version or revision asks for is another allocation. */
@@ -431,7 +440,27 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
         return selected;
     }
 
+    void setWaitingCalls(WaitingCalls waitingCalls) {
+        this.waitingCalls = waitingCalls;
+    }
+
+    /** Gives an environment to a call that waits, or makes it idle. Returns the call, for the caller to complete without the lock. */
+    private CompletableFuture<ContainerHandle> handOn(ContainerHandle handle, Allocation allocation) {
+        Configuration target = allocation.configuration;
+        CompletableFuture<ContainerHandle> waiting = waitingCalls.take(target.name(),
+                target.functionArn() + ":" + target.version(), target.qualifier());
+        if (waiting == null) {
+            handle.setState(ContainerState.WARM);
+            allocation.idle.addLast(handle);
+        } else {
+            handle.setState(ContainerState.BUSY);
+            leases.put(handle, allocation);
+        }
+        return waiting;
+    }
+
     boolean release(ContainerHandle handle, boolean failed) {
+        CompletableFuture<ContainerHandle> waiting = null;
         boolean retire;
         synchronized (lock) {
             Allocation allocation = leases.remove(handle);
@@ -446,9 +475,11 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                     pendingTeardown.add(handle);
                 }
             } else {
-                handle.setState(ContainerState.WARM);
-                allocation.idle.addLast(handle);
+                waiting = handOn(handle, allocation);
             }
+        }
+        if (waiting != null) {
+            waiting.complete(handle);
         }
         if (retire) {
             boolean shutdownDrain;
@@ -908,15 +939,19 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                     stop(List.of(exited));
                 }
             }
+            CompletableFuture<ContainerHandle> waiting = null;
             synchronized (lock) {
                 currentFunction(allocation.configuration);
                 if (current(allocation) && healthy(handle)) {
                     retained = !isFull(allocation);
                     if (retained) {
-                        allocation.idle.addLast(handle);
+                        waiting = handOn(handle, allocation);
                     }
                     readyWhenComplete(allocation);
                 }
+            }
+            if (waiting != null) {
+                waiting.complete(handle);
             }
         } catch (Exception failure) {
             synchronized (lock) {
