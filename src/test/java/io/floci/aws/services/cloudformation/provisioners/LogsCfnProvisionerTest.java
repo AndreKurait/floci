@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
+import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -28,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -51,6 +54,7 @@ class LogsCfnProvisionerTest {
             + "\"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\"],\"Resource\":\"*\"}]}";
     private static final String WITH_POLICY = "{\"LogGroupName\": \"g\", \"ResourcePolicyDocument\": " + POLICY + "}";
     private static final String WITHOUT_POLICY = "{\"LogGroupName\": \"g\"}";
+    private static final String OLD_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
 
     private CloudWatchLogsService logs;
     private LogGroupKeyAuthorizer keys;
@@ -453,6 +457,323 @@ class LogsCfnProvisionerTest {
         provision(WITHOUT_POLICY, "g", Map.of(), WITHOUT_POLICY);
 
         verify(logs, never()).deleteResourcePolicyByArn(anyString(), anyString(), anyString());
+    }
+
+    /** An in-place update that writes or drops the policy, with the group holding {@code before} when it runs. */
+    private StackResource updateHolding(ResourcePolicy before, String json, String priorJson) {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        when(logs.describeResourcePolicies(true, GROUP_ARN, REGION))
+                .thenReturn(before == null ? List.of() : List.of(before));
+        StackResource r = provision(json, "g", Map.of(), priorJson);
+        clearInvocations(logs);
+        return r;
+    }
+
+    /** What the group holds when the rollback runs. */
+    private void groupNowHolds(ResourcePolicy policy) {
+        when(logs.describeResourcePolicies(true, GROUP_ARN, REGION))
+                .thenReturn(policy == null ? List.of() : List.of(policy));
+    }
+
+    // Catches: a failed stack update leaving the policy the update wrote on the group, which decides who may act on it.
+    @Test
+    void aFailedUpdatePutsBackThePolicyItReplaced() {
+        StackResource r = updateHolding(held(OLD_POLICY, "rev-1"), WITH_POLICY, WITHOUT_POLICY);
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        groupNowHolds(held(POLICY, "rev-2"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).putResourcePolicy(isNull(), eq(OLD_POLICY), eq(GROUP_ARN), eq("rev-2"), eq(REGION));
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    // Catches: a policy the update added to a group that had none staying after the rollback.
+    @Test
+    void aFailedUpdateRemovesThePolicyItAddedToAGroupThatHadNone() {
+        StackResource r = updateHolding(null, WITH_POLICY, WITHOUT_POLICY);
+        groupNowHolds(held(POLICY, "rev-2"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).deleteResourcePolicyByArn(GROUP_ARN, "rev-2", REGION);
+        verify(logs, never()).putResourcePolicy(any(), any(), any(), any(), anyString());
+    }
+
+    // Catches: a policy the update dropped not coming back, so the group stays open to what it had closed.
+    @Test
+    void aFailedUpdatePutsBackThePolicyItDropped() {
+        StackResource r = updateHolding(held(POLICY, "rev-1"), WITHOUT_POLICY, WITH_POLICY);
+        groupNowHolds(null);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).putResourcePolicy(isNull(), eq(POLICY), eq(GROUP_ARN), isNull(), eq(REGION));
+    }
+
+    // Catches: a rollback that puts the policy back a second time, or that fails, once the group already holds it.
+    @Test
+    void aGroupThatAlreadyHoldsThePolicyIsLeftAsItIs() {
+        StackResource r = updateHolding(held(POLICY, "rev-1"), WITH_POLICY, WITH_POLICY);
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        groupNowHolds(held(POLICY, "rev-1"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs, never()).putResourcePolicy(any(), any(), any(), any(), anyString());
+        verify(logs, never()).deleteResourcePolicyByArn(anyString(), anyString(), anyString());
+    }
+
+    // Catches: a restore that fails being forgotten, which leaves a retry with nothing to put back.
+    @Test
+    void aRestoreThatFailsKeepsTheSnapshotForARetry() {
+        StackResource r = updateHolding(held(OLD_POLICY, "rev-1"), WITH_POLICY, WITHOUT_POLICY);
+        groupNowHolds(held(POLICY, "rev-2"));
+        doThrow(new AwsException("OperationAbortedException", "conflict", 400))
+                .when(logs).putResourcePolicy(isNull(), eq(OLD_POLICY), eq(GROUP_ARN), eq("rev-2"), eq(REGION));
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+    }
+
+    // Catches: a committed update leaving its snapshot on the resource, so a later failure puts back old state.
+    @Test
+    void aFinishedUpdateSpendsTheSnapshot() {
+        StackResource completed = updateHolding(held(OLD_POLICY, "rev-1"), WITH_POLICY, WITHOUT_POLICY);
+        StackResource cleared = updateHolding(held(OLD_POLICY, "rev-1"), WITH_POLICY, WITHOUT_POLICY);
+        assertTrue(provisioner.retainsFailedUpdateState(completed));
+        assertTrue(provisioner.retainsFailedUpdateState(cleared));
+
+        provisioner.completeUpdate(completed);
+        provisioner.clearUpdate(cleared);
+
+        assertFalse(provisioner.retainsFailedUpdateState(completed));
+        assertFalse(provisioner.retainsFailedUpdateState(cleared));
+    }
+
+    // Catches: an earlier update's snapshot surviving into an attempt that is refused before it changes anything.
+    @Test
+    void aSecondProvisionOfTheSameResourceStartsWithoutTheEarlierSnapshot() {
+        StackResource r = updateHolding(held(OLD_POLICY, "rev-1"), WITH_POLICY, WITHOUT_POLICY);
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        when(logs.describeLogGroups("g", REGION)).thenReturn(List.of());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"LogGroupName\": \"g\", \"LogGroupClass\": \"INFREQUENT_ACCESS\"}"),
+                new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, "g", event -> { }, props(WITHOUT_POLICY))));
+
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    /** The group as the service lists it before the update, which is what the update's record is read from. */
+    private LogGroup group(Integer retentionInDays, boolean deletionProtected) {
+        LogGroup group = new LogGroup();
+        group.setLogGroupName("g");
+        group.setRetentionInDays(retentionInDays);
+        group.setDeletionProtectionEnabled(deletionProtected);
+        return group;
+    }
+
+    /** An in-place update of the existing group {@code g} from {@code priorJson} to {@code json}. */
+    private StackResource updateOf(String json, String priorJson) {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        StackResource r = provision(json, "g", Map.of(), priorJson);
+        clearInvocations(logs);
+        return r;
+    }
+
+    // Catches: a retention period the update changed staying after the rollback.
+    @Test
+    void aFailedUpdatePutsBackTheRetentionItChanged() {
+        when(logs.describeLogGroups("g", REGION)).thenReturn(List.of(group(30, false)));
+        StackResource r = updateOf("{\"LogGroupName\": \"g\", \"RetentionInDays\": \"7\"}", WITHOUT_POLICY);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).putRetentionPolicy("g", 30, REGION);
+    }
+
+    // Catches: a retention period the update added to a group that kept events forever staying after the rollback.
+    @Test
+    void aFailedUpdateRemovesTheRetentionItAddedToAGroupThatHadNone() {
+        when(logs.describeLogGroups("g", REGION)).thenReturn(List.of(group(null, false)));
+        StackResource r = updateOf("{\"LogGroupName\": \"g\", \"RetentionInDays\": \"7\"}", WITHOUT_POLICY);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).deleteRetentionPolicy("g", REGION);
+        verify(logs, never()).putRetentionPolicy(anyString(), anyInt(), anyString());
+    }
+
+    // Catches: tags the update changed, added or removed staying that way after the rollback.
+    @Test
+    void aFailedUpdatePutsBackTheTagsItChangedAndRemovesTheOnesItAdded() {
+        when(logs.listTagsLogGroup("g", REGION)).thenReturn(Map.of("env", "prod", "owner", "ops"));
+        StackResource r = updateOf("{\"LogGroupName\": \"g\", \"Tags\": [{\"Key\": \"env\", \"Value\": \"dev\"},"
+                + " {\"Key\": \"team\", \"Value\": \"x\"}]}", WITHOUT_POLICY);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).untagLogGroup("g", List.of("team"), REGION);
+        verify(logs).tagLogGroup("g", Map.of("env", "prod", "owner", "ops"), REGION);
+    }
+
+    // Catches: a key the update put on the group, which encrypts what it stores, staying after the rollback.
+    @Test
+    void aFailedUpdatePutsBackTheKeyItReplaced() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        when(logs.logGroupKey("g", REGION)).thenReturn("first-arn");
+        when(keys.requireDeclared("second", "first-arn", GROUP_ARN)).thenReturn("second-arn");
+        StackResource r = updateOf("{\"LogGroupName\": \"g\", \"KmsKeyId\": \"second\"}",
+                "{\"LogGroupName\": \"g\", \"KmsKeyId\": \"first\"}");
+        when(logs.logGroupKey("g", REGION)).thenReturn("second-arn");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).associateKmsKey("g", "first-arn", REGION);
+    }
+
+    // Catches: a key the update added to a group that had none staying after the rollback.
+    @Test
+    void aFailedUpdateTakesOffTheKeyItAddedToAGroupThatHadNone() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        when(logs.logGroupKey("g", REGION)).thenReturn(null);
+        when(keys.requireDeclared("first", null, GROUP_ARN)).thenReturn("first-arn");
+        StackResource r = updateOf("{\"LogGroupName\": \"g\", \"KmsKeyId\": \"first\"}", WITHOUT_POLICY);
+        when(logs.logGroupKey("g", REGION)).thenReturn("first-arn");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).disassociateKmsKey("g", REGION);
+        verify(logs, never()).associateKmsKey(anyString(), any(), anyString());
+    }
+
+    // Catches: a key the update dropped not coming back, so what the group stores is no longer under that key.
+    @Test
+    void aFailedUpdatePutsBackTheKeyItDropped() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        when(logs.logGroupKey("g", REGION)).thenReturn("first-arn");
+        StackResource r = updateOf(WITHOUT_POLICY, "{\"LogGroupName\": \"g\", \"KmsKeyId\": \"first\"}");
+        when(logs.logGroupKey("g", REGION)).thenReturn(null);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).associateKmsKey("g", "first-arn", REGION);
+    }
+
+    // Catches: deletion protection the update switched on or off staying that way after the rollback.
+    @Test
+    void aFailedUpdatePutsBackTheDeletionProtectionItChanged() {
+        when(logs.describeLogGroups("g", REGION)).thenReturn(List.of(group(null, false)));
+        StackResource on = updateOf("{\"LogGroupName\": \"g\", \"DeletionProtectionEnabled\": true}", WITHOUT_POLICY);
+        when(logs.describeLogGroups("g", REGION)).thenReturn(List.of(group(null, true)));
+        StackResource off = updateOf(WITHOUT_POLICY, "{\"LogGroupName\": \"g\", \"DeletionProtectionEnabled\": true}");
+
+        assertTrue(provisioner.rollbackUpdate(on));
+        verify(logs).putLogGroupDeletionProtection("g", false, REGION);
+        assertTrue(provisioner.rollbackUpdate(off));
+        verify(logs).putLogGroupDeletionProtection("g", true, REGION);
+    }
+
+    // Catches: a rollback that overwrites a policy, key or protection the update never touched, which the
+    // group may hold from outside the stack.
+    @Test
+    void aFailedUpdateLeavesWhatItNeverTouched() {
+        when(logs.describeLogGroups("g", REGION)).thenReturn(List.of(group(30, true)));
+        StackResource r = updateOf("{\"LogGroupName\": \"g\", \"RetentionInDays\": \"7\"}",
+                "{\"LogGroupName\": \"g\", \"RetentionInDays\": \"30\"}");
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).putRetentionPolicy("g", 30, REGION);
+        verify(logs, never()).associateKmsKey(anyString(), any(), anyString());
+        verify(logs, never()).disassociateKmsKey(anyString(), anyString());
+        verify(logs, never()).putLogGroupDeletionProtection(anyString(), anyBoolean(), anyString());
+        verify(logs, never()).putResourcePolicy(any(), any(), any(), any(), anyString());
+        verify(logs, never()).deleteResourcePolicyByArn(anyString(), anyString(), anyString());
+    }
+
+    // Catches: a policy or key put back after the settings that depend on it, or one that stays when a later
+    // step is refused, which leaves who may act on the group wrong.
+    @Test
+    void aFailedUpdatePutsBackThePolicyAndTheKeyBeforeTheRest() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        when(logs.describeLogGroups("g", REGION)).thenReturn(List.of(group(30, false)));
+        when(logs.logGroupKey("g", REGION)).thenReturn("first-arn");
+        when(logs.listTagsLogGroup("g", REGION)).thenReturn(Map.of("env", "prod"));
+        when(keys.requireDeclared("second", "first-arn", GROUP_ARN)).thenReturn("second-arn");
+        when(logs.describeResourcePolicies(true, GROUP_ARN, REGION)).thenReturn(List.of(held(OLD_POLICY, "rev-1")));
+        StackResource r = updateOf("{\"LogGroupName\": \"g\", \"RetentionInDays\": \"7\", \"KmsKeyId\": \"second\","
+                + " \"DeletionProtectionEnabled\": true, \"Tags\": [{\"Key\": \"env\", \"Value\": \"dev\"}],"
+                + " \"ResourcePolicyDocument\": " + POLICY + "}", WITHOUT_POLICY);
+        when(logs.logGroupKey("g", REGION)).thenReturn("second-arn");
+        groupNowHolds(held(POLICY, "rev-2"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(logs);
+        order.verify(logs).putResourcePolicy(isNull(), eq(OLD_POLICY), eq(GROUP_ARN), eq("rev-2"), eq(REGION));
+        order.verify(logs).associateKmsKey("g", "first-arn", REGION);
+        order.verify(logs).putLogGroupDeletionProtection("g", false, REGION);
+        order.verify(logs).putRetentionPolicy("g", 30, REGION);
+        order.verify(logs).tagLogGroup("g", Map.of("env", "prod"), REGION);
+    }
+
+    // Catches: a group the update had to create because the one it started from was gone staying after the
+    // rollback, with its deletion protection holding it.
+    @Test
+    void aFailedUpdateDeletesTheGroupItCreatedBecauseTheOldOneWasGone() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(false);
+        StackResource r = provision("{\"LogGroupName\": \"g\", \"DeletionProtectionEnabled\": true}", "g",
+                Map.of(), WITHOUT_POLICY);
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        clearInvocations(logs);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(logs);
+        order.verify(logs).putLogGroupDeletionProtection("g", false, REGION);
+        order.verify(logs).deleteLogGroup("g", REGION);
+        assertEquals("g", r.getPhysicalId());
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    // Catches: a rollback that fails because the group it would delete is already gone.
+    @Test
+    void aGroupTheUpdateCreatedThatIsAlreadyGoneIsTakenAsDeleted() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(false);
+        StackResource r = provision(WITHOUT_POLICY, "g", Map.of(), WITHOUT_POLICY);
+        doThrow(new AwsException("ResourceNotFoundException", "gone", 400)).when(logs).deleteLogGroup("g", REGION);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    // Catches: a refusal other than "already gone" being swallowed, which reports a rolled-back group that stays.
+    @Test
+    void aRefusedDeleteOfTheGroupTheUpdateCreatedKeepsTheRecordForARetry() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(false);
+        StackResource r = provision(WITHOUT_POLICY, "g", Map.of(), WITHOUT_POLICY);
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        doThrow(new AwsException("OperationAbortedException", "busy", 400)).when(logs).deleteLogGroup("g", REGION);
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+    }
+
+    // Catches: an update that recorded nothing being reported as not rolled back.
+    @Test
+    void aRollbackOfAnUpdateThatRecordedNothingChangesNothing() {
+        StackResource r = resource("g", Map.of());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs, never()).putRetentionPolicy(anyString(), anyInt(), anyString());
+        verify(logs, never()).deleteLogGroup(anyString(), anyString());
     }
 
     @Test

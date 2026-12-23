@@ -44,9 +44,9 @@ import static org.mockito.Mockito.verify;
 /**
  * A stack whose update rollback failed sits in UPDATE_ROLLBACK_FAILED. AWS refuses to update it;
  * the ways out are ContinueUpdateRollback, optionally skipping the resources that cannot roll
- * back, and DeleteStack. Each test reaches that state as a real deploy does: an update changes a
- * log group, which has no update rollback, then adds a second log group whose name collides with
- * one made outside the stack.
+ * back, and DeleteStack. Each test reaches that state as a real deploy does: an update changes an
+ * IAM user, which has no update rollback, then adds a log group whose name collides with one made
+ * outside the stack.
  *
  * <p>The test module has no AWS SDK CloudFormation client, so the Query protocol is driven with
  * form POSTs, as the other CloudFormation integration tests do.
@@ -65,6 +65,8 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             "Value null at 'stackName' failed to satisfy constraint: Member must not be null";
     private static final String CW_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260908/us-east-1/monitoring/aws4_request";
+    private static final String IAM_AUTH =
+            "AWS4-HMAC-SHA256 Credential=test/20260908/us-east-1/iam/aws4_request";
 
     @InjectSpy
     CloudWatchDashboardsService dashboardsService;
@@ -77,6 +79,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         RollbackFailedStack stack = rollbackFailedStack("cur-refuse-");
         try {
             cfn("UpdateStack", stack.name())
+                .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
                 .formParam("TemplateBody", template(stack, 14, false))
             .when()
                 .post("/")
@@ -89,6 +92,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             cfn("CreateChangeSet", stack.name())
                 .formParam("ChangeSetName", "cur-refuse-cs")
                 .formParam("ChangeSetType", "UPDATE")
+                .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
                 .formParam("TemplateBody", template(stack, 14, false))
             .when()
                 .post("/")
@@ -107,7 +111,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         }
     }
 
-    /** A log group cannot roll an update back, so retrying the rollback fails the same way again. */
+    /** An IAM user cannot roll an update back, so retrying the rollback fails the same way again. */
     @Test
     void continueUpdateRollbackWithoutSkipsFailsAgain() {
         RollbackFailedStack stack = rollbackFailedStack("cur-retry-");
@@ -123,8 +127,8 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
             CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack.name());
             assertEquals("UPDATE_ROLLBACK_FAILED", state.status(), state.reason());
-            assertTrue(state.reason().contains("LogGroup"), state.reason());
-            assertEquals("UPDATE_FAILED", resourceStatuses(stack.name()).get("LogGroup"));
+            assertTrue(state.reason().contains("User"), state.reason());
+            assertEquals("UPDATE_FAILED", resourceStatuses(stack.name()).get("User"));
 
             List<Map<String, String>> events = events(stack.id());
             List<Map<String, String>> rollbacks = events.stream()
@@ -143,11 +147,11 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
     }
 
     @Test
-    void skippingTheLogGroupCompletesTheRollbackAndUnblocksUpdates() {
+    void skippingTheUserCompletesTheRollbackAndUnblocksUpdates() {
         RollbackFailedStack stack = rollbackFailedStack("cur-skip-");
         try {
             cfn("ContinueUpdateRollback", stack.id())
-                .formParam("ResourcesToSkip.member.1", "LogGroup")
+                .formParam("ResourcesToSkip.member.1", "User")
                 .formParam("RoleARN", "arn:aws:iam::000000000000:role/ignored")
                 .formParam("ClientRequestToken", "cur-skip-token")
             .when()
@@ -158,7 +162,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack.name());
             assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason());
             cfn("DescribeStackResource", stack.name())
-                .formParam("LogicalResourceId", "LogGroup")
+                .formParam("LogicalResourceId", "User")
             .when()
                 .post("/")
             .then()
@@ -176,14 +180,14 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                     assertEquals(USER_INITIATED, event.get("ResourceStatusReason"), event.toString());
                     break;
                 }
-                if ("LogGroup".equals(event.get("LogicalResourceId"))
+                if ("User".equals(event.get("LogicalResourceId"))
                         && "UPDATE_COMPLETE".equals(event.get("ResourceStatus"))
                         && SKIPPED.equals(event.get("ResourceStatusReason"))
-                        && stack.logGroup().equals(event.get("PhysicalResourceId"))) {
+                        && stack.userName().equals(event.get("PhysicalResourceId"))) {
                     skipped = true;
                 }
             }
-            assertTrue(skipped, "no skipped UPDATE_COMPLETE event for LogGroup in " + events);
+            assertTrue(skipped, "no skipped UPDATE_COMPLETE event for User in " + events);
 
             // The completed rollback restores the template from before the failed update.
             getTemplate(stack.name()).then().statusCode(200).body(not(containsString(stack.outsideGroup())));
@@ -192,6 +196,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             assertContinueRefused(stack.name());
 
             cfn("UpdateStack", stack.name())
+                .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
                 .formParam("TemplateBody", template(stack, 14, false))
             .when()
                 .post("/")
@@ -235,14 +240,14 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             assertSkipFails(stack, "Missing",
                     "Resources with logicalIds [Missing] do not belong to stack " + stack.name());
             assertSkipFails(stack, "Stable", "Only the resources in UPDATE_FAILED state are allowed to be skipped");
-            assertSkipFails(stack, "Nested.LogGroup", "Stack [Nested] does not exist");
+            assertSkipFails(stack, "Nested.User", "Stack [Nested] does not exist");
 
             Map<String, String> statuses = resourceStatuses(stack.name());
-            assertEquals("UPDATE_FAILED", statuses.get("LogGroup"), statuses.toString());
+            assertEquals("UPDATE_FAILED", statuses.get("User"), statuses.toString());
             assertEquals("CREATE_COMPLETE", statuses.get("Stable"), statuses.toString());
 
             cfn("ContinueUpdateRollback", stack.name())
-                .formParam("ResourcesToSkip.member.1", "LogGroup")
+                .formParam("ResourcesToSkip.member.1", "User")
             .when()
                 .post("/")
             .then()
@@ -413,7 +418,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
             assertValidationError(cfn("ContinueUpdateRollback", stack.name())
                             .formParam("ForceRollback", "true")
-                            .formParam("ResourcesToSkip.member.1", "LogGroup"),
+                            .formParam("ResourcesToSkip.member.1", "User"),
                     "ForceRollback and ResourcesToSkip are mutually exclusive");
 
             assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack.name()).status());
@@ -447,9 +452,9 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack.name());
             assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason());
             assertEquals(FORCED, state.reason());
-            assertEquals("UPDATE_COMPLETE", resourceStatuses(stack.name()).get("LogGroup"));
+            assertEquals("UPDATE_COMPLETE", resourceStatuses(stack.name()).get("User"));
             cfn("DescribeStackResource", stack.name())
-                .formParam("LogicalResourceId", "LogGroup")
+                .formParam("LogicalResourceId", "User")
             .when()
                 .post("/")
             .then()
@@ -457,20 +462,21 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                 .body(containsString("<ResourceStatus>UPDATE_COMPLETE</ResourceStatus>"))
                 .body(containsString("<ResourceStatusReason>" + SKIPPED + "</ResourceStatusReason>"));
 
-            // Newest first: the completion, then the skipped log group.
+            // Newest first: the completion, then the skipped user.
             List<Map<String, String>> events = events(stack.id());
             Map<String, String> completed = events.get(0);
             assertEquals(stack.name(), completed.get("LogicalResourceId"), events.toString());
             assertEquals("UPDATE_ROLLBACK_COMPLETE", completed.get("ResourceStatus"), events.toString());
             assertEquals(FORCED, completed.get("ResourceStatusReason"), events.toString());
             Map<String, String> skipped = events.get(1);
-            assertEquals("LogGroup", skipped.get("LogicalResourceId"), events.toString());
+            assertEquals("User", skipped.get("LogicalResourceId"), events.toString());
             assertEquals("UPDATE_COMPLETE", skipped.get("ResourceStatus"), events.toString());
             assertEquals(SKIPPED, skipped.get("ResourceStatusReason"), events.toString());
 
             getTemplate(stack.name()).then().statusCode(200).body(not(containsString(stack.outsideGroup())));
 
             cfn("UpdateStack", stack.name())
+                .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
                 .formParam("TemplateBody", template(stack, 14, false))
             .when()
                 .post("/")
@@ -496,30 +502,34 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         assertEquals(message, XmlParser.extractFirst(body, "Message", null), body);
     }
 
-    private record RollbackFailedStack(String name, String id, String logGroup, String outsideGroup) {
+    private record RollbackFailedStack(String name, String id, String userName, String stableGroup,
+                                       String outsideGroup) {
     }
 
     /**
-     * Creates a stack, then updates it so the log group changes and an added log group collides
-     * with one created outside the stack. The update fails, the log group cannot roll back, and the
-     * stack settles in UPDATE_ROLLBACK_FAILED with the log group UPDATE_FAILED.
+     * Creates a stack, then updates it so the IAM user changes and an added log group collides
+     * with one created outside the stack. The update fails, the user cannot roll back, and the
+     * stack settles in UPDATE_ROLLBACK_FAILED with the user UPDATE_FAILED.
      */
     private static RollbackFailedStack rollbackFailedStack(String prefix) {
         String suffix = Long.toString(System.nanoTime(), 36);
         String name = prefix + suffix;
-        String logGroup = "/" + prefix + suffix + "/lg";
+        String userName = prefix + suffix + "-user";
         String outsideGroup = "/" + prefix + suffix + "/outside";
         logs("CreateLogGroup", "{\"logGroupName\":\"" + outsideGroup + "\"}").then().statusCode(200);
 
-        RollbackFailedStack stack = new RollbackFailedStack(name, null, logGroup, outsideGroup);
+        RollbackFailedStack stack = new RollbackFailedStack(name, null, userName, "/" + prefix + suffix + "/stable",
+                outsideGroup);
         String id = XmlParser.extractFirst(
                 cfn("CreateStack", name)
+                    .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
                     .formParam("TemplateBody", template(stack, null, false))
                 .when().post("/").then().statusCode(200).extract().asString(),
                 "StackId", null);
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
 
         cfn("UpdateStack", name)
+            .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
             .formParam("TemplateBody", template(stack, 7, true))
         .when()
             .post("/")
@@ -528,22 +538,22 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(name);
         assertEquals("UPDATE_ROLLBACK_FAILED", state.status(), state.reason());
         Map<String, String> statuses = resourceStatuses(name);
-        assertEquals("UPDATE_FAILED", statuses.get("LogGroup"), statuses.toString());
+        assertEquals("UPDATE_FAILED", statuses.get("User"), statuses.toString());
         assertEquals("CREATE_COMPLETE", statuses.get("Stable"), statuses.toString());
-        return new RollbackFailedStack(name, id, logGroup, outsideGroup);
+        return new RollbackFailedStack(name, id, userName, stack.stableGroup(), outsideGroup);
     }
 
     /**
-     * {@code Stable} never changes. {@code LogGroup} carries {@code retention} when it is set, and
-     * {@code Dup}, which depends on it, claims the name of the group made outside the stack.
+     * {@code Stable} never changes. {@code User} sits under the path of {@code revision} when it is
+     * set, and {@code Dup}, which depends on it, claims the name of the group made outside the stack.
      */
-    private static String template(RollbackFailedStack stack, Integer retention, boolean collide) {
-        String retentionProperty = retention == null ? "" : ", \"RetentionInDays\": " + retention;
+    private static String template(RollbackFailedStack stack, Integer revision, boolean collide) {
+        String path = revision == null ? "/" : "/rev" + revision + "/";
         String dup = !collide ? "" : """
                 ,
                 "Dup": {
                   "Type": "AWS::Logs::LogGroup",
-                  "DependsOn": "LogGroup",
+                  "DependsOn": "User",
                   "Properties": {"LogGroupName": "%s"}
                 }""".formatted(stack.outsideGroup());
         return """
@@ -551,15 +561,15 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                   "Resources": {
                     "Stable": {
                       "Type": "AWS::Logs::LogGroup",
-                      "Properties": {"LogGroupName": "%s/stable"}
+                      "Properties": {"LogGroupName": "%s"}
                     },
-                    "LogGroup": {
-                      "Type": "AWS::Logs::LogGroup",
-                      "Properties": {"LogGroupName": "%s"%s}
+                    "User": {
+                      "Type": "AWS::IAM::User",
+                      "Properties": {"UserName": "%s", "Path": "%s"}
                     }%s
                   }
                 }
-                """.formatted(stack.logGroup(), stack.logGroup(), retentionProperty, dup);
+                """.formatted(stack.stableGroup(), stack.userName(), path, dup);
     }
 
     /** AWS validates the skips after accepting the call, and reports a bad one as the failure. */
@@ -662,8 +672,14 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
     /** Best effort and unchecked, so a failed assertion above is not masked. */
     private static void cleanUp(RollbackFailedStack stack) {
         cfn("DeleteStack", stack.name()).when().post("/");
-        logs("DeleteLogGroup", "{\"logGroupName\":\"" + stack.logGroup() + "\"}");
-        logs("DeleteLogGroup", "{\"logGroupName\":\"" + stack.logGroup() + "/stable\"}");
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", IAM_AUTH)
+            .formParam("Action", "DeleteUser")
+            .formParam("UserName", stack.userName())
+        .when()
+            .post("/");
+        logs("DeleteLogGroup", "{\"logGroupName\":\"" + stack.stableGroup() + "\"}");
         logs("DeleteLogGroup", "{\"logGroupName\":\"" + stack.outsideGroup() + "\"}");
     }
 
