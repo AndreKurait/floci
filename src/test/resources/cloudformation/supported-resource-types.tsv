@@ -223,6 +223,7 @@ AWS::IoT::Thing	IotCfnProvisioner
 AWS::IoT::TopicRule	IotCfnProvisioner
 AWS::KMS::Alias	KmsCfnProvisioner
 AWS::KMS::Key	KmsCfnProvisioner
+AWS::KMS::ReplicaKey	KmsReplicaKeyCfnProvisioner
 AWS::Kinesis::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Kinesis::Stream	KinesisCfnProvisioner
 AWS::Kinesis::StreamConsumer	KinesisStreamConsumerCfnProvisioner

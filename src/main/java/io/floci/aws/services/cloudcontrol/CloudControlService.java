@@ -637,6 +637,7 @@ public class CloudControlService {
             case "AWS::AutoScaling::WarmPool" -> "AutoScalingGroupName";
             case "AWS::RDS::DBClusterEndpoint" -> "DBClusterEndpointArn";
             case "AWS::CloudWatch::MetricStream" -> "Name";
+            case "AWS::KMS::ReplicaKey" -> "KeyId";
             case "AWS::AutoScaling::ScheduledAction" -> "ScheduledActionName";
             case "AWS::EC2::VPC" -> "VpcId";
             case "AWS::EC2::Subnet" -> "SubnetId";

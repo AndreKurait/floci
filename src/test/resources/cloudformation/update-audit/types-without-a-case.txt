@@ -117,6 +117,7 @@ AWS::IoT::DomainConfiguration
 AWS::IoT::Policy
 AWS::IoT::Thing
 AWS::IoT::TopicRule
+AWS::KMS::ReplicaKey
 AWS::Kinesis::StreamConsumer
 AWS::Lambda::CodeSigningConfig
 AWS::Lambda::LayerVersion

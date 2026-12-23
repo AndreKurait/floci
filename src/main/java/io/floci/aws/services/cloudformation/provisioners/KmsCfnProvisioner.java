@@ -134,6 +134,11 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         if (Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "BypassPolicyLockoutSafetyCheck"))) {
             return null;
         }
+        return operationCaller(kmsService, ctx);
+    }
+
+    /** The principal the stack operation runs as, with the account's root. */
+    static KmsService.GrantCaller operationCaller(KmsService kmsService, ProvisionContext ctx) {
         List<String> principals = new ArrayList<>();
         ctx.executionIdentity().ifPresent(identity -> {
             if (identity.caller() != null) {

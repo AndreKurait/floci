@@ -1066,6 +1066,9 @@
     "AliasName"
   ],
   "AWS::KMS::Key": [],
+  "AWS::KMS::ReplicaKey": [
+    "PrimaryKeyArn"
+  ],
   "AWS::Kinesis::ResourcePolicy": [
     "ResourceArn"
   ],

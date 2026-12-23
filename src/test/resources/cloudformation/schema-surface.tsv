@@ -222,6 +222,7 @@ AWS::IoT::Thing	Arn,Id	AttributePayload,ThingName
 AWS::IoT::TopicRule	Arn	RuleName,Tags,TopicRulePayload	iam:PassRole
 AWS::KMS::Alias		AliasName,TargetKeyId
 AWS::KMS::Key	Arn,KeyId	BypassPolicyLockoutSafetyCheck,Description,EnableKeyRotation,Enabled,KeyPolicy,KeySpec,KeyUsage,MultiRegion,Origin,PendingWindowInDays,RotationPeriodInDays,Tags
+AWS::KMS::ReplicaKey	Arn,KeyId	Description,Enabled,KeyPolicy,PendingWindowInDays,PrimaryKeyArn,Tags
 AWS::Kinesis::ResourcePolicy		ResourceArn,ResourcePolicy
 AWS::Kinesis::Stream	Arn,WarmThroughputObject	DesiredShardLevelMetrics,MaxRecordSizeInKiB,Name,RecordDistributionStrategy,RetentionPeriodHours,ShardCount,StreamEncryption,StreamModeDetails,Tags,WarmThroughputMiBps
 AWS::Kinesis::StreamConsumer	ConsumerARN,ConsumerCreationTimestamp,ConsumerStatus	ConsumerName,StreamARN,Tags

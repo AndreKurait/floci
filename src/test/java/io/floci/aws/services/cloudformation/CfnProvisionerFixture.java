@@ -145,6 +145,7 @@ import io.floci.aws.services.cloudformation.provisioners.IotDomainConfigurationC
 import io.floci.aws.services.cloudformation.provisioners.KinesisCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KinesisStreamConsumerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KmsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.KmsReplicaKeyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaAddressingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaAliasDeployment;
 import io.floci.aws.services.cloudformation.provisioners.LambdaCfnProvisioner;
@@ -603,6 +604,7 @@ final class CfnProvisionerFixture {
             }
             if (kmsService != null) {
                 discovered.add(new KmsCfnProvisioner(kmsService));
+                discovered.add(new KmsReplicaKeyCfnProvisioner(kmsService, CfnResourceAccesses.unchecked()));
             }
             if (verifiedPermissionsService != null) {
                 discovered.add(new VerifiedPermissionsCfnProvisioner(verifiedPermissionsService));
