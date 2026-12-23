@@ -1,0 +1,232 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
+import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.secretsmanager.ResourcePolicyValidator;
+import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsService;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The resource policies a stack puts on a secret, a queue, a topic or a stream, or in CloudWatch Logs under a name.
+ * Such a policy says who may use the resource, so every write first asks whether the stack's service role, or the
+ * caller of the operation, may make the same request of the service itself ({@link CfnResourceAccess}), as
+ * {@link CfnIam} does for IAM, the writes that undo a failed change among them.
+ */
+@ApplicationScoped
+public class CfnResourcePolicies {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    private final Map<String, Store> stores;
+
+    @Inject
+    public CfnResourcePolicies(SecretsManagerService secrets, SqsService queues, SnsService topics,
+                               CloudWatchLogsService logs, KinesisService streams, CfnResourceAccess access) {
+        this.stores = Map.of(
+                ResourcePolicyCfnProvisioner.SECRET, new Secrets(secrets, access),
+                ResourcePolicyCfnProvisioner.QUEUE, new Queues(queues, access),
+                ResourcePolicyCfnProvisioner.TOPIC, new Topics(topics, access),
+                ResourcePolicyCfnProvisioner.LOGS, new LogsPolicies(logs, access),
+                ResourcePolicyCfnProvisioner.STREAM, new Streams(streams, access));
+    }
+
+    Store store(String type) {
+        Store store = stores.get(type);
+        if (store == null) {
+            throw new IllegalStateException("No resource policies are kept for " + type);
+        }
+        return store;
+    }
+
+    /** A policy to put. {@code blockPublic} is a secret's {@code BlockPublicPolicy}, null where it is not given. */
+    record Policy(String document, Boolean blockPublic) {
+    }
+
+    /** The policies of one type. A {@code target} is the resource with the policy, or the name of one of Logs. */
+    interface Store {
+
+        /** The id of the target a template names. */
+        default String id(String target, String region) {
+            return target;
+        }
+
+        /** The policy set on the target, null when it has none. */
+        String find(String id, String region);
+
+        void requirePut(String target, Policy policy, String region);
+
+        void put(String id, Policy policy, String region);
+
+        void delete(String id, String region);
+    }
+
+    private record Secrets(SecretsManagerService secrets, CfnResourceAccess access) implements Store {
+
+        @Override
+        public String id(String target, String region) {
+            return secrets.getResourcePolicy(target, region).getArn();
+        }
+
+        @Override
+        public String find(String id, String region) {
+            return secrets.getResourcePolicy(id, region).getResourcePolicy();
+        }
+
+        @Override
+        public void requirePut(String target, Policy policy, String region) {
+            ObjectNode body = MAPPER.createObjectNode().put("SecretId", target)
+                    .put("ResourcePolicy", policy.document());
+            if (policy.blockPublic() != null) {
+                body.put("BlockPublicPolicy", policy.blockPublic());
+            }
+            access.require("secretsmanager:PutResourcePolicy", body, region);
+        }
+
+        @Override
+        public void put(String id, Policy policy, String region) {
+            ResourcePolicyValidator.refusal(policy.document(), Boolean.TRUE.equals(policy.blockPublic()))
+                    .ifPresent(refusal -> {
+                        throw new AwsException(refusal.type(), refusal.message(), 400);
+                    });
+            secrets.putResourcePolicy(id, policy.document(), region);
+        }
+
+        @Override
+        public void delete(String id, String region) {
+            access.require("secretsmanager:DeleteResourcePolicy", MAPPER.createObjectNode().put("SecretId", id),
+                    region);
+            secrets.deleteResourcePolicy(id, region);
+        }
+    }
+
+    private record Queues(SqsService queues, CfnResourceAccess access) implements Store {
+
+        @Override
+        public String find(String id, String region) {
+            String policy = queues.getQueueAttributes(id, List.of("Policy"), region).get("Policy");
+            return policy == null || policy.isBlank() ? null : policy;
+        }
+
+        @Override
+        public void requirePut(String target, Policy policy, String region) {
+            requireSet(target, policy.document(), region);
+        }
+
+        @Override
+        public void put(String id, Policy policy, String region) {
+            queues.setQueueAttributes(id, Map.of("Policy", policy.document()), region);
+        }
+
+        /** SQS has no request of its own for this: an empty policy takes the queue's off. */
+        @Override
+        public void delete(String id, String region) {
+            requireSet(id, "", region);
+            queues.setQueueAttributes(id, Map.of("Policy", ""), region);
+        }
+
+        private void requireSet(String queue, String document, String region) {
+            ObjectNode body = MAPPER.createObjectNode().put("QueueUrl", queue);
+            body.putObject("Attributes").put("Policy", document);
+            access.require("sqs:SetQueueAttributes", body, region);
+        }
+    }
+
+    private record Topics(SnsService topics, CfnResourceAccess access) implements Store {
+
+        @Override
+        public String find(String id, String region) {
+            return topics.customTopicPolicy(id, region).orElse(null);
+        }
+
+        @Override
+        public void requirePut(String target, Policy policy, String region) {
+            requireSet(target, policy.document(), region);
+        }
+
+        @Override
+        public void put(String id, Policy policy, String region) {
+            topics.setTopicAttributes(id, "Policy", policy.document(), region);
+        }
+
+        /** A topic always has a policy, so it gets back the one of a new topic. */
+        @Override
+        public void delete(String id, String region) {
+            requireSet(id, "", region);
+            topics.setTopicAttributes(id, "Policy", "", region);
+        }
+
+        private void requireSet(String topic, String document, String region) {
+            access.require("sns:SetTopicAttributes", MAPPER.createObjectNode().put("TopicArn", topic)
+                    .put("AttributeName", "Policy").put("AttributeValue", document), region);
+        }
+    }
+
+    private record LogsPolicies(CloudWatchLogsService logs, CfnResourceAccess access) implements Store {
+
+        @Override
+        public String find(String id, String region) {
+            return logs.describeResourcePolicies(region).stream()
+                    .filter(policy -> id.equals(policy.getPolicyName()))
+                    .map(ResourcePolicy::getPolicyDocument).findFirst().orElse(null);
+        }
+
+        @Override
+        public void requirePut(String target, Policy policy, String region) {
+            access.require("logs:PutResourcePolicy", MAPPER.createObjectNode().put("policyName", target)
+                    .put("policyDocument", policy.document()), region);
+        }
+
+        @Override
+        public void put(String id, Policy policy, String region) {
+            logs.putResourcePolicy(id, policy.document(), region);
+        }
+
+        @Override
+        public void delete(String id, String region) {
+            access.require("logs:DeleteResourcePolicy", MAPPER.createObjectNode().put("policyName", id), region);
+            logs.deleteResourcePolicy(id, region);
+        }
+    }
+
+    private record Streams(KinesisService streams, CfnResourceAccess access) implements Store {
+
+        /** What GetResourcePolicy answers for a stream or consumer without a policy. */
+        private static final String NO_POLICY = "{}";
+
+        @Override
+        public String find(String id, String region) {
+            String policy = AwsArnUtils.isArn(id) ? streams.getResourcePolicy(id, region) : NO_POLICY;
+            return NO_POLICY.equals(policy) ? null : policy;
+        }
+
+        @Override
+        public void requirePut(String target, Policy policy, String region) {
+            access.require("kinesis:PutResourcePolicy", MAPPER.createObjectNode().put("ResourceARN", target)
+                    .put("Policy", policy.document()), region);
+        }
+
+        @Override
+        public void put(String id, Policy policy, String region) {
+            streams.putResourcePolicy(id, policy.document(), region);
+        }
+
+        @Override
+        public void delete(String id, String region) {
+            access.require("kinesis:DeleteResourcePolicy", MAPPER.createObjectNode().put("ResourceARN", id), region);
+            streams.deleteResourcePolicy(id, region);
+        }
+    }
+}

@@ -1,0 +1,195 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.CfnResourcePolicies.Policy;
+import io.floci.aws.services.cloudformation.provisioners.CfnResourcePolicies.Store;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Provisions the types that put one resource policy on one resource: {@code AWS::SecretsManager::ResourcePolicy},
+ * {@code AWS::SQS::QueueInlinePolicy}, {@code AWS::SNS::TopicInlinePolicy} and {@code AWS::Kinesis::ResourcePolicy},
+ * and {@code AWS::Logs::ResourcePolicy}, which CloudWatch Logs keeps under a name. The physical id is the resource,
+ * or that name ({@link CfnResourcePolicies}).
+ *
+ * <p>The document updates in place. Another resource or name requires replacement: the policy is put there and the old
+ * one is deleted once the update commits. A create fails where there is a policy already, which is not the stack's to
+ * overwrite.
+ */
+@ApplicationScoped
+public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
+
+    static final String SECRET = "AWS::SecretsManager::ResourcePolicy";
+    static final String QUEUE = "AWS::SQS::QueueInlinePolicy";
+    static final String TOPIC = "AWS::SNS::TopicInlinePolicy";
+    static final String LOGS = "AWS::Logs::ResourcePolicy";
+    static final String STREAM = "AWS::Kinesis::ResourcePolicy";
+    private static final String BLOCK_PUBLIC_POLICY = "BlockPublicPolicy";
+    private static final String SNAPSHOT_ATTR = "__FlociResourcePolicyUpdateSnapshot";
+    private static final String[] MISSING_CODES = {"ResourceNotFoundException", "NotFound",
+        "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist"};
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    private final CfnResourcePolicies policies;
+
+    @Inject
+    public ResourcePolicyCfnProvisioner(CfnResourcePolicies policies) {
+        this.policies = policies;
+    }
+
+    @Override
+    public Set<String> resourceTypes() {
+        return Set.of(SECRET, QUEUE, TOPIC, LOGS, STREAM);
+    }
+
+    @Override
+    public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        switch (r.getResourceType()) {
+            case SECRET -> {
+                Boolean blockPublic = blockPublic(ctx.resolveOptionalLimit(props, BLOCK_PUBLIC_POLICY, SECRET));
+                provisionPolicy(r, props, "SecretId", "ResourcePolicy", blockPublic, ctx);
+                r.getAttributes().put("Id", r.getPhysicalId());
+            }
+            case QUEUE -> provisionPolicy(r, props, "Queue", "PolicyDocument", null, ctx);
+            case TOPIC -> provisionPolicy(r, props, "TopicArn", "PolicyDocument", null, ctx);
+            case LOGS -> provisionPolicy(r, props, "PolicyName", "PolicyDocument", null, ctx);
+            case STREAM -> provisionPolicy(r, props, "ResourceArn", "ResourcePolicy", null, ctx);
+            default -> throw new IllegalStateException(
+                    "ResourcePolicyCfnProvisioner cannot handle " + r.getResourceType());
+        }
+    }
+
+    private void provisionPolicy(StackResource r, JsonNode props, String targetProperty, String documentProperty,
+                                 Boolean blockPublic, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+        String type = r.getResourceType();
+        Store store = policies.store(type);
+        String target = ctx.resolveOptional(props, targetProperty);
+        if (target == null || target.isBlank()) {
+            throw new AwsException("ValidationError", type + " requires " + targetProperty + ".", 400);
+        }
+        Policy policy = new Policy(document(props, documentProperty, ctx.engine()), blockPublic);
+
+        store.requirePut(target, policy, ctx.region());
+        String id = store.id(target, ctx.region());
+        String previous = store.find(id, ctx.region());
+        boolean update = ctx.isUpdate() && !ctx.changes(type, props).requiresReplacement()
+                && id.equals(ctx.priorPhysicalId());
+        if (previous != null && !update) {
+            throw CfnExceptions.alreadyExists(type, id);
+        }
+        store.put(id, policy, ctx.region());
+        r.setPhysicalId(id);
+        if (update) {
+            ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("document", previous);
+            if (ctx.priorProperties() != null && ctx.priorProperties().has(BLOCK_PUBLIC_POLICY)) {
+                snapshot.put("blockPublic", ctx.priorEngine().resolve(ctx.priorProperties().get(BLOCK_PUBLIC_POLICY)));
+            }
+            r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        }
+    }
+
+    /** The policy document, an object or its text; SNS and CloudWatch Logs would keep anything else as it is. */
+    private static String document(JsonNode props, String property, CloudFormationTemplateEngine engine) {
+        String document = props.has(property) ? engine.resolveJsonAttributeStrict(props.get(property)) : null;
+        JsonNode parsed;
+        try {
+            parsed = document == null ? null : MAPPER.readTree(document);
+        } catch (JacksonException e) {
+            parsed = null;
+        }
+        if (parsed == null || !parsed.isObject()) {
+            throw new AwsException("ValidationError", property + " must be a JSON object.", 400);
+        }
+        return document;
+    }
+
+    private static Boolean blockPublic(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return switch (value.toLowerCase(Locale.ROOT)) {
+            case "true" -> true;
+            case "false" -> false;
+            default -> throw new AwsException("ValidationError", BLOCK_PUBLIC_POLICY + " must be true or false.", 400);
+        };
+    }
+
+    /** A stub from before the type was provisioned put no policy, so it takes none off. */
+    @Override
+    public void delete(StackResource resource, String region) {
+        if (!CfnResourceDispatcher.isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            delete(resource.getResourceType(), resource.getPhysicalId(), region);
+        }
+    }
+
+    /** A resource or policy that is gone has nothing left to delete; a refusal keeps the stack's resource. */
+    @Override
+    public void delete(String resourceType, String physicalId, String region) {
+        Store store = policies.store(resourceType);
+        CfnDeletes.safeDelete("resource policy", physicalId, () -> {
+            if (store.find(physicalId, region) != null) {
+                store.delete(physicalId, region);
+            }
+        }, MISSING_CODES);
+    }
+
+    /** A replacement is deleted; an update in place puts the earlier document back. */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return true;
+        }
+        String region = CfnRollback.snapshotText(snapshot, "region");
+        String document = CfnRollback.snapshotText(snapshot, "document");
+        String id = resource.getPhysicalId();
+        if (document == null) {
+            delete(resource.getResourceType(), id, region);
+        } else {
+            Policy policy = new Policy(document, blockPublic(CfnRollback.snapshotText(snapshot, "blockPublic")));
+            Store store = policies.store(resource.getResourceType());
+            store.requirePut(id, policy, region);
+            store.put(id, policy, region);
+        }
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return true;
+    }
+
+    /** The id is the resource's the policy is on; one of CloudWatch Logs is on none. */
+    @Override
+    public boolean takesParentPhysicalId(String resourceType) {
+        return !LOGS.equals(resourceType);
+    }
+
+    @Override
+    public boolean idPrefixCanNameParent(String resourceType) {
+        return !LOGS.equals(resourceType);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
+    }
+}

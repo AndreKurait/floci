@@ -187,6 +187,7 @@ AWS::IoT::Thing	IotCfnProvisioner
 AWS::IoT::TopicRule	IotCfnProvisioner
 AWS::KMS::Alias	KmsCfnProvisioner
 AWS::KMS::Key	KmsCfnProvisioner
+AWS::Kinesis::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Kinesis::Stream	KinesisCfnProvisioner
 AWS::KinesisFirehose::DeliveryStream	FirehoseCfnProvisioner
 AWS::Lambda::Alias	LambdaVersionAliasCfnProvisioner
@@ -207,6 +208,7 @@ AWS::Lambda::WebFunctionRevision	LambdaWebCfnProvisioner
 AWS::Logs::LogGroup	LogsCfnProvisioner
 AWS::Logs::LogStream	LogsLogStreamCfnProvisioner
 AWS::Logs::MetricFilter	LogsMetricFilterCfnProvisioner
+AWS::Logs::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Logs::SubscriptionFilter	LogsSubscriptionFilterCfnProvisioner
 AWS::MWAA::Environment	MwaaCfnProvisioner
 AWS::ObservabilityAdmin::TelemetryEnrichment	ObservabilityAdminTelemetryEnrichmentCfnProvisioner
@@ -249,8 +251,10 @@ AWS::SES::EmailIdentity	SesCfnProvisioner
 AWS::SES::ReceiptRule	SesReceiptRuleCfnProvisioner
 AWS::SNS::Subscription	SnsCfnProvisioner
 AWS::SNS::Topic	SnsCfnProvisioner
+AWS::SNS::TopicInlinePolicy	ResourcePolicyCfnProvisioner
 AWS::SNS::TopicPolicy	SnsCfnProvisioner
 AWS::SQS::Queue	SqsCfnProvisioner
+AWS::SQS::QueueInlinePolicy	ResourcePolicyCfnProvisioner
 AWS::SQS::QueuePolicy	SqsCfnProvisioner
 AWS::SSM::Association	SsmAssociationCfnProvisioner
 AWS::SSM::Document	SsmDocumentCfnProvisioner
@@ -260,6 +264,7 @@ AWS::SSM::ResourceDataSync	SsmResourceDataSyncCfnProvisioner
 AWS::SSO::Instance	SsoInstanceCfnProvisioner
 AWS::Scheduler::Schedule	SchedulerScheduleCfnProvisioner
 AWS::Scheduler::ScheduleGroup	SchedulerScheduleGroupCfnProvisioner
+AWS::SecretsManager::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::SecretsManager::Secret	SecretsManagerCfnProvisioner
 AWS::SecretsManager::SecretTargetAttachment	SecretTargetAttachmentCfnProvisioner
 AWS::ServiceDiscovery::HttpNamespace	CloudMapCfnProvisioner

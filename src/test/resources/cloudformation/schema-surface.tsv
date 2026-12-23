@@ -186,6 +186,7 @@ AWS::IoT::Thing	Arn,Id	AttributePayload,ThingName
 AWS::IoT::TopicRule	Arn	RuleName,Tags,TopicRulePayload	iam:PassRole
 AWS::KMS::Alias		AliasName,TargetKeyId
 AWS::KMS::Key	Arn,KeyId	BypassPolicyLockoutSafetyCheck,Description,EnableKeyRotation,Enabled,KeyPolicy,KeySpec,KeyUsage,MultiRegion,Origin,PendingWindowInDays,RotationPeriodInDays,Tags
+AWS::Kinesis::ResourcePolicy		ResourceArn,ResourcePolicy
 AWS::Kinesis::Stream	Arn,WarmThroughputObject	DesiredShardLevelMetrics,MaxRecordSizeInKiB,Name,RecordDistributionStrategy,RetentionPeriodHours,ShardCount,StreamEncryption,StreamModeDetails,Tags,WarmThroughputMiBps
 AWS::KinesisFirehose::DeliveryStream	Arn	AmazonOpenSearchServerlessDestinationConfiguration,AmazonopensearchserviceDestinationConfiguration,DatabaseSourceConfiguration,DeliveryStreamEncryptionConfigurationInput,DeliveryStreamName,DeliveryStreamType,DirectPutSourceConfiguration,ElasticsearchDestinationConfiguration,ExtendedS3DestinationConfiguration,HttpEndpointDestinationConfiguration,IcebergDestinationConfiguration,KinesisStreamSourceConfiguration,MSKSourceConfiguration,RedshiftDestinationConfiguration,S3DestinationConfiguration,SnowflakeDestinationConfiguration,SplunkDestinationConfiguration,Tags	iam:PassRole
 AWS::Lambda::Alias	AliasArn	Description,FunctionName,FunctionVersion,Name,ProvisionedConcurrencyConfig,RoutingConfig
@@ -206,6 +207,7 @@ AWS::Lambda::WebFunctionRevision	CreatedAt,FunctionArn,RevisionArn,RevisionId,St
 AWS::Logs::LogGroup	Arn,LogGroupArn	BearerTokenAuthenticationEnabled,DataProtectionPolicy,DeletionProtectionEnabled,FieldIndexPolicies,KmsKeyId,LogGroupClass,LogGroupName,ResourcePolicyDocument,RetentionInDays,Tags
 AWS::Logs::LogStream		LogGroupName,LogStreamName
 AWS::Logs::MetricFilter		ApplyOnTransformedLogs,EmitSystemFieldDimensions,FieldSelectionCriteria,FilterName,FilterPattern,LogGroupName,MetricTransformations
+AWS::Logs::ResourcePolicy		PolicyDocument,PolicyName
 AWS::Logs::SubscriptionFilter		ApplyOnTransformedLogs,DestinationArn,Distribution,EmitSystemFields,FieldSelectionCriteria,FilterName,FilterPattern,LogGroupName,RoleArn	iam:PassRole
 AWS::MWAA::Environment	Arn,CeleryExecutorQueue,DatabaseVpcEndpointService,WebserverUrl,WebserverVpcEndpointService	AirflowConfigurationOptions,AirflowVersion,DagS3Path,EndpointManagement,EnvironmentClass,ExecutionRoleArn,IdentityCenterConfiguration,KmsKey,LoggingConfiguration,MaxWebservers,MaxWorkers,MinWebservers,MinWorkers,Name,NetworkConfiguration,PluginsS3ObjectVersion,PluginsS3Path,RequirementsS3ObjectVersion,RequirementsS3Path,Schedulers,SourceBucketArn,StartupScriptS3ObjectVersion,StartupScriptS3Path,Tags,Teams,WebserverAccessMode,WeeklyMaintenanceWindowStart,WorkerReplacementStrategy	iam:PassRole
 AWS::ObservabilityAdmin::TelemetryEnrichment	Status	Scope
@@ -248,8 +250,10 @@ AWS::SES::EmailIdentity	DkimDNSTokenName1,DkimDNSTokenName2,DkimDNSTokenName3,Dk
 AWS::SES::ReceiptRule	RuleName	After,Rule,RuleSetName	iam:PassRole
 AWS::SNS::Subscription	Arn	DeliveryPolicy,Endpoint,FilterPolicy,FilterPolicyScope,Protocol,RawMessageDelivery,RedrivePolicy,Region,ReplayPolicy,SubscriptionRoleArn,TopicArn	iam:PassRole
 AWS::SNS::Topic	TopicArn	ArchivePolicy,ContentBasedDeduplication,DataProtectionPolicy,DeliveryStatusLogging,DisplayName,FifoThroughputScope,FifoTopic,KmsMasterKeyId,MaximumMessageSize,SignatureVersion,Subscription,Tags,TopicName,TracingConfig	iam:PassRole
+AWS::SNS::TopicInlinePolicy		PolicyDocument,TopicArn
 AWS::SNS::TopicPolicy	Id	PolicyDocument,Topics
 AWS::SQS::Queue	Arn,QueueUrl	ContentBasedDeduplication,DeduplicationScope,DelaySeconds,FifoQueue,FifoThroughputLimit,KmsDataKeyReusePeriodSeconds,KmsMasterKeyId,MaximumMessageSize,MessageRetentionPeriod,QueueName,ReceiveMessageWaitTimeSeconds,RedriveAllowPolicy,RedrivePolicy,SqsManagedSseEnabled,Tags,VisibilityTimeout
+AWS::SQS::QueueInlinePolicy		PolicyDocument,Queue
 AWS::SQS::QueuePolicy	Id	PolicyDocument,Queues
 AWS::SSM::Association	AssociationId	ApplyOnlyAtCronInterval,AssociationDispatchAssumeRole,AssociationName,AutomationTargetParameterName,CalendarNames,ComplianceSeverity,DocumentVersion,InstanceId,MaxConcurrency,MaxErrors,Name,OutputLocation,Parameters,ScheduleExpression,ScheduleOffset,SyncCompliance,Tags,Targets,WaitForSuccessTimeoutSeconds	iam:PassRole
 AWS::SSM::Document		Attachments,Content,DocumentFormat,DocumentType,Name,Requires,Tags,TargetType,UpdateMethod,VersionName	iam:PassRole
@@ -259,6 +263,7 @@ AWS::SSM::ResourceDataSync		BucketName,BucketPrefix,BucketRegion,KMSKeyArn,S3Des
 AWS::SSO::Instance	IdentityStoreId,InstanceArn,OwnerAccountId,Status	Name,Tags
 AWS::Scheduler::Schedule	Arn	Description,EndDate,FlexibleTimeWindow,GroupName,KmsKeyArn,Name,ScheduleExpression,ScheduleExpressionTimezone,StartDate,State,Target	iam:PassRole
 AWS::Scheduler::ScheduleGroup	Arn,CreationDate,LastModificationDate,State	Name,Tags
+AWS::SecretsManager::ResourcePolicy	Id	BlockPublicPolicy,ResourcePolicy,SecretId
 AWS::SecretsManager::Secret	Id	Description,GenerateSecretString,KmsKeyId,Name,ReplicaRegions,SecretString,Tags,Type
 AWS::SecretsManager::SecretTargetAttachment	Id	SecretId,TargetId,TargetType
 AWS::ServiceDiscovery::HttpNamespace	Arn,Id	Description,Name,Tags

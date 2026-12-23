@@ -456,6 +456,40 @@
     "a": {"Topics": [{"Ref": "X"}], "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "sns:Publish", "Resource": "*"}]}},
     "b": {"Topics": [{"Ref": "Y"}], "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "sns:Subscribe", "Resource": "*"}]}}
   },
+  "SecretResourcePolicy": {
+    "type": "AWS::SecretsManager::ResourcePolicy",
+    "extra": {"Owner": {"Type": "AWS::SecretsManager::Secret", "Properties": {"SecretString": "value"}}},
+    "fixed": {"SecretId": {"Ref": "Owner"}},
+    "a": {"ResourcePolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "secretsmanager:GetSecretValue", "Resource": "*"}]}},
+    "b": {"ResourcePolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "secretsmanager:DescribeSecret", "Resource": "*"}]}}
+  },
+  "QueueInlinePolicy": {
+    "type": "AWS::SQS::QueueInlinePolicy",
+    "extra": {"Owner": {"Type": "AWS::SQS::Queue"}},
+    "fixed": {"Queue": {"Ref": "Owner"}},
+    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "sqs:SendMessage", "Resource": "*"}]}},
+    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "sqs:ReceiveMessage", "Resource": "*"}]}}
+  },
+  "TopicInlinePolicy": {
+    "type": "AWS::SNS::TopicInlinePolicy",
+    "extra": {"Owner": {"Type": "AWS::SNS::Topic"}},
+    "fixed": {"TopicArn": {"Ref": "Owner"}},
+    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "sns:Publish", "Resource": "*"}]}},
+    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "sns:Subscribe", "Resource": "*"}]}}
+  },
+  "LogsResourcePolicy": {
+    "type": "AWS::Logs::ResourcePolicy",
+    "fixed": {"PolicyName": "p-{S}"},
+    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "logs:PutLogEvents", "Resource": "*"}]}},
+    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "logs:CreateLogStream", "Resource": "*"}]}}
+  },
+  "StreamResourcePolicy": {
+    "type": "AWS::Kinesis::ResourcePolicy",
+    "extra": {"Owner": {"Type": "AWS::Kinesis::Stream", "Properties": {"ShardCount": 1}}},
+    "fixed": {"ResourceArn": {"Fn::GetAtt": ["Owner", "Arn"]}},
+    "a": {"ResourcePolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "kinesis:PutRecord", "Resource": "*"}]}},
+    "b": {"ResourcePolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "kinesis:DescribeStreamSummary", "Resource": "*"}]}}
+  },
   "Ingress": {
     "type": "AWS::EC2::SecurityGroupIngress",
     "extra": {"G": {"Type": "AWS::EC2::SecurityGroup", "Properties": {"VpcId": "@{Vpc}", "GroupDescription": "g"}}},

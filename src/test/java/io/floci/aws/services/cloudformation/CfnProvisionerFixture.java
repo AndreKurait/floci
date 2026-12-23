@@ -46,6 +46,7 @@ import io.floci.aws.services.cloudformation.provisioners.CdkMetadataCfnProvision
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnEksAccessEntries;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.CfnResourcePolicies;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.services.cloudformation.provisioners.CloudFrontCfnProvisioner;
@@ -151,6 +152,7 @@ import io.floci.aws.services.cloudformation.provisioners.RdsOptionGroupCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3VectorsCfnProvisioner;
@@ -748,6 +750,11 @@ final class CfnProvisionerFixture {
                         mock(SecretKeyAuthorizer.class), mock(CfnOperationCaller.class)));
                 discovered.add(new SecretTargetAttachmentCfnProvisioner(
                         secretsManagerService, rdsService, docDbService, objectMapper));
+            }
+            if (secretsManagerService != null && sqsService != null && snsService != null && logsService != null
+                    && kinesisService != null) {
+                discovered.add(new ResourcePolicyCfnProvisioner(new CfnResourcePolicies(secretsManagerService,
+                        sqsService, snsService, logsService, kinesisService, CfnResourceAccesses.unchecked())));
             }
             if (wafV2Service != null) {
                 discovered.add(new WafV2CfnProvisioner(wafV2Service));

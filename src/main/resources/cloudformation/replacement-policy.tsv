@@ -187,6 +187,7 @@ AWS::IoT::Thing	own:Rollback preserves a thing that already existed when CreateT
 AWS::IoT::TopicRule	provisioner
 AWS::KMS::Alias	unchecked:not read yet
 AWS::KMS::Key	unchecked:not read yet
+AWS::Kinesis::ResourcePolicy	engine
 AWS::Kinesis::Stream	own:Only an existing stream is displaced on rename.
 AWS::KinesisFirehose::DeliveryStream	engine
 AWS::Lambda::Alias	unchecked:not read yet
@@ -207,6 +208,7 @@ AWS::Lambda::WebFunctionRevision	engine
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
 AWS::Logs::MetricFilter	unchecked:not read yet
+AWS::Logs::ResourcePolicy	engine
 AWS::Logs::SubscriptionFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.
 AWS::MWAA::Environment	engine
 AWS::ObservabilityAdmin::TelemetryEnrichment	unchecked:not read yet
@@ -249,8 +251,10 @@ AWS::SES::EmailIdentity	own:Recovery can restore the prior physical id and attri
 AWS::SES::ReceiptRule	own:Cleanup addresses the rule by rule set and name.
 AWS::SNS::Subscription	own:Subscribe can return an existing subscription ARN. Rollback uses the creation result.
 AWS::SNS::Topic	own:Rollback preserves a topic the update adopted.
+AWS::SNS::TopicInlinePolicy	engine
 AWS::SNS::TopicPolicy	unchecked:not read yet
 AWS::SQS::Queue	provisioner
+AWS::SQS::QueueInlinePolicy	engine
 AWS::SQS::QueuePolicy	unchecked:not read yet
 AWS::SSM::Association	provisioner
 AWS::SSM::Document	provisioner
@@ -260,6 +264,7 @@ AWS::SSM::ResourceDataSync	provisioner
 AWS::SSO::Instance	engine
 AWS::Scheduler::Schedule	own:Cleanup addresses a schedule by group and name. Moving groups can keep the name.
 AWS::Scheduler::ScheduleGroup	provisioner
+AWS::SecretsManager::ResourcePolicy	engine
 AWS::SecretsManager::Secret	unchecked:not read yet
 AWS::SecretsManager::SecretTargetAttachment	unchecked:not read yet
 AWS::ServiceDiscovery::HttpNamespace	engine

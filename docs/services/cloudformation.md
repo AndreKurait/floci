@@ -234,6 +234,26 @@ overwrite one it did not make. The pages mark `PolicyDocument` as optional; Floc
 IAM's `Put*Policy` requires one. AWS says only that `Ref` returns the resource name. Floci returns
 `<PolicyName>|<principal>`, the two properties that identify the resource in its schema.
 
+## Resource policy types
+
+These types put one resource policy on a resource the stack need not own:
+
+| Type | Policy of | `Ref` |
+|---|---|---|
+| [`AWS::SecretsManager::ResourcePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-secretsmanager-resourcepolicy.html) | the secret `SecretId` names, by ARN or name | the secret's ARN |
+| [`AWS::SQS::QueueInlinePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sqs-queueinlinepolicy.html) | `Queue` | the queue URL |
+| [`AWS::SNS::TopicInlinePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sns-topicinlinepolicy.html) | `TopicArn` | the topic ARN |
+| [`AWS::Kinesis::ResourcePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-resourcepolicy.html) | the stream or consumer `ResourceArn` | that ARN |
+| [`AWS::Logs::ResourcePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-logs-resourcepolicy.html) | the account and Region, under `PolicyName` | the name |
+
+A new document updates in place, and a failed update puts the earlier one back. Another resource or name replaces the
+policy: it is put there, and the old one is deleted once the update commits. A deleted topic policy leaves the policy of
+a new topic. A secret's `BlockPublicPolicy` refuses a document as `PutResourcePolicy` does.
+
+AWS says a secret's policy must be removed before a stack attaches one. Floci fails such a create with `AlreadyExists`
+for each of these types, so a stack does not overwrite a policy it did not make; a topic that has the policy of a new
+topic counts as one without.
+
 ## IAM role tags
 
 `AWS::IAM::Role` attaches the template's `Tags` to the role on creation and
@@ -323,9 +343,10 @@ CloudFormation acts on a stack's resources with the stack's
 [service role](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-iam-servicerole.html) or, without
 one, with the permissions of the operation's caller, session policies and permissions boundary included, and so
 [needs permission for the services the template describes](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html).
-With IAM enforcement on, Floci checks this for the `AWS::IAM::*` types and `AWS::EKS::AccessEntry`, which says who may
-use a cluster. Each write of such a resource needs what the same request to IAM or EKS needs, on the ARN of the role,
-user, group, policy, instance profile, cluster or access entry and with the condition keys of the request
+With IAM enforcement on, Floci checks this for the `AWS::IAM::*` types, `AWS::EKS::AccessEntry`, which says who may
+use a cluster, and the [resource policy types](#resource-policy-types). Each write of such a resource needs what the
+same request to its service needs, on the ARN of the role, user, group, policy, instance profile, cluster, access
+entry, secret, queue, topic or stream and with the condition keys of the request
 (`iam:PermissionsBoundary`, `iam:PolicyARN`, `eks:policyArn`, `aws:RequestTag/<key>`):
 
 | Type | Create | Update, for what it changes | Delete |
@@ -341,6 +362,11 @@ user, group, policy, instance profile, cluster or access entry and with the cond
 | `AWS::IAM::AccessKey` | `iam:CreateAccessKey`, `iam:UpdateAccessKey` (an inactive key) | `iam:UpdateAccessKey` | `iam:DeleteAccessKey` |
 | `AWS::IAM::ServiceLinkedRole` | `iam:CreateServiceLinkedRole` | `iam:UpdateRole` | `iam:DeleteServiceLinkedRole` |
 | `AWS::EKS::AccessEntry` | `eks:CreateAccessEntry`, with `iam:PassRole` for a node type's role, `eks:TagResource`, `eks:AssociateAccessPolicy` | `eks:UpdateAccessEntry`, `eks:AssociateAccessPolicy`, `eks:DisassociateAccessPolicy`, `eks:TagResource`, `eks:UntagResource` | `eks:DeleteAccessEntry` |
+| `AWS::SecretsManager::ResourcePolicy` | `secretsmanager:PutResourcePolicy` | the same | `secretsmanager:DeleteResourcePolicy` |
+| `AWS::SQS::QueueInlinePolicy` | `sqs:SetQueueAttributes` | the same | the same |
+| `AWS::SNS::TopicInlinePolicy` | `sns:SetTopicAttributes` | the same | the same |
+| `AWS::Kinesis::ResourcePolicy` | `kinesis:PutResourcePolicy` | the same | `kinesis:DeleteResourcePolicy` |
+| `AWS::Logs::ResourcePolicy` | `logs:PutResourcePolicy` | the same | `logs:DeleteResourcePolicy` |
 
 - A refusal fails the resource with `AccessDenied` and the reason the direct request is given, and the stack rolls
   back. A refused delete ends in `DELETE_FAILED`, with the resource kept.
@@ -630,8 +656,8 @@ cross-resource references.
 | AppConfig | `Application`, `Environment` (`DeletionProtectionCheck` is accepted and not stored), `ConfigurationProfile` (`KmsKeyIdentifier`, `RetrievalRoleArn`, `Validators` and `DeletionProtectionCheck` are accepted and not stored), `DeploymentStrategy` (`ReplicateTo: SSM_DOCUMENT` writes no SSM document), `Deployment` (`Ref` and public physical IDs return the deployment number as a string; waits through rollout and bake; deletion reverts when eligible; KMS, dynamic extensions and tags are rejected; respects `floci.services.appconfig.enabled`), `HostedConfigurationVersion` (`Ref` returns the version number as a string; `LatestVersionNumber` and `VersionLabel` are replacement properties). `Ref` returns the AppConfig ID, or the hosted version number. See [AppConfig](appconfig.md#cloudformation) for updates and replacement. |
 | S3 | `Bucket`, `BucketPolicy` (document stored on the bucket; S3 does not evaluate it) |
 | S3 Vectors | `VectorBucket`, `Index` |
-| SQS | `Queue`, `QueuePolicy` (applies policies to queues; reconciles targets on update, restores policies on rollback, and detaches on delete) |
-| SNS | `Topic`, `Subscription` (`Region` is the Region of the topic, and the stack's own when it is left out), `TopicPolicy` |
+| SQS | `Queue`, `QueuePolicy` (applies policies to queues; reconciles targets on update, restores policies on rollback, and detaches on delete), `QueueInlinePolicy` |
+| SNS | `Topic`, `Subscription` (`Region` is the Region of the topic, and the stack's own when it is left out), `TopicPolicy`, `TopicInlinePolicy` |
 | SES | `ConfigurationSet` (Ref returns the set name; `Tags` and every option property are applied on create and updated in place, a dropped option goes back to its default and only the tag keys the stack declared are removed; `SuppressionOptions.ValidationOptions` is accepted and not stored), `ConfigurationSetEventDestination`, `EmailIdentity` (BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS's region- and identity-specific zone assignment), `ReceiptRule` (stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery) |
 | DynamoDB | `Table` (`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one; `TimeToLiveSpecification`, `PointInTimeRecoverySpecification` (recovery on or off with its `RecoveryPeriodInDays`, turned off when an update removes the block), `DeletionProtectionEnabled` and `KinesisStreamSpecification` applied on create and update; failed updates restore prior settings; deletion fails while protection is enabled; rename an enabled TTL attribute by disabling it in one update and enabling the new attribute in a later one; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded; `GlobalSecondaryIndexes` (an update creates or deletes one index, as on AWS), `BillingMode`, `SSESpecification`, `TableClass`, `OnDemandThroughput` and `ContributorInsightsSpecification` applied on create and update; changed keys, local secondary indexes or attribute types replace the table; the DynamoDB Local backend keeps no encryption setting; a `StreamSpecification` `ResourcePolicy` applied to the table's stream on create and update, and detached when an update removes it; a stream switched off keeps its policy, as on AWS; `ImportSourceSpecification` creates the table with the items of the S3 objects it names (see [A DynamoDB table imported from S3](#a-dynamodb-table-imported-from-s3)); `VectorIndexes` applied on create and update (see [Vector indexes of a DynamoDB table](#vector-indexes-of-a-dynamodb-table))), `GlobalTable` (`GlobalSecondaryIndexes`, `BillingMode` and `SSESpecification` applied on create and update, the last with the AWS managed key; the throughput settings and the settings of the replica in the stack's Region applied on create and update (see [Settings of a DynamoDB global table](#settings-of-a-dynamodb-global-table)); `MultiRegionConsistency` and `GlobalTableWitnesses` applied on create and update; `VectorIndexes` applied on create and update (see [Vector indexes of a DynamoDB table](#vector-indexes-of-a-dynamodb-table)); an update with changed keys, local secondary indexes or attribute types fails; a replica's own `SSESpecification` is not read; the `ResourcePolicy` of the replica in the stack's Region applied on create and update, and detached when an update removes it, and that replica's `ReplicaStreamSpecification` `ResourcePolicy` applied to the table's stream the same way; another Region's replica policies are not attached, which a stack event says) |
 | Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; mappings to Kafka, Amazon MQ and Amazon DocumentDB are kept but not polled), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `ResourcePolicy` (full function, version and alias ARNs only, as Lambda takes them; overwrites the target's existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))), `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
@@ -641,7 +667,7 @@ cross-resource references.
 | IAM Identity Center | `Instance` |
 | SSM | `Association` (Backing configuration, references, updates, rollback and deletion; State Manager runs it as one `CreateAssociation` makes, see [State Manager associations](ssm.md#state-manager-associations)), `Document` (JSON content, version selection, replacement and rollback; see SSM documents for unsupported properties), `Parameter`, `PatchBaseline` (backed by SSM configuration, tags and patch-group bindings; OperatingSystem changes replace the baseline; DefaultBaseline only registers a default; does not execute patches on managed nodes), `ResourceDataSync` (owns SSM inventory delivery configuration with legacy or nested S3 destinations; destination changes require replacement; checks SSM admission status; does not collect guest inventory) |
 | KMS | `Key` (created with `Description`, `KeyPolicy`, `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`; updated in place for `Description`, `KeyPolicy`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`, keeping tags added outside the stack; a template that drops `Description`, `Enabled` or `EnableKeyRotation` clears the description, enables the key and turns rotation off, a dropped `RotationPeriodInDays` goes back to 365 days, a dropped `KeyPolicy` restores the account default, and one the stack never declared keeps the value set outside it; a rotation change on a key that stays disabled fails, as AWS raises `DisabledException`; a change to `KeySpec`, `KeyUsage`, `Origin` or `MultiRegion` fails the update, as on AWS, and the stack rolls back; a key that leaves its stack is scheduled for deletion after `PendingWindowInDays`, 30 days without one), `Alias` |
-| Secrets Manager | `Secret`, `SecretTargetAttachment` |
+| Secrets Manager | `Secret`, `ResourcePolicy`, `SecretTargetAttachment` |
 | ECR | `Repository` |
 | ECS | `Cluster`, `TaskDefinition`, `Service`, `CapacityProvider`, `ClusterCapacityProviderAssociations` |
 | EFS | `FileSystem` (metadata only, there is no NFS data plane), `MountTarget` (`SecurityGroups` update in place, every other property replaces), `AccessPoint` (`AccessPointTags` update in place, every other property replaces) |
@@ -681,12 +707,12 @@ cross-resource references.
 | Backup | `BackupVault` |
 | GuardDuty | `MalwareProtectionPlan` (management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected) |
 | Pipes | `Pipe` |
-| Kinesis | `Stream` (an update that drops `RetentionPeriodHours` sets it back to the [default](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-stream.html) of 24, and one that drops `MaxRecordSizeInKiB` to the [default](https://docs.aws.amazon.com/streams/latest/dev/large-records.html) of 1 MiB; it turns off the `DesiredShardLevelMetrics` it drops; one that drops `RecordDistributionStrategy` sets it back to the [default](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-stream.html) of `USER_PARTITION_KEY`, and a dropped `WarmThroughputMiBps` stays) |
+| Kinesis | `ResourcePolicy`, `Stream` (an update that drops `RetentionPeriodHours` sets it back to the [default](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-stream.html) of 24, and one that drops `MaxRecordSizeInKiB` to the [default](https://docs.aws.amazon.com/streams/latest/dev/large-records.html) of 1 MiB; it turns off the `DesiredShardLevelMetrics` it drops; one that drops `RecordDistributionStrategy` sets it back to the [default](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-stream.html) of `USER_PARTITION_KEY`, and a dropped `WarmThroughputMiBps` stays) |
 | Kinesis Data Firehose | `DeliveryStream` (`DeliveryStreamName`, `DeliveryStreamType`, `Tags`, `DeliveryStreamEncryptionConfigurationInput`, `KinesisStreamSourceConfiguration` and one S3, HTTP endpoint or Redshift destination are applied; the destinations and sources Floci does not have are ignored. An update that changes the type or the Kinesis source replaces the stream, and a destination member the template drops keeps its stored value, both as on AWS) |
 | IoT Core | `Authorizer`, `DomainConfiguration` (`ServerCertificates` resolves to a JSON string), `Policy` (deleted after detaching it from its principals; on AWS the delete fails with `DeleteConflictException` while the policy is attached), `Thing`, `TopicRule` |
 | CloudFront | `CachePolicy`, `ConnectionGroup`, `Distribution`, `DistributionTenant`, `Function` (`KeyValueStoreAssociations` is ignored), `KeyGroup`, `OriginAccessControl`, `OriginRequestPolicy`, `PublicKey`, `ResponseHeadersPolicy` |
 | CloudWatch | `Alarm`, `CompositeAlarm`, `Dashboard`, `InsightRule`, `OTelEnrichment` (one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back), `ResourceMetricsConfiguration` (Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back). Composite alarms have backing definitions with name Ref and Arn GetAtt, rollback, and replacement cleanup. Composite actions are stored only; suppression properties are rejected. |
-| CloudWatch Logs | `LogGroup`, `LogStream`, `MetricFilter`, `SubscriptionFilter` |
+| CloudWatch Logs | `LogGroup`, `LogStream`, `MetricFilter`, `ResourcePolicy`, `SubscriptionFilter` |
 | CloudWatch Observability Admin | `TelemetryEnrichment` (Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region) |
 | WAFv2 | `IPSet`, `LoggingConfiguration`, `WebACL`, `WebACLAssociation` |
 | Config | `ConfigRule` |
