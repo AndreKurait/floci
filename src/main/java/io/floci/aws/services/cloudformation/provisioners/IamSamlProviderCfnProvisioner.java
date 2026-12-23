@@ -1,9 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.SAMLProviderService;
@@ -21,7 +21,8 @@ import java.util.Set;
 
 /**
  * Provisions {@code AWS::IAM::SAMLProvider}, whose metadata says whose assertions a role that trusts it takes: each
- * request needs the permission it needs when it is made directly. {@code Ref} and {@code Arn} are the provider's ARN.
+ * request needs the permission it needs when it is made directly, and finds only a provider of the caller's account.
+ * {@code Ref} and {@code Arn} are the provider's ARN.
  */
 @ApplicationScoped
 public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
@@ -34,11 +35,14 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
 
     private final SAMLProviderService providers;
     private final CfnResourceAccess access;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public IamSamlProviderCfnProvisioner(SAMLProviderService providers, CfnResourceAccess access) {
+    public IamSamlProviderCfnProvisioner(SAMLProviderService providers, CfnResourceAccess access,
+                                         RegionResolver regionResolver) {
         this.providers = providers;
         this.access = access;
+        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -86,7 +90,7 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         if (!tags.isEmpty()) {
             CfnIam.putCheckedTags("TagSAMLProvider", CfnIam.form("SAMLProviderArn", arn), tags);
         }
-        SAMLProvider held = providers.getForAccount(accountOf(arn), arn);
+        SAMLProvider held = providers.getForAccount(ctx.accountId(), arn);
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode().put("metadata", held.getMetadataDocument());
         CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), held.getTags());
@@ -105,7 +109,7 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
     /** Gives the provider these tags and this metadata, null for the metadata it has. */
     private SAMLProvider settle(String arn, String metadata, Collection<String> managedTags,
                                 Map<String, String> tags) {
-        String account = accountOf(arn);
+        String account = regionResolver.getAccountId();
         SAMLProvider held = providers.getForAccount(account, arn);
         CfnRollback.reconcileTags(held.getTags(), managedTags, tags, keys -> untag(account, arn, keys),
                 changed -> tag(account, arn, changed));
@@ -139,16 +143,13 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static String accountOf(String arn) {
-        return AwsArnUtils.parse(arn).accountId();
-    }
-
     @Override
     public void delete(String resourceType, String physicalId, String region) {
+        String account = regionResolver.getAccountId();
         CfnDeletes.safeDelete("SAML provider", physicalId, () -> {
-            providers.getForAccount(accountOf(physicalId), physicalId);
+            providers.getForAccount(account, physicalId);
             access.requireIam("iam:DeleteSAMLProvider", CfnIam.form("SAMLProviderArn", physicalId));
-            providers.delete(accountOf(physicalId), physicalId);
+            providers.delete(account, physicalId);
         }, "NoSuchEntity");
     }
 

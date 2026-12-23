@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -46,7 +47,7 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
     private final LambdaCodeSigningConfigService configs = mock(LambdaCodeSigningConfigService.class);
     private final LambdaService lambda = mock(LambdaService.class);
     private final LambdaCodeSigningConfigCfnProvisioner provisioner =
-            new LambdaCodeSigningConfigCfnProvisioner(configs, lambda);
+            new LambdaCodeSigningConfigCfnProvisioner(configs, lambda, new RegionResolver(REGION, ACCOUNT));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     LambdaCodeSigningConfigCfnProvisionerTest() {
@@ -338,14 +339,14 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
     }
 
     @Test
-    void deleteLooksTheConfigUpInTheArnsOwnAccount() {
+    void deleteLooksAConfigOfAnotherAccountUpInTheCallersOwn() {
         String foreign = "arn:aws:lambda:eu-west-1:111111111111:code-signing-config:csc-0123456789abcdef0";
         doThrow(new AwsException("ResourceNotFoundException", "not found", 404))
-                .when(lambda).deleteCodeSigningConfig(REGION, "111111111111", foreign);
+                .when(lambda).deleteCodeSigningConfig(REGION, ACCOUNT, foreign);
 
         provisioner.delete("AWS::Lambda::CodeSigningConfig", foreign, REGION);
 
-        verify(lambda).deleteCodeSigningConfig(REGION, "111111111111", foreign);
+        verify(lambda).deleteCodeSigningConfig(REGION, ACCOUNT, foreign);
     }
 
     @Test

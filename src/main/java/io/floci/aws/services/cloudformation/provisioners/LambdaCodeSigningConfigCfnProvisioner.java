@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaCodeSigningConfigService;
 import io.floci.aws.services.lambda.LambdaService;
@@ -32,11 +33,14 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
 
     private final LambdaCodeSigningConfigService configs;
     private final LambdaService lambdaService;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public LambdaCodeSigningConfigCfnProvisioner(LambdaCodeSigningConfigService configs, LambdaService lambdaService) {
+    public LambdaCodeSigningConfigCfnProvisioner(LambdaCodeSigningConfigService configs, LambdaService lambdaService,
+                                                 RegionResolver regionResolver) {
         this.configs = configs;
         this.lambdaService = lambdaService;
+        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -147,7 +151,7 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
         if (!AwsArnUtils.isArn(physicalId)) {
             return;
         }
-        String accountId = AwsArnUtils.parse(physicalId).accountId();
+        String accountId = regionResolver.getAccountId();
         CfnDeletes.safeDelete("Lambda code signing config", physicalId,
                 () -> lambdaService.deleteCodeSigningConfig(region, accountId, physicalId),
                 "ResourceNotFoundException");

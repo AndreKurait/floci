@@ -657,7 +657,7 @@ final class CfnProvisionerFixture {
                         ssoAdminService == null ? mock(SsoAdminService.class) : ssoAdminService));
                 discovered.add(new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamSamlProviderCfnProvisioner(mock(SAMLProviderService.class),
-                        CfnResourceAccesses.unchecked()));
+                        CfnResourceAccesses.unchecked(), new RegionResolver("us-east-1", "000000000000")));
                 discovered.add(new IamServerCertificateCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService),
                         mock()));
             }
@@ -733,7 +733,7 @@ final class CfnProvisionerFixture {
                         mock(CfnOperationCaller.class)));
                 if (lambdaCodeSigningConfigService != null) {
                     discovered.add(new LambdaCodeSigningConfigCfnProvisioner(lambdaCodeSigningConfigService,
-                            lambdaService));
+                            lambdaService, new RegionResolver("us-east-1", "000000000000")));
                 }
             }
             if (flowLogService != null) {
