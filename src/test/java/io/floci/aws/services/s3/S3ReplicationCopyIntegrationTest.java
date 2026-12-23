@@ -146,6 +146,8 @@ class S3ReplicationCopyIntegrationTest {
         replicate(source, rule(1, ALL + ON, target, ""), rule(2, ALL + OFF, without, ""));
 
         String version = put("a", null);
+        // A version that is deleted before its copy is made is never copied.
+        assertEquals("COMPLETED", settled(s3, source, "a").replicationStatusAsString());
         String marker = s3.deleteObject(request -> request.bucket(source).key("a")).versionId();
         s3.deleteObject(request -> request.bucket(source).key("a").versionId(version));
         put("a", null);
