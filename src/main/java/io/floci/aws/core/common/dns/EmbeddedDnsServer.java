@@ -1124,7 +1124,7 @@ public class EmbeddedDnsServer {
      * comes before a public zone's answer, whichever order CDI lists the sources in, and a name only
      * a public zone answers is answered as the emulator's own name, whatever the zone holds there,
      * as AWS answers its own endpoint names whatever public zone an account names like them, except
-     * an alias or CNAME at a name under an AWS suffix that is no AWS endpoint's. The
+     * at a name under an AWS suffix that is no AWS endpoint's, where the zone answers. The
      * zone keeps the answer to other query types, and to a packet with a shape it refuses on its
      * own: more than one question, a class other than IN, or a non-standard opcode or flag.
      */
@@ -1208,13 +1208,14 @@ public class EmbeddedDnsServer {
 
     /**
      * Whether Floci's own address answers for {@code name}, which lies under one of its suffixes, instead of what a
-     * public zone holds there. AWS answers its own endpoint names whatever public zone an account names like them. The
+     * public zone answers there. AWS answers its own endpoint names whatever public zone an account names like them. The
      * names AWS services give their customers' resources in zones of their own lie under an AWS suffix too without
-     * being an endpoint's: the target of such a name's alias or CNAME serves it.
+     * being an endpoint's: there the zone decides, also when it holds no such name. What it refuses to answer, such as
+     * an alias to a target that Floci does not serve, stays Floci's.
      */
     private static boolean yieldsToEmulator(String name, DnsAnswer stored) {
-        return stored.isPublicAuthorityAnswer()
-                && !(stored.aliased() && AwsEndpointSpoofing.isHostedZoneName(name.toLowerCase(Locale.ROOT)));
+        return stored.isPublicAuthorityAnswer() && (stored.responseCode() == DnsAnswer.REFUSED
+                || !AwsEndpointSpoofing.isHostedZoneName(name.toLowerCase(Locale.ROOT)));
     }
 
     private boolean hasAuthoritativeSuffix(String name) {

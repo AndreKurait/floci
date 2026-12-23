@@ -33,8 +33,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * AWS endpoint spoofing answers every name under an AWS suffix with Floci. An alias or CNAME that a public hosted zone
- * holds there leads to its load balancer all the same, as in any other zone, unless an AWS endpoint has the name.
+ * AWS endpoint spoofing answers every name under an AWS suffix with Floci. A public hosted zone there answers for its
+ * names all the same, as any other zone does, unless an AWS endpoint has the name.
  */
 class AliasUnderAwsSuffixDnsTest {
     private static final String ACCOUNT = "111111111111";
@@ -131,20 +131,36 @@ class AliasUnderAwsSuffixDnsTest {
         }
     }
 
+    /** A plain address, weighted or not, is the zone's answer, and so is a name that it does not hold. */
     @Test
-    void everyOtherNameUnderAnAwsSuffixKeepsFlocisAnswer() {
-        put(zone, record("alias." + ZONE, "A", BALANCER));
-        put(zone, record("gone." + ZONE, "A", "alb-3.us-east-1.elb.amazonaws.com"));
-        ResourceRecordSet plain = new ResourceRecordSet();
-        plain.setName("plain." + ZONE);
-        plain.setType("A");
-        plain.setTtl(60L);
-        plain.setRecords(List.of(new ResourceRecord("192.0.2.50")));
-        put(zone, plain);
-        String endpoint = "sts.us-east-1.amazonaws.com";
-        put(zone("us-east-1.amazonaws.com"), record(endpoint, "A", BALANCER));
+    void aZoneUnderAnAwsSuffixAnswersItsPlainAddressesAndDeniesWhatItDoesNotHold() {
+        put(zone, plain("plain." + ZONE, "192.0.2.50"));
+        ResourceRecordSet weighted = plain("weighted." + ZONE, "192.0.2.51");
+        weighted.setSetIdentifier("0");
+        weighted.setWeight(1L);
+        put(zone, weighted);
+        for (String client : List.of(CLIENT, OUTSIDE)) {
+            assertEquals(List.of("192.0.2.50"), addresses("plain." + ZONE, client), client);
+            assertEquals(List.of("192.0.2.51"), addresses("weighted." + ZONE, client), client);
+            DnsAnswer missing = dns.planQuery("missing." + ZONE, client, FLOCI, 1).answer().orElseThrow();
+            assertEquals(3, missing.responseCode(), client);
+            assertEquals(ZONE + ".", missing.authority().name(), client);
+            assertEquals(List.of(), addresses(ZONE, client), "the zone's own name has no address");
+        }
+        assertEquals(List.of("192.0.2.50"), dns.resolveOwnedName("plain." + ZONE, 1, FLOCI, VPC).orElseThrow().addresses());
+        put(zone, record("missing." + ZONE, "A", BALANCER));
+        assertEquals(List.of(ALB), addresses("missing." + ZONE, CLIENT), "once the zone holds it");
+    }
 
-        for (String name : List.of("missing." + ZONE, "gone." + ZONE, "plain." + ZONE, ZONE, endpoint)) {
+    @Test
+    void aNameThatItsZoneCannotAnswerAndAnEndpointsKeepFlocisAnswer() {
+        put(zone, record("gone." + ZONE, "A", "alb-3.us-east-1.elb.amazonaws.com"));
+        String endpoint = "sts.us-east-1.amazonaws.com";
+        String regional = zone("us-east-1.amazonaws.com");
+        put(regional, record(endpoint, "A", BALANCER));
+        put(regional, plain("sqs.us-east-1.amazonaws.com", "192.0.2.52"));
+
+        for (String name : List.of("gone." + ZONE, endpoint, "sqs.us-east-1.amazonaws.com", "sns.us-east-1.amazonaws.com")) {
             assertEquals(List.of(API), addresses(name, CLIENT), name);
             assertEquals(List.of(FLOCI), addresses(name, OUTSIDE), name);
             assertEquals(List.of(API), dns.resolveOwnedName(name, 1, FLOCI, VPC).orElseThrow().addresses(), name);
@@ -165,6 +181,15 @@ class AliasUnderAwsSuffixDnsTest {
 
     private void put(String zoneId, ResourceRecordSet record) {
         route53.changeResourceRecordSets(zoneId, List.of(Map.of("action", "UPSERT", "rrs", record)), null);
+    }
+
+    private static ResourceRecordSet plain(String name, String address) {
+        ResourceRecordSet record = new ResourceRecordSet();
+        record.setName(name);
+        record.setType("A");
+        record.setTtl(60L);
+        record.setRecords(List.of(new ResourceRecord(address)));
+        return record;
     }
 
     private static ResourceRecordSet record(String name, String type, String balancer) {

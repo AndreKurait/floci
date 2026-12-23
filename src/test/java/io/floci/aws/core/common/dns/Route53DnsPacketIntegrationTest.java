@@ -388,8 +388,9 @@ class Route53DnsPacketIntegrationTest {
     @CsvSource({"NONE, false", "OTHER, false", "ASSOCIATED, false", "NONE, true"})
     void publicCnameTargetUsesManagedSuffixPrecedenceAcrossTheWire(String originKind, boolean externalApiPeer)
             throws Exception {
-        String suffix = uniqueName() + ".amazonaws.com";
-        String target = "target." + suffix;
+        // An AWS endpoint's name, which no public zone takes from Floci.
+        String suffix = uniqueName() + ".execute-api.us-east-1.amazonaws.com";
+        String target = suffix;
         String publicZone = createZone(suffix);
         change(publicZone, "CREATE", record(target, "A", 17, "203.0.113.17"));
         String privateZone = route53.createHostedZone(suffix + ".", UUID.randomUUID().toString(), "private",
@@ -747,7 +748,7 @@ class Route53DnsPacketIntegrationTest {
     /**
      * With RDS endpoints in their VPC and AWS endpoint spoofing on, an instance's endpoint name answers as RDS serves
      * it, whatever a public zone holds at that name and whichever order the two sources are listed in. A name of the
-     * same zone that RDS does not own gets Floci's address, as every other name under the suffix does.
+     * same zone that RDS does not own is the zone's to answer.
      */
     @Test
     void anRdsEndpointServedInItsVpcAnswersAsRdsServesItWhateverAPublicZoneHoldsAtItsName() throws Exception {
@@ -770,8 +771,8 @@ class Route53DnsPacketIntegrationTest {
             assertPrivateHeader(running, 0, 1);
             DnsTestQuery.assertAddress(running, "10.0.1.20", endpoint);
             byte[] other = queryWithSources(DnsTestQuery.query(neighbour, 1, 0x1234), sources, List.of());
-            assertPrivateHeader(other, 0, 1);
-            DnsTestQuery.assertAddress(other, "127.0.0.1", neighbour);
+            assertHeader(other, 0, true, 1, 0);
+            DnsTestQuery.assertAddress(other, "192.0.2.11", neighbour);
         }
         when(endpointAddresses.addressOf(endpoint)).thenReturn(Optional.empty());
         for (List<DnsRecordSource> sources : orders) {

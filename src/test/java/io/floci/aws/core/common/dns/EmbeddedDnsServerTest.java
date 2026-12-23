@@ -586,8 +586,7 @@ class EmbeddedDnsServerTest {
                 assertEquals(own, dns.resolveOwnedName(endpoint, 1, MY_IP, null).orElseThrow(), what);
                 assertEquals(DnsAnswer.noData(), dns.planQuery(endpoint, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
                 assertEquals(zoneText, dns.planQuery(endpoint, CLIENT, MY_IP, 16).answer().orElseThrow(), what);
-                assertEquals(List.of(MY_IP),
-                        dns.planQuery("db2." + zoneName, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), what);
+                assertEquals(zoneAddress, dns.planQuery("db2." + zoneName, CLIENT, MY_IP, 1).answer().orElseThrow(), what);
             }
         }
     }
@@ -615,18 +614,19 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
-    void planQuery_answersAnAliasUnderAnAwsSuffixWithItsTargetUnlessTheNameIsAnAwsEndpoints() {
+    void planQuery_answersANameUnderAnAwsSuffixAsItsPublicZoneDoesUnlessTheNameIsAnAwsEndpoints() {
         String zoneName = "eu-west-1.example.amazonaws.com";
-        DnsAnswer plain = fromZone(zoneName, answer("198.51.100.1", "198.51.100.2"));
-        DnsAnswer alias = plain.viaAlias();
-        for (DnsAnswer held : List.of(alias, plain)) {
+        DnsAnswer noIpv6 = fromZone(zoneName, DnsAnswer.noData());
+        for (DnsAnswer held : List.of(fromZone(zoneName, answer("198.51.100.1", "198.51.100.2")), noIpv6,
+                fromZone(zoneName, DnsAnswer.nxDomain()), DnsAnswer.refused())) {
             EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("amazonaws.com"), List.of(publicZone(
-                    (name, type) -> type == 1 ? held : fromZone(zoneName, DnsAnswer.noData()))));
+                    (name, type) -> type == 1 ? held : noIpv6)));
+            // A zone that cannot answer the name does not take it from Floci.
+            DnsAnswer expected = held.responseCode() == DnsAnswer.REFUSED ? answer(MY_IP) : held;
             for (String name : List.of("app." + zoneName, "App.EU-West-1.Example.AmazonAWS.com")) {
-                List<String> expected = held.aliased() ? alias.addresses() : List.of(MY_IP);
-                assertEquals(expected, dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), name);
-                assertEquals(expected, dns.resolveOwnedName(name, 1, MY_IP, null).orElseThrow().addresses(), name);
-                assertEquals(DnsAnswer.noData(), dns.planQuery(name, CLIENT, MY_IP, 28).answer().orElseThrow(), name);
+                assertEquals(expected, dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow(), name);
+                assertEquals(expected, dns.resolveOwnedName(name, 1, MY_IP, null).orElseThrow(), name);
+                assertEquals(noIpv6, dns.planQuery(name, CLIENT, MY_IP, 28).answer().orElseThrow(), name);
             }
             for (String name : List.of("sts.eu-west-1.amazonaws.com", "bucket.s3.eu-west-1.amazonaws.com")) {
                 assertEquals(List.of(MY_IP),
