@@ -1,0 +1,19 @@
+name: Trial image
+
+# An image of a branch before it is merged, to be used by its digest. No tag that anything follows moves.
+on:
+  push:
+    branches: ["trial/**"]
+
+permissions: {}
+
+jobs:
+  build:
+    if: github.repository == 'AndreKurait/floci'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-images.yml
+    with:
+      source-ref: ${{ github.sha }}
+      image: ghcr.io/andrekurait/floci
