@@ -748,6 +748,27 @@ class ContainerLauncherTest {
         assertTrue(endpoint.getValue().startsWith(tls ? "https://" : "http://"), endpoint.getValue());
     }
 
+    /** In a protected VPC namespace Floci's own address is out of reach, so the relay calls AppConfig as the function does. */
+    @ParameterizedTest
+    @CsvSource({"10.0.0.2, https://appconfigdata.us-east-1.amazonaws.com", ", https://"})
+    void inAVpcTheAppConfigAgentRelayCallsTheAwsNameWhenFlociResolvesIt(String resolver, String expected) {
+        when(config.tls().enabled()).thenReturn(true);
+        lenient().when(config.network().vpcRouting().enabled()).thenReturn(true);
+        lenient().when(config.network().vpcRouting().publicAwsApi()).thenReturn(true);
+        LambdaVpcNetworkManager.Attachment network = protectedNetwork(resolver);
+        LambdaFunction function = imageFunction();
+        function.setLayers(List.of("arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356"));
+        AppConfigAgentRelay relays = mock(AppConfigAgentRelay.class);
+        launcher.appConfigAgentRelay = relays;
+
+        launcher.launch(function);
+
+        ArgumentCaptor<String> endpoint = ArgumentCaptor.forClass(String.class);
+        verify(relays).start(eq("container-123"), eq(network.helperId()), any(), any(), any(), any(), endpoint.capture(), any());
+        assertTrue(endpoint.getValue().startsWith(expected), endpoint.getValue());
+        assertEquals(resolver != null, endpoint.getValue().contains("amazonaws.com"), endpoint.getValue());
+    }
+
     @Test
     void failedOutputReadinessCancelsThePrearmedWatcherWithoutStarting() throws Exception {
         when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any()))
