@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.MetricS
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -18,6 +19,7 @@ import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.ToDoubleFunction;
 import java.util.regex.Pattern;
+import java.util.stream.DoubleStream;
 
 /** A bounded arithmetic plan shared by metric queries and alarm evaluation. */
 final class MetricMath {
@@ -66,6 +68,9 @@ final class MetricMath {
             Shape shape = shape(id, new HashSet<>());
             if (shape.period() == null) {
                 throw invalid("The result of query " + id + " must be a time series.");
+            }
+            if (shape.array() && queries.get(id).returnData()) {
+                throw invalid("The returned result of query " + id + " must currently be a single time series.");
             }
             Integer requested = queries.get(id).period();
             if (requested != null && !requested.equals(shape.period())) {
@@ -119,7 +124,7 @@ final class MetricMath {
             throw invalid("Metric queries contain a cycle at " + id);
         }
         Shape result = query.metricStat() == null
-                ? nodeShape(expressions.get(id), visiting) : new Shape(query.metricStat().period(), 1);
+                ? nodeShape(expressions.get(id), visiting) : new Shape(query.metricStat().period(), 1, false);
         visiting.remove(id);
         shapes.put(id, result);
         return result;
@@ -144,7 +149,8 @@ final class MetricMath {
         return query.metricStat();
     }
 
-    private record Shape(Integer period, int depth) {
+    /** What an expression yields: a scalar, which has no period, a time series, or an array of time series. */
+    private record Shape(Integer period, int depth, boolean array) {
         Shape {
             if (depth > MAX_DEPTH) {
                 throw invalid("Metric expression nesting exceeds the supported depth.");
@@ -155,17 +161,26 @@ final class MetricMath {
             if (period != null && other.period != null && !period.equals(other.period)) {
                 throw invalid("Arithmetic currently requires matching metric periods.");
             }
-            return new Shape(period == null ? other.period : period, Math.max(depth, other.depth) + 1);
+            if (array && other.array) {
+                throw invalid("Arithmetic takes at most one array of time series.");
+            }
+            return new Shape(period == null ? other.period : period, Math.max(depth, other.depth) + 1,
+                    array || other.array);
         }
     }
 
-    private record Value(Double scalar, Map<Instant, Double> samples) {
+    /** A scalar, a time series, or an array, which has at least one time series. */
+    private record Value(Double scalar, Map<Instant, Double> samples, List<Value> array) {
         static Value scalar(double value) {
-            return new Value(value, Map.of());
+            return new Value(value, Map.of(), List.of());
         }
 
         static Value series(Map<Instant, Double> samples) {
-            return new Value(null, Map.copyOf(samples));
+            return new Value(null, Map.copyOf(samples), List.of());
+        }
+
+        static Value array(List<Value> series) {
+            return new Value(null, Map.of(), List.copyOf(series));
         }
 
         double at(Instant time) {
@@ -173,6 +188,12 @@ final class MetricMath {
         }
 
         Value combine(char operator, Value other) {
+            if (!array.isEmpty()) {
+                return array(array.stream().map(series -> series.combine(operator, other)).toList());
+            }
+            if (!other.array.isEmpty()) {
+                return array(other.array.stream().map(series -> combine(operator, series)).toList());
+            }
             if (scalar != null && other.scalar != null) {
                 return scalar(calculate(operator, scalar, other.scalar));
             }
@@ -208,7 +229,7 @@ final class MetricMath {
     private record Constant(double value) implements Node {
         @Override
         public Shape shape(MetricMath plan, Set<String> visiting) {
-            return new Shape(null, 1);
+            return new Shape(null, 1, false);
         }
 
         @Override
@@ -221,7 +242,7 @@ final class MetricMath {
         @Override
         public Shape shape(MetricMath plan, Set<String> visiting) {
             Shape shape = plan.shape(id, visiting);
-            return new Shape(shape.period(), shape.depth() + 1);
+            return new Shape(shape.period(), shape.depth() + 1, shape.array());
         }
 
         @Override
@@ -248,9 +269,9 @@ final class MetricMath {
             MetricStat metric = plan.metric(id);
             if ("SERVICE_QUOTA".equals(name)) {
                 plan.quotaMetrics.add(id);
-                return new Shape(metric.period(), 1);
+                return new Shape(metric.period(), 1, false);
             }
-            return new Shape(null, 1);
+            return new Shape(null, 1, false);
         }
 
         @Override
@@ -260,14 +281,100 @@ final class MetricMath {
         }
     }
 
+    /** Time series in brackets. An array among them adds its own series. */
+    private record SeriesArray(List<Node> elements) implements Node {
+        @Override
+        public Shape shape(MetricMath plan, Set<String> visiting) {
+            Integer period = null;
+            int depth = 0;
+            for (Node element : elements) {
+                Shape shape = plan.nodeShape(element, visiting);
+                if (shape.period() == null) {
+                    throw invalid("An array in a metric expression takes time series only.");
+                }
+                if (period != null && !period.equals(shape.period())) {
+                    throw invalid("An array currently requires matching metric periods.");
+                }
+                period = shape.period();
+                depth = Math.max(depth, shape.depth());
+            }
+            return new Shape(period, depth + 1, true);
+        }
+
+        @Override
+        public Value evaluate(Evaluation evaluation) {
+            List<Value> series = new ArrayList<>();
+            for (Node element : elements) {
+                Value value = element.evaluate(evaluation);
+                if (value.array().isEmpty()) {
+                    series.add(value);
+                } else {
+                    series.addAll(value.array());
+                }
+            }
+            return evaluation.charge(Value.array(series));
+        }
+    }
+
+    private enum Statistic {
+        AVG, MAX, MIN, SUM;
+
+        /** Over {@code values}, of which {@code expected} would be there if none was missing. NaN when there is none. */
+        double of(Collection<Double> values, int expected) {
+            DoubleStream present = values.stream().mapToDouble(Double::doubleValue);
+            return switch (this) {
+                case AVG -> values.isEmpty() ? Double.NaN : present.sum() / expected;
+                case MAX -> present.max().orElse(Double.NaN);
+                case MIN -> present.min().orElse(Double.NaN);
+                case SUM -> values.isEmpty() ? Double.NaN : present.sum();
+            };
+        }
+    }
+
+    /**
+     * AVG, MAX, MIN or SUM: of one time series the scalar over all its data points, and of an array the time series over
+     * the values its series have for each data point. AVG takes a series without a value there as 0.
+     */
+    private record Aggregation(Statistic statistic, Node input) implements Node {
+        @Override
+        public Shape shape(MetricMath plan, Set<String> visiting) {
+            Shape shape = plan.nodeShape(input, visiting);
+            if (shape.period() == null) {
+                throw invalid(statistic + " requires a time series or an array of time series.");
+            }
+            return new Shape(shape.array() ? shape.period() : null, shape.depth() + 1, false);
+        }
+
+        @Override
+        public Value evaluate(Evaluation evaluation) {
+            Value value = input.evaluate(evaluation);
+            if (value.array().isEmpty()) {
+                return Value.scalar(statistic.of(value.samples().values(), value.samples().size()));
+            }
+            Map<Instant, List<Double>> present = new HashMap<>();
+            for (Value series : value.array()) {
+                series.samples().forEach((time, sample) ->
+                        present.computeIfAbsent(time, ignored -> new ArrayList<>()).add(sample));
+            }
+            Map<Instant, Double> result = new HashMap<>();
+            present.forEach((time, samples) -> {
+                double sample = statistic.of(samples, value.array().size());
+                if (Double.isFinite(sample)) {
+                    result.put(time, sample);
+                }
+            });
+            return evaluation.charge(Value.series(result));
+        }
+    }
+
     private enum FillMode { CONSTANT, REPEAT, LINEAR }
 
     private record Fill(Node series, FillMode mode, Node filler) implements Node {
         @Override
         public Shape shape(MetricMath plan, Set<String> visiting) {
             Shape shape = plan.nodeShape(series, visiting);
-            if (shape.period() == null) {
-                throw invalid("FILL requires a time series as its first argument.");
+            if (shape.period() == null || shape.array()) {
+                throw invalid("FILL requires a single time series as its first argument.");
             }
             int depth = shape.depth();
             if (filler != null) {
@@ -278,7 +385,7 @@ final class MetricMath {
                 depth = Math.max(depth, fillerShape.depth());
             }
             plan.fillPeriods.put(this, shape.period());
-            return new Shape(shape.period(), depth + 1);
+            return new Shape(shape.period(), depth + 1, false);
         }
 
         @Override
@@ -362,6 +469,9 @@ final class MetricMath {
         /** Counts every series an expression computes, so chained references cannot multiply the work. */
         Value charge(Value value) {
             computedPoints += value.samples().size();
+            for (Value series : value.array()) {
+                computedPoints += series.samples().size();
+            }
             if (computedPoints > MAX_GENERATED_POINTS) {
                 throw invalid("Metric math currently supports at most " + MAX_GENERATED_POINTS
                         + " computed points across a request.");
@@ -462,6 +572,14 @@ final class MetricMath {
                 require(')');
                 return result;
             }
+            if (take('[')) {
+                List<Node> elements = new ArrayList<>();
+                do {
+                    elements.add(sum());
+                } while (take(','));
+                require(']');
+                return node(new SeriesArray(List.copyOf(elements)));
+            }
             whitespace();
             int start = position;
             if (position < text.length() && (Character.isDigit(text.charAt(position))
@@ -490,6 +608,13 @@ final class MetricMath {
             if (take('(')) {
                 if ("FILL".equals(identifier)) {
                     return fill();
+                }
+                for (Statistic statistic : Statistic.values()) {
+                    if (statistic.name().equals(identifier)) {
+                        Node input = sum();
+                        require(')');
+                        return node(new Aggregation(statistic, input));
+                    }
                 }
                 if (!"PERIOD".equals(identifier) && !"SERVICE_QUOTA".equals(identifier)) {
                     throw invalid("Unsupported metric math function: " + identifier);

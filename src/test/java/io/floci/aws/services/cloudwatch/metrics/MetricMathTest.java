@@ -12,8 +12,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -238,6 +240,74 @@ class MetricMathTest {
     void fillRejectsUnsupportedShapesAndKeywords(String expression) {
         AwsException failure = assertThrows(AwsException.class, () -> new MetricMath(List.of(
                 expression("answer", expression, true), metric("a", 60), metric("b", 60))));
+        assertEquals("InvalidParameterValue", failure.getErrorCode());
+    }
+
+    // The series: a has 10 and 4, b only the second value 6, c none.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"MAX([a, b]) | 10 6", "MIN([a, b]) | 10 4", "SUM([a, b]) | 10 10",
+            "AVG([a, b]) | 5 5", "MAX([a, b, c]) | 10 6", "MIN([-a, b]) | -10 -4", "MAX([a]) | 10 4", "MAX([b, [a, c]]) | 10 6",
+            "MAX([FILL(b, 0), FILL(c, 0)]) + FILL(a, 0) + FILL(c, 0) | 10 10", "MAX([ FILL(a, 0) ,FILL(b, 7) ])*2 | 20 12",
+            "SUM(100 / [a, b]) | 10 41.66666666666667", "SUM(-[a, b]) | -10 -10", "MAX([a, b] - b) | 10 0",
+            "a - AVG(a) | 3 -3", "MAX(a) / a | 1 2.5", "a + MIN(a) * 0 + SUM(a) | 24 18", "SUM([a, b]) / AVG(b) * 3 | 5 5",
+            "MAX(both) | 10 6"})
+    void aggregatesAnArrayPerDataPointAndASeriesToAScalar(String expression, String expected) {
+        MetricMath plan = new MetricMath(List.of(expression("answer", expression, true), expression("both", "[a, b]", false),
+                metric("a", 60), metric("b", 60), metric("c", 60)));
+        Map<String, Map<Instant, Double>> series = Map.of("a", Map.of(START, 10.0, START.plusSeconds(60), 4.0),
+                "b", Map.of(START.plusSeconds(60), 6.0), "c", Map.of());
+        MetricDataResult result = plan.evaluate(START, END, metric -> series.get(metric.metricName()), metric -> 100).getFirst();
+
+        assertEquals(List.of(START, START.plusSeconds(60)), result.timestamps());
+        assertEquals(expected, result.values().stream().map(value -> value % 1 == 0 ? String.valueOf(value.longValue())
+                : value.toString()).collect(Collectors.joining(" ")));
+    }
+
+    @Test
+    void anAlarmWatchesTheHighestOfSeveralSeries() {
+        MetricMath plan = new MetricMath(List.of(expression("failures",
+                        "MAX([FILL(recorded, 0), FILL(failed, 0)]) + FILL(startFailed, 0) + FILL(timedOut, 0)", true),
+                metric("recorded", 300), metric("failed", 300), metric("startFailed", 300), metric("timedOut", 300)));
+        Instant start = Instant.ofEpochSecond(0);
+        MetricDataResult result = plan.evaluate(start, start.plusSeconds(900), metric -> switch (metric.metricName()) {
+            case "recorded" -> Map.of(start, 2.0);
+            case "failed" -> Map.of(start, 3.0, start.plusSeconds(300), 1.0);
+            case "startFailed" -> Map.of(start.plusSeconds(300), 1.0);
+            default -> Map.of();
+        }, metric -> 100).getFirst();
+
+        assertEquals(List.of(3.0, 2.0, 0.0), result.values());
+        assertEquals(300, plan.alarmPeriod());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a + MAX(c)", "a - AVG(c)", "a * MIN(c)", "SUM(c) * a", "MAX([c])"})
+    void anAggregateOfNoDataPointsYieldsNone(String expression) {
+        MetricMath plan = new MetricMath(List.of(expression("answer", expression, true), metric("a", 60), metric("c", 60)));
+        assertEquals(List.of(), plan.evaluate(START, END, metric -> metric.metricName().equals("a")
+                ? Map.of(START, 10.0) : Map.of(), metric -> 100).getFirst().values());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[a, b]", "[a, b] * 2", "MAX([])", "MAX([a, 2])", "MAX([a, PERIOD(a)])", "MAX([a, MAX(b)])",
+            "MAX([a, slow])", "MAX(2)", "MAX(a)", "MAX(a, b)", "MAX()", "MAX([a, b)", "MAX([a b])", "MAX [a, b]", "max([a, b])",
+            "MAX([a, b] + [a, b])", "FILL([a, b], 0)", "PERIOD([a, b])", "MAX([a, b],)", "MAX(MAX([a, b]))"})
+    void rejectsArraysAndAggregatesOfTheWrongShape(String expression) {
+        AwsException failure = assertThrows(AwsException.class, () -> new MetricMath(List.of(
+                expression("answer", expression, true), metric("a", 60), metric("b", 60), metric("slow", 300))));
+        assertEquals("InvalidParameterValue", failure.getErrorCode());
+    }
+
+    @Test
+    void anArrayCountsAllItsSeriesAgainstTheRequestsPoints() {
+        MetricMath plan = new MetricMath(List.of(expression("answer",
+                "MAX([" + String.join(", ", Collections.nCopies(11, "a")) + "])", true), metric("a", 1)));
+        Map<Instant, Double> samples = new HashMap<>();
+        for (int second = 0; second < 100_800; second++) {
+            samples.put(START.plusSeconds(second), 1.0);
+        }
+        AwsException failure = assertThrows(AwsException.class, () -> plan.evaluate(START, START.plusSeconds(100_800),
+                metric -> samples, metric -> 100));
         assertEquals("InvalidParameterValue", failure.getErrorCode());
     }
 

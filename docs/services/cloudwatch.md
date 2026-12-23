@@ -1506,13 +1506,22 @@ stays empty for `LINEAR`, values before `StartTime` are not consulted, and a non
 (such as `1/0`) fills nothing. The array forms (`FILL(METRICS(), ...)`) and a time-series filler
 are refused.
 
+`[a, b]` is an array of time series, whose elements can be expressions and arrays too. `AVG`, `MAX`,
+`MIN` and `SUM` of an array return one time series: for each time at which a series of the array has a
+value, the average, the highest, the lowest or the sum. A series without a value at that time counts as
+0 for `AVG` and not at all for the others. Of a single time series they return the scalar over all its
+data points in the requested range, for use within an expression: `m1 - AVG(m1)`. Arithmetic with a
+scalar or a time series applies to each series of an array: `SUM(100 / [m1, m2])`. A query can yield an
+array for other expressions, but one that returns data has to yield a single time series, also in
+`GetMetricData`, where AWS returns every series of an array.
+
 The supported expressions require matching metric periods. Cyclic references, unsupported
 functions, scalar-only results, mixed periods and cross-account queries are refused.
-Invalid updates preserve the existing alarm. Other functions, arrays, search, anomaly
+Invalid updates preserve the existing alarm. Other functions, `METRICS()`, search, anomaly
 detection and other service-quota metric bindings remain unsupported. Expressions have bounded
 syntax size and depth. Each generated series (`FILL` or `SERVICE_QUOTA`) is limited to 100800
-points, and the series a request's expressions compute (arithmetic, `FILL` and `SERVICE_QUOTA`
-results) to 1008000 points in total; AWS paginates larger `GetMetricData` results, while Floci
+points, and the series a request's expressions compute (arithmetic, functions of arrays, `FILL` and
+`SERVICE_QUOTA` results) to 1008000 points in total; AWS paginates larger `GetMetricData` results, while Floci
 refuses them.
 `SetAlarmState` remains available for manual transitions and holds its state for up to 60 seconds, as described above.
 

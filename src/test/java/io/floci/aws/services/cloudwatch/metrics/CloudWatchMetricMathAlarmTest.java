@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Document;
 import tools.jackson.core.type.TypeReference;
@@ -68,14 +69,14 @@ class CloudWatchMetricMathAlarmTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void fillExpressionsAreAcceptedAndRoundTripThroughBothProtocols(boolean queryProtocol) throws Exception {
+    @CsvSource(delimiter = '|', value = {"false | FILL(errors, 0) + FILL(requests, 0)", "true | FILL(errors, 0) + FILL(requests, 0)",
+            "false | MAX([FILL(errors, 0), requests])", "true | MAX([FILL(errors, 0), requests])"})
+    void functionsAreAcceptedAndRoundTripThroughBothProtocols(boolean queryProtocol, String expression) throws Exception {
         ObjectNode request = metricMathRequest();
-        ((ObjectNode) request.path("Metrics").get(0)).put("Expression", "FILL(errors, 0) + FILL(requests, 0)");
+        ((ObjectNode) request.path("Metrics").get(0)).put("Expression", expression);
         put(request, queryProtocol);
         assertMetricMathAlarm(request);
-        assertEquals("FILL(errors, 0) + FILL(requests, 0)",
-                JsonNodes.asText(describeJson().path("Metrics").get(0).path("Expression")));
+        assertEquals(expression, JsonNodes.asText(describeJson().path("Metrics").get(0).path("Expression")));
     }
 
     @ParameterizedTest
