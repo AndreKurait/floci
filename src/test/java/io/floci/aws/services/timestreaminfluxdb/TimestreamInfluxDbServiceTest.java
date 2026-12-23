@@ -24,9 +24,13 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -37,9 +41,11 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -53,6 +59,7 @@ class TimestreamInfluxDbServiceTest {
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private TimestreamInfluxDbContainerManager containerManager;
+    private Executor executor = Runnable::run;
     private TimestreamInfluxDbService service;
 
     @BeforeEach
@@ -75,7 +82,8 @@ class TimestreamInfluxDbServiceTest {
                 AccountAwareStorageBackend.<DbCluster>inMemory(ACCOUNT),
                 AccountAwareStorageBackend.<DbParameterGroup>inMemory(ACCOUNT),
                 AccountAwareStorageBackend.<DbBackup>inMemory(ACCOUNT),
-                new RegionResolver(REGION, ACCOUNT), secrets, objectMapper, containerManager, false, Runnable::run);
+                new RegionResolver(REGION, ACCOUNT), secrets, objectMapper, containerManager, false,
+                work -> executor.execute(work));
     }
 
     @Test
@@ -426,6 +434,101 @@ class TimestreamInfluxDbServiceTest {
 
         verify(containerManager).removeStorage(LEGACY_PREFIX + id);
         assertEquals(LEGACY_PREFIX + id, stored.getDockerVolumeName());
+    }
+
+    // Catches: a closed account's databases, volumes or backup files stay, or another account's go with them.
+    @Test
+    void purgingAnAccountRemovesItsContainersVolumesAndBackupFilesOnly() throws Exception {
+        String id = createInstance("purged-db", null).getId();
+        String backup = service.createDbBackup(json("{\"name\":\"snap\",\"dbResourceId\":\"" + id + "\"}"), REGION)
+                .resource().getId();
+        DbInstance other = new DbInstance();
+        other.setId("other");
+        other.setContainerId("container-of-another-account");
+        other.setDockerVolumeName("volume-of-another-account");
+        instances.putForAccount("111111111111", REGION + ":other", other);
+
+        service.purgeAccount(ACCOUNT);
+
+        verify(containerManager).removeContainers(ACCOUNT);
+        verify(containerManager).removeContainerStrict("container-1");
+        verify(containerManager).removeStorageStrict(CURRENT_PREFIX + id);
+        verify(containerManager).deleteBackupArtifactsStrict(backup);
+        verify(containerManager, never()).removeContainers("111111111111");
+        verify(containerManager, never()).removeContainerStrict("container-of-another-account");
+        verify(containerManager, never()).removeStorageStrict("volume-of-another-account");
+    }
+
+    // Catches: a volume that stays is taken for removed, so the purge is never tried again, or keeps the rest there.
+    @Test
+    void whatCannotBeRemovedFailsThePurgeAndIsTriedAgain() throws Exception {
+        String first = createInstance("first-db", null).getId();
+        String second = createInstance("second-db", null).getId();
+        doThrow(new IllegalStateException("volume in use")).doNothing()
+                .when(containerManager).removeStorageStrict(CURRENT_PREFIX + first);
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+        verify(containerManager).removeStorageStrict(CURRENT_PREFIX + second);
+        service.purgeAccount(ACCOUNT);
+
+        verify(containerManager, times(2)).removeStorageStrict(CURRENT_PREFIX + first);
+    }
+
+    // Catches: a start handed over before the purge brings up a container after it, which nothing will remove.
+    @Test
+    void aStartThatWaitsFailsThePurgeAndStartsNothingOnceItRuns() throws Exception {
+        List<Runnable> waiting = new ArrayList<>();
+        executor = waiting::add;
+        createInstance("waiting-db", null);
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+        waiting.forEach(Runnable::run);
+        service.purgeAccount(ACCOUNT);
+
+        verify(containerManager, never()).start(anyString(), anyString(), anyString(), anyString(), any(), anyMap());
+    }
+
+    // Catches: a start that ends between the listing of the containers and the look at the work in progress leaves its
+    // container behind with the purge taken for finished.
+    @Test
+    void aStartThatEndsWhileThePurgeLooksFailsThePurge() throws Exception {
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch looked = new CountDownLatch(1);
+        CountDownLatch ended = new CountDownLatch(1);
+        when(containerManager.start(anyString(), anyString(), anyString(), anyString(), any(), anyMap()))
+                .thenAnswer(start -> {
+                    starting.countDown();
+                    assertTrue(looked.await(5, TimeUnit.SECONDS));
+                    return new InfluxDbEndpoint("late", "localhost", 18086);
+                });
+        doAnswer(look -> {
+            looked.countDown();
+            assertTrue(ended.await(5, TimeUnit.SECONDS));
+            return null;
+        }).doNothing().when(containerManager).removeContainers(ACCOUNT);
+        executor = work -> Thread.ofVirtual().start(() -> {
+            work.run();
+            ended.countDown();
+        });
+        createInstance("ending-db", null);
+        assertTrue(starting.await(5, TimeUnit.SECONDS));
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+
+        service.purgeAccount(ACCOUNT);
+        verify(containerManager, times(2)).removeContainers(ACCOUNT);
+    }
+
+    // Catches: without a Docker daemon the purge of an account whose database never had a container never finishes.
+    @Test
+    void aDatabaseWithoutAContainerNeedsNoDockerToBePurged() throws Exception {
+        when(containerManager.isDockerReachable()).thenReturn(false);
+        createInstance("no-docker-db", null);
+
+        service.purgeAccount(ACCOUNT);
+
+        verify(containerManager, never()).removeContainerStrict(anyString());
+        verify(containerManager, never()).removeStorageStrict(anyString());
     }
 
     private DbInstance createInstance(String name, String parameterGroupId) throws Exception {

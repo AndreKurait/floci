@@ -1,6 +1,7 @@
 package io.floci.aws.services.timestreaminfluxdb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -39,10 +40,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -53,7 +57,7 @@ import static io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbValidat
 import static io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbValidation.validation;
 
 @ApplicationScoped
-public class TimestreamInfluxDbService implements Resettable, StoredResourceArns {
+public class TimestreamInfluxDbService implements Resettable, StoredResourceArns, AccountPurgeable {
 
     static final String ENGINE_V2 = "INFLUXDB_V2";
     static final String ENGINE_V3_CORE = "INFLUXDB_V3_CORE";
@@ -96,6 +100,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
     private final TimestreamInfluxDbContainerManager containerManager;
     private final boolean mock;
     private final Executor executor;
+    // The background work handed over and not ended yet. A purge of its account cannot finish while there is some, as
+    // it could start a container or write a backup after the purge looked for them.
+    private final Set<AccountWork> working = ConcurrentHashMap.newKeySet();
+    // The accounts that were purged: no background work of theirs begins until the next reset.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     @Inject
     public TimestreamInfluxDbService(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -865,12 +874,83 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         clusters.clear();
         parameterGroups.clear();
         backups.clear();
+        purgedAccounts.clear();
+    }
+
+    /**
+     * Removes the account's InfluxDB containers, their volumes as a delete does, and the files of its backups. Work in
+     * progress on one of its resources ends in its own time and none begins, which only a later purge can tell, so it
+     * fails the purge until it has ended, even when it ends while the purge looks.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (mock) {
+            return;
+        }
+        purgedAccounts.add(accountId);
+        boolean workingBefore = isWorking(accountId);
+        List<Runnable> owned = new ArrayList<>();
+        owned.add(() -> containerManager.removeContainers(accountId));
+        for (DbInstance instance : AccountAwareStorageBackend.readAllInAccount(instances, accountId, key -> true)) {
+            // The nodes of a cluster share the cluster's container and volumes.
+            if (instance.getDbClusterId() == null) {
+                owned.add(() -> purgeDataPlane(instance.getContainerId(), resolveVolumeName(instance)));
+            }
+        }
+        for (DbCluster cluster : AccountAwareStorageBackend.readAllInAccount(clusters, accountId, key -> true)) {
+            owned.add(() -> purgeDataPlane(cluster.getContainerId(), resolveVolumeName(cluster)));
+        }
+        for (DbBackup backup : AccountAwareStorageBackend.readAllInAccount(backups, accountId, key -> true)) {
+            owned.add(() -> containerManager.deleteBackupArtifactsStrict(backup.getId()));
+        }
+        AccountPurgeable.purgeEach(owned, Runnable::run);
+        if (workingBefore || isWorking(accountId)) {
+            throw new IllegalStateException("InfluxDB containers or backups of the account are still being worked on");
+        }
+    }
+
+    /**
+     * Removes the container a record names and its volumes. A record without one never got a running container, as
+     * where no Docker daemon is reachable; a start that failed can still have made the volumes.
+     */
+    private void purgeDataPlane(String containerId, String dataVolumeName) {
+        if (containerId != null) {
+            containerManager.removeContainerStrict(containerId);
+        } else if (!containerManager.isDockerReachable()) {
+            return;
+        }
+        containerManager.removeStorageStrict(dataVolumeName);
+    }
+
+    private boolean isWorking(String accountId) {
+        return working.stream().anyMatch(work -> accountId.equals(work.accountId));
+    }
+
+    /** Runs {@code work} on a resource of the account in the background, unless the account is purged first. */
+    private void inBackground(String accountId, Runnable work) {
+        // Recorded before the purged flag is read: a purge sees this work or this work sees the purge.
+        AccountWork recorded = new AccountWork(accountId);
+        working.add(recorded);
+        try {
+            executor.execute(() -> {
+                try {
+                    if (accountId == null || !purgedAccounts.contains(accountId)) {
+                        work.run();
+                    }
+                } finally {
+                    working.remove(recorded);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            working.remove(recorded);
+            throw e;
+        }
     }
 
     private void provision(String resourceType, String accountId, String region, String resourceId,
                            String dataVolumeName, InfluxDbSetup setup, Map<String, String> engineEnvironment,
                            String backupId, String failureStatus) {
-        executor.execute(() -> {
+        inBackground(accountId, () -> {
             InfluxDbEndpoint endpoint = null;
             try {
                 if (!containerManager.isDockerReachable()) {
@@ -894,7 +974,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
 
     private void restartAsync(String resourceType, String accountId, String region, String resourceId,
                               InfluxDbEndpoint endpoint) {
-        executor.execute(() -> {
+        inBackground(accountId, () -> {
             InfluxDbEndpoint restarted = endpoint;
             try {
                 restarted = containerManager.restart(endpoint.containerId());
@@ -908,7 +988,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
     }
 
     private void captureBackupAsync(String accountId, String region, String backupId, String containerId) {
-        executor.execute(() -> {
+        inBackground(accountId, () -> {
             boolean captured = false;
             try {
                 containerManager.backup(containerId, backupId);
@@ -1078,7 +1158,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
 
     private void restoreInPlaceAsync(String resourceType, String accountId, String region, String resourceId,
                                      InfluxDbEndpoint endpoint, String backupId) {
-        executor.execute(() -> {
+        inBackground(accountId, () -> {
             try {
                 containerManager.restore(endpoint.containerId(), backupId);
                 applyDataPlane(resourceType, accountId, region, resourceId, null, endpoint, AVAILABLE);
@@ -1399,6 +1479,15 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
     private static <T> void setIfPresent(T value, Consumer<T> setter) {
         if (value != null) {
             setter.accept(value);
+        }
+    }
+
+    /** One piece of background work on an account's resource, which counts on its own however alike two are. */
+    private static final class AccountWork {
+        private final String accountId;
+
+        private AccountWork(String accountId) {
+            this.accountId = accountId;
         }
     }
 }

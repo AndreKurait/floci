@@ -116,8 +116,7 @@ services.ssm.session.SsmSessionService	storage only
 services.ssooidc.SsoOidcService	storage only
 services.swf.SwfService	to do: decision and activity task tokens
 services.textract.TextractService	to do: asynchronous jobs
-services.timestreaminfluxdb.TimestreamInfluxDbService	to do: the start and stop of its database containers
-services.timestreaminfluxdb.container.TimestreamInfluxDbContainerManager	to do: database containers
+services.timestreaminfluxdb.container.TimestreamInfluxDbContainerManager	no account state: TimestreamInfluxDbService.purgeAccount removes the containers, volumes and backup files of the account
 services.transcribe.TranscribeService	to do: transcription jobs
 services.verifiedpermissions.CedarSidecarManager	no account state: one stateless container that every account shares
 services.verifiedpermissions.VerifiedPermissionsService	storage only
