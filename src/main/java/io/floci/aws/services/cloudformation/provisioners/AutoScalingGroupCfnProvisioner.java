@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -440,7 +441,13 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         // provision() re-runs on every UpdateStack, so a same-named group already on file must be
         // reconciled via UpdateAutoScalingGroup instead of re-created (createAutoScalingGroup throws
         // AlreadyExists). TargetGroupARNs, LoadBalancerNames and Tags follow through their own
-        // attach, detach and tagging calls.
+        // attach, detach and tagging calls. CloudFormation's own tags are written again, so that a
+        // group which lacks one gets it back.
+        Map<String, String> stackTags = stackTags(r, ctx);
+        Map<String, String> tags = resolveAsgTags(props, engine);
+        tags.putAll(stackTags);
+        Map<String, Boolean> tagPropagation = resolveAsgTagPropagation(props, engine);
+        tagPropagation.putAll(propagated(stackTags));
         AutoScalingGroup prior = existingEntity(ctx, ctx.priorPhysicalId(), n -> requireAutoScalingGroup(region, n));
         AutoScalingGroup existing = ctx.reusesPriorEntity(name) ? prior : null;
         AutoScalingGroup asg;
@@ -499,7 +506,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     ctx.resolveStringList(props, "TargetGroupARNs"), priorList(priorProps, "LoadBalancerNames", ctx),
                     ctx.resolveStringList(props, "LoadBalancerNames"));
             reconcileGroupTags(region, name, resolveAsgTags(priorProps, ctx.priorEngine()).keySet(),
-                    resolveAsgTags(props, engine), resolveAsgTagPropagation(props, engine));
+                    tags, tagPropagation);
             asg = requireAutoScalingGroup(region, name);
         } else {
             asg = autoScalingService.createAutoScalingGroup(region, name,
@@ -511,9 +518,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     ctx.resolveStringList(props, "TargetGroupARNs"),
                     ctx.resolveStringList(props, "LoadBalancerNames"),
                     healthCheckType, healthCheckGracePeriod != null ? healthCheckGracePeriod : 0, terminationPolicies,
-                    resolveAsgTags(props, engine),
-                    resolveAsgTagPropagation(props, engine),
-                    optionalFields);
+                    tags, tagPropagation, optionalFields);
             if (metricsCollection != null && !metricsCollection.isEmpty()) {
                 autoScalingService.enableMetricsCollection(region, name, metricsCollection,
                         AutoScalingService.METRICS_GRANULARITY);
@@ -584,6 +589,23 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             group.setMaxInstanceLifetime(null);
         }
         autoScalingService.saveAutoScalingGroupIfPresent(group);
+    }
+
+    /**
+     * The tags CloudFormation gives the group itself: "In addition to any tags you define, CloudFormation automatically
+     * creates the following stack-level tags with the aws: prefix". A group that Cloud Control makes is in no stack.
+     */
+    private static Map<String, String> stackTags(StackResource r, ProvisionContext ctx) {
+        String stackId = ctx.engine().stackId();
+        return !AwsArnUtils.isArn(stackId) ? Map.of() : Map.of("aws:cloudformation:stack-name", ctx.stackName(),
+                "aws:cloudformation:stack-id", stackId, "aws:cloudformation:logical-id", r.getLogicalId());
+    }
+
+    /** "Stack-level tags are automatically applied to EC2 instances regardless of the PropagateAtLaunch setting." */
+    private static Map<String, Boolean> propagated(Map<String, String> tags) {
+        Map<String, Boolean> propagation = new LinkedHashMap<>();
+        tags.keySet().forEach(key -> propagation.put(key, true));
+        return propagation;
     }
 
     private void clearUnsetSnapshotMembers(AsgSnapshot snapshot) {
