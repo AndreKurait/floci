@@ -1,12 +1,10 @@
 package io.floci.aws.core.storage;
 
-/** Worker ownership for backends registered with the shared storage factory. */
-interface StorageWorkerLifecycle {
+import io.floci.core.storage.StorageWorkers;
 
-    /** Stops workers and closes journals without taking a snapshot or checkpoint. */
-    boolean stopWorkers();
+/** A backend of this emulator that the shared storage factory stops: it also has a graceful shutdown of its own. */
+interface StorageWorkerLifecycle extends StorageWorkers {
 
-    boolean workersStopped();
-
+    /** Stops workers after a final write. */
     void shutdown();
 }

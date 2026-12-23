@@ -30,7 +30,7 @@ import java.util.stream.Collectors;
  * Write-through on every put/delete.
  * Uses atomic writes (temp file + rename) for safety.
  */
-public class PersistentStorage<K, V> implements StorageBackend<K, V> {
+public class PersistentStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLifecycle {
 
     private static final Logger LOG = Logger.getLogger(PersistentStorage.class);
 
@@ -38,6 +38,8 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
     private final Path filePath;
     private final ObjectMapper objectMapper;
     private final TypeReference<Map<K, V>> typeReference;
+    // Set when the data directory is released: another emulator may own the file, so nothing writes it.
+    private boolean released;
 
     public PersistentStorage(Path filePath, TypeReference<Map<K, V>> typeReference) {
         this.filePath = filePath;
@@ -50,6 +52,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
         if (value == null || store.get(key) != value) {
             return false;
         }
+        requireOpen();
         persistChecked();
         return true;
     }
@@ -87,6 +90,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
         if (replacements.isEmpty()) {
             return;
         }
+        requireOpen();
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
         candidate.putAll(replacements);
         try {
@@ -118,6 +122,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
         if (keys.isEmpty()) {
             return;
         }
+        requireOpen();
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
         candidate.keySet().removeAll(Set.copyOf(keys));
         try {
@@ -135,6 +140,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
         if (replacements.isEmpty() && deletions.isEmpty()) {
             return;
         }
+        requireOpen();
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
         candidate.putAll(replacements);
         candidate.keySet().removeAll(deletions);
@@ -171,6 +177,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public synchronized void load() {
+        requireOpen();
         if (!Files.exists(filePath)) {
             LOG.debugv("No persistent file found at {0}, starting with empty store", filePath);
             return;
@@ -197,6 +204,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public synchronized void flushOrThrow() {
+        requireOpen();
         try {
             StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), store));
         } catch (JacksonException | IOException exception) {
@@ -204,7 +212,33 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
         }
     }
 
+    @Override
+    public synchronized boolean stopWorkers() {
+        released = true;
+        return true;
+    }
+
+    @Override
+    public boolean workersStopped() {
+        return true;
+    }
+
+    @Override
+    public void shutdown() {
+        stopWorkers();
+    }
+
+    private void requireOpen() {
+        if (released) {
+            throw new StorageException("Storage was released: " + filePath);
+        }
+    }
+
     private synchronized void persistToDisk() {
+        if (released) {
+            LOG.debugv("Storage {0} was released; changes remain in memory only", filePath);
+            return;
+        }
         try {
             StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), store));
         } catch (JacksonException | IOException e) {

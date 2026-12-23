@@ -78,6 +78,8 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     private volatile DataOutputStream walWriter;
     private volatile IOException walFailure;
     private volatile boolean stopped;
+    // Set when the data directory is released: another emulator may own the files, so nothing writes them.
+    private volatile boolean released;
     // Mutations and compaction hold the write lock; idle stores need no new snapshot.
     private volatile boolean dirty;
     // Retired in memory but not yet appended; all access holds the write lock.
@@ -296,6 +298,16 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
 
     @Override
     public void load() {
+        compactionLock.writeLock().lock();
+        try {
+            requireOpen();
+            loadLocked();
+        } finally {
+            compactionLock.writeLock().unlock();
+        }
+    }
+
+    private void loadLocked() {
         VersionedWalMigration.migrate(snapshotPath, walPath, typeReference);
         if (Files.exists(snapshotPath)) {
             try {
@@ -325,6 +337,11 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         compactionLock.writeLock().lock();
         try {
             store.clear();
+            if (released) {
+                unloggedRemovals.clear();
+                LOG.debugv("Cleared {0} in memory only: it was released", walPath);
+                return;
+            }
             closeWalWriter();
             try {
                 Files.deleteIfExists(walPath);
@@ -352,6 +369,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         try {
             closeWalWriter();
             stopped = true;
+            released = true;
             return true;
         } finally {
             compactionLock.writeLock().unlock();
@@ -419,10 +437,13 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     private void compact(boolean reportFailure) {
         compactionLock.writeLock().lock();
         try {
+            if (reportFailure) {
+                requireOpen();
+            }
             if (reportFailure && walFailure != null) {
                 throw new UncheckedIOException("WAL recovery is required before checked persistence", walFailure);
             }
-            if (!dirty || walFailure != null) {
+            if (!dirty || released || walFailure != null) {
                 return;
             }
             StorageFiles.writeAtomically(snapshotPath, tempFile -> snapshotMapper.writeValue(tempFile.toFile(), store));
@@ -497,6 +518,12 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     private static void addSuppressedFailure(IOException exception, IOException additionalFailure) {
         if (exception != additionalFailure) {
             exception.addSuppressed(additionalFailure);
+        }
+    }
+
+    private void requireOpen() {
+        if (released) {
+            throw new StorageException("Storage was released: " + walPath);
         }
     }
 

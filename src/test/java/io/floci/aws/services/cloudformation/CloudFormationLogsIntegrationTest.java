@@ -1,12 +1,15 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -19,6 +22,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -33,6 +37,9 @@ class CloudFormationLogsIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final String LOGS_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/logs/aws4_request";
+
+    @Inject
+    KmsService kms;
 
     @Test
     void createStackProvisionsLogGroupVisibleToCloudWatchLogs() {
@@ -699,6 +706,35 @@ class CloudFormationLogsIntegrationTest {
                 """.formatted(logGroupName, action);
     }
 
+    @Test
+    void kmsKeyIdIsCreatedChangedAndDroppedOnUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/kms-" + suffix;
+        String stackName = "cfn-logs-kms-stack-" + suffix;
+        String firstKey = createKey("first");
+        String secondKey = createKey("second");
+
+        stackAction("CreateStack", stackName, kmsTemplate(logGroupName, firstKey));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+        assertEquals(firstKey, logGroup(logGroupName).get("kmsKeyId"));
+
+        stackAction("UpdateStack", stackName, kmsTemplate(logGroupName, secondKey));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertEquals(secondKey, logGroup(logGroupName).get("kmsKeyId"));
+
+        stackAction("UpdateStack", stackName, logGroupTemplate(logGroupName, 7));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertNull(logGroup(logGroupName).get("kmsKeyId"));
+    }
+
+    private String createKey(String description) {
+        return RequestScopes.callAs("000000000000", "us-east-1", () -> kms.createKey(description, "us-east-1").getArn());
+    }
+
+    private static String kmsTemplate(String logGroupName, String kmsKeyId) {
+        return logGroupTemplate(logGroupName, 7, ", \"KmsKeyId\": \"" + kmsKeyId + "\"");
+    }
+
     private static void stackAction(String action, String stackName, String template) {
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -755,6 +791,10 @@ class CloudFormationLogsIntegrationTest {
     }
 
     private static String logGroupTemplate(String logGroupName, int retentionInDays) {
+        return logGroupTemplate(logGroupName, retentionInDays, "");
+    }
+
+    private static String logGroupTemplate(String logGroupName, int retentionInDays, String extraProperties) {
         return """
                 {
                   "Resources": {
@@ -762,7 +802,7 @@ class CloudFormationLogsIntegrationTest {
                       "Type": "AWS::Logs::LogGroup",
                       "Properties": {
                         "LogGroupName": "%s",
-                        "RetentionInDays": %d
+                        "RetentionInDays": %d%s
                       }
                     }
                   },
@@ -770,6 +810,6 @@ class CloudFormationLogsIntegrationTest {
                     "GroupArn": {"Value": {"Fn::GetAtt": ["LogGroup", "Arn"]}}
                   }
                 }
-                """.formatted(logGroupName, retentionInDays);
+                """.formatted(logGroupName, retentionInDays, extraProperties);
     }
 }
