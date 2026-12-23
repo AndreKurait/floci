@@ -25,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -461,6 +462,8 @@ class CodeStoreTest {
         try (held) {
             for (int read = 0; read < 5; read++) {
                 assertEquals(36, Files.readString(held.directory().resolve("index.js")).length());
+                // Time for the others, as a copy into a container takes.
+                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(200));
             }
         }
     }
