@@ -73,6 +73,7 @@ class ElbV2CfnProvisionerTest {
     private static final String RULE_ARN = LISTENER_ARN.replace(":listener/", ":listener-rule/") + "/9683b2d02a6cabee";
 
     private static final String HEALTH_SNAPSHOT = "__FlociTargetGroupHealthUpdateSnapshot";
+    private static final String TAG_KEYS = "__FlociElbV2TagKeys";
 
     private static final List<String> TWO_SUBNETS = List.of("subnet-1", "subnet-2");
     private static final String DECLARED_TARGETS = "__FlociTargetGroupTargets";
@@ -335,7 +336,7 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals(LISTENER_ARN, r.getPhysicalId());
-        assertEquals(Set.of("ListenerArn"), r.getAttributes().keySet());
+        assertEquals(Set.of("ListenerArn", TAG_KEYS), r.getAttributes().keySet());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
         verify(elb).createListener(eq(REGION), eq(LB_ARN), eq("HTTP"), eq(80), isNull(), anyList(), actions.capture(),
@@ -419,7 +420,7 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals(RULE_ARN, r.getPhysicalId());
-        assertEquals(Set.of("RuleArn", "IsDefault"), r.getAttributes().keySet());
+        assertEquals(Set.of("RuleArn", "IsDefault", TAG_KEYS), r.getAttributes().keySet());
         assertEquals("false", r.getAttributes().get("IsDefault"));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<RuleCondition>> conds = ArgumentCaptor.forClass(List.class);
@@ -582,6 +583,169 @@ class ElbV2CfnProvisionerTest {
         assertEquals(RULE_ARN, provisioner.updateCleanupPhysicalId(moved));
         assertEquals(new UpdateCleanupResult(true, true, RULE_ARN, 0, null), provisioner.completeUpdate(moved));
         verify(elb).deleteRule(REGION, RULE_ARN);
+    }
+
+    @Test
+    void aListenerIsCreatedWithItsAlpnPolicyAndTagsAndTheStackOwnsTheTagKeys() {
+        when(elb.createListener(eq(REGION), eq(LB_ARN), eq("TLS"), eq(443), isNull(), anyList(), anyList(),
+                eq(List.of("HTTP2Preferred")), eq(Map.of("env", "test")))).thenReturn(listener(LB_ARN));
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Protocol", "TLS")
+                .put("Port", "443");
+        props.putArray("AlpnPolicy").add("HTTP2Preferred");
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
+
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        provisioner.provision(r, props, ctx());
+
+        assertEquals(LISTENER_ARN, r.getPhysicalId());
+        assertEquals("[\"env\"]", r.getAttributes().get(TAG_KEYS));
+        verify(elb, never()).addTags(anyList(), any());
+        verify(elb, never()).removeTags(anyList(), anyList());
+    }
+
+    @Test
+    void anUpdatedListenerGetsItsAlpnPolicyAndTheTagsTheStackOwnsReconciled() {
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
+                eq(List.of("HTTP1Only")))).thenReturn(listener(LB_ARN));
+        when(elb.describeTags(List.of(LISTENER_ARN)))
+                .thenReturn(Map.of(LISTENER_ARN, Map.of("old", "1", "kept", "1", "outside", "x")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.getAttributes().put(TAG_KEYS, "[\"old\",\"kept\"]");
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
+        props.putArray("AlpnPolicy").add("HTTP1Only");
+        ArrayNode tags = props.putArray("Tags");
+        tags.addObject().put("Key", "kept").put("Value", "1");
+        tags.addObject().put("Key", "new").put("Value", "2");
+
+        provisioner.provision(r, props, ctx(LISTENER_ARN));
+
+        verify(elb).removeTags(List.of(LISTENER_ARN), List.of("old"));
+        verify(elb).addTags(List.of(LISTENER_ARN), Map.of("kept", "1", "new", "2"));
+        assertEquals("[\"kept\",\"new\"]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    @Test
+    void anUpdatedListenerDeclaringTheTagsItAlreadyHasChangesNone() {
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
+                isNull())).thenReturn(listener(LB_ARN));
+        when(elb.describeTags(List.of(LISTENER_ARN))).thenReturn(Map.of(LISTENER_ARN, Map.of("kept", "1")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.getAttributes().put(TAG_KEYS, "[\"kept\"]");
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
+        props.putArray("Tags").addObject().put("Key", "kept").put("Value", "1");
+
+        provisioner.provision(r, props, ctx(LISTENER_ARN));
+
+        verify(elb, never()).addTags(anyList(), any());
+        verify(elb, never()).removeTags(anyList(), anyList());
+    }
+
+    @Test
+    void aListenerWhoseTagsAreAllDroppedLosesTheOnesTheStackOwnedAndKeepsTheOthers() {
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
+                isNull())).thenReturn(listener(LB_ARN));
+        when(elb.describeTags(List.of(LISTENER_ARN)))
+                .thenReturn(Map.of(LISTENER_ARN, Map.of("owned", "1", "outside", "x")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.getAttributes().put(TAG_KEYS, "[\"owned\"]");
+
+        provisioner.provision(r, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN), ctx(LISTENER_ARN));
+
+        verify(elb).removeTags(List.of(LISTENER_ARN), List.of("owned"));
+        verify(elb, never()).addTags(anyList(), any());
+        assertEquals("[]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    @Test
+    void aRuleIsCreatedWithItsTags() {
+        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(10), anyList(), eq(Map.of("env", "test"))))
+                .thenReturn(rule(LISTENER_ARN));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "10");
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
+
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
+        provisioner.provision(r, props, ctx());
+
+        assertEquals(RULE_ARN, r.getPhysicalId());
+        assertEquals("[\"env\"]", r.getAttributes().get(TAG_KEYS));
+        verify(elb, never()).addTags(anyList(), any());
+    }
+
+    @Test
+    void anUpdatedRuleGetsTheTagsTheStackOwnsReconciled() {
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenReturn(rule(LISTENER_ARN));
+        when(elb.describeTags(List.of(RULE_ARN)))
+                .thenReturn(Map.of(RULE_ARN, Map.of("old", "1", "changed", "1", "outside", "x")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
+        r.getAttributes().put(TAG_KEYS, "[\"old\",\"changed\"]");
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN);
+        ArrayNode tags = props.putArray("Tags");
+        tags.addObject().put("Key", "changed").put("Value", "2");
+        tags.addObject().put("Key", "added").put("Value", "y");
+
+        provisioner.provision(r, props, ctx(RULE_ARN));
+
+        verify(elb).removeTags(List.of(RULE_ARN), List.of("old"));
+        verify(elb).addTags(List.of(RULE_ARN), Map.of("changed", "2", "added", "y"));
+        assertEquals("[\"changed\",\"added\"]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    @Test
+    void aRuleMovedToAnotherListenerIsCreatedWithItsTagsAndTagsNothingElse() {
+        String otherListener = LISTENER_ARN.replace("/web/", "/other/");
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), eq(Map.of("env", "test"))))
+                .thenReturn(rule(otherListener));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", otherListener);
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
+        r.getAttributes().put(TAG_KEYS, "[\"env\"]");
+
+        provisioner.provision(r, props, ctx(RULE_ARN));
+
+        verify(elb, never()).addTags(anyList(), any());
+        verify(elb, never()).removeTags(anyList(), anyList());
+    }
+
+    @Test
+    void aFailedUpdateGivesAListenerItsPriorTagsBack() {
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
+                isNull())).thenReturn(listener(LB_ARN));
+        when(elb.describeTags(List.of(LISTENER_ARN))).thenReturn(Map.of(LISTENER_ARN, Map.of("old", "1")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.getAttributes().put(TAG_KEYS, "[\"old\"]");
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
+        props.putArray("Tags").addObject().put("Key", "new").put("Value", "2");
+        provisioner.provision(r, props, ctx(LISTENER_ARN));
+
+        assertFalse(provisioner.rollbackUpdate(r), "a listener changed in place is still not reported as rolled back");
+
+        verify(elb).removeTags(List.of(LISTENER_ARN), List.of("new"));
+        verify(elb).addTags(List.of(LISTENER_ARN), Map.of("old", "1"));
+        assertEquals("[\"old\"]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    @Test
+    void aFailedUpdateGivesARuleItsPriorTagsBack() {
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenReturn(rule(LISTENER_ARN));
+        when(elb.describeTags(List.of(RULE_ARN))).thenReturn(Map.of(RULE_ARN, Map.of("old", "1")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
+        r.getAttributes().put(TAG_KEYS, "[\"old\"]");
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN);
+        props.putArray("Tags").addObject().put("Key", "new").put("Value", "2");
+        provisioner.provision(r, props, ctx(RULE_ARN));
+
+        assertFalse(provisioner.rollbackUpdate(r), "a rule changed in place is still not reported as rolled back");
+
+        verify(elb).removeTags(List.of(RULE_ARN), List.of("new"));
+        verify(elb).addTags(List.of(RULE_ARN), Map.of("old", "1"));
+        assertEquals("[\"old\"]", r.getAttributes().get(TAG_KEYS));
     }
 
     @Test

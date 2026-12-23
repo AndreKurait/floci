@@ -244,7 +244,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * the registrations and health settings the update changed. A listener certificate resource gets
      * back the certificates the update changed on its listener. A listener or rule without a record
      * was modified in place, and putting that back needs a snapshot this provisioner does not keep, so
-     * the engine reports it as not rolled back, as it did for the switch.
+     * the engine reports it as not rolled back, as it did for the switch; its tags, and a listener's
+     * attributes, are put back all the same.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -272,6 +273,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         }
         if (LISTENER.equals(resource.getResourceType())) {
             listenerAttributes.restore(resource);
+        }
+        if (LISTENER.equals(resource.getResourceType()) || LISTENER_RULE.equals(resource.getResourceType())) {
+            restorePriorTags(resource);
         }
         return false;
     }
@@ -799,14 +803,18 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String sslPolicy = ctx.resolveOptional(props, "SslPolicy");
         List<String> certificates = parseCertificates(props, ctx);
         List<Action> defaultActions = parseActions(props != null ? props.get("DefaultActions") : null, ctx);
+        // An empty or absent AlpnPolicy leaves the policy the listener has, which a new listener has none of.
+        List<String> declaredAlpnPolicy = ctx.resolveStringList(props, "AlpnPolicy");
+        List<String> alpnPolicy = declaredAlpnPolicy.isEmpty() ? null : declaredAlpnPolicy;
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         Listener listener;
         if (prior != null && (lbArn == null || lbArn.equals(prior.getLoadBalancerArn()))) {
             listener = elbV2Service.modifyListener(ctx.region(), ctx.priorPhysicalId(), protocol, port, sslPolicy,
-                    certificates, defaultActions, null);
+                    certificates, defaultActions, alpnPolicy);
         } else {
             listener = elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy, certificates,
-                    defaultActions, null, Map.of());
+                    defaultActions, alpnPolicy, tags);
         }
 
         r.setPhysicalId(listener.getListenerArn());
@@ -814,6 +822,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         boolean created = prior == null || (lbArn != null && !lbArn.equals(prior.getLoadBalancerArn()));
         listenerAttributes.apply(r, ElbV2CfnListenerAttributes.declared(props, ctx.engine()),
                 ElbV2CfnListenerAttributes.dropped(props, ctx), ctx, created);
+        reconcileTags(r, tags, ctx);
     }
 
     /**
@@ -826,6 +835,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         int priority = parseInt(ctx.resolveOptional(props, "Priority"), "Priority", 1);
         List<RuleCondition> conditions = parseRuleConditions(props != null ? props.get("Conditions") : null, ctx);
         List<Action> actions = parseActions(props != null ? props.get("Actions") : null, ctx);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         Rule rule;
         Rule prior = ctx.isUpdate() ? priorRule(ctx) : null;
@@ -835,12 +845,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
             rule = elbV2Service.modifyRule(ctx.region(), ctx.priorPhysicalId(), conditions, actions);
         } else {
-            rule = elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, Map.of());
+            rule = elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, tags);
         }
 
         r.setPhysicalId(rule.getRuleArn());
         r.getAttributes().put("RuleArn", rule.getRuleArn());
         r.getAttributes().put("IsDefault", String.valueOf(rule.isDefault()));
+        reconcileTags(r, tags, ctx);
     }
 
     /**
