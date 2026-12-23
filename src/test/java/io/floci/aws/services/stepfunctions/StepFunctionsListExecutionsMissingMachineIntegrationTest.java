@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.InvalidArnException;
+import software.amazon.awssdk.services.sfn.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.sfn.model.StateMachineDoesNotExistException;
 
 import java.util.UUID;
@@ -66,9 +67,12 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
     }
 
     @Test
-    void listExecutionsByMapRunArnAloneStillAnswersAList() {
+    void listExecutionsRefusesAMapRunThatDoesNotExist() {
         String mapRun = "arn:aws:states:us-east-1:" + ACCOUNT + ":mapRun:map-" + UUID.randomUUID() + "/run:" + UUID.randomUUID();
 
-        assertEquals(0, sfn.listExecutions(request -> request.mapRunArn(mapRun)).executions().size());
+        ResourceNotFoundException refused = assertThrows(ResourceNotFoundException.class,
+                () -> sfn.listExecutions(request -> request.mapRunArn(mapRun)));
+        assertEquals(400, refused.statusCode());
+        assertEquals("ResourceNotFound", refused.awsErrorDetails().errorCode());
     }
 }
