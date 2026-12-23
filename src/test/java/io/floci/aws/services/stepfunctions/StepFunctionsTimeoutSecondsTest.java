@@ -266,6 +266,7 @@ class StepFunctionsTimeoutSecondsTest {
         String smArn = sfn.createStateMachine("top-level-timeout-map-single-item", lingeringMap());
 
         String execArn = sfn.startExecution(smArn, "{\"items\": [1]}");
+        sfn.waits().awaitWaiting(1);
         sfn.time().awaitSleepers(1);
         JsonNode timedOut = advanceToTheBound(execArn, Duration.ofSeconds(3));
 
