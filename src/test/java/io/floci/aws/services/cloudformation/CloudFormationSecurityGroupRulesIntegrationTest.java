@@ -240,6 +240,54 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
                 .collect(Collectors.toMap(SecurityGroupRule::cidrIpv4, SecurityGroupRule::securityGroupRuleId));
     }
 
+    /**
+     * CDK writes this for a group with {@code disableInlineRules}: the default egress rule as a resource of its own, and
+     * one ingress rule twice when the caller and an interface endpoint both open the port to the VPC.
+     */
+    @Test
+    void rulesThatAGroupHasAlreadyAreDeployed() throws Exception {
+        String stackName = "cfn-sgrules-twice-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {
+                  "Resources": {
+                    "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.53.0.0/16"}},
+                    "Group": {"Type": "AWS::EC2::SecurityGroup",
+                      "Properties": {"GroupDescription": "endpoint", "VpcId": {"Ref": "Vpc"}}},
+                    "AllTraffic": {"Type": "AWS::EC2::SecurityGroupEgress",
+                      "Properties": {"GroupId": {"Fn::GetAtt": ["Group", "GroupId"]}, "IpProtocol": "-1",
+                        "CidrIp": "0.0.0.0/0", "Description": "Allow all outbound traffic by default"}},
+                    "FromVpc": {"Type": "AWS::EC2::SecurityGroupIngress",
+                      "Properties": {"GroupId": {"Fn::GetAtt": ["Group", "GroupId"]}, "IpProtocol": "tcp",
+                        "FromPort": 443, "ToPort": 443, "CidrIp": "10.53.0.0/16", "Description": "https"}},
+                    "FromVpcAgain": {"Type": "AWS::EC2::SecurityGroupIngress",
+                      "Properties": {"GroupId": {"Fn::GetAtt": ["Group", "GroupId"]}, "IpProtocol": "tcp",
+                        "FromPort": 443, "ToPort": 443, "CidrIp": {"Fn::GetAtt": ["Vpc", "CidrBlock"]},
+                        "Description": "from the VPC"}}
+                  },
+                  "Outputs": {"GroupId": {"Value": {"Fn::GetAtt": ["Group", "GroupId"]}}}
+                }
+                """;
+        given().contentType("application/x-www-form-urlencoded").header("Authorization", CFN_AUTH)
+            .formParam("Action", "CreateStack").formParam("StackName", stackName).formParam("TemplateBody", template)
+        .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+        String described = given().contentType("application/x-www-form-urlencoded").header("Authorization", CFN_AUTH)
+            .formParam("Action", "DescribeStacks").formParam("StackName", stackName)
+        .when().post("/").then().statusCode(200).extract().asString();
+        String groupId = between(described, "<OutputValue>", "</OutputValue>");
+        String rules = given().formParam("Action", "DescribeSecurityGroupRules")
+            .formParam("Filter.1.Name", "group-id").formParam("Filter.1.Value.1", groupId)
+            .header("Authorization", EC2_AUTH)
+        .when().post("/").then().statusCode(200).extract().asString();
+        assertEquals(2, rules.split("<securityGroupRuleId>", -1).length - 1, "one egress and one ingress rule: " + rules);
+
+        given().contentType("application/x-www-form-urlencoded").header("Authorization", CFN_AUTH)
+            .formParam("Action", "DeleteStack").formParam("StackName", stackName)
+        .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
+    }
+
     /** Re-running a template must not stack up duplicate permissions, or orphan replaced ones. */
     @Test
     void updateNeitherDuplicatesNorOrphansTheRule() {

@@ -4,9 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
@@ -25,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 /**
@@ -53,6 +56,13 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     static final String DESCRIPTION_SNAPSHOT_ATTR = "__FlociSgRuleDescription";
 
     private final Ec2Service ec2Service;
+    /**
+     * The stack of each rule that a resource made since the start. Resources that are created side by side do not see
+     * each other's attributes, so the one that repeats a rule of its stack learns it here.
+     */
+    private final Map<String, String> stackByRuleId = new ConcurrentHashMap<>();
+    /** Held from a rule's creation until its stack is noted, so whoever meets the rule finds its stack too. */
+    private final StripedLocks ruleCreation = new StripedLocks(64);
 
     @Inject
     public Ec2SecurityGroupRuleCfnProvisioner(Ec2Service ec2Service) {
@@ -149,8 +159,20 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         boolean hadPrevious = previousRuleId != null && previousRuleId.startsWith("sgr-");
         List<SecurityGroupRule> rules;
         try {
-            rules = authorize(ingress, ctx.region(), groupId, perm);
+            rules = authorize(ingress, ctx, groupId, perm);
         } catch (AwsException e) {
+            if (!hadPrevious && "InvalidPermission.Duplicate".equals(e.getErrorCode())) {
+                // CloudFormation deploys a rule that EC2 gave the group itself, which CDK declares as a resource of its
+                // own with disableInlineRules, and one that another resource of the stack made. The rule stands, and
+                // this resource names it too. A rule that somebody else made is a real failure.
+                SecurityGroupRule standing = ec2Service.describeSecurityGroupRules(ctx.region(), List.of(groupId), List.of())
+                        .stream().filter(rule -> rule.isEgress() != ingress && matchesPermission(rule, perm, ctx, groupId))
+                        .filter(rule -> isDefaultEgress(rule) || madeByStack(rule.getSecurityGroupRuleId(), r, ctx))
+                        .findFirst().orElseThrow(() -> e);
+                r.setPhysicalId(standing.getSecurityGroupRuleId());
+                r.getAttributes().put("Id", standing.getSecurityGroupRuleId());
+                return;
+            }
             // A change to the description alone names the very rule the previous run created, which EC2
             // rejects as a duplicate. That rule already stands, so only its description is updated;
             // a duplicate of any other rule is a real failure.
@@ -172,7 +194,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         }
 
         if (hadPrevious) {
-            ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
+            revoke(ctx.region(), previousRuleId);
         }
         // Ref and Fn::GetAtt Id both return the rule id, as they do in CloudFormation. The logical
         // id is only a fallback for the (unreachable in practice) case of no rule being recorded —
@@ -186,9 +208,12 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
 
     private boolean matchesPermission(SecurityGroupRule rule, IpPermission permission,
                                       ProvisionContext ctx, String groupId) {
-        if (!Objects.equals(rule.getIpProtocol(), permission.getIpProtocol())
-                || !Objects.equals(rule.getFromPort(), permission.getFromPort())
-                || !Objects.equals(rule.getToPort(), permission.getToPort())) {
+        // Protocol and ports as EC2 compares them: an all-traffic rule has no ports, whatever either side names.
+        IpPermission standing = new IpPermission();
+        standing.setIpProtocol(rule.getIpProtocol());
+        standing.setFromPort(rule.getFromPort());
+        standing.setToPort(rule.getToPort());
+        if (!SecurityGroupPolicy.ruleShape(standing).equals(SecurityGroupPolicy.ruleShape(permission))) {
             return false;
         }
         if (permission.getIpRanges().size() == 1) {
@@ -243,10 +268,37 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         return true;
     }
 
-    private List<SecurityGroupRule> authorize(boolean ingress, String region, String groupId, IpPermission perm) {
-        return ingress
-                ? ec2Service.authorizeSecurityGroupIngress(region, groupId, List.of(perm))
-                : ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
+    private List<SecurityGroupRule> authorize(boolean ingress, ProvisionContext ctx, String groupId, IpPermission perm) {
+        synchronized (ruleCreation.lockFor(String.valueOf(groupId))) {
+            List<SecurityGroupRule> rules = ingress
+                    ? ec2Service.authorizeSecurityGroupIngress(ctx.region(), groupId, List.of(perm))
+                    : ec2Service.authorizeSecurityGroupEgress(ctx.region(), groupId, List.of(perm));
+            rules.stream().map(SecurityGroupRule::getSecurityGroupRuleId).filter(Objects::nonNull)
+                    .forEach(id -> stackByRuleId.put(id, stackKey(ctx)));
+            return rules;
+        }
+    }
+
+    private void revoke(String region, String ruleId) {
+        ec2Service.deleteSecurityGroupRule(region, ruleId);
+        stackByRuleId.remove(ruleId);
+    }
+
+    private static String stackKey(ProvisionContext ctx) {
+        return String.join("/", ctx.accountId(), ctx.region(), ctx.stackName());
+    }
+
+    /** Whether another resource of the stack made the rule: since the start, or before it as its attributes say. */
+    private boolean madeByStack(String ruleId, StackResource resource, ProvisionContext ctx) {
+        return stackKey(ctx).equals(stackByRuleId.get(ruleId))
+                || ctx.engine().attributesOfOtherResources(resource.getLogicalId()).stream()
+                        .anyMatch(attributes -> ruleId.equals(attributes.get("Id")));
+    }
+
+    /** One of the rules EC2 gives a new group: all traffic to every address, without a description. */
+    private static boolean isDefaultEgress(SecurityGroupRule rule) {
+        return rule.isEgress() && "-1".equals(rule.getIpProtocol()) && rule.getDescription() == null
+                && ("0.0.0.0/0".equals(rule.getCidrIpv4()) || "::/0".equals(rule.getCidrIpv6()));
     }
 
     /**
@@ -275,7 +327,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         // revoked explicitly. deleteSecurityGroupRule already absorbs the two cases a stack delete
         // runs into, returning false for a rule that is no longer recorded and succeeding when the
         // group itself is gone, so a throw from here is a real failure and belongs to the caller.
-        ec2Service.deleteSecurityGroupRule(region, physicalId);
+        revoke(region, physicalId);
     }
 
     /**
