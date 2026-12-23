@@ -993,8 +993,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return !routeTableListeners.isEmpty() || (routeTableListenersInstance != null && !routeTableListenersInstance.isUnsatisfied());
     }
 
+    /**
+     * Tells the route table listeners, and the packet routes of the table's VPC, that the table changed. The packet
+     * routes are told without a listener, and when a target's state can't be read for the listeners: they follow the
+     * table as stored.
+     */
     private void notifyRouteTableUpdated(String region, RouteTable routeTable) {
         if (!hasRouteTableListeners()) {
+            notifyPacketTopologyChanged(routeTable.getVpcId());
             return;
         }
         RouteTable view;
@@ -1003,6 +1009,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     routeTable, new HashMap<>(), new HashMap<>());
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not read the route targets'' state for route table {0}", routeTable.getRouteTableId());
+            notifyPacketTopologyChanged(routeTable.getVpcId());
             return;
         }
         tellRouteTableListeners(listener -> listener.onRouteTableUpdated(region, view), routeTable.getRouteTableId(),
