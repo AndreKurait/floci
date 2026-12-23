@@ -480,6 +480,9 @@ Floci-side rules:
 
 - Never add a `sidecars/` directory to this repository, never publish a `floci/floci:<tag>-<name>`
   suffix, and never default an image to `:latest` (`ImageCacheService` never re-pulls a cached tag).
+  Every default image, in a sidecar or not, is `<name>:<tag>@sha256:<digest>` (the digest of the tag's
+  multi-arch index) in `EmulatorConfig`, `application.yml`, a Java literal or the EC2 image catalog;
+  `ImageDefaultsPinnedTest` fails on one that is not.
 - The consuming service owns two config knobs, `<name>-image` (an exact version) and `<name>-url`
   (skip container management), and a `<Name>SidecarManager` plus `<Name>SidecarClient` pair.
   The manager extends `FlociSidecarManager` (`core.common.docker`), giving only its `Sidecar` (name,
