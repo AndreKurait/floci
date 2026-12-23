@@ -1353,9 +1353,6 @@ same domain, as it is on `localhost` and the configured `FLOCI_HOSTNAME`:
 curl http://{apiId}.execute-api.{region}.localhost.floci.io:4566/{stageName}/{path}
 ```
 
-APIs created or updated with `disableExecuteApiEndpoint` reject requests to
-this default hostname with `404 Not Found`, matching AWS HTTP API behavior.
-
 HTTP API route selection prefers an exact method-and-path key. Otherwise, a
 matching non-greedy path outranks a greedy `{proxy+}` path; among comparable
 templates, literal segments outrank `{parameter}` segments at the first
@@ -1544,6 +1541,25 @@ object places no condition on its statement, as in IAM.
 HTTP API Lambda proxy events and both REQUEST authorizer payload formats report that
 same connection address in their `sourceIp` field. Forwarded headers remain headers;
 they do not replace the client address in the event context.
+
+### Disabling the default endpoint
+
+A REST, HTTP or WebSocket API with `disableExecuteApiEndpoint` set refuses a call to its default
+execute-api endpoint with `403 {"message":"Forbidden"}`, as AWS does: "Clients can still connect to
+your default endpoint, but they will receive a 403 Forbidden status code" (API Gateway developer
+guide, "Disable the default endpoint for REST APIs"). Floci's default endpoint has two addresses
+and both refuse: the `{apiId}.execute-api.*` host, and the path-style address of a stage
+(`/execute-api/{apiId}/{stage}/...`, `/restapis/{apiId}/{stage}/_user_request_/...`, and
+`/ws/{apiId}/{stage}` for a WebSocket upgrade). A call made through a custom domain mapped to the
+API is not a call to the default endpoint and is served. This covers the `@connections` API of a
+WebSocket API as well.
+
+AWS applies the setting when any stage is updated, such as deploying to it. Floci applies it as soon
+as the API is updated, so the next call is already refused or served.
+
+On this emulator the path-style address is the only way into an API when no custom domain maps to
+it, so disabling the default endpoint of such an API leaves it unreachable. That is the setting
+doing what it says; map a custom domain to the API first if clients still need to call it.
 
 ### HTTP API private integrations
 

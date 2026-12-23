@@ -364,6 +364,15 @@ public class WebSocketHandler {
             return;
         }
 
+        // A client reaching the default execute-api endpoint of an API that disabled it "will receive a 403 Forbidden
+        // status code"; a connection through a custom domain mapped to the API is not a call to that endpoint.
+        if (domainName == null && api.isDisableExecuteApiEndpoint()) {
+            LOG.debugv("WebSocket upgrade rejected: API {0} disabled its default execute-api endpoint", apiId);
+            ctx.response().setStatusCode(403).putHeader("Content-Type", "application/json")
+                    .end("{\"message\":\"Forbidden\"}");
+            return;
+        }
+
         // Validate the stage exists
         Stage stage;
         try {

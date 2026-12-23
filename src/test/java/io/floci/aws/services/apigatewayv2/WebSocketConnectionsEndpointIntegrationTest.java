@@ -18,7 +18,7 @@ import static org.hamcrest.Matchers.notNullValue;
 
 /**
  * A WebSocket API whose default execute-api endpoint is disabled answers a call to its {@code @connections} API
- * through that endpoint as the endpoint's host does, {@code 404}, and still serves it through a custom domain mapped
+ * through that endpoint as the endpoint's host does, {@code 403}, and still serves it through a custom domain mapped
  * to the API: the developer guide disables the default endpoint "To ensure that clients can access your API only by
  * using a custom domain name".
  *
@@ -72,11 +72,11 @@ class WebSocketConnectionsEndpointIntegrationTest {
 
     /** No verb reaches a connection through the disabled endpoint: a DELETE leaves it connected. */
     @Test
-    void aCallThroughTheDisabledDefaultEndpointIsNotFound() {
+    void aCallThroughTheDisabledDefaultEndpointIsForbidden() {
         for (String method : new String[]{"GET", "POST", "DELETE"}) {
             given().urlEncodingEnabled(false).when()
                     .request(method, "/execute-api/" + apiId + "/" + STAGE + "/@connections/" + connectionId)
-                    .then().statusCode(404).body("message", equalTo("Not Found"));
+                    .then().statusCode(403).body("message", equalTo("Forbidden"));
         }
 
         given().urlEncodingEnabled(false).header("Host", domain).when().get("/@connections/" + connectionId)

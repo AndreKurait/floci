@@ -41,6 +41,7 @@ import io.floci.aws.services.apigateway.model.Integration;
 import io.floci.aws.services.apigateway.model.IntegrationResponse;
 import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.apigateway.model.MethodSetting;
+import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.apigateway.model.TestInvokeMethodResult;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -368,7 +369,7 @@ public class ApiGatewayExecuteController {
     /**
      * The answer to a call to a WebSocket API's {@code @connections} API that is refused, or null when it may run.
      * A call through the default execute-api endpoint of an API that disabled it is answered as the endpoint's host
-     * answers it ({@link ApiGatewayExecuteApiHostFilter}), {@code 404}, whatever IAM would say: the developer guide
+     * answers it ({@link ApiGatewayExecuteApiHostFilter}), {@code 403}, whatever IAM would say: the developer guide
      * disables it "To ensure that clients can access your API only by using a custom domain name", so a call through
      * a custom domain mapped to the API goes on. The developer guide says "These requests use IAM authorization, so
      * you must sign them with Signature Version 4 (SigV4)": with IAM enforcement on, the request's signature is
@@ -408,10 +409,14 @@ public class ApiGatewayExecuteController {
         return null;
     }
 
-    /** The answer to a call through the default execute-api endpoint of an API that disabled it. */
+    /**
+     * The answer to a call through the default execute-api endpoint of an API that disabled it: the developer guide
+     * says clients "will receive a 403 Forbidden status code". Both the host form and Floci's own path-style address
+     * of the stage end here, and so does {@link ApiGatewayExecuteApiHostFilter}'s answer for an HTTP API's host.
+     */
     private Response executeApiEndpointDisabled() {
-        return Response.status(Response.Status.NOT_FOUND)
-                .entity(jsonMessage("Not Found"))
+        return Response.status(Response.Status.FORBIDDEN)
+                .entity(jsonMessage("Forbidden"))
                 .type(MediaType.APPLICATION_JSON).build();
     }
 
@@ -663,7 +668,11 @@ public class ApiGatewayExecuteController {
         }
 
         try {
-            apiGatewayService.getRestApi(region, apiId);
+            RestApi restApi = apiGatewayService.getRestApi(region, apiId);
+            if (mappedDomain == null && restApi.isDisableExecuteApiEndpoint()) {
+                routeContext.routeToRestApi();
+                return executeApiEndpointDisabled();
+            }
         } catch (AwsException restApiError) {
             if (mappedDomain != null) {
                 return Response.status(restApiError.getHttpStatus())
@@ -3557,11 +3566,12 @@ public class ApiGatewayExecuteController {
         // host-based route (*.execute-api.localhost.*, already rejected by ApiGatewayExecuteApiHostFilter)
         // and the direct /execute-api/{apiId}/{stage}/... route land here. Checking at the single
         // choke point keeps the two entry points from disagreeing about whether an API is invokable.
+        // A call through a custom domain mapped to the API is not a call to the default endpoint.
         // A missing API is not this method's error to report — findMatchingRoute below 404s.
         Api api = null;
         try {
             api = apiGatewayV2Service.getApi(region, apiId);
-            if (api.isDisableExecuteApiEndpoint()) {
+            if (api.isDisableExecuteApiEndpoint() && routeContext.mappedDomain() == null) {
                 return executeApiEndpointDisabled();
             }
         } catch (AwsException e) {
