@@ -85,7 +85,6 @@ services.redshift.spectrum.KinesisViewRegistry	storage only
 services.redshift.spectrum.MskSchemaRegistry	storage only
 services.redshift.spectrum.MskViewRegistry	storage only
 services.redshift.spectrum.SpectrumCatalog	storage only
-services.redshiftdata.RedshiftDataService	to do: running statements and open sessions
 services.redshiftserverless.RedshiftServerlessCustomDomainService	storage only
 services.redshiftserverless.RedshiftServerlessEndpointAccessService	storage only
 services.redshiftserverless.RedshiftServerlessResourcePolicyService	storage only

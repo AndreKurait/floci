@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshiftdata;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -57,7 +58,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class RedshiftDataService implements Resettable, StoredResourceArns {
+public class RedshiftDataService implements Resettable, AccountPurgeable, StoredResourceArns {
 
     private static final int PAGE_SIZE = 1000;
     static final Pattern AUTO_COMMIT_SQL = Pattern.compile(
@@ -160,6 +161,16 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 throw failure;
             }
         });
+    }
+
+    /**
+     * Cancels the account's running and queued statements, so none of them writes a result afterwards, and closes
+     * its open sessions with their connections. The statements and receipts themselves are stored records and go
+     * with the account's storage.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        executor.purgeAccount(accountId, () -> sessions.purgeAccount(accountId));
     }
 
     // ── ExecuteStatement ────────────────────────────────────────────────────

@@ -245,13 +245,46 @@ class RedshiftDataExecutor implements AutoCloseable {
             clearStorage.run();
         } finally {
             resetLock.writeLock().unlock();
+            stop(active);
+        }
+    }
+
+    /**
+     * Stops the statements that run or wait for {@code account} and runs {@code purgeSessions} in the same window:
+     * none of those statements writes a result afterwards and no admission splits the purge. Other accounts'
+     * statements, and the generation they were admitted in, are left alone.
+     */
+    void purgeAccount(String account, Runnable purgeSessions) {
+        String prefix = account + ":";
+        List<RedshiftDataExecution> active = new ArrayList<>();
+        resetLock.writeLock().lock();
+        try {
+            synchronized (this) {
+                executions.entrySet().removeIf(entry -> {
+                    boolean owned = entry.getKey().startsWith(prefix);
+                    if (owned) {
+                        active.add(entry.getValue());
+                    }
+                    return owned;
+                });
+            }
             for (RedshiftDataExecution execution : active) {
-                if (execution.requestCancellation()) {
-                    Thread.startVirtualThread(execution::signalCancellation);
-                }
-                if (workers.remove(execution.task())) {
-                    execution.completed();
-                }
+                execution.invalidate();
+            }
+            purgeSessions.run();
+        } finally {
+            resetLock.writeLock().unlock();
+            stop(active);
+        }
+    }
+
+    private void stop(List<RedshiftDataExecution> active) {
+        for (RedshiftDataExecution execution : active) {
+            if (execution.requestCancellation()) {
+                Thread.startVirtualThread(execution::signalCancellation);
+            }
+            if (workers.remove(execution.task())) {
+                execution.completed();
             }
         }
     }

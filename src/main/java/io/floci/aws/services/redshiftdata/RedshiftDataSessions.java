@@ -272,6 +272,28 @@ class RedshiftDataSessions implements AutoCloseable {
         }
     }
 
+    /**
+     * Closes {@code accountId}'s sessions and forgets the ones that closed earlier. Every session is tried; one whose
+     * connection cannot be closed is thrown at the end so the purge is tried again.
+     */
+    synchronized void purgeAccount(String accountId) {
+        RuntimeException failure = null;
+        for (Session session : sessions.values()) {
+            if (!session.owner.accountId().equals(accountId)) {
+                continue;
+            }
+            try {
+                retire(session);
+            } catch (RuntimeException cleanupFailure) {
+                failure = accumulate(failure, cleanupFailure);
+            }
+        }
+        history.values().removeIf(info -> info.owner().accountId().equals(accountId));
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
     private static RuntimeException accumulate(RuntimeException first, RuntimeException next) {
         if (first == null) {
             return next;
