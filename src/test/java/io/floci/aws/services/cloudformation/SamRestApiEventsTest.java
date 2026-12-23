@@ -159,6 +159,14 @@ class SamRestApiEventsTest {
         assertEquals("[]", choice.path(1).path("security").toString());
         assertEquals("[{\"AWS_IAM\":[]}]", choice.path(2).path("security").toString());
 
+        String scopes = resources.replace("\"Auth\":{\"DefaultAuthorizer\":\"AWS_IAM\"}", "\"Auth\":{\"Authorizers\":"
+                + "{\"Pool\":{\"UserPoolArn\":\"arn:p\",\"AuthorizationScopes\":[\"write\"]}},"
+                + "\"DefaultAuthorizer\":\"Pool\"}");
+        choice = expandAll(scopes.formatted(BODY, event.replace("\"NONE\"", "\"Pool\",\"AuthorizationScopes\":[]")))
+                .at("/Api/Properties/Body/paths/~1a/get/Fn::If");
+        assertEquals("[{\"Pool\":[]}]", choice.path(1).path("security").toString());
+        assertEquals("[{\"Pool\":[\"write\"]}]", choice.path(2).path("security").toString());
+
         String conditional = "\"DefinitionBody\":{\"swagger\":\"2.0\",\"paths\":{\"/a\":{\"get\":{\"Fn::If\":"
                 + "[\"Live\",{},{}]}}}}";
         assertRefused(() -> expandAll(resources.formatted(conditional, event)), "cannot leave out a default");

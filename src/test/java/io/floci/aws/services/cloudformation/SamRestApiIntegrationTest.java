@@ -137,6 +137,65 @@ class SamRestApiIntegrationTest {
                 """.formatted(path, auth);
     }
 
+    @Test
+    void theAuthorizersGuardTheOperations() {
+        deploy("CreateStack", authorizersTemplate("Token", 20), "CREATE_COMPLETE");
+        String apiId = physicalId("Api");
+        assertMethod(apiId, "/default", "CUSTOM", false);
+        assertMethod(apiId, "/pool", "COGNITO_USER_POOLS", false);
+        assertEquals(List.of("read"), method(apiId, "/pool").getList("authorizationScopes"));
+        assertAuthorizers(apiId, 20);
+        String policy = get("/2015-03-31/functions/" + physicalId("Fn") + "/policy").getString("Policy");
+        assertTrue(policy.contains(":" + apiId + "/authorizers/*"), policy);
+        for (String path : List.of("/default", "/pool")) {
+            given().get("/execute-api/" + apiId + "/live" + path).then().statusCode(401);
+        }
+
+        deploy("UpdateStack", authorizersTemplate("Pool", 30), "UPDATE_COMPLETE");
+        assertEquals(apiId, physicalId("Api"));
+        assertMethod(apiId, "/default", "COGNITO_USER_POOLS", false);
+        assertAuthorizers(apiId, 30);
+        given().get("/execute-api/" + apiId + "/live/default").then().statusCode(401);
+    }
+
+    private static void assertAuthorizers(String apiId, int ttl) {
+        JsonPath authorizers = get("/restapis/" + apiId + "/authorizers");
+        assertEquals(2, authorizers.getList("item").size());
+        String token = "item.find { it.name == 'Token' }.";
+        assertEquals("TOKEN", authorizers.getString(token + "type"));
+        assertEquals("method.request.header.X-Id", authorizers.getString(token + "identitySource"));
+        assertEquals(ttl, authorizers.getInt(token + "authorizerResultTtlInSeconds"));
+        assertEquals("COGNITO_USER_POOLS", authorizers.getString("item.find { it.name == 'Pool' }.type"));
+    }
+
+    private static String authorizersTemplate(String defaultAuthorizer, int ttl) {
+        return """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Users: {Type: AWS::Cognito::UserPool}
+                  Api:
+                    Type: AWS::Serverless::Api
+                    Properties:
+                      StageName: live
+                      Auth:
+                        DefaultAuthorizer: %s
+                        Authorizers:
+                          Token: {FunctionArn: !GetAtt Fn.Arn, Identity: {Header: X-Id, ReauthorizeEvery: %d}}
+                          Pool: {UserPoolArn: !GetAtt Users.Arn, AuthorizationScopes: [read]}
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      Runtime: python3.12
+                      Handler: index.handler
+                      InlineCode: 'def handler(e, c): return {}'
+                      Events:
+                        Default: {Type: Api, Properties: {RestApiId: !Ref Api, Path: /default, Method: GET}}
+                        Pool: {Type: Api, Properties: {RestApiId: !Ref Api, Path: /pool, Method: GET,
+                          Auth: {Authorizer: Pool}}}
+                """.formatted(defaultAuthorizer, ttl);
+    }
+
     private static void assertMethod(String apiId, String path, String authorizationType, boolean apiKeyRequired) {
         JsonPath method = method(apiId, path);
         assertEquals(authorizationType, method.getString("authorizationType"));
