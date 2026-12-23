@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.AdditionalDockerNetworks;
@@ -2070,8 +2071,14 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             return null;
         }
         Map<String, String> environment = fn.getEnvironment() == null ? Map.of() : fn.getEnvironment();
+        // A protected namespace lets nothing but the Runtime API out to Floci's own address. The agent runs beside the
+        // function and reaches AppConfig as it does: by its AWS name, over the VPC's routes and endpoints.
+        String endpoint = vpcNetwork != null
+                && WorkloadEndpointEnvironment.reachesAwsByName(config, true, vpcNetwork.resolver() != null)
+                ? (config.tls().enabled() ? "https://" : "http://") + AwsEndpoints.host("appconfigdata", region)
+                : awsEnv.flociEndpointWithTls(useEmbeddedDns);
         return appConfigAgentRelay.start(containerId, vpcNetwork != null ? vpcNetwork.helperId() : containerId,
-                accountId, region, fn.getFunctionArn(), accessKeyId, awsEnv.flociEndpointWithTls(useEmbeddedDns),
+                accountId, region, fn.getFunctionArn(), accessKeyId, endpoint,
                 environment.get("AWS_APPCONFIG_EXTENSION_HTTP_PORT"));
     }
 
