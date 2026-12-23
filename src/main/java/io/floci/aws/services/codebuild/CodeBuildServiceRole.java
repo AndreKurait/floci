@@ -40,8 +40,7 @@ final class CodeBuildServiceRole {
             return role;
         }
         String name = role.startsWith("/") ? role.substring(1) : role;
-        return roles == null ? named(name, account, region)
-                : roles.heldRoleArn(account, role).orElseGet(() -> named(name, account, region));
+        return roles.heldRoleArn(account, role).orElseGet(() -> named(name, account, region));
     }
 
     private static String named(String name, String account, String region) {
