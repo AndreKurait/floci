@@ -494,6 +494,50 @@ class AssumeRolePolicyEvaluatorTest {
                 "lambda.amazonaws.com", null, null));
     }
 
+    @Test
+    void aTrustOnSecureTransportAdmitsAServiceAssumingTheRole() {
+        String doc = serviceTrust("{\"Bool\":{\"aws:SecureTransport\":\"true\"}}");
+        assertTrue(evaluator.allowsService(doc, "lambda.amazonaws.com", null, null));
+        assertTrue(evaluator.allowsService(doc, "lambda.amazonaws.com", null, null, Map.of(), Instant.now()));
+    }
+
+    @Test
+    void aDenyOfRequestsNotSentOverTlsDoesNotRefuseAServiceAssumingTheRole() {
+        String doc = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"},
+              {"Effect":"Deny","Principal":"*","Action":"sts:AssumeRole",
+               "Condition":{"Bool":{"aws:SecureTransport":"false"}}},
+              {"Effect":"Deny","Principal":"*","Action":"sts:AssumeRole",
+               "Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}]}
+            """;
+        assertTrue(evaluator.allowsService(doc, "lambda.amazonaws.com", null, null));
+    }
+
+    @Test
+    void aTransportTheServiceCallAlreadyCarriesIsKeptWhenItAssumesTheRole() {
+        String doc = serviceTrust("{\"Bool\":{\"aws:SecureTransport\":\"true\"}}");
+        assertFalse(evaluator.allowsService(doc, "lambda.amazonaws.com", null, null,
+                Map.of("aws:SecureTransport", List.of("false")), Instant.now()));
+        assertTrue(evaluator.allowsService(doc, "lambda.amazonaws.com", null, null,
+                Map.of("aws:SecureTransport", List.of("true")), Instant.now()));
+    }
+
+    /** A caller assuming the role sends its own request, so the trust policy reads how that request arrived. */
+    @Test
+    void aCallerAssumingTheRoleIsNotGivenTheTransportOfAServiceCall() {
+        String doc = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Principal":{"AWS":"111111111111"},"Action":"sts:AssumeRole",
+               "Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}
+            """;
+        assertEquals(TrustDecision.NEUTRAL, evaluator.decide(doc, CALLER, CALLER_ACCOUNT, Map.of()));
+        assertEquals(TrustDecision.NEUTRAL, evaluator.decide(doc, CALLER, CALLER_ACCOUNT,
+                Map.of("aws:SecureTransport", List.of("false"))));
+        assertEquals(TrustDecision.ALLOW_ACCOUNT, evaluator.decide(doc, CALLER, CALLER_ACCOUNT,
+                Map.of("aws:SecureTransport", List.of("true"))));
+    }
+
     /**
      * The tags of the role a service assumes, the resource {@code sts:AssumeRole} acts on, which its trust policy reads
      * under the keys the generated table gives the role type: a tag key matched whatever its case, its value exactly.

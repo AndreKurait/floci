@@ -370,8 +370,9 @@ public class AssumeRolePolicyEvaluator {
 
     /**
      * Checks a service trust policy against the context of a call the service makes: its principal
-     * keys, and aws:SourceArn and aws:SourceAccount when it names them. A condition on any other
-     * key finds it absent and does not match, so it never turns a conditional Allow into an
+     * keys, and aws:SourceArn and aws:SourceAccount when it names them, and that the service sent the
+     * call over TLS ({@link IamConditionContextResolver#putServiceCallTransport}). A condition on any
+     * other key finds it absent and does not match, so it never turns a conditional Allow into an
      * unconditional one.
      */
     public boolean allowsService(String trustPolicyDocument, String servicePrincipal,
@@ -428,6 +429,8 @@ public class AssumeRolePolicyEvaluator {
         Map<String, List<String>> context = IamConditionContextResolver.withResourceTags(
                 IamConditionContextResolver.serviceCallContext(servicePrincipal, null, null, sourceArn, sourceAccount),
                 roleTags);
+        // The service assumes the role itself, over TLS, so the trust policy reads the key as set.
+        IamConditionContextResolver.putServiceCallTransport(context);
         if (requestTime != null) {
             context.put("aws:CurrentTime", List.of(requestTime.toString()));
             context.put("aws:EpochTime", List.of(Long.toString(requestTime.getEpochSecond())));
