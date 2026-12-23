@@ -20,10 +20,14 @@ import java.util.UUID;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** {@code floci.services.lambda.max-provisioned-environments=0}: a stack gets more than this machine has room for. */
+/**
+ * {@code floci.services.lambda.max-provisioned-environments=1} and
+ * {@code floci.services.lambda.provisioned-concurrency-in-background}: a stack gets more than this machine has room for and
+ * waits for nothing, and its calls find an environment that has started since.
+ */
 @QuarkusTest
 @TestProfile(ContainerBackedEc2Profile.class)
-class CloudFormationProvisionedEnvironmentLimitIntegrationTest {
+class CloudFormationProvisionedEnvironmentsIntegrationTest {
 
     private static final String ACCOUNT = "815670000043";
     private static final int PROVISIONED = 700;
@@ -32,8 +36,8 @@ class CloudFormationProvisionedEnvironmentLimitIntegrationTest {
     URI endpoint;
 
     @Test
-    void aStackIsCompleteWithoutTheEnvironmentsItAsksFor() {
-        String name = "provisioned-limit-" + UUID.randomUUID();
+    void aStackIsCompleteBeforeTheEnvironmentsItAsksForStart() {
+        String name = "provisioned-" + UUID.randomUUID();
         try (CloudFormationClient stacks = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
                 Region.US_EAST_1, endpoint);
                 LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint)) {
@@ -55,8 +59,9 @@ class CloudFormationProvisionedEnvironmentLimitIntegrationTest {
             assertEquals("CREATE_COMPLETE", stack(stacks, name).stackStatusAsString());
             assertPublishedNumber(lambda, name);
             assertEquals(1000 - PROVISIONED, lambda.getAccountSettings().accountLimit().unreservedConcurrentExecutions());
-            assertEquals("false", lambda.invoke(request -> request.functionName(name).qualifier("live"))
-                    .payload().asUtf8String(), "the call starts an environment as any other does");
+            await("a call that runs in the provisioned environment").atMost(Duration.ofSeconds(60))
+                    .pollInterval(Duration.ofMillis(200)).until(() -> "true".equals(lambda.invoke(request -> request
+                            .functionName(name).qualifier("live")).payload().asUtf8String()));
             assertPublishedNumber(lambda, name);
 
             stacks.deleteStack(request -> request.stackName(name));
