@@ -88,9 +88,9 @@ class ContainerLifecycleManagerEphemeralTest {
     }
 
     @Test
-    void defaultStrictRemovalDoesNotOptIntoVolumeRemoval() {
+    void defaultStrictRemovalTakesTheAnonymousVolumesAlong() {
         manager.removeIfExistsStrict("owned-id");
-        verify(remove, never()).withRemoveVolumes(true);
+        verify(remove).withRemoveVolumes(true);
         verify(remove).exec();
     }
 

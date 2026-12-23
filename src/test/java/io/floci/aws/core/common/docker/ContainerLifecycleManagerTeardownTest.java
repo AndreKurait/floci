@@ -38,8 +38,7 @@ class ContainerLifecycleManagerTeardownTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void strictRemovalRetainsLogStreamForRetryWithOptionalAnonymousVolumeCleanup(boolean removeAnonymousVolumes)
-            throws Exception {
+    void strictRemovalTakesTheAnonymousVolumesAndRetainsTheLogStreamForARetry(boolean asked) throws Exception {
         DockerClient docker = mock(DockerClient.class);
         ContainerLifecycleManager manager = new ContainerLifecycleManager(docker, docker, null, null, null);
         StopContainerCmd stop = mock(StopContainerCmd.class);
@@ -50,17 +49,13 @@ class ContainerLifecycleManagerTeardownTest {
         when(remove.withForce(true)).thenReturn(remove);
         doThrow(new IllegalStateException("daemon refused removal")).doNothing().when(remove).exec();
         Closeable logStream = mock(Closeable.class);
-        Runnable teardown = removeAnonymousVolumes
+        Runnable teardown = asked
                 ? () -> manager.stopAndRemoveStrict("retry", logStream, 5, true)
                 : () -> manager.stopAndRemoveStrict("retry", logStream);
 
         assertThrows(IllegalStateException.class, teardown::run);
         verify(logStream, never()).close();
-        if (removeAnonymousVolumes) {
-            verify(remove).withRemoveVolumes(true);
-        } else {
-            verify(remove, never()).withRemoveVolumes(true);
-        }
+        verify(remove).withRemoveVolumes(true);
         teardown.run();
         verify(logStream).close();
     }

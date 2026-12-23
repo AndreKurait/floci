@@ -674,7 +674,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         if (removeVolumesOnFailure(spec, removeAnonymousVolumes)) {
             removeIfExistsStrict(containerId, true);
         } else {
-            dockerClient.removeContainerCmd(containerId).withForce(true).exec();
+            removeWithVolumes(dockerClient, containerId);
         }
         if (volume != null) {
             // The CA-bundle volume this call made for the container, named for a random id: no volume of another owner
@@ -1325,7 +1325,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         // terminates the follow-log transport, allowing its terminal callback to drain the final tail.
         boolean removedOrMissing = false;
         try {
-            dockerClient.removeContainerCmd(containerId).withForce(true).exec();
+            removeWithVolumes(dockerClient, containerId);
             removedOrMissing = true;
             LOG.debugv("Removed container {0}", containerId);
         } catch (NotFoundException e) {
@@ -1416,7 +1416,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     public void stopAndRemoveStrict(String containerId, Closeable logStream, int stopTimeoutSeconds) {
-        stopAndRemoveStrict(containerId, logStream, stopTimeoutSeconds, false);
+        stopAndRemoveStrict(containerId, logStream, stopTimeoutSeconds, true);
     }
 
     /**
@@ -1446,6 +1446,16 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             LOG.warnv("Container {0} was not confirmed removed: {1}", containerId, e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Removes a container at once, with the anonymous volumes that the {@code VOLUME} lines of its image gave it. They have
+     * no name to find them by, so what stays behind here nothing removes later. Docker never takes a named volume along.
+     */
+    public static void removeWithVolumes(DockerClient docker, String container) {
+        RemoveContainerCmd remove = docker.removeContainerCmd(container).withForce(true);
+        remove.withRemoveVolumes(true);
+        remove.exec();
     }
 
     /** Strict teardown that can also reclaim the container's anonymous volumes. */
@@ -1860,7 +1870,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             }
         } finally {
             try {
-                dockerClient.removeContainerCmd(helperId).withForce(true).exec();
+                removeWithVolumes(dockerClient, helperId);
             } catch (Exception e) {
                 LOG.warnv("Failed to remove storage init helper {0} for {1}: {2}",
                         helperId, description, e.getMessage());
@@ -2362,14 +2372,14 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     /**
-     * Removes a container by name if it exists. Useful for cleaning up stale containers
-     * from previous runs before creating a new one.
+     * Removes a container by name if it exists, with its anonymous volumes. Useful for cleaning up stale
+     * containers from previous runs before creating a new one.
      *
      * @param name the container name to remove
      */
     public void removeIfExists(String name) {
         try {
-            dockerClient.removeContainerCmd(name).withForce(true).exec();
+            removeWithVolumes(dockerClient, name);
             LOG.infov("Removed stale container {0}", name);
         } catch (NotFoundException e) {
             // Not found - normal case
@@ -2387,7 +2397,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * @param name the container name to remove
      */
     public void removeIfExistsStrict(String name) {
-        removeIfExistsStrict(name, false);
+        removeIfExistsStrict(name, true);
     }
 
     /** Removes a container, optionally reclaiming anonymous volumes that are no longer in use. */

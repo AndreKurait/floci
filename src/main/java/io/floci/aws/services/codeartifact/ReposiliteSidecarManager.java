@@ -166,7 +166,7 @@ public class ReposiliteSidecarManager implements ContainerTeardown {
         String containerName = ContainerStorageHelper.dockerName(config, CONTAINER_NAME);
         // Only a container this deployment owns under the fixed name (and its legacy name) is removed: with a
         // resource namespace that is checked against the container's own namespace label, by its immutable ID.
-        ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, containerName, false);
+        ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, containerName, true);
 
         // Loopback-only, as Verdaccio, pypiserver and BaGetter are: Reposilite trusts its bootstrap token alone,
         // so publishing it on every interface would expose its management API to anyone who can reach the host.

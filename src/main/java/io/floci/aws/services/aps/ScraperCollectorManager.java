@@ -1215,11 +1215,11 @@ public class ScraperCollectorManager
      */
     private void discard(Collector collector) {
         boolean exporterGone = collector.exporterContainerId == null
-                || lifecycleManager.stopAndConfirmRemoved(collector.exporterContainerId, null, 5, false);
+                || lifecycleManager.stopAndConfirmRemoved(collector.exporterContainerId, null, 5, true);
         boolean gone = exporterGone;
         if (collector.containerId != null) {
             gone = exporterGone
-                    && lifecycleManager.stopAndConfirmRemoved(collector.containerId, collector.logFollow, 5, false);
+                    && lifecycleManager.stopAndConfirmRemoved(collector.containerId, collector.logFollow, 5, true);
             if (!gone) {
                 keepUnremoved(collector.scraperArn, collector.scraperId, collector.containerId, collector.logFollow,
                         collector.endpointOwner, exporterGone ? null : collector.exporterContainerId);

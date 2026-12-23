@@ -714,7 +714,7 @@ class ScraperCollectorManagerTest {
         start.at(MINTED.plusSeconds(SESSION_SECONDS - 60));
         start.refresh();
         assertFalse(start.runs(), "keys carry no expiry its SDK renews on, so it stops for the reconcile");
-        verify(start.docker).stopAndConfirmRemoved("c-1", null, 5, false);
+        verify(start.docker).stopAndConfirmRemoved("c-1", null, 5, true);
 
         // The reconcile starts it again, with the next session's keys.
         start.restubNetworks();
@@ -948,7 +948,7 @@ class ScraperCollectorManagerTest {
             assertEquals(Optional.of("The scrape job j targets 10.0.0.1:9100: the gateway of its VPC's Docker network "
                     + VPC_NETWORK + ", which leads to the host Floci runs on, is no address in its VPC."), reason);
             assertTrue(start.copied.isEmpty(), start.copied.keySet().toString());
-            verify(start.docker).stopAndConfirmRemoved("c-1", null, 5, false);
+            verify(start.docker).stopAndConfirmRemoved("c-1", null, 5, true);
             assertFalse(start.runs());
         }
     }
@@ -1866,8 +1866,8 @@ class ScraperCollectorManagerTest {
 
         assertFalse(manager.runs(scraper.getArn()));
         InOrder order = Mockito.inOrder(docker);
-        order.verify(docker).stopAndConfirmRemoved("e-1", null, 5, false);
-        order.verify(docker).stopAndConfirmRemoved(Mockito.eq("c-1"), Mockito.any(), Mockito.eq(5), Mockito.eq(false));
+        order.verify(docker).stopAndConfirmRemoved("e-1", null, 5, true);
+        order.verify(docker).stopAndConfirmRemoved(Mockito.eq("c-1"), Mockito.any(), Mockito.eq(5), Mockito.eq(true));
     }
 
     // Catches: an exporter restarted while the domain's node runs where it did, or one left reading a domain
@@ -1895,8 +1895,8 @@ class ScraperCollectorManagerTest {
 
         assertFalse(manager.runs(scraper.getArn()), "a recreated domain is not the one the scraper resolved");
         InOrder order = Mockito.inOrder(docker);
-        order.verify(docker).stopAndConfirmRemoved("e-1", null, 5, false);
-        order.verify(docker).stopAndConfirmRemoved(Mockito.eq("c-1"), Mockito.any(), Mockito.eq(5), Mockito.eq(false));
+        order.verify(docker).stopAndConfirmRemoved("e-1", null, 5, true);
+        order.verify(docker).stopAndConfirmRemoved(Mockito.eq("c-1"), Mockito.any(), Mockito.eq(5), Mockito.eq(true));
     }
 
     // Catches: a scraper running for a domain its collector cannot collect from as AWS's does, or one that resolves
@@ -1944,7 +1944,7 @@ class ScraperCollectorManagerTest {
     void aCloudWatchCollectorHandedKeysStopsOnceTheyRotateForTheReconcileToStartItWithTheNext() {
         ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
         when(docker.getDockerClient()).thenReturn(Mockito.mock(DockerClient.class, Mockito.RETURNS_DEEP_STUBS));
-        when(docker.stopAndConfirmRemoved("c-1", null, 5, false)).thenReturn(true);
+        when(docker.stopAndConfirmRemoved("c-1", null, 5, true)).thenReturn(true);
         ContainerCredentialsEndpoint endpoint = Mockito.mock(ContainerCredentialsEndpoint.class);
         Clock clock = Mockito.mock(Clock.class);
         // Started, a minute later, then within the last five minutes of its session.
@@ -1960,7 +1960,7 @@ class ScraperCollectorManagerTest {
 
         manager.refresh();
         assertFalse(manager.runs(scraper.getArn()));
-        verify(docker).stopAndConfirmRemoved("c-1", null, 5, false);
+        verify(docker).stopAndConfirmRemoved("c-1", null, 5, true);
         verify(endpoint).release(anyString());
     }
 

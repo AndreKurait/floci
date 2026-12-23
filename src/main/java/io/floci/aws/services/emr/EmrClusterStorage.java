@@ -2257,7 +2257,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             }
         } finally {
             try {
-                docker.removeContainerCmd(source).withForce(true).exec();
+                ContainerLifecycleManager.removeWithVolumes(docker, source);
             } catch (RuntimeException e) {
                 LOG.warnv("Could not remove container {0}, made to copy the {1} files of EMR cluster {2}: {3}",
                         source, engine.application(), clusterId, e.getMessage());

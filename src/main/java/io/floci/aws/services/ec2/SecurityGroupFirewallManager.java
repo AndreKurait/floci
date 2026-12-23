@@ -3053,7 +3053,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
      */
     private void removeRunner(String runnerId) {
         try {
-            dockerClient.removeContainerCmd(runnerId).withForce(true).exec();
+            ContainerLifecycleManager.removeWithVolumes(dockerClient, runnerId);
         } catch (NotFoundException ignored) {
             // Already gone.
         } catch (Exception e) {

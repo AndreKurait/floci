@@ -802,7 +802,7 @@ public class FlociUiManager implements ShutdownHook {
         String wanted = expected == null ? "every interface" : expected;
         LOG.infov("Existing web console sidecar {0} is published on {1}, not {2}; recreating it",
                 existing.getId(), String.join(", ", published), wanted);
-        if (lifecycleManager.stopAndConfirmRemoved(existing.getId(), null, 5, false)) {
+        if (lifecycleManager.stopAndConfirmRemoved(existing.getId(), null, 5, true)) {
             return true;
         }
         this.lastError = "The web console sidecar " + existing.getId() + " is published on "

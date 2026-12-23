@@ -413,7 +413,7 @@ class ContainerLifecycleManagerCaBundleTest {
         } else {
             assertEquals("container-id-2", manager().create(spec));
         }
-        verify(removeCmd, ephemeral ? times(1) : never()).withRemoveVolumes(true);
+        verify(removeCmd).withRemoveVolumes(true);
 
         verify(removeCmd).withForce(true);
         verify(removeCmd).exec();

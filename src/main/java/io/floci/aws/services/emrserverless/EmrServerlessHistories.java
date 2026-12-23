@@ -221,7 +221,7 @@ public class EmrServerlessHistories {
      * under the name fails the call and is kept.
      */
     private void removeServer(String name) {
-        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, name, false);
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, name, true);
     }
 
     /** Stops the container serving a run's or session's kept history; the history stays. */
