@@ -2536,6 +2536,62 @@ class SqsServiceTest {
     }
 
     @Test
+    void startMessageMoveTask_encryptsAMovedMessageUnderTheKeyOfItsDestination() throws Exception {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("move-key-dlq", Map.of("KmsMasterKeyId", "key-dead-letter"), region);
+        String dlqArn = queueArn("move-key-dlq");
+        sqsService.createQueue("move-key-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("move-key-destination", Map.of("KmsMasterKeyId", "key-destination"),
+                region);
+        sqsService.sendMessage(dlq.getQueueUrl(), "stranded", 0, null, null, region);
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("move-key-destination"), 0, region);
+
+        awaitMoveTaskStatus(dlqArn, taskHandle, "COMPLETED");
+        List<Message> moved = sqsService.peekMessages(destination.getQueueUrl(), region);
+        assertEquals(List.of("stranded"), bodies(moved));
+        assertEquals("key-destination", moved.getFirst().getKmsKey());
+    }
+
+    @Test
+    void startMessageMoveTask_leavesAMovedMessageUnencryptedWhenItsDestinationIsNot() throws Exception {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("move-plain-dlq", Map.of("KmsMasterKeyId", "key-dead-letter"), region);
+        String dlqArn = queueArn("move-plain-dlq");
+        sqsService.createQueue("move-plain-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("move-plain-destination", null, region);
+        sqsService.sendMessage(dlq.getQueueUrl(), "stranded", 0, null, null, region);
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("move-plain-destination"), 0, region);
+
+        awaitMoveTaskStatus(dlqArn, taskHandle, "COMPLETED");
+        List<Message> moved = sqsService.peekMessages(destination.getQueueUrl(), region);
+        assertEquals(List.of("stranded"), bodies(moved));
+        assertNull(moved.getFirst().getKmsKey());
+    }
+
+    @Test
+    void startMessageMoveTask_withoutDestinationEncryptsTheMessageUnderTheKeyItsOriginalSourceHasNow() throws Exception {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("origin-key-dlq", null, region);
+        String dlqArn = queueArn("origin-key-dlq");
+        Queue source = sqsService.createQueue("origin-key-source",
+                Map.of("RedrivePolicy", redrivePolicy(dlqArn), "KmsMasterKeyId", "key-before"), region);
+        sqsService.sendMessage(source.getQueueUrl(), "stranded", 0, null, null, region);
+        assertEquals(1, sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region).size());
+        assertEquals(0, sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region).size());
+        assertEquals("key-before", sqsService.peekMessages(dlq.getQueueUrl(), region).getFirst().getKmsKey());
+        sqsService.setQueueAttributes(source.getQueueUrl(), Map.of("KmsMasterKeyId", "key-now"), region);
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, null, 0, region);
+
+        awaitMoveTaskStatus(dlqArn, taskHandle, "COMPLETED");
+        List<Message> moved = sqsService.peekMessages(source.getQueueUrl(), region);
+        assertEquals(List.of("stranded"), bodies(moved));
+        assertEquals("key-now", moved.getFirst().getKmsKey());
+    }
+
+    @Test
     void receiveMessage_redrivePolicyChangedAfterFirstReceive_usesNewMaxReceiveCount() {
         Queue dlq = sqsService.createQueue("chg-dlq", null, "us-east-1");
         String dlqArn = queueArn("chg-dlq");
