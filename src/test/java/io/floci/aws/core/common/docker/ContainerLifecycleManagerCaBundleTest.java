@@ -506,6 +506,23 @@ class ContainerLifecycleManagerCaBundleTest {
     }
 
     @Test
+    void theOverridingSettingNamesTheTrustStoreInJavaOptionsAloneBehindTheImages() throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        when(tlsConfig.javaTrustOverridesCommandLine()).thenReturn(true);
+        writeBundle();
+        writeJavaTrustStore();
+        CreateContainerCmd createCmd = stubCreateContainer();
+        stubImageEnv("JAVA_TOOL_OPTIONS=-Dimage=1", "_JAVA_OPTIONS=-Xss2m");
+        stubCopies();
+
+        manager().create(javaSpecWithEnv(List.of("FOO=bar")));
+
+        List<String> env = capturedEnv(createCmd);
+        assertEquals("_JAVA_OPTIONS=-Xss2m -Djavax.net.ssl.trustStore=/etc/floci-ca-bundle.p12", env.getLast());
+        assertTrue(env.stream().noneMatch(entry -> entry.startsWith("JAVA_TOOL_OPTIONS")), "the image's stays as it is");
+    }
+
+    @Test
     void aSpecThatDoesNotAskLeavesItsJvmsOnTheImagesTrustStore() throws Exception {
         when(tlsConfig.enabled()).thenReturn(true);
         writeBundle();

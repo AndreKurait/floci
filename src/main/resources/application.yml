@@ -443,6 +443,7 @@ floci:
     # key-path: ""                     # FLOCI_TLS_KEY_PATH (PEM private key file)
     # extra-ca-path: ""                # FLOCI_TLS_EXTRA_CA_PATH (PEM CA certificates Floci's own HTTPS clients also trust; works with TLS on or off)
     # extra-ca-certs: ""               # FLOCI_TLS_EXTRA_CA_CERTS (additional public PEM trust anchors)
+    java-trust-overrides-command-line: false  # FLOCI_TLS_JAVA_TRUST_OVERRIDES_COMMAND_LINE: Floci's trust store also replaces one on a JVM's command line
     self-signed: true                  # FLOCI_TLS_SELF_SIGNED: auto-generate a server cert signed by Floci's local CA if no cert-path provided
     https-port: 443                    # FLOCI_TLS_HTTPS_PORT (FLOCI_TLS_AWS_HTTPS_PORT still works) — also bind 443 so CDK cfn-response/AWS-on-443 callbacks reach Floci (0 disables)
     aws-https-fallback-port: 0

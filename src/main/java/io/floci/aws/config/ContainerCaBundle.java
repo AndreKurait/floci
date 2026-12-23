@@ -69,9 +69,10 @@ public final class ContainerCaBundle {
     public static final String JAVA_TRUST_STORE_PATH = CONTAINER_DIR + "/" + JAVA_TRUST_STORE_FILE_NAME;
 
     private static final String JAVA_TOOL_OPTIONS = "JAVA_TOOL_OPTIONS";
+    private static final String LAST_JAVA_OPTIONS = "_JAVA_OPTIONS";
     // The variables a JVM reads options from, in the order it reads them; a later one's option wins.
     private static final List<String> JVM_OPTION_VARIABLES = List.of(JAVA_TOOL_OPTIONS, "JDK_JAVA_OPTIONS",
-            "_JAVA_OPTIONS");
+            LAST_JAVA_OPTIONS);
 
     /**
      * The JVM option that makes a JVM trust what the trust store at {@link #JAVA_TRUST_STORE_PATH} holds: its
@@ -325,6 +326,20 @@ public final class ContainerCaBundle {
                     .reduce((earlier, later) -> later)
                     .orElse(JAVA_TOOL_OPTIONS), option));
         }
+        return merged;
+    }
+
+    /**
+     * {@code env} with {@code _JAVA_OPTIONS} ending in Floci's option: after the value {@code env} gives it, or, when it
+     * gives none, after the one in {@code imageEnv}. A JVM reads this variable last, after its command line, so the option
+     * replaces a trust store named anywhere else, for {@code floci.tls.java-trust-overrides-command-line}.
+     */
+    public static List<String> appendOverridingJavaTrustEnv(List<String> env, List<String> imageEnv, String directory) {
+        String options = lastValue(env, LAST_JAVA_OPTIONS).or(() -> lastValue(imageEnv, LAST_JAVA_OPTIONS)).orElse("");
+        List<String> merged = new ArrayList<>(env);
+        merged.removeIf(entry -> entry.equals(LAST_JAVA_OPTIONS) || entry.startsWith(LAST_JAVA_OPTIONS + "="));
+        merged.add(LAST_JAVA_OPTIONS + "=" + (options.isBlank() ? "" : options + " ")
+                + "-Djavax.net.ssl.trustStore=" + directory + "/" + JAVA_TRUST_STORE_FILE_NAME);
         return merged;
     }
 
