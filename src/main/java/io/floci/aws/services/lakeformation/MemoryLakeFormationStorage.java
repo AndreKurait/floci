@@ -340,7 +340,8 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
 
     /**
      * A string naming the resource, the same for every spelling of it: Glue resolves a database's and a table's name
-     * ignoring case, and a resource naming no catalog is in the request's.
+     * ignoring case, and a resource naming no catalog is in the request's. A table wildcard is every table of its
+     * database whatever name stands beside it, as it is when a read is checked.
      */
     private static String getResourceKey(String catalogId, Resource r) {
         // Basic unique string representation of the resource union
@@ -353,6 +354,9 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
         }
         if (r.getTable() != null) {
             String cat = otherCatalog(r.getTable().getCatalogId(), catalogId);
+            if (r.getTable().getTableWildcard() != null) {
+                return cat + "tableWildcard:" + glueName(r.getTable().getDatabaseName());
+            }
             return cat + "table:" + glueName(r.getTable().getDatabaseName()) + ":" + glueName(r.getTable().getName());
         }
         if (r.getTableWithColumns() != null) {
