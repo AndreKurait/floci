@@ -165,10 +165,14 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         // reconciled in place; a replacing update derives a different name and creates, and a name
         // that already belongs to another repository fails the create as on CloudFormation.
         boolean reusing = ctx.reusesPriorEntity(repoName);
+        // ScanOnPush defaults to false: the scanning configuration the previous template declared and this one
+        // drops goes back to it, while one nobody declared, set on the repository outside the stack, stays.
+        Boolean scanOnPushToApply = scanOnPush == null && ctx.previouslyDeclared("ImageScanningConfiguration")
+                ? Boolean.FALSE : scanOnPush;
         // EncryptionConfiguration is create-only, so it is read only when the repository is created.
         JsonNode encryption = props != null ? props.get("EncryptionConfiguration") : null;
         Repository repo = reusing
-                ? reconcileExisting(r, repoName, mutability, filters, scanOnPush, tags, region)
+                ? reconcileExisting(r, repoName, mutability, filters, scanOnPushToApply, tags, region)
                 : ecrService.createRepository(repoName, null, mutability, filters, scanOnPush,
                         ctx.resolveOptional(encryption, "EncryptionType"), ctx.resolveOptional(encryption, "KmsKey"),
                         tags, region);
@@ -250,8 +254,9 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
      * template's desired state (TagResource alone leaves unspecified tags in place, so dropped
      * keys are untagged first), and so is ImageTagMutability: a template that no longer declares
      * it means the MUTABLE default the API applies when the parameter is omitted, not "keep the
-     * previous value". ImageScanningConfiguration is applied only when declared, leaving the
-     * stored setting intact if an update drops it.
+     * previous value". {@code scanOnPush} is applied when it is not null: the caller passes false for
+     * a scanning configuration the update drops, and null for one nobody declared, which leaves the
+     * stored setting intact.
      */
     private Repository reconcileExisting(StackResource r, String repoName, String mutability,
                                          List<ExclusionFilter> filters, Boolean scanOnPush,

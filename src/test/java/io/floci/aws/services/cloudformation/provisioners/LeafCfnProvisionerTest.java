@@ -534,6 +534,55 @@ class LeafCfnProvisionerTest {
             verify(ecr, never()).putImageScanningConfiguration(anyString(), any(), anyBoolean(), anyString());
         }
 
+        @Test
+        void imageScanningConfigurationTheUpdateDropsGoesBackToNoScanOnPush() throws Exception {
+            when(ecr.putImageTagMutability("app", null, "MUTABLE", List.of(), REGION))
+                    .thenReturn(repo("arn:existing", "uri:existing"));
+            when(ecr.putImageScanningConfiguration("app", null, false, REGION))
+                    .thenReturn(repo("arn:updated", "uri:updated"));
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props("""
+                    {"RepositoryName": "app"}
+                    """), ProvisionContexts.update(REGION, "000000000000", "my-stack", "app", """
+                    {"RepositoryName": "app", "ImageScanningConfiguration": {"ScanOnPush": true}}
+                    """));
+
+            verify(ecr).putImageScanningConfiguration("app", null, false, REGION);
+            assertEquals("arn:updated", r.getAttributes().get("Arn"));
+        }
+
+        @Test
+        void imageScanningConfigurationNobodyDeclaredSurvivesAnUpdate() throws Exception {
+            when(ecr.putImageTagMutability("app", null, "MUTABLE", List.of(), REGION))
+                    .thenReturn(repo("arn:existing", "uri:existing"));
+
+            provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
+                    {"RepositoryName": "app"}
+                    """), ProvisionContexts.update(REGION, "000000000000", "my-stack", "app", """
+                    {"RepositoryName": "app"}
+                    """));
+
+            verify(ecr, never()).putImageScanningConfiguration(anyString(), any(), anyBoolean(), anyString());
+        }
+
+        @Test
+        void imageScanningConfigurationTheUpdateKeepsDeclaringStillApplies() throws Exception {
+            when(ecr.putImageTagMutability("app", null, "MUTABLE", List.of(), REGION))
+                    .thenReturn(repo("arn:existing", "uri:existing"));
+            when(ecr.putImageScanningConfiguration("app", null, true, REGION))
+                    .thenReturn(repo("arn:updated", "uri:updated"));
+
+            provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
+                    {"RepositoryName": "app", "ImageScanningConfiguration": {"ScanOnPush": true}}
+                    """), ProvisionContexts.update(REGION, "000000000000", "my-stack", "app", """
+                    {"RepositoryName": "app", "ImageScanningConfiguration": {"ScanOnPush": false}}
+                    """));
+
+            verify(ecr).putImageScanningConfiguration("app", null, true, REGION);
+            verify(ecr, never()).putImageScanningConfiguration("app", null, false, REGION);
+        }
+
         private static final String EXCLUSION_PROPS = """
                 {"RepositoryName": "app", "ImageTagMutability": "IMMUTABLE_WITH_EXCLUSION",
                  "ImageTagMutabilityExclusionFilters": [
