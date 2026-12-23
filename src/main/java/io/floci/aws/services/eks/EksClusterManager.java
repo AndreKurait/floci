@@ -6016,7 +6016,9 @@ public class EksClusterManager
                 // Until it has run, the namespace may hold routes, and a legacy record is read again next time.
                 routedClusters.remove(clusterKey);
                 ContainerExec.Result result = firewall.runInNamespace(containerId,
-                        vpcRouteScript(entries, legacyRoutes, containerId), 30);
+                        vpcRouteScript(entries, legacyRoutes, containerId,
+                                attachedAddressOn(ec2.vpcNetworkName(accountId, region, vpcId).orElse(null))
+                                        .stream().toList()), 30);
                 if (result.exitCode() != 0 || result.timedOut()) {
                     LOG.warnv("Could not program VPC routes for EKS cluster {0}: {1}",
                             cluster.getName(), result.timedOut() ? "timed out" : result.summary());
@@ -6087,9 +6089,11 @@ public class EksClusterManager
      * container resolves through it. When that can't be told, both endpoint hosts and the DNS server are guarded, so
      * the guard fails closed rather than open. {@code host.docker.internal} is guarded when the container resolves
      * it (Docker Desktop, or the hosts file entry Floci adds on Linux for the features that use it).
+     *
+     * @param flociInVpc Floci's own address on the VPC's network, if it has one, which no blackhole may hold
      */
     private String vpcRouteScript(List<EksVpcRouteProgramming.VpcRouteEntry> entries, Set<String> legacyRoutes,
-            String containerId) {
+            String containerId, List<String> flociInVpc) {
         Optional<Boolean> resolvesThroughFloci = nodeResolvesThroughFloci(containerId);
         Set<String> hosts = new LinkedHashSet<>();
         hosts.add(dockerHostResolver.resolve());
@@ -6103,7 +6107,7 @@ public class EksClusterManager
         List<String> required = hosts.stream().map(host -> host == null ? "" : host)
                 .filter(host -> !DOCKER_HOST_NAME.equalsIgnoreCase(host)).distinct().toList();
         List<String> ifResolvable = hosts.stream().filter(DOCKER_HOST_NAME::equalsIgnoreCase).toList();
-        return EksVpcRouteProgramming.script(entries, legacyRoutes, required, ifResolvable);
+        return EksVpcRouteProgramming.script(entries, legacyRoutes, required, ifResolvable, flociInVpc);
     }
 
     private String endpointHost(boolean useEmbeddedDns) {

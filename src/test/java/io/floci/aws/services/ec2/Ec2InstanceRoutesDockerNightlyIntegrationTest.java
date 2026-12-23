@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
@@ -21,6 +22,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * {@link VpcRoutes#script} run by {@link SecurityGroupFirewallManager#runInNamespace} in a real network
@@ -152,6 +154,17 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                 "set the route to 10.99.0.0/16").sorted().toList(),
                 guarded.stdout().trim().lines().sorted().toList());
         assertEquals("10.99.0.0/16 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
+
+        // A blackhole inside the namespace's own network is set around the default gateway: nothing else in it answers.
+        List<VpcRoutes.Entry> firstAddresses = List.of(new VpcRoutes.Entry(
+                Cidr4.parse(defaultGateway + "/29").orElseThrow().toString(), null, null));
+        ContainerExec.Result around = firewall.runInNamespace(namespaceOwner,
+                VpcRoutes.script(firstAddresses, FLOCI), 60);
+        assertEquals(0, around.exitCode(), around.summary());
+        assertEquals(firstAddresses, VpcRoutes.setBy(firstAddresses, around.stdout()), around.summary());
+        assertEquals(0, firewall.runInNamespace(namespaceOwner, "ip -4 route get " + defaultGateway, 30).exitCode());
+        ContainerExec.Result dropped = firewall.runInNamespace(namespaceOwner, "ip -4 route get " + gateway, 30);
+        assertNotEquals(0, dropped.exitCode(), dropped.summary());
 
         // Failing closed drops the routes through a gateway, keeps the blackholes, which only drop traffic, and sets
         // no new one, which unchecked could cover Floci's addresses.
