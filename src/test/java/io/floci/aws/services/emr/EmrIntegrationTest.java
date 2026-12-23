@@ -889,4 +889,21 @@ class EmrIntegrationTest {
             emr("TerminateJobFlows", "{\"JobFlowIds\":[\"" + cluster + "\"]}").then().statusCode(200);
         }
     }
+
+    @Test
+    void runJobFlowTakesAdditionalInfoAsTextAndRefusesAnotherJsonType() {
+        String request = "{\"Name\": \"additional-info\", \"ReleaseLabel\": \"emr-7.5.0\", "
+                + "\"Instances\": {\"KeepJobFlowAliveWhenNoSteps\": true}, \"AdditionalInfo\": %s}";
+        String cluster = emr("RunJobFlow", request.formatted("\"{\\\"clusterType\\\":\\\"development\\\"}\""))
+                .then().statusCode(200).extract().jsonPath().getString("JobFlowId");
+        try {
+            emr("DescribeCluster", "{\"ClusterId\":\"" + cluster + "\"}").then().statusCode(200)
+                    .body("Cluster", not(hasKey("AdditionalInfo")));
+        } finally {
+            emr("TerminateJobFlows", "{\"JobFlowIds\":[\"" + cluster + "\"]}").then().statusCode(200);
+        }
+        emr("RunJobFlow", request.formatted("{\"clusterType\": \"development\"}"))
+                .then().statusCode(400)
+                .body("__type", equalTo("SerializationException"));
+    }
 }

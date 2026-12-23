@@ -201,6 +201,8 @@ public class EmrHandler {
         cluster.setScaleDownBehavior(text(request, "ScaleDownBehavior"));
         cluster.setSecurityConfiguration(text(request, "SecurityConfiguration"));
         cluster.setCustomAmiId(text(request, "CustomAmiId"));
+        // Kept as given: no EMR API returns it.
+        cluster.setAdditionalInfo(string(request, "AdditionalInfo"));
         cluster.setVisibleToAllUsers(JsonNodes.asBoolean(request.path("VisibleToAllUsers"), true));
         cluster.setStepConcurrencyLevel(JsonNodes.asInt(request.path("StepConcurrencyLevel"), 1));
         cluster.setEbsRootVolumeSize(JsonNodes.asInt(request.path("EbsRootVolumeSize"), 0));

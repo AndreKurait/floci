@@ -114,7 +114,6 @@ AWS::EKS::Cluster	KubeApiServerConfig	accepted and ignored
 AWS::EKS::Cluster	KubeControllerManagerConfig	accepted and ignored
 AWS::EKS::Cluster	KubeSchedulerConfig	accepted and ignored
 AWS::EKS::Cluster	OutpostConfig	accepted and ignored
-AWS::EMR::Cluster	AdditionalInfo	accepted with a warning and not stored, as Floci's RunJobFlow keeps none of it
 AWS::ElastiCache::CacheCluster	AZMode	accepted and ignored, a warning is logged
 AWS::ElastiCache::CacheCluster	LogDeliveryConfigurations	accepted and ignored, a warning is logged
 AWS::ElastiCache::CacheCluster	NotificationTopicArn	accepted and ignored, a warning is logged
