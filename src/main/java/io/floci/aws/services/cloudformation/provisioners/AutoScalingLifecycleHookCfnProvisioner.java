@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -16,6 +15,9 @@ import java.util.Set;
  */
 @ApplicationScoped
 public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvisioner {
+
+    private static final int DEFAULT_HEARTBEAT_TIMEOUT = 3600;
+    private static final String DEFAULT_RESULT = "ABANDON";
 
     private final AutoScalingService autoScalingService;
 
@@ -40,8 +42,15 @@ public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvis
                     ? existingName
                     : ctx.generatePhysicalName(r.getLogicalId(), 255, false);
         }
-        Integer heartbeat = props != null && props.hasNonNull("HeartbeatTimeout")
-                ? JsonNodes.asInt(props.get("HeartbeatTimeout"), 0) : null;
+        Integer heartbeat = ctx.resolveOptionalInt(props, "HeartbeatTimeout");
+        String defaultResult = ctx.resolveOptional(props, "DefaultResult");
+        // PutLifecycleHook leaves what it does not get, so a dropped setting is sent with its default.
+        if (heartbeat == null && ctx.previouslyDeclared("HeartbeatTimeout")) {
+            heartbeat = DEFAULT_HEARTBEAT_TIMEOUT;
+        }
+        if (defaultResult == null && ctx.previouslyDeclared("DefaultResult")) {
+            defaultResult = DEFAULT_RESULT;
+        }
         String asgName = ctx.resolveOptional(props, "AutoScalingGroupName");
         String existingAsg = r.getAttributes() == null ? null : r.getAttributes().get("AutoScalingGroupName");
         // LifecycleHookName and AutoScalingGroupName are both createOnly, so a change to either is a
@@ -62,7 +71,7 @@ public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvis
                 ctx.resolveOptional(props, "RoleARN"),
                 ctx.resolveOptional(props, "NotificationMetadata"),
                 heartbeat,
-                ctx.resolveOptional(props, "DefaultResult"));
+                defaultResult);
         r.setPhysicalId(hookName);
     }
 

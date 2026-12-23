@@ -10,6 +10,8 @@ import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfigur
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -21,6 +23,7 @@ import java.util.Optional;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -296,6 +299,27 @@ class ApplicationAutoScalingCfnProvisionerTest {
         // The flag itself, not just that a block arrived: read raw, {"Ref": "Suspend"} is an
         // object whose asBoolean() is false, and the block is an object either way.
         assertTrue(captor.getValue().isDynamicScalingInSuspended());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDroppedSuspendedStateResumesScaling(boolean declaredBefore) throws Exception {
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALABLE_TARGET, "Target");
+        ObjectNode before = targetProps();
+        if (declaredBefore) {
+            before.putObject("SuspendedState").put("DynamicScalingInSuspended", true);
+        }
+
+        provisioner.provision(r, targetProps(),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", TARGET_ID, before.toString()));
+
+        ArgumentCaptor<SuspendedState> captor = ArgumentCaptor.forClass(SuspendedState.class);
+        verify(service).registerScalableTarget(any(), any(), any(), any(), any(), any(),
+                captor.capture(), any(), any());
+        assertEquals(declaredBefore, captor.getValue() != null);
+        if (declaredBefore) {
+            assertFalse(captor.getValue().isDynamicScalingInSuspended());
+        }
     }
 
     @Test

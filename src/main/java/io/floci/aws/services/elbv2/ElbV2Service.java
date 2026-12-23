@@ -1264,7 +1264,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String checkProtocol = healthCheckProtocol != null ? healthCheckProtocol
                 : defaultHealthCheckProtocol(groupProtocol, groupTargetType);
         validateLayer7Members(checkProtocol, healthCheckPath, matcher != null ? matcher : grpcMatcher);
-        boolean layer7Check = isHttpProtocol(checkProtocol);
         validateHealthCheckEnabled(groupTargetType, healthCheckEnabled);
         Map<String, TargetGroup> regionTgs = targetGroups.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
         boolean duplicate = regionTgs.values().stream()
@@ -1289,16 +1288,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         tg.setIpAddressType(ipAddressType != null ? ipAddressType : "ipv4");
         tg.setRegion(region);
 
-        // health check defaults
-        tg.setHealthCheckEnabled(healthCheckEnabled != null ? healthCheckEnabled : !"lambda".equals(groupTargetType));
+        TargetGroup defaults = defaultHealthCheck(groupProtocol, protocolVersion, groupTargetType, checkProtocol);
+        tg.setHealthCheckEnabled(healthCheckEnabled != null ? healthCheckEnabled : defaults.getHealthCheckEnabled());
         tg.setHealthCheckProtocol(checkProtocol);
-        tg.setHealthCheckPort(healthCheckPort != null ? healthCheckPort : "traffic-port");
-        tg.setHealthCheckPath(layer7Check ? (healthCheckPath != null ? healthCheckPath : "/") : null);
-        tg.setHealthCheckIntervalSeconds(healthCheckInterval != null ? healthCheckInterval : 30);
-        tg.setHealthCheckTimeoutSeconds(healthCheckTimeout != null ? healthCheckTimeout : 5);
-        tg.setHealthyThresholdCount(healthyThreshold != null ? healthyThreshold : 5);
-        tg.setUnhealthyThresholdCount(unhealthyThreshold != null ? unhealthyThreshold : 2);
-        tg.setMatcher(layer7Check ? (matcher != null ? matcher : "200") : null);
+        tg.setHealthCheckPort(healthCheckPort != null ? healthCheckPort : defaults.getHealthCheckPort());
+        tg.setHealthCheckPath(healthCheckPath != null ? healthCheckPath : defaults.getHealthCheckPath());
+        tg.setHealthCheckIntervalSeconds(
+                healthCheckInterval != null ? healthCheckInterval : defaults.getHealthCheckIntervalSeconds());
+        tg.setHealthCheckTimeoutSeconds(
+                healthCheckTimeout != null ? healthCheckTimeout : defaults.getHealthCheckTimeoutSeconds());
+        tg.setHealthyThresholdCount(healthyThreshold != null ? healthyThreshold : defaults.getHealthyThresholdCount());
+        tg.setUnhealthyThresholdCount(
+                unhealthyThreshold != null ? unhealthyThreshold : defaults.getUnhealthyThresholdCount());
+        tg.setMatcher(matcher != null ? matcher : defaults.getMatcher());
         if (usesGrpcMatcher(tg)) {
             tg.setGrpcMatcher(grpcMatcher);
         }
@@ -1456,6 +1458,31 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      */
     static String defaultHealthCheckProtocol(String protocol, String targetType) {
         return isHttpProtocol(protocol) || "alb".equals(targetType) ? "HTTP" : "TCP";
+    }
+
+    /**
+     * The health check a target group gets where CreateTargetGroup names no setting but {@code checkProtocol}, which is
+     * the default one when null. A TCP check has no path and no matcher.
+     */
+    public static TargetGroup defaultHealthCheck(String protocol, String protocolVersion, String targetType,
+                                                 String checkProtocol) {
+        TargetGroup defaults = new TargetGroup();
+        defaults.setHealthCheckEnabled(!"lambda".equals(targetType));
+        defaults.setHealthCheckProtocol(checkProtocol != null ? checkProtocol
+                : defaultHealthCheckProtocol(protocol, targetType));
+        defaults.setHealthCheckPort("traffic-port");
+        defaults.setHealthCheckIntervalSeconds(30);
+        defaults.setHealthCheckTimeoutSeconds(5);
+        defaults.setHealthyThresholdCount(5);
+        defaults.setUnhealthyThresholdCount(2);
+        if (isHttpProtocol(defaults.getHealthCheckProtocol())) {
+            defaults.setHealthCheckPath("/");
+            defaults.setMatcher("200");
+            defaults.setProtocol(protocol);
+            defaults.setProtocolVersion(protocolVersion);
+            defaults.setGrpcMatcher(usesGrpcMatcher(defaults) ? DEFAULT_GRPC_MATCHER : null);
+        }
+        return defaults;
     }
 
     /**

@@ -45,6 +45,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -323,12 +324,53 @@ class AutoScalingGroupCfnProvisionerTest {
 
         ArgumentCaptor<AsgOptionalFields> captor = ArgumentCaptor.forClass(AsgOptionalFields.class);
         verify(autoScaling).updateAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
-                any(), eq(2), eq(6), isNull(), anyInt(), anyList(), anyList(), any(), anyInt(), anyList(),
+                any(), eq(2), eq(6), isNull(), isNull(), anyList(), anyList(), any(), isNull(), anyList(),
                 captor.capture());
         assertEquals("units", captor.getValue().desiredCapacityType());
         verify(autoScaling, never()).createAutoScalingGroup(anyString(), anyString(), any(), any(), any(),
                 any(), any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(),
                 anyList(), any(), anyInt(), anyList(), anyMap(), anyMap(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void droppedGroupSettingsAreResetAndUndeclaredOnesAreLeftAlone(boolean declaredBefore) throws Exception {
+        AutoScalingGroup existing = group("my-asg");
+        existing.setDefaultCooldown(77);
+        existing.setHealthCheckGracePeriod(12);
+        existing.setCapacityRebalance(true);
+        existing.setMaxInstanceLifetime(86400);
+        existing.setEnabledMetrics(List.of("GroupTotalInstances"));
+        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg"))).thenReturn(List.of(existing));
+        StackResource r = resource(GROUP, "Asg", "my-asg");
+        String before = declaredBefore ? """
+                {"AutoScalingGroupName": "my-asg", "Cooldown": "77", "HealthCheckGracePeriod": 12,
+                 "CapacityRebalance": true, "MaxInstanceLifetime": 86400,
+                 "MetricsCollection": [{"Granularity": "1Minute", "Metrics": ["GroupTotalInstances"]}]}
+                """ : """
+                {"AutoScalingGroupName": "my-asg"}
+                """;
+
+        provisioner.provision(r, mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"),
+                ProvisionContexts.update(REGION, "000000000000", "my-stack", "my-asg", before));
+
+        verify(autoScaling).updateAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+                any(), any(), any(), isNull(), eq(declaredBefore ? 300 : null), anyList(), anyList(), any(),
+                eq(declaredBefore ? 0 : null), anyList(), any());
+        assertEquals(declaredBefore ? null : true, existing.getCapacityRebalance());
+        assertEquals(declaredBefore ? null : 86400, existing.getMaxInstanceLifetime());
+        verify(autoScaling, times(declaredBefore ? 1 : 0)).saveAutoScalingGroupIfPresent(existing);
+        verify(autoScaling, times(declaredBefore ? 1 : 0)).disableMetricsCollection(REGION, "my-asg", List.of());
+
+        clearInvocations(autoScaling);
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<AsgOptionalFields> restored = ArgumentCaptor.forClass(AsgOptionalFields.class);
+        verify(autoScaling).updateAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+                any(), any(), any(), any(), eq(77), anyList(), anyList(), any(), eq(12), anyList(), restored.capture());
+        assertEquals(true, restored.getValue().capacityRebalance());
+        assertEquals(86400, restored.getValue().maxInstanceLifetime());
+        verify(autoScaling).enableMetricsCollection(REGION, "my-asg", List.of("GroupTotalInstances"), "1Minute");
     }
 
     @Test

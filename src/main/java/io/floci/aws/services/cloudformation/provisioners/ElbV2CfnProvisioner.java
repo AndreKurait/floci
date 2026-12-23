@@ -25,7 +25,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -551,18 +550,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Integer port = ctx.resolveOptionalInt(props, "Port");
         String vpcId = ctx.resolveOptional(props, "VpcId");
         String targetType = ctx.resolveOptional(props, "TargetType");
-        String hcProtocol = ctx.resolveOptional(props, "HealthCheckProtocol");
-        String hcPort = ctx.resolveOptional(props, "HealthCheckPort");
-        Boolean hcEnabled = parseBooleanOrNull(ctx.resolveOptional(props, "HealthCheckEnabled"));
-        String hcPath = ctx.resolveOptional(props, "HealthCheckPath");
-        Integer hcInterval = ctx.resolveOptionalInt(props, "HealthCheckIntervalSeconds");
-        Integer hcTimeout = ctx.resolveOptionalInt(props, "HealthCheckTimeoutSeconds");
-        Integer healthyThreshold = ctx.resolveOptionalInt(props, "HealthyThresholdCount");
-        Integer unhealthyThreshold = ctx.resolveOptionalInt(props, "UnhealthyThresholdCount");
-        JsonNode matcher = props != null && props.hasNonNull("Matcher")
-                ? ctx.engine().resolveNode(props.path("Matcher")) : MissingNode.getInstance();
-        String httpCode = JsonNodes.asText(matcher.path("HttpCode"), null);
-        String grpcCode = JsonNodes.asText(matcher.path("GrpcCode"), null);
+        ElbV2CfnHealthCheck declaredHealth = ElbV2CfnHealthCheck.declared(props, ctx);
         String ipAddressType = ctx.resolveOptional(props, "IpAddressType");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         List<TargetDescription> targets = declaredTargets(props, ctx);
@@ -574,8 +562,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         boolean created;
         try {
             tg = elbV2Service.createTargetGroup(ctx.region(), name, protocol, protocolVersion, port, vpcId, targetType,
-                    hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                    healthyThreshold, unhealthyThreshold, httpCode, grpcCode, ipAddressType, tags);
+                    declaredHealth.protocol(), declaredHealth.port(), declaredHealth.enabled(), declaredHealth.path(),
+                    declaredHealth.interval(), declaredHealth.timeout(), declaredHealth.healthyThreshold(),
+                    declaredHealth.unhealthyThreshold(), declaredHealth.httpCode(), declaredHealth.grpcCode(),
+                    ipAddressType, tags);
             created = true;
         } catch (AwsException e) {
             if (!"DuplicateTargetGroupName".equals(e.getErrorCode())) {
@@ -601,14 +591,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     restorePriorTargetGroup(r);
                 },
                 () -> {
-                    if (ctx.reusesPriorEntity(group.getTargetGroupArn())
-                            && (hcProtocol != null || hcPort != null || hcEnabled != null || hcPath != null
-                            || hcInterval != null || hcTimeout != null || healthyThreshold != null
-                            || unhealthyThreshold != null || httpCode != null || grpcCode != null)) {
+                    ElbV2CfnHealthCheck health = declaredHealth.withDefaultsForDropped(group, ctx);
+                    if (ctx.reusesPriorEntity(group.getTargetGroupArn()) && !health.isEmpty()) {
                         recordPriorHealth(r, group);
-                        elbV2Service.modifyTargetGroup(ctx.region(), group.getTargetGroupArn(),
-                                hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                                healthyThreshold, unhealthyThreshold, httpCode, grpcCode);
+                        elbV2Service.modifyTargetGroup(ctx.region(), group.getTargetGroupArn(), health.protocol(),
+                                health.port(), health.enabled(), health.path(), health.interval(), health.timeout(),
+                                health.healthyThreshold(), health.unhealthyThreshold(), health.httpCode(),
+                                health.grpcCode());
                     }
                     targetGroupAttributes.apply(r, declaredAttributes, ctx, createdGroup);
                     reconcileTargets(r, group, targets, ctx);
@@ -1265,10 +1254,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     private static AwsException notAnInteger(String property) {
         return new AwsException("ValidationError", "Value of property " + property + " must be an integer.", 400);
-    }
-
-    private static Boolean parseBooleanOrNull(String value) {
-        return value == null || value.isBlank() ? null : Boolean.valueOf(value);
     }
 
     private static String textOrNull(JsonNode node, String field) {

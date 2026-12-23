@@ -70,23 +70,46 @@ class CloudFormationTargetGroupHealthIntegrationTest {
                 () -> assertEquals("200-299", after.matcher().httpCode()));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void droppedHealthSettingsGoBackToTheDefaultsUnlessTheUpdateFails(boolean laterResourceFails) {
+        String arn = output(stack.create(template(true)), "GroupArn");
+        ElasticLoadBalancingV2Client elb = stack.client(ElasticLoadBalancingV2Client.builder());
+        TargetGroup before = elb.describeTargetGroups(request -> request.targetGroupArns(arn))
+                .targetGroups().getFirst();
+
+        stack.update(template("", laterResourceFails, false),
+                laterResourceFails ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_COMPLETE");
+
+        TargetGroup after = elb.describeTargetGroups(request -> request.targetGroupArns(arn))
+                .targetGroups().getFirst();
+        assertEquals(laterResourceFails ? before : before.toBuilder().healthCheckProtocol("TCP")
+                .healthCheckPort("traffic-port").healthCheckPath(null).healthCheckIntervalSeconds(30)
+                .healthCheckTimeoutSeconds(5).healthyThresholdCount(5).unhealthyThresholdCount(2)
+                .matcher((Matcher) null).build(), after);
+    }
+
     private static String template(boolean updated) {
         return template(updated, false, false);
     }
 
     private static String template(boolean updated, boolean laterFails, boolean invalidTarget) {
         String health = updated ? """
-                "HealthCheckProtocol":"HTTP","HealthCheckPort":"8888","HealthCheckPath":"/ready",
+                ,"HealthCheckProtocol":"HTTP","HealthCheckPort":"8888","HealthCheckPath":"/ready",
                 "HealthCheckIntervalSeconds":15,"HealthCheckTimeoutSeconds":4,
                 "HealthyThresholdCount":4,"UnhealthyThresholdCount":5,"Matcher":{"HttpCode":"200-299"}
                 """ : """
-                "HealthCheckProtocol":"TCP","HealthCheckPort":"7777"
+                ,"HealthCheckProtocol":"TCP","HealthCheckPort":"7777"
                 """;
+        return template(health, laterFails, invalidTarget);
+    }
+
+    private static String template(String health, boolean laterFails, boolean invalidTarget) {
         return """
                 {"Resources":{
                   "Vpc":{"Type":"AWS::EC2::VPC","Properties":{"CidrBlock":"10.99.0.0/16"}},
                   "Group":{"Type":"AWS::ElasticLoadBalancingV2::TargetGroup","Properties":{
-                    "Protocol":"TCP","Port":25,"TargetType":"ip","VpcId":{"Ref":"Vpc"},%s%s}}%s
+                    "Protocol":"TCP","Port":25,"TargetType":"ip","VpcId":{"Ref":"Vpc"}%s%s}}%s
                 }, "Outputs":{"GroupArn":{"Value":{"Ref":"Group"}}}}
                 """.formatted(health,
                 invalidTarget ? ",\"Targets\":[{\"Id\":\"10.99.0.10\",\"Port\":70000}]" : "",

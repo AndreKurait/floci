@@ -99,6 +99,10 @@ preserving changes to other attributes.
 `AWS::ElasticLoadBalancingV2::TargetGroup` applies `TargetGroupAttributes` the same
 way: on creation and update, attributes omitted by an update retain their current
 values, and a failed stack update restores only the attributes it changed.
+A health check setting or `Matcher` that an update drops goes back to the value a new target group
+gets, as the [target group](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticloadbalancingv2-targetgroup.html)
+and [`Matcher`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-elasticloadbalancingv2-targetgroup-matcher.html)
+references give defaults for them. One that the stack never declared keeps the value set outside it.
 
 `AWS::ElasticLoadBalancingV2::Listener` applies `ListenerAttributes` on creation and update. A key the update
 drops is removed, so the listener goes back to the default that key gives (for a Network Load Balancer,
@@ -765,7 +769,27 @@ the same validation the Auto Scaling API applies. The resource schema requires
 `CapacityReservationPreference` on `CapacityReservationSpecification` and `Granularity` on each
 `MetricsCollection` entry. `MetricsCollection` enables the listed metrics (an entry naming none
 enables all of them), and on `UpdateStack` the group's enabled metrics are
-set to exactly what the template lists. Removing the property leaves collection as it was.
+set to exactly what the template lists. Removing the property disables them all.
+
+Other settings that an update drops go back to the default in the
+[group](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-autoscaling-autoscalinggroup.html),
+[lifecycle hook](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-autoscaling-lifecyclehook.html) and
+[scalable target](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-applicationautoscaling-scalabletarget-suspendedstate.html)
+references. One that the stack never declared keeps the value set outside it.
+
+| Type | Dropped property | Value after the update |
+|---|---|---|
+| `AWS::AutoScaling::AutoScalingGroup` | `Cooldown` | 300 seconds |
+| | `HealthCheckGracePeriod` | 0 seconds |
+| | `CapacityRebalance`, `MaxInstanceLifetime` | unset |
+| | `DefaultInstanceWarmup`, `HealthCheckType`, `InstanceMaintenancePolicy` | kept |
+| `AWS::AutoScaling::LifecycleHook` | `HeartbeatTimeout` | 3600 seconds |
+| | `DefaultResult` | `ABANDON` |
+| | `NotificationMetadata`, `NotificationTargetARN`, `RoleARN` | kept |
+| `AWS::ApplicationAutoScaling::ScalableTarget` | `SuspendedState` | nothing suspended |
+
+To clear a kept group setting, declare the value its reference names: `-1` for the warmup and for both
+percentages of the policy, and `EC2` for the health check type.
 
 ## Import Existing Security-Group Rules
 

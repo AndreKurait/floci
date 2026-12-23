@@ -149,6 +149,9 @@ class CfnSchemaCoverageTest {
             "ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes"),
             "ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes"),
             "ElbV2CfnListenerAttributes.declared(", Set.of("ListenerAttributes"),
+            "ElbV2CfnHealthCheck.declared(", Set.of("HealthCheckEnabled", "HealthCheckIntervalSeconds",
+                    "HealthCheckPath", "HealthCheckPort", "HealthCheckProtocol", "HealthCheckTimeoutSeconds",
+                    "HealthyThresholdCount", "Matcher", "UnhealthyThresholdCount"),
             "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
             "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
     /**

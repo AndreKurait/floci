@@ -1333,6 +1333,52 @@ class ElbV2CfnProvisionerTest {
         verifyHealthRestored(1);
     }
 
+    /** An update of the kept group from {@code prior} to {@code props}, each of them health check settings. */
+    private void healthUpdated(ObjectNode prior, ObjectNode props) throws Exception {
+        priorHealth();
+        keptTargetGroupUpdatedTo(List.of(), props, null,
+                ProvisionContexts.update(REGION, "000000000000", "my-stack", TG_ARN, prior.toString()));
+    }
+
+    @Test
+    void droppedHealthSettingsGoBackToTheirDefaultsAndARollbackRestoresThem() throws Exception {
+        group.setProtocol("HTTP");
+        group.setTargetType("ip");
+        healthUpdated(changedHealth(), declaring());
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, "HTTP", "traffic-port", true, "/", 30, 5, 5, 2, "200", null);
+        assertTrue(provisioner.rollbackUpdate(tgResource));
+        verifyHealthRestored(1);
+    }
+
+    @Test
+    void aTcpGroupThatDropsItsHttpCheckGetsATcpCheckWithoutPathAndMatcher() throws Exception {
+        group.setProtocol("TCP");
+        group.setTargetType("ip");
+        healthUpdated(changedHealth(), declaring());
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, "TCP", "traffic-port", true, null, 30, 5, 5, 2, null, null);
+    }
+
+    @Test
+    void aDroppedMatcherOfAGrpcGroupGoesBackToTheGrpcDefault() throws Exception {
+        group.setProtocol("HTTP");
+        group.setProtocolVersion("GRPC");
+        ObjectNode prior = declaring().put("HealthCheckProtocol", "HTTP");
+        prior.putObject("Matcher").put("GrpcCode", "0-5");
+        healthUpdated(prior, declaring().put("HealthCheckProtocol", "HTTP"));
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, "HTTP", null, null, null, null, null, null, null, "200", "12");
+    }
+
+    @Test
+    void onlyTheDroppedHealthSettingIsReset() throws Exception {
+        healthUpdated(declaring().put("HealthCheckIntervalSeconds", 11).put("HealthCheckPort", "81"),
+                declaring().put("HealthCheckPort", "82"));
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, null, "82", null, null, 30, null, null, null, null, null);
+    }
+
     @Test
     void matcherUpdateIncludesTheGrpcCodeAndRestoresItOnRollback() {
         group.setHealthCheckProtocol("HTTP");
@@ -1517,6 +1563,11 @@ class ElbV2CfnProvisionerTest {
      * none recorded when it is null.
      */
     private void keptTargetGroupUpdatedTo(List<TargetDescription> onTheGroup, ObjectNode props, String record) {
+        keptTargetGroupUpdatedTo(onTheGroup, props, record, ctx(TG_ARN));
+    }
+
+    private void keptTargetGroupUpdatedTo(List<TargetDescription> onTheGroup, ObjectNode props, String record,
+                                          ProvisionContext ctx) {
         registered(onTheGroup);
         when(anyCreateTargetGroup(elb)).thenThrow(new AwsException("DuplicateTargetGroupName", "exists", 400));
         when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg"))).thenReturn(List.of(group));
@@ -1525,7 +1576,7 @@ class ElbV2CfnProvisionerTest {
         if (record != null) {
             tgResource.getAttributes().put(DECLARED_TARGETS, record);
         }
-        provisioner.provision(tgResource, props, ctx(TG_ARN));
+        provisioner.provision(tgResource, props, ctx);
     }
 
     /**

@@ -60,6 +60,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TAGGED_RESOURCE_TYPE = "auto-scaling-group";
 
+    private static final int DEFAULT_COOLDOWN = 300;
+
     private final AutoScalingService autoScalingService;
 
     @Inject
@@ -426,11 +428,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         int maxSize = parseIntProp(props, "MaxSize", ctx, 0);
         Integer desiredCapacity = props != null && props.has("DesiredCapacity")
                 ? parseIntProp(props, "DesiredCapacity", ctx, 0) : null;
-        int cooldown = parseIntProp(props, "Cooldown", ctx, 0);
+        Integer cooldown = declaredOrReset(props, "Cooldown", ctx, DEFAULT_COOLDOWN);
         List<String> availabilityZones = ctx.resolveStringList(props, "AvailabilityZones");
         List<String> subnetIds = ctx.resolveStringList(props, "VPCZoneIdentifier");
         String healthCheckType = ctx.resolveOptional(props, "HealthCheckType");
-        int healthCheckGracePeriod = parseIntProp(props, "HealthCheckGracePeriod", ctx, 0);
+        Integer healthCheckGracePeriod = declaredOrReset(props, "HealthCheckGracePeriod", ctx, 0);
         List<String> terminationPolicies = ctx.resolveStringList(props, "TerminationPolicies");
         AsgOptionalFields optionalFields = resolveOptionalFields(props, ctx);
         List<String> metricsCollection = resolveMetricsCollection(props, ctx);
@@ -487,8 +489,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     mixedInstancesPolicy, minSize, maxSize, desiredCapacity, cooldown,
                     availabilityZones, subnetIds, healthCheckType, healthCheckGracePeriod, terminationPolicies,
                     optionalFields);
-            if (metricsCollection != null) {
-                reconcileMetricsCollection(region, name, metricsCollection);
+            clearDroppedFields(region, name, optionalFields, ctx);
+            if (metricsCollection != null || ctx.previouslyDeclared("MetricsCollection")) {
+                reconcileMetricsCollection(region, name, metricsCollection != null ? metricsCollection : List.of());
             }
             // What the previous template declared and this one does not goes; what was added outside the stack stays.
             JsonNode priorProps = ctx.priorProperties();
@@ -502,11 +505,12 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             asg = autoScalingService.createAutoScalingGroup(region, name,
                     blankToNull(launchConfigName),
                     blankToNull(launchTemplateId), blankToNull(launchTemplateName), blankToNull(launchTemplateVersion),
-                    mixedInstancesPolicy, minSize, maxSize, desiredCapacity != null ? desiredCapacity : minSize, cooldown,
+                    mixedInstancesPolicy, minSize, maxSize, desiredCapacity != null ? desiredCapacity : minSize,
+                    cooldown != null ? cooldown : DEFAULT_COOLDOWN,
                     availabilityZones, subnetIds,
                     ctx.resolveStringList(props, "TargetGroupARNs"),
                     ctx.resolveStringList(props, "LoadBalancerNames"),
-                    healthCheckType, healthCheckGracePeriod, terminationPolicies,
+                    healthCheckType, healthCheckGracePeriod != null ? healthCheckGracePeriod : 0, terminationPolicies,
                     resolveAsgTags(props, engine),
                     resolveAsgTagPropagation(props, engine),
                     optionalFields);
@@ -560,6 +564,26 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         if (!tags.isEmpty()) {
             autoScalingService.createOrUpdateTags(region, name, TAGGED_RESOURCE_TYPE, tags, propagateAtLaunch);
         }
+    }
+
+    /**
+     * Unsets {@code CapacityRebalance} and {@code MaxInstanceLifetime} when this update drops them, as they are in a
+     * group created without them. The update call would keep a false and a 0.
+     */
+    private void clearDroppedFields(String region, String name, AsgOptionalFields declared, ProvisionContext ctx) {
+        boolean rebalance = declared.capacityRebalance() == null && ctx.previouslyDeclared("CapacityRebalance");
+        boolean lifetime = declared.maxInstanceLifetime() == null && ctx.previouslyDeclared("MaxInstanceLifetime");
+        if (!rebalance && !lifetime) {
+            return;
+        }
+        AutoScalingGroup group = requireAutoScalingGroup(region, name);
+        if (rebalance) {
+            group.setCapacityRebalance(null);
+        }
+        if (lifetime) {
+            group.setMaxInstanceLifetime(null);
+        }
+        autoScalingService.saveAutoScalingGroupIfPresent(group);
     }
 
     private void clearUnsetSnapshotMembers(AsgSnapshot snapshot) {
@@ -683,9 +707,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Makes the group's enabled metrics exactly {@code desired}, so an empty list disables them all.
-     * A template that drops {@code MetricsCollection} altogether never reaches here and leaves
-     * collection untouched.
+     * Makes the group's enabled metrics exactly {@code desired}, so an empty list, which is also what an
+     * update that drops {@code MetricsCollection} gives, disables them all.
      */
     private void reconcileMetricsCollection(String region, String name, List<String> desired) {
         autoScalingService.disableMetricsCollection(region, name, List.of());
@@ -785,6 +808,12 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    /** The declared value, {@code byDefault} when this update drops it, and null when the stack never declared it. */
+    private Integer declaredOrReset(JsonNode props, String name, ProvisionContext ctx, int byDefault) {
+        return blankToNull(ctx.resolveOptional(props, name)) != null || ctx.previouslyDeclared(name)
+                ? Integer.valueOf(parseIntProp(props, name, ctx, byDefault)) : null;
     }
 
     private Map<String, String> resolveAsgTags(JsonNode props, CloudFormationTemplateEngine engine) {
