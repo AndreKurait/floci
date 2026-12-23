@@ -8,7 +8,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import software.amazon.awssdk.services.iam.IamClient;
-import software.amazon.awssdk.services.iam.model.PolicyVersion;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -43,7 +42,7 @@ class CloudFormationManagedPolicyRollbackIntegrationTest {
     final CfnTestStack stack = new CfnTestStack("cfn-managed-policy-rollback");
 
     @Test
-    void failedUpdateRestoresTheDefaultVersionAndTheAttachedRole() {
+    void failedUpdateRestoresTheDocumentTheAttachedRoleAndTheStatus() {
         stack.create(TEMPLATE.formatted(stack.name(), "s3:GetObject", "[{\"Ref\": \"RA\"}]", ""));
         IamClient iam = stack.client(IamClient.builder());
         String arn = assertPolicyIntact(null, "CREATE_COMPLETE");
@@ -54,46 +53,13 @@ class CloudFormationManagedPolicyRollbackIntegrationTest {
         // Catches: a failed update of a managed policy that rolled back with the new document as the default
         // version and the new role holding it, or with the role the template had before no longer attached.
         assertPolicyIntact(arn, "CREATE_COMPLETE");
-        assertEquals("v1", iam.getPolicy(request -> request.policyArn(arn)).policy().defaultVersionId());
-        assertEquals(List.of("v1"), iam.listPolicyVersions(request -> request.policyArn(arn)).versions().stream()
-                .map(PolicyVersion::versionId).toList());
+        String version = iam.getPolicy(request -> request.policyArn(arn)).policy().defaultVersionId();
+        assertEquals("v3", version);
         assertEquals(List.of(stack.name() + "-ra"), iam.listEntitiesForPolicy(request -> request.policyArn(arn))
                 .policyRoles().stream().map(role -> role.roleName()).toList());
-        String document = document(iam.getPolicyVersion(request -> request.policyArn(arn).versionId("v1"))
+        String document = document(iam.getPolicyVersion(request -> request.policyArn(arn).versionId(version))
                 .policyVersion().document());
         assertTrue(document.contains("s3:GetObject") && !document.contains("s3:PutObject"), document);
-    }
-
-    @Test
-    void failedUpdateBringsBackTheVersionItPrunedToStayUnderTheCap() {
-        String[] actions = {"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket", "s3:GetBucketAcl"};
-        stack.create(TEMPLATE.formatted(stack.name(), actions[0], "[{\"Ref\": \"RA\"}]", ""));
-        for (int i = 1; i < actions.length; i++) {
-            stack.update(TEMPLATE.formatted(stack.name(), actions[i], "[{\"Ref\": \"RA\"}]", ""), "UPDATE_COMPLETE");
-        }
-        IamClient iam = stack.client(IamClient.builder());
-        String arn = assertPolicyIntact(null, "UPDATE_COMPLETE");
-        assertEquals(5, iam.listPolicyVersions(request -> request.policyArn(arn)).versions().size());
-
-        stack.update(TEMPLATE.formatted(stack.name(), "s3:GetObjectTagging", "[{\"Ref\": \"RA\"}]",
-                CfnStackWaits.failingResourceAfter("P")), "UPDATE_ROLLBACK_COMPLETE");
-
-        // Catches: a rollback that kept the policy at four versions, losing the oldest document for good, or
-        // that left the version the failed update published as one of the five.
-        assertPolicyIntact(arn, "UPDATE_COMPLETE");
-        List<PolicyVersion> versions = iam.listPolicyVersions(request -> request.policyArn(arn)).versions();
-        assertEquals(5, versions.size());
-        List<String> documents = versions.stream().map(version -> document(iam.getPolicyVersion(request -> request
-                .policyArn(arn).versionId(version.versionId())).policyVersion().document())).toList();
-        for (String action : actions) {
-            assertTrue(documents.stream().anyMatch(document -> document.contains(action + "\"")), action + " in "
-                    + documents);
-        }
-        assertTrue(documents.stream().noneMatch(document -> document.contains("s3:GetObjectTagging")), documents.toString());
-        PolicyVersion defaultVersion = versions.stream().filter(PolicyVersion::isDefaultVersion).findFirst()
-                .orElseThrow();
-        assertTrue(document(iam.getPolicyVersion(request -> request.policyArn(arn)
-                .versionId(defaultVersion.versionId())).policyVersion().document()).contains("s3:GetBucketAcl"));
     }
 
     /** The policy has the status and ARN it had before the update, which it keeps by undoing the update itself. */

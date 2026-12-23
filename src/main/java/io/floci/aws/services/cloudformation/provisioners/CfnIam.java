@@ -545,9 +545,9 @@ public class CfnIam {
     }
 
     /**
-     * Whether an update has to publish {@code document} as the policy's new default version, with the permission for it
-     * asked for here, before a version is deleted to make room. With enforcement on it does not where the default
-     * version holds the document already.
+     * Whether an update, or the undo of one, has to publish {@code document} as the policy's new default version, with
+     * the permission for it asked for here, before a version is deleted to make room. With enforcement on it does not
+     * where the default version holds the document already.
      */
     boolean needsPolicyVersion(String policyArn, String document) {
         if (holds(() -> iam.getPolicy(policyArn), policy -> document.equals(policy.getDefaultDocument()))) {
@@ -570,14 +570,6 @@ public class CfnIam {
     private void requireVersion(String policyArn, String document, boolean setAsDefault) {
         access.requireIam("iam:CreatePolicyVersion", form("PolicyArn", policyArn, "PolicyDocument", document,
                 "SetAsDefault", Boolean.toString(setAsDefault)));
-    }
-
-    void setDefaultPolicyVersion(String policyArn, String versionId) {
-        if (holds(() -> iam.getPolicy(policyArn), policy -> versionId.equals(policy.getDefaultVersionId()))) {
-            return;
-        }
-        access.requireIam("iam:SetDefaultPolicyVersion", form("PolicyArn", policyArn, "VersionId", versionId));
-        iam.setDefaultPolicyVersion(policyArn, versionId);
     }
 
     void deletePolicyVersion(String policyArn, String versionId) {
@@ -825,6 +817,10 @@ public class CfnIam {
 
     String canonicalPolicyArn(String policyArn) {
         return iam.canonicalPolicyArn(policyArn);
+    }
+
+    PolicyVersion getPolicyVersion(String policyArn, String versionId) {
+        return iam.getPolicyVersion(policyArn, versionId);
     }
 
     List<PolicyVersion> listPolicyVersions(String policyArn) {

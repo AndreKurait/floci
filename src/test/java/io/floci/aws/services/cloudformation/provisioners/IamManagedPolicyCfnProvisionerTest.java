@@ -1,7 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -10,14 +13,19 @@ import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.PolicyVersion;
+import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 
+import java.nio.file.Path;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -26,6 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -38,20 +48,22 @@ import static org.mockito.Mockito.when;
 /**
  * {@code AWS::IAM::ManagedPolicy} in isolation: a create publishes the ARN for Ref and Fn::GetAtt
  * PolicyArn, attaches the declared roles, and a delete detaches the roles before removing the
- * policy, tolerating an already-gone attachment while propagating real failures. The deep
- * adopt-on-update, version-pruning and rollback paths are exercised through the dispatcher by
- * {@code CloudFormationIamAttachmentProvisionerTest} and the managed-policy integration test.
+ * policy, tolerating an already-gone attachment while propagating real failures. The rollback of an
+ * update in place is covered where a step of it fails, is retried or is skipped; the adopt-on-update,
+ * version-pruning and plain rollback paths are exercised by
+ * {@code CloudFormationIamAttachmentProvisionerTest} and the managed-policy integration tests.
  */
 class IamManagedPolicyCfnProvisionerTest {
 
     private static final String TYPE = "AWS::IAM::ManagedPolicy";
     private static final String ARN = "arn:aws:iam::000000000000:policy/app-policy";
-    private static final String SNAPSHOT = CfnRollback.IAM_MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR;
-    private static final String PRUNED_DOCUMENT = "{\"v\":2}";
 
     private final IamService iam = mock(IamService.class);
     private final IamManagedPolicyCfnProvisioner provisioner =
             new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
+
+    @TempDir
+    Path storageDirectory;
 
     @Test
     void createPublishesTheArnAndAttachesRoles() throws Exception {
@@ -119,12 +131,14 @@ class IamManagedPolicyCfnProvisionerTest {
         when(policy.getArn()).thenReturn(ARN);
         when(policy.getPolicyId()).thenReturn("AID1");
         when(policy.getDefaultVersionId()).thenReturn("v1");
+        when(iam.getPolicyVersion(ARN, "v1")).thenReturn(new PolicyVersion("v1", "{}", true));
         when(iam.createPolicy(eq("app-policy"), eq("/"), eq(null), any(), eq(Map.of())))
                 .thenThrow(new AwsException("EntityAlreadyExists", "already exists", 409));
         when(iam.getPolicy(ARN)).thenReturn(policy);
         when(iam.listEntitiesForPolicy(ARN))
                 .thenReturn(new IamService.PolicyEntities(List.of(), List.of(), List.of()));
         when(iam.listPolicyVersions(ARN)).thenReturn(List.of());
+        when(iam.createPolicyVersion(eq(ARN), any(), eq(true))).thenReturn(new PolicyVersion("v2", "{}", true));
         StackResource r = resource();
         r.setPhysicalId(ARN);
         r.getAttributes().put("PolicyId", "AID1");
@@ -151,12 +165,14 @@ class IamManagedPolicyCfnProvisionerTest {
         when(policy.getArn()).thenReturn(ARN);
         when(policy.getPolicyId()).thenReturn("AID1");
         when(policy.getDefaultVersionId()).thenReturn("v2");
+        when(iam.getPolicyVersion(ARN, "v2")).thenReturn(new PolicyVersion("v2", "{}", true));
         when(iam.createPolicy(eq("app-policy"), eq("/team/"), eq(null), any(), eq(Map.of())))
                 .thenThrow(new AwsException("EntityAlreadyExists", "already exists", 409));
         when(iam.getPolicy(ARN)).thenReturn(policy);
         when(iam.listEntitiesForPolicy(ARN))
                 .thenReturn(new IamService.PolicyEntities(List.of(), List.of(), List.of()));
         when(iam.listPolicyVersions(ARN)).thenReturn(List.of());
+        when(iam.createPolicyVersion(eq(ARN), any(), eq(true))).thenReturn(new PolicyVersion("v3", "{}", true));
         StackResource r = resource();
         r.setPhysicalId(ARN);
         r.getAttributes().put("PolicyId", "AID1");
@@ -246,73 +262,83 @@ class IamManagedPolicyCfnProvisionerTest {
         assertEquals(Map.of("ManagedPolicyRoleTargets", "old-role"), previous.getAttributes());
     }
 
-    /**
-     * Catches: a failed stack update that left a managed policy on the new default version, with the new
-     * role attached and the old one detached, because the rollback replayed nothing for it.
-     */
+    /** A later resource failed the update, and one step of the rollback fails before ContinueUpdateRollback retries it. */
     @Test
-    void rollbackOfAnUpdateInPlaceRestoresTheVersionsAndPrincipals() throws Exception {
-        StackResource r = updateInPlace();
+    void retriedRollbackFinishesWithoutPublishingThePreviousDocumentAgain() throws Exception {
+        StackResource r = updatedInPlace();
+        Map<String, String> before = Map.of("PolicyId", "AID1", "ManagedPolicyRoleTargets", "old-role");
+        doThrow(new AwsException("ServiceFailure", "attach failed", 500))
+                .doNothing().when(iam).attachRolePolicy("old-role", ARN);
 
-        assertTrue(provisioner.rollbackUpdate(r));
-
-        InOrder order = inOrder(iam);
-        order.verify(iam).detachRolePolicy("new-role", ARN);
-        order.verify(iam).attachRolePolicy("old-role", ARN);
-        order.verify(iam).setDefaultPolicyVersion(ARN, "v1");
-        order.verify(iam).deletePolicyVersion(ARN, "v6");
-        order.verify(iam).restorePolicyVersion(ARN, PRUNED_DOCUMENT, false);
-        assertEquals("old-role", r.getAttributes().get("ManagedPolicyRoleTargets"));
-        assertFalse(r.getAttributes().containsKey("ManagedPolicyUserTargets"));
-        assertFalse(r.getAttributes().containsKey("ManagedPolicyGroupTargets"));
-        assertEquals("v1", r.getAttributes().get("DefaultVersionId"));
-        assertFalse(r.getAttributes().containsKey(SNAPSHOT));
-        assertEquals(ARN, r.getPhysicalId());
-    }
-
-    /**
-     * Catches: a retried rollback that attached, detached and recreated again what the first attempt had
-     * restored, which recreates a pruned version over IAM's cap, or stops on an entity already gone.
-     */
-    @Test
-    void aFailedRollbackKeepsTheSnapshotAndTheRetryDoesOnlyWhatIsLeft() throws Exception {
-        StackResource r = updateInPlace();
-        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
-                .when(iam).detachRolePolicy("new-role", ARN);
-
-        AwsException failure = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
-
-        assertEquals("ServiceFailure", failure.getErrorCode());
-        assertTrue(r.getAttributes().containsKey(SNAPSHOT));
-        assertEquals("v6", r.getAttributes().get("DefaultVersionId"));
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+        assertEquals("Could not roll back " + ARN + ": attach failed", failure.getMessage());
         doThrow(new AwsException("NoSuchEntity", "gone", 404)).when(iam).detachRolePolicy("new-role", ARN);
-        doThrow(new AwsException("NoSuchEntity", "gone", 404)).when(iam).deletePolicyVersion(ARN, "v6");
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(iam, times(1)).restorePolicyVersion(ARN, PRUNED_DOCUMENT, false);
-        verify(iam, times(2)).setDefaultPolicyVersion(ARN, "v1");
-        assertEquals("old-role", r.getAttributes().get("ManagedPolicyRoleTargets"));
-        assertEquals("v1", r.getAttributes().get("DefaultVersionId"));
-        assertFalse(r.getAttributes().containsKey(SNAPSHOT));
+        verify(iam, times(2)).attachRolePolicy("old-role", ARN);
+        verify(iam, times(2)).detachRolePolicy("new-role", ARN);
+        verify(iam, times(1)).restorePolicyVersion(ARN, "document-5", true);
+        verify(iam, times(1)).deletePolicyVersion(ARN, "v1");
+        verify(iam, times(1)).deletePolicyVersion(ARN, "v2");
+        verify(iam, times(2)).deletePolicyVersion(any(), any());
+        assertEquals("v7", r.getAttributes().get("DefaultVersionId"));
+        before.forEach((key, value) -> assertEquals(value, r.getAttributes().get(key)));
+        assertFalse(r.getAttributes().containsKey("ManagedPolicyUserTargets"));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR));
+        assertFalse(provisioner.rollbackUpdate(r));
     }
 
-    /** Catches: a snapshot of an update that committed, which a later stack's rollback would undo. */
     @Test
-    void aCommittedUpdateDropsItsSnapshot() throws Exception {
-        StackResource completed = updateInPlace();
-        assertTrue(completed.getAttributes().containsKey(SNAPSHOT));
+    void retriedRollbackPublishesThePreviousDocumentTheFirstOneCouldNot() throws Exception {
+        StackResource r = updatedInPlace();
+        when(iam.restorePolicyVersion(ARN, "document-5", true))
+                .thenThrow(new AwsException("ServiceFailure", "publish failed", 500))
+                .thenReturn(new PolicyVersion("v7", "document-5", true));
 
-        assertTrue(provisioner.completeUpdate(completed).complete());
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+        assertEquals("Could not roll back " + ARN + ": publish failed", failure.getMessage());
+        assertEquals("v6", r.getAttributes().get("DefaultVersionId"));
 
-        assertFalse(completed.getAttributes().containsKey(SNAPSHOT));
-        StackResource cleared = resource();
-        cleared.getAttributes().put(SNAPSHOT, "{}");
-        provisioner.clearUpdate(cleared);
-        assertFalse(cleared.getAttributes().containsKey(SNAPSHOT));
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("v7", r.getAttributes().get("DefaultVersionId"));
     }
 
-    /** Catches: a snapshot of an earlier update that a replacement keeps, and a rollback then undoes the wrong policy. */
+    /** The update itself fails and cannot undo everything, so the engine restores the previous resource. */
+    @Test
+    void undoAFailedUpdateCouldNotFinishIsRetriedOnTheRestoredResource() throws Exception {
+        doThrow(new AwsException("ServiceFailure", "attach failed", 500)).when(iam).attachRolePolicy("new-role", ARN);
+        doThrow(new AwsException("ServiceFailure", "reattach failed", 500))
+                .doNothing().when(iam).attachRolePolicy("old-role", ARN);
+        StackResource attempted = ownedPolicy();
+        StackResource previous = ownedPolicy();
+        assertThrows(AwsException.class, () -> updateInPlace(attempted));
+
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        assertEquals("v7", previous.getAttributes().get("DefaultVersionId"));
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+        verify(iam, times(2)).attachRolePolicy("old-role", ARN);
+        verify(iam, times(1)).restorePolicyVersion(ARN, "document-5", true);
+        assertEquals("v7", previous.getAttributes().get("DefaultVersionId"));
+        assertFalse(previous.getAttributes().containsKey(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void committedUpdateIsNotRolledBack() throws Exception {
+        StackResource r = updatedInPlace();
+
+        provisioner.completeUpdate(r);
+
+        assertFalse(provisioner.rollbackUpdate(r));
+        verify(iam, never()).restorePolicyVersion(any(), any(), anyBoolean());
+        StackResource cleared = resource();
+        cleared.getAttributes().put(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR, "{}");
+        provisioner.clearUpdate(cleared);
+        assertFalse(cleared.getAttributes().containsKey(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    /** A replacement that kept the snapshot of an earlier update would have a rollback undo the wrong policy. */
     @Test
     void aReplacementDoesNotKeepTheSnapshotOfAnEarlierUpdate() throws Exception {
         String newArn = "arn:aws:iam::000000000000:policy/renamed-policy";
@@ -320,9 +346,8 @@ class IamManagedPolicyCfnProvisionerTest {
         when(policy.getArn()).thenReturn(newArn);
         when(policy.getPolicyId()).thenReturn("AID2");
         when(iam.createPolicy(eq("renamed-policy"), eq("/"), eq(null), any(), eq(Map.of()))).thenReturn(policy);
-        StackResource r = resource();
-        r.setPhysicalId(ARN);
-        r.getAttributes().put(SNAPSHOT, "{\"defaultVersionId\":\"v1\"}");
+        StackResource r = updatedInPlace();
+        assertTrue(r.getAttributes().containsKey(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR));
 
         provisioner.provision(r, props("""
                 {"ManagedPolicyName": "renamed-policy",
@@ -330,47 +355,170 @@ class IamManagedPolicyCfnProvisionerTest {
                 """), ctx(ARN));
 
         assertEquals(newArn, r.getPhysicalId());
-        assertFalse(r.getAttributes().containsKey(SNAPSHOT));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR));
     }
 
-    /**
-     * Runs an update in place that swaps the attached role, publishes a sixth version and so prunes the
-     * oldest one: the state a rollback of a later failure has to undo.
-     */
-    private StackResource updateInPlace() throws Exception {
+    /** The permission to publish is asked for before the oldest version goes, so a refused rollback takes none away. */
+    @Test
+    void aRollbackThatMayNotPublishDeletesNoVersionAndIsRetried() throws Exception {
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        when(access.enforces()).thenReturn(true);
+        IamManagedPolicyCfnProvisioner checked = new IamManagedPolicyCfnProvisioner(new CfnIam(iam, access));
+        StackResource r = ownedPolicy();
+        updateInPlace(checked, r);
+        verify(iam, times(1)).deletePolicyVersion(any(), any());
+        doThrow(new AwsException("AccessDenied", "may not publish", 403))
+                .doNothing().when(access).requireIam(eq("iam:CreatePolicyVersion"), anyMap());
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> checked.rollbackUpdate(r));
+
+        assertEquals("Could not roll back " + ARN + ": may not publish", failure.getMessage());
+        verify(iam, times(1)).deletePolicyVersion(any(), any());
+        verify(iam, never()).restorePolicyVersion(any(), any(), anyBoolean());
+
+        assertTrue(checked.rollbackUpdate(r));
+        verify(iam, times(1)).deletePolicyVersion(ARN, "v2");
+        verify(iam, times(1)).restorePolicyVersion(ARN, "document-5", true);
+        assertEquals("v7", r.getAttributes().get("DefaultVersionId"));
+    }
+
+    /** A rollback skipped with ResourcesToSkip leaves its snapshot; an update that fails before writing must not use it. */
+    @Test
+    void nextUpdateDropsTheSnapshotOfASkippedRollback() throws Exception {
+        StackResource r = updatedInPlace();
+        when(iam.getRole("missing-role")).thenThrow(new AwsException("NoSuchEntity", "missing role", 404));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"ManagedPolicyName": "app-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []}, "Roles": ["missing-role"]}
+                """), ctx(ARN)));
+
+        assertFalse(provisioner.rollbackUpdate(r));
+        verify(iam, never()).restorePolicyVersion(any(), any(), anyBoolean());
+    }
+
+    @Test
+    void rollbackLeavesAPolicyRecreatedUnderTheSameArnAlone() throws Exception {
+        StackResource r = updatedInPlace();
+        IamPolicy recreated = mock(IamPolicy.class);
+        when(recreated.getPolicyId()).thenReturn("AID2");
+        when(iam.getPolicy(ARN)).thenReturn(recreated);
+
+        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+
+        verify(iam, never()).restorePolicyVersion(any(), any(), anyBoolean());
+        verify(iam, never()).detachRolePolicy("new-role", ARN);
+    }
+
+    @Test
+    void rollbackDetachesAnAddedUserRenamedAfterTheUpdate() throws Exception {
+        IamService service = inMemoryIam();
+        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(service));
+        StackResource r = movedToAnotherUser(service, provisioner);
+        service.updateUser("new-user", "renamed-user", null);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(List.of(), service.getUser("renamed-user").getAttachedPolicyArns());
+        assertEquals(List.of(ARN), service.getUser("old-user").getAttachedPolicyArns());
+    }
+
+    @Test
+    void rollbackReattachesARemovedUserUnderItsNewName() throws Exception {
+        IamService service = inMemoryIam();
+        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(service));
+        StackResource r = movedToAnotherUser(service, provisioner);
+        service.updateUser("old-user", "renamed-user", null);
+        service.createUser("old-user", "/");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(List.of(ARN), service.getUser("renamed-user").getAttachedPolicyArns());
+        assertEquals(List.of(), service.getUser("old-user").getAttachedPolicyArns());
+    }
+
+    /** Attaching the policy to whoever took the name would grant it to a user the stack never listed. */
+    @Test
+    void rollbackDoesNotAttachToAUserRecreatedUnderTheSameName() throws Exception {
+        IamService service = inMemoryIam();
+        IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(service));
+        StackResource r = movedToAnotherUser(service, provisioner);
+        service.deleteUser("old-user");
+        service.createUser("old-user", "/");
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("Could not roll back " + ARN + ": The user with name old-user cannot be found.",
+                failure.getMessage());
+        assertEquals(List.of(), service.getUser("old-user").getAttachedPolicyArns());
+        assertEquals(List.of(), service.getUser("new-user").getAttachedPolicyArns());
+    }
+
+    private IamService inMemoryIam() {
+        EmulatorConfig config = StorageFactories.config(storageDirectory, "000000000000");
+        return new IamService(StorageFactories.open(config, "memory"), config,
+                new RegionResolver("us-east-1", "000000000000"), Clock.systemUTC());
+    }
+
+    private StackResource movedToAnotherUser(IamService service, IamManagedPolicyCfnProvisioner provisioner)
+            throws Exception {
+        service.createUser("old-user", "/");
+        service.createUser("new-user", "/");
+        String properties = """
+                {"ManagedPolicyName": "app-policy", "Users": ["%s"],
+                 "PolicyDocument": {"Version": "2012-10-17",
+                   "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}
+                """;
+        StackResource r = resource();
+        provisioner.provision(r, props(properties.formatted("old-user")), ctx(null));
+        provisioner.provision(r, props(properties.formatted("new-user")), ctx(ARN));
+        return r;
+    }
+
+    /** A policy with five versions, moved from old-role to new-role with a new document. */
+    private StackResource updatedInPlace() throws Exception {
+        StackResource r = ownedPolicy();
+        updateInPlace(r);
+        return r;
+    }
+
+    private static StackResource ownedPolicy() {
+        StackResource r = resource();
+        r.setPhysicalId(ARN);
+        r.getAttributes().put("PolicyId", "AID1");
+        r.getAttributes().put("DefaultVersionId", "v5");
+        r.getAttributes().put("ManagedPolicyRoleTargets", "old-role");
+        return r;
+    }
+
+    private void updateInPlace(StackResource r) throws Exception {
+        updateInPlace(provisioner, r);
+    }
+
+    private void updateInPlace(IamManagedPolicyCfnProvisioner provisioner, StackResource r) throws Exception {
         IamPolicy policy = mock(IamPolicy.class);
         when(policy.getArn()).thenReturn(ARN);
         when(policy.getPolicyId()).thenReturn("AID1");
-        when(policy.getDefaultVersionId()).thenReturn("v1", "v6");
+        when(policy.getDefaultVersionId()).thenReturn("v5");
+        when(iam.getPolicyVersion(ARN, "v5")).thenReturn(new PolicyVersion("v5", "document-5", true));
         when(iam.createPolicy(eq("app-policy"), eq("/"), eq(null), any(), eq(Map.of())))
                 .thenThrow(new AwsException("EntityAlreadyExists", "already exists", 409));
         when(iam.getPolicy(ARN)).thenReturn(policy);
         when(iam.listEntitiesForPolicy(ARN))
                 .thenReturn(new IamService.PolicyEntities(List.of(), List.of(), List.of()));
-        when(iam.listPolicyVersions(ARN)).thenReturn(List.of(
-                new PolicyVersion("v1", "{\"v\":1}", true), new PolicyVersion("v2", PRUNED_DOCUMENT, false),
-                new PolicyVersion("v3", "{\"v\":3}", false), new PolicyVersion("v4", "{\"v\":4}", false),
-                new PolicyVersion("v5", "{\"v\":5}", false)));
-        when(iam.createPolicyVersion(eq(ARN), any(), eq(true)))
-                .thenReturn(new PolicyVersion("v6", "{\"v\":6}", true));
-        StackResource r = resource();
-        r.setPhysicalId(ARN);
-        r.getAttributes().put("PolicyId", "AID1");
-        r.getAttributes().put("DefaultVersionId", "v1");
-        r.getAttributes().put("ManagedPolicyRoleTargets", "old-role");
-
+        when(iam.listPolicyVersions(ARN)).thenReturn(versions(1, 5), versions(2, 6));
+        when(iam.createPolicyVersion(eq(ARN), any(), eq(true))).thenReturn(new PolicyVersion("v6", "document-6", true));
+        when(iam.restorePolicyVersion(ARN, "document-5", true)).thenReturn(new PolicyVersion("v7", "document-5", true));
         provisioner.provision(r, props("""
                 {"ManagedPolicyName": "app-policy",
-                 "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Sid": "New"}]},
-                 "Roles": ["new-role"]}
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []}, "Roles": ["new-role"]}
                 """), ctx(ARN));
+    }
 
-        verify(iam).deletePolicyVersion(ARN, "v2");
-        verify(iam).detachRolePolicy("old-role", ARN);
-        verify(iam).attachRolePolicy("new-role", ARN);
-        assertEquals("v6", r.getAttributes().get("DefaultVersionId"));
-        assertEquals("new-role", r.getAttributes().get("ManagedPolicyRoleTargets"));
-        return r;
+    /** Consecutive versions of which the newest is the default. */
+    private static List<PolicyVersion> versions(int first, int last) {
+        return IntStream.rangeClosed(first, last)
+                .mapToObj(number -> new PolicyVersion("v" + number, "document-" + number, number == last)).toList();
     }
 
     @Test

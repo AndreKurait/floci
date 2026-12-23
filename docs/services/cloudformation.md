@@ -207,6 +207,11 @@ deletes the new policy instead. A principal attached to the old policy outside t
 delete fail with `DeleteConflict`, which leaves the old policy in place. With a `ManagedPolicyName`,
 a change to `Path` or `Description` is refused until the name changes too.
 
+When an update made in place fails, or a later resource fails the stack update, the rollback publishes the
+previous document as a new default version and restores the attachments the update changed. The version the
+failed update published stays on the policy, and `DefaultVersionId` returns the new version ID. Like an
+update, the rollback deletes the oldest version when the policy already has IAM's limit of five.
+
 ## IAM groups
 
 [`AWS::IAM::Group`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-group.html)
@@ -447,7 +452,7 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 | `AWS::IAM::UserToGroupAddition` | `iam:AddUserToGroup` | `iam:AddUserToGroup`, `iam:RemoveUserFromGroup` | `iam:RemoveUserFromGroup` |
 | `AWS::IAM::Policy` | `iam:PutRolePolicy`, `iam:PutUserPolicy`, `iam:PutGroupPolicy` | the same and those for a delete | `iam:DeleteRolePolicy`, `iam:DeleteUserPolicy`, `iam:DeleteGroupPolicy` |
 | `AWS::IAM::RolePolicy`, `AWS::IAM::UserPolicy`, `AWS::IAM::GroupPolicy` | `iam:PutRolePolicy`, `iam:PutUserPolicy` or `iam:PutGroupPolicy` | the same | `iam:DeleteRolePolicy`, `iam:DeleteUserPolicy` or `iam:DeleteGroupPolicy` |
-| `AWS::IAM::ManagedPolicy` | `iam:CreatePolicy`, `iam:AttachRolePolicy`, `iam:AttachUserPolicy`, `iam:AttachGroupPolicy` | `iam:CreatePolicyVersion`, `iam:DeletePolicyVersion` (past five versions), the attach and detach actions; a rollback also `iam:SetDefaultPolicyVersion` | `iam:DetachRolePolicy`, `iam:DetachUserPolicy`, `iam:DetachGroupPolicy`, `iam:DeletePolicyVersion`, `iam:DeletePolicy` |
+| `AWS::IAM::ManagedPolicy` | `iam:CreatePolicy`, `iam:AttachRolePolicy`, `iam:AttachUserPolicy`, `iam:AttachGroupPolicy` | `iam:CreatePolicyVersion`, `iam:DeletePolicyVersion` (past five versions), the attach and detach actions; a rollback the same | `iam:DetachRolePolicy`, `iam:DetachUserPolicy`, `iam:DetachGroupPolicy`, `iam:DeletePolicyVersion`, `iam:DeletePolicy` |
 | `AWS::IAM::InstanceProfile` | `iam:CreateInstanceProfile`, `iam:AddRoleToInstanceProfile` with `iam:PassRole` on the role | `iam:RemoveRoleFromInstanceProfile`, `iam:AddRoleToInstanceProfile` with `iam:PassRole` | `iam:RemoveRoleFromInstanceProfile`, `iam:DeleteInstanceProfile` |
 | `AWS::IAM::OIDCProvider` | `iam:CreateOpenIDConnectProvider`, `iam:TagOpenIDConnectProvider` | `iam:AddClientIDToOpenIDConnectProvider`, `iam:RemoveClientIDFromOpenIDConnectProvider`, `iam:UpdateOpenIDConnectProviderThumbprint`, `iam:UpdateOpenIDConnectProvider`, `iam:TagOpenIDConnectProvider`, `iam:UntagOpenIDConnectProvider` | `iam:DeleteOpenIDConnectProvider` |
 | `AWS::IAM::SAMLProvider` | `iam:CreateSAMLProvider`, `iam:TagSAMLProvider` | `iam:UpdateSAMLProvider`, `iam:TagSAMLProvider`, `iam:UntagSAMLProvider` | `iam:DeleteSAMLProvider` |

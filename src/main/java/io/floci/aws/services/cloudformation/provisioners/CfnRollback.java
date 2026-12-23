@@ -147,14 +147,6 @@ public final class CfnRollback {
     public static final String IAM_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociIamPolicyUpdateSnapshot";
 
     /**
-     * Holds what an in-place {@code AWS::IAM::ManagedPolicy} update changed: the default version it
-     * replaced, the version it created, the documents of the versions it pruned, the principals it attached
-     * and detached, and the target attributes the resource had. Written by {@code IamManagedPolicyCfnProvisioner}
-     * once the update is done and spent by its {@code rollbackUpdate}.
-     */
-    public static final String IAM_MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociIamManagedPolicyUpdateSnapshot";
-
-    /**
      * Holds the targets an EventBridge rule carried before the update in flight reconciled them,
      * with the rule name, bus and region needed to address them again, so a failed stack update can
      * put them back. Written by {@code EventsCfnProvisioner} before its first target call and spent
@@ -401,6 +393,15 @@ public final class CfnRollback {
      * {@code LambdaResourcePolicyCfnProvisioner}.
      */
     public static final String CREATE_UNDO_SNAPSHOT_ATTR = "__FlociCreateUndoSnapshot";
+
+    /**
+     * Holds what an update that kept an IAM managed policy changed on it: the document of the
+     * default version it replaced, the principals it attached and detached with their IDs, and the
+     * targets the stack recorded before, so a failed stack update can put them back. Written by
+     * {@code IamManagedPolicyCfnProvisioner} once its update is applied and spent by its
+     * {@code rollbackUpdate}, retained across a failed put back.
+     */
+    public static final String MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociManagedPolicyUpdateSnapshot";
 
     /**
      * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
