@@ -409,6 +409,9 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
 
         Capacity capacity = acquire(latest(lambdaService, fn), fn, invokedQualifier);
         try {
+            environmentRefusal(fn).ifPresent(refusal -> {
+                throw refusal;
+            });
             return executeSync(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail,
                     capacity.provisioned());
         } finally {
@@ -552,6 +555,15 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         }
         InvokeResult result;
         try (LambdaConcurrencyLimiter.Permit ignored = capacity.permit()) {
+            Optional<AwsException> refusal = environmentRefusal(function);
+            if (refusal.isPresent()) {
+                // AWS returns an event that fails with a system error (500-series) to the queue, to be tried again
+                // until its maximum age, which is how a throttled one waits too: no attempt is spent, and the
+                // refusal is what the event ends with if the key stays unusable.
+                schedule(event, throttledWaitMs, attempt, previous != null ? previous : refused(event, refusal.get()),
+                        Math.min(throttledWaitMs * 2, throttledRetryMaxWaitMs));
+                return;
+            }
             result = executeSync(event.fn(), event.payload(), event.requestId(), null, event.invokedQualifier(),
                     null, null, false, capacity.provisioned());
         } catch (DockerCapacityExceededException throttled) {
@@ -591,6 +603,15 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         route(event, previous != null ? previous : new InvokeResult(500, "Unhandled",
                 buildErrorPayload("Error executing Lambda: " + e.getMessage(), "Lambda.UnknownError"),
                 null, event.requestId()), attempt);
+    }
+
+    /**
+     * The outcome of an attempt Lambda would not start: the error {@code Invoke} lists for the refusal (the 502 of a
+     * disabled, unusable or missing environment key), with its message.
+     */
+    private InvokeResult refused(AsyncEvent event, AwsException refusal) {
+        return new InvokeResult(refusal.getHttpStatus(), "Unhandled",
+                buildErrorPayload(refusal.getMessage(), refusal.getErrorCode()), null, event.requestId());
     }
 
     private void route(AsyncEvent event, InvokeResult result, int attempts) {
@@ -668,7 +689,6 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
                                      String clientContext, String invokedQualifier,
                                      ResponseStreamListener listener, String traceId, boolean logTail,
                                      ContainerHandle provisioned) {
-        requireDecryptableEnvironment(fn);
         LambdaInvocationActivity.Started started = activity == null ? null : activity.started(fn, invokedQualifier);
         try {
             Optional<XraySegmentRecorder.LambdaInvocation> traced = beginTrace(fn, traceId);
@@ -703,17 +723,14 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
     }
 
     /**
-     * Refuses to start a function whose environment variables Lambda cannot decrypt: its customer managed key is
-     * disabled, in a state that cannot decrypt, or (with IAM enforcement on) gone. Whoever starts the function gets the
-     * refusal: an Event's attempt, an event source mapping's batch and a task's call as well as an Invoke.
+     * Why Lambda cannot decrypt the environment variables of {@code fn} to start it: its customer managed key is
+     * disabled, in a state that cannot decrypt, or (with IAM enforcement on) gone, as the 502 error of {@code Invoke}.
+     * Whoever starts the function is refused: a synchronous invocation, an event source mapping's batch and a task's
+     * call get the error, an Event's attempt waits for the key and ends with it at the event's maximum age.
      */
-    private void requireDecryptableEnvironment(LambdaFunction fn) {
+    private Optional<AwsException> environmentRefusal(LambdaFunction fn) {
         LambdaService lambdaService = resolveLambdaService();
-        if (lambdaService != null) {
-            lambdaService.environmentRefusal(fn).ifPresent(refusal -> {
-                throw refusal;
-            });
-        }
+        return lambdaService != null ? lambdaService.environmentRefusal(fn) : Optional.empty();
     }
 
     /** The trace of an invocation of a function whose tracing mode is Active; empty for any other function. */

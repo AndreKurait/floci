@@ -374,18 +374,24 @@ the vendored AWS pages and `make iam-data-verify` compares with the live ones.
   reads the variables through the grant it created. A `DryRun` answers as before, as it runs nothing.
   The same check stands before every run Floci starts, so an `Event` invocation (answered 202, as
   always), an event source mapping's batch, a state machine's task and a durable execution never hand
-  the variables to a container either: an `Event` attempt that is refused ends as a failed run, with no
-  retry, and goes to the function's failure destination. Floci's own placeholder, not a measured value,
-  is the payload that destination gets (`Lambda.UnknownError` with the KMS error's message).
+  the variables to a container either: an `Event` attempt that is refused is a system error (500-series)
+  of the queue, which AWS says goes back to the queue and is tried again until the event's maximum age,
+  as a throttled one does, so Floci waits for the key the same way and spends no attempt. If the key is
+  still unusable when the event expires, the failure destination gets the error `Invoke` lists for the
+  key's state (`KMSDisabledException`, `KMSInvalidStateException` or `KMSNotFoundException`, status 502,
+  with the same message). AWS's pages do not say whether this holds for a refused key, or what such an
+  event sends to its destination, so that is not a measured value.
 - `CreateFunction` and `UpdateFunctionConfiguration` that set a key need `kms:CreateGrant` and
   `kms:Encrypt` on it, and one that sets variables under the function's key needs `kms:Encrypt`. One that
   takes the function off its key, or onto another, without new variables needs `kms:Decrypt` on the
   old key, as the variables it leaves would be read out of it. A refusal is an `AccessDeniedException`
   with status 403 in KMS's wording, and a key KMS holds nothing under, while IAM enforcement is on, is
-  an `InvalidParameterValueException` with status 400. So is a key KMS holds disabled or pending
-  deletion, whatever the policies allow and whether or not IAM enforcement is on, with the KMS error
-  named in the message, as Lambda cannot create its grant on it. AWS's pages do not name an error for
-  any of these, so the statuses, codes and the messages are Floci's own.
+  an `InvalidParameterValueException` with status 400. A key KMS holds disabled or pending deletion is
+  refused whatever the policies allow and whether or not IAM enforcement is on, as Lambda cannot create
+  its grant on it, with the error KMS itself gives for that state: its code (`DisabledException` or
+  `KMSInvalidStateException`), its status and its text. AWS's pages do not name an error for any of
+  these, so none is a measured value; whether AWS passes KMS's error through for a disabled or
+  pending-deletion key is not known.
 - A key given by an alias ARN is recorded as the key the alias names at that moment.
 - A function with no `KMSKeyArn` is on the AWS managed key and asks nothing of the caller.
 

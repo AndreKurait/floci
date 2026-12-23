@@ -1369,20 +1369,56 @@ class LambdaExecutorServiceTest {
     }
 
     // Catches: an asynchronous attempt starting a function whose environment key is refused, which Invoke
-    // alone did not check; the attempt must end as a failed run, not retry against the same key.
+    // alone did not check; the event must carry the error Invoke lists for the key's state (not a placeholder)
+    // to its destination once it has waited out its maximum age.
     @Test
-    void eventInvocation_whoseEnvironmentKeyIsRefused_isRoutedAsAFailedAttemptWithoutStartingAContainer()
+    void eventInvocation_whoseEnvironmentKeyIsDisabled_isRoutedWithTheErrorInvokeListsForIt() throws Exception {
+        assertRefusedEventIsRoutedWith("KMSDisabledException", "the key is disabled");
+    }
+
+    @Test
+    void eventInvocation_whoseEnvironmentKeyIsInAnUnusableState_isRoutedWithTheErrorInvokeListsForIt()
             throws Exception {
+        assertRefusedEventIsRoutedWith("KMSInvalidStateException", "the key is pending deletion");
+    }
+
+    @Test
+    void eventInvocation_whoseEnvironmentKeyIsMissing_isRoutedWithTheErrorInvokeListsForIt() throws Exception {
+        assertRefusedEventIsRoutedWith("KMSNotFoundException", "the key was not found");
+    }
+
+    // Catches: an event dropped for a key that is enabled again before the event's maximum age.
+    @Test
+    void eventInvocation_whoseEnvironmentKeyIsUsableAgain_runsWhenTheKeyIsBack() throws Exception {
         AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);
-        LambdaService lambdaService = eventInvokeConfig(2, 21600);
-        when(lambdaService.findLatest(fn)).thenReturn(Optional.of(fn));
-        when(lambdaService.environmentRefusal(fn)).thenReturn(Optional.of(
-                new AwsException("KMSDisabledException", "the key is disabled", 502)));
+        LambdaService lambdaService = eventInvokeConfig(1, 21600);
+        AwsException refusal = new AwsException("KMSDisabledException", "the key is disabled", 502);
+        when(lambdaService.environmentRefusal(fn)).thenReturn(Optional.of(refusal), Optional.of(refusal),
+                Optional.empty());
         ManualRetries retries = new ManualRetries();
         LambdaExecutorService retryExecutor = manualRetryExecutor(router, lambdaService, retries);
+        failEveryAttempt(mock(RuntimeApiServer.class), failedAttempt("req-key-back"));
         CountDownLatch routed = countRoutes(router);
 
-        assertInvokeRoutesUnknownError(retryExecutor, router, retries, routed);
+        retryExecutor.invoke(fn, "{}".getBytes(), InvocationType.Event);
+        retries.runUntil(routed);
+
+        // Two waits for the key, then the zero retry delay after the first run, which failed.
+        assertEquals(List.of(1000L, 2000L, 0L), retries.delays);
+        verify(router).route(eq(fn), any(), any(InvokeResult.class), eq(2), eq(0), isNull());
+    }
+
+    // Catches: a DryRun, which decrypts nothing, asking about the key.
+    @Test
+    void dryRunInvocation_whoseEnvironmentKeyIsRefused_stillAnswers204() {
+        LambdaService lambdaService = mock(LambdaService.class);
+        LambdaExecutorService keyedExecutor = registerExecutor(new LambdaExecutorService(warmPool,
+                JacksonConfig.jsonMapper(), concurrencyLimiter, mock(AsyncInvokeDestinationRouter.class), lambdaService));
+
+        InvokeResult result = keyedExecutor.invoke(fn, "{}".getBytes(), InvocationType.DryRun);
+
+        assertEquals(204, result.getStatusCode());
+        verify(lambdaService, never()).environmentRefusal(any());
         verify(warmPool, never()).acquire(any());
     }
 
@@ -1832,6 +1868,34 @@ class LambdaExecutorServiceTest {
         assertEquals(500, outcome.getValue().getStatusCode());
         assertTrue(new String(outcome.getValue().getPayload()).contains("Lambda.UnknownError"));
         assertEquals(List.of(), retries.delays);
+    }
+
+    private void assertRefusedEventIsRoutedWith(String errorCode, String message) throws InterruptedException {
+        AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);
+        LambdaService lambdaService = eventInvokeConfig(2, 30);
+        when(lambdaService.findLatest(fn)).thenReturn(Optional.of(fn));
+        when(lambdaService.environmentRefusal(fn)).thenReturn(Optional.of(new AwsException(errorCode, message, 502)));
+        ManualRetries retries = new ManualRetries();
+        LambdaExecutorService retryExecutor = manualRetryExecutor(router, lambdaService, retries,
+                Duration.ofSeconds(8));
+        CountDownLatch routed = countRoutes(router);
+        byte[] payload = "{}".getBytes();
+
+        InvokeResult result = retryExecutor.invoke(fn, payload, InvocationType.Event);
+        retries.runUntil(routed);
+
+        assertEquals(202, result.getStatusCode());
+        // The event waits for the key as a throttled one does, with no attempt spent, until its maximum age.
+        assertEquals(List.of(1000L, 2000L, 4000L, 8000L, 8000L, 7000L), retries.delays);
+        ArgumentCaptor<InvokeResult> outcome = ArgumentCaptor.forClass(InvokeResult.class);
+        verify(router).route(eq(fn), eq(payload), outcome.capture(), eq(0), eq(0), isNull());
+        assertEquals(502, outcome.getValue().getStatusCode());
+        assertEquals("Unhandled", outcome.getValue().getFunctionError());
+        String body = new String(outcome.getValue().getPayload());
+        assertTrue(body.contains(errorCode), body);
+        assertTrue(body.contains(message), body);
+        assertFalse(body.contains("Lambda.UnknownError"), body);
+        verify(warmPool, never()).acquire(any());
     }
 
     private static CountDownLatch countRoutes(AsyncInvokeDestinationRouter router) {

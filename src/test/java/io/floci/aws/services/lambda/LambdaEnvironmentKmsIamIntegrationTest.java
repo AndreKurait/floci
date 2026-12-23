@@ -15,6 +15,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
@@ -411,7 +412,8 @@ class LambdaEnvironmentKmsIamIntegrationTest {
     /**
      * Lambda creates a grant on the key a request sets and encrypts the variables with it, which KMS refuses for a
      * key that is disabled or pending deletion: such a key cannot be set on a function, nor have variables put under
-     * it, so no function is left that fails every run.
+     * it, so no function is left that fails every run. The refusal is the error KMS itself gives for the key's state,
+     * its code and its text.
      */
     @Test
     void aKeyKmsNoLongerUsesCannotBeSetOnAFunctionOrHaveVariablesPutUnderIt() throws Exception {
@@ -426,20 +428,31 @@ class LambdaEnvironmentKmsIamIntegrationTest {
             return null;
         });
         admin(lambda -> {
-            for (String unusable : List.of(disabled, doomed)) {
-                LambdaException createdRefused = assertThrows(InvalidParameterValueException.class,
-                        () -> create(lambda, created, unusable, VARIABLES));
-                assertTrue(createdRefused.getMessage().contains("KMS"), createdRefused.getMessage());
-                assertThrows(InvalidParameterValueException.class, () -> lambda.updateFunctionConfiguration(
-                        r -> r.functionName(name).kmsKeyArn(unusable)));
-            }
+            assertKmsRefusal("DisabledException", disabled + " is disabled.", () -> create(lambda, created, disabled,
+                    VARIABLES));
+            assertKmsRefusal("DisabledException", disabled + " is disabled.", () -> lambda.updateFunctionConfiguration(
+                    r -> r.functionName(name).kmsKeyArn(disabled)));
+            assertKmsRefusal("KMSInvalidStateException", doomed + " is pending deletion.", () -> create(lambda,
+                    created, doomed, VARIABLES));
+            assertKmsRefusal("KMSInvalidStateException", doomed + " is pending deletion.",
+                    () -> lambda.updateFunctionConfiguration(r -> r.functionName(name).kmsKeyArn(doomed)));
             assertThrows(ResourceNotFoundException.class, () -> lambda.getFunction(r -> r.functionName(created)));
             assertEquals(held, lambda.getFunctionConfiguration(r -> r.functionName(name)).kmsKeyArn());
             return null;
         });
         kms(kms -> kms.disableKey(r -> r.keyId(held)));
-        admin(lambda -> assertThrows(InvalidParameterValueException.class, () -> lambda.updateFunctionConfiguration(
-                r -> r.functionName(name).environment(e -> e.variables(Map.of("OTHER", "value"))))));
+        admin(lambda -> {
+            assertKmsRefusal("DisabledException", held + " is disabled.", () -> lambda.updateFunctionConfiguration(
+                    r -> r.functionName(name).environment(e -> e.variables(Map.of("OTHER", "value")))));
+            return null;
+        });
+    }
+
+    private static void assertKmsRefusal(String errorCode, String kmsMessage, Executable request) {
+        LambdaException refused = assertThrows(LambdaException.class, request);
+        assertEquals(errorCode, refused.awsErrorDetails().errorCode());
+        assertEquals(400, refused.statusCode());
+        assertTrue(refused.getMessage().contains(kmsMessage), refused.getMessage());
     }
 
     private String runnableFunction(String key) {
