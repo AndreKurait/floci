@@ -41,7 +41,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     private static final TypeReference<Map<String, String>> TAGS = new TypeReference<>() {};
     private static final List<String> GROUP_FIELDS = List.of(
             "AlarmConfiguration", "AutoRollbackConfiguration", "AutoScalingGroups",
-            "BlueGreenDeploymentConfiguration", "DeploymentStyle", "ECSServices", "Ec2TagFilters",
+            "BlueGreenDeploymentConfiguration", "DeploymentQueue", "DeploymentStyle", "ECSServices", "Ec2TagFilters",
             "Ec2TagSet", "LoadBalancerInfo", "OnPremisesInstanceTagFilters", "OnPremisesTagSet",
             "OutdatedInstancesStrategy", "TerminationHookEnabled", "TriggerConfigurations");
     private static final Set<String> BOOLEAN_FIELDS = Set.of(

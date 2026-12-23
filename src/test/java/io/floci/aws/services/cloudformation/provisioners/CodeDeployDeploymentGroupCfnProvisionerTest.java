@@ -100,6 +100,7 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
                      {"Action": "TERMINATE", "TerminationWaitTimeInMinutes": "5"}},
                  "AlarmConfiguration": {"Enabled": "false", "Alarms": [{"Name": "alarm"}]},
                  "LoadBalancerInfo": {"ElbInfoList": [{"Name": "classic"}]},
+                 "DeploymentQueue": {"Status": "ENABLED"},
                  "Tags": [{"Key": "team", "Value": "a"}]}
                 """.formatted(ROLE));
 
@@ -113,7 +114,8 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
                 "blueGreenDeploymentConfiguration", Map.of("terminateBlueInstancesOnDeploymentSuccess",
                         Map.of("action", "TERMINATE", "terminationWaitTimeInMinutes", 5)),
                 "alarmConfiguration", Map.of("enabled", false, "alarms", List.of(Map.of("name", "alarm"))),
-                "loadBalancerInfo", Map.of("elbInfoList", List.of(Map.of("name", "classic")))),
+                "loadBalancerInfo", Map.of("elbInfoList", List.of(Map.of("name", "classic"))),
+                "deploymentQueue", Map.of("status", "ENABLED")),
                 List.of(Map.of("Key", "team", "Value", "a")));
     }
 
@@ -136,6 +138,7 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
         live.setServiceRoleArn(ROLE);
         live.setDeploymentConfigName("CodeDeployDefault.AllAtOnce");
         live.setDeploymentStyle(Map.of("deploymentType", "IN_PLACE"));
+        live.setDeploymentQueue(Map.of("status", "ENABLED"));
         when(service.getDeploymentGroup(REGION, "app", "group")).thenReturn(live);
         when(service.listTagsForResource(any())).thenReturn(List.of(Map.of("Key", "owner", "Value", "ops")));
 
@@ -147,7 +150,8 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
         verify(service).replaceDeploymentGroupSettings(REGION, "app", "group", "CodeDeployDefault.AllAtOnce", ROLE,
-                Map.of("deploymentStyle", Map.of("deploymentType", "IN_PLACE")));
+                Map.of("deploymentStyle", Map.of("deploymentType", "IN_PLACE"),
+                        "deploymentQueue", Map.of("status", "ENABLED")));
         verify(service).untagResource(any(), eq(List.of("stage")));
         assertFalse(provisioner.rollbackUpdate(resource));
     }

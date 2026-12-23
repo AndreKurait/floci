@@ -62,7 +62,8 @@ class CodeDeployDeploymentGroupCfnIntegrationTest {
             .body("deploymentGroupInfo.autoRollbackConfiguration.enabled", equalTo(true))
             .body("deploymentGroupInfo.autoRollbackConfiguration.events", contains("DEPLOYMENT_FAILURE"))
             .body("deploymentGroupInfo.deploymentStyle.deploymentType", equalTo("IN_PLACE"))
-            .body("deploymentGroupInfo.loadBalancerInfo.targetGroupInfoList[0].name", equalTo("blue"));
+            .body("deploymentGroupInfo.loadBalancerInfo.targetGroupInfoList[0].name", equalTo("blue"))
+            .body("deploymentGroupInfo.deploymentQueue.status", equalTo("ENABLED"));
         if (tagSet) {
             getGroup(app, named).statusCode(200)
                 .body("deploymentGroupInfo.ec2TagFilters", nullValue())
@@ -90,7 +91,8 @@ class CodeDeployDeploymentGroupCfnIntegrationTest {
             .body("deploymentGroupInfo.ec2TagFilters", nullValue())
             .body("deploymentGroupInfo.ec2TagSet", nullValue())
             .body("deploymentGroupInfo.autoRollbackConfiguration", nullValue())
-            .body("deploymentGroupInfo.loadBalancerInfo", nullValue());
+            .body("deploymentGroupInfo.loadBalancerInfo", nullValue())
+            .body("deploymentGroupInfo.deploymentQueue", nullValue());
         assertStageTag(app, named, "v2");
         tags(app, named).body("Tags.find { it.Key == 'owner' }.Value", equalTo("ops"));
 
@@ -98,7 +100,8 @@ class CodeDeployDeploymentGroupCfnIntegrationTest {
         getGroup(app, named).statusCode(200)
             .body("deploymentGroupInfo.deploymentConfigName", equalTo("CodeDeployDefault.OneAtATime"))
             .body("deploymentGroupInfo.ec2TagFilters", nullValue())
-            .body("deploymentGroupInfo.ec2TagSet", nullValue());
+            .body("deploymentGroupInfo.ec2TagSet", nullValue())
+            .body("deploymentGroupInfo.deploymentQueue", nullValue());
         assertStageTag(app, named, "v2");
 
         // DeploymentGroupName is create-only: a new name replaces the group, and the committed
@@ -161,6 +164,7 @@ class CodeDeployDeploymentGroupCfnIntegrationTest {
         "AutoRollbackConfiguration": {"Enabled": "true", "Events": ["DEPLOYMENT_FAILURE"]},
         "DeploymentStyle": {"DeploymentType": "IN_PLACE", "DeploymentOption": "WITHOUT_TRAFFIC_CONTROL"},
         "LoadBalancerInfo": {"TargetGroupInfoList": [{"Name": "blue"}]},
+        "DeploymentQueue": {"Status": "ENABLED"},
         """;
     private static final String MINIMAL = "";
 

@@ -169,6 +169,7 @@ class CodeDeployServiceTest {
         String id = service.createDeploymentGroup(REGION, "replaced-app", "group", "CodeDeployDefault.AllAtOnce",
                 ROLE_ARN, Map.of("ec2TagFilters", List.of(Map.of("Key", "role", "Type", "KEY_ONLY")),
                         "autoRollbackConfiguration", Map.of("enabled", true),
+                        "deploymentQueue", Map.of("status", "ENABLED"),
                         "terminationHookEnabled", true), null).getDeploymentGroupId();
 
         DeploymentGroup group = service.replaceDeploymentGroupSettings(REGION, "replaced-app", "group", null,
@@ -180,7 +181,25 @@ class CodeDeployServiceTest {
         assertEquals(Map.of("deploymentType", "IN_PLACE"), group.getDeploymentStyle());
         assertNull(group.getEc2TagFilters());
         assertNull(group.getAutoRollbackConfiguration());
+        assertNull(group.getDeploymentQueue());
         assertNull(group.getTerminationHookEnabled());
+    }
+
+    @Test
+    void aDeploymentQueueIsStoredAndOnlyEnabledOrDisabledIsAccepted() {
+        service.createApplication(REGION, "queue-app", "Server", null);
+        DeploymentGroup group = service.createDeploymentGroup(REGION, "queue-app", "group", null, ROLE_ARN,
+                Map.of("deploymentQueue", Map.of("status", "DISABLED")), null);
+        assertEquals(Map.of("status", "DISABLED"), group.getDeploymentQueue());
+
+        assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                () -> service.createDeploymentGroup(REGION, "queue-app", "other", null, ROLE_ARN,
+                        Map.of("deploymentQueue", Map.of("status", "PAUSED")), null)).getErrorCode());
+        assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                () -> service.replaceDeploymentGroupSettings(REGION, "queue-app", "group", null, ROLE_ARN,
+                        Map.of("deploymentQueue", Map.of()))).getErrorCode());
+        assertEquals(Map.of("status", "DISABLED"), service.getDeploymentGroup(REGION, "queue-app", "group")
+                .getDeploymentQueue());
     }
 
     @Test

@@ -50,6 +50,7 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
             Map.entry("AutoRollbackConfiguration", "autoRollbackConfiguration"),
             Map.entry("AutoScalingGroups", "autoScalingGroups"),
             Map.entry("BlueGreenDeploymentConfiguration", "blueGreenDeploymentConfiguration"),
+            Map.entry("DeploymentQueue", "deploymentQueue"),
             Map.entry("DeploymentStyle", "deploymentStyle"),
             Map.entry("ECSServices", "ecsServices"),
             Map.entry("Ec2TagFilters", "ec2TagFilters"),

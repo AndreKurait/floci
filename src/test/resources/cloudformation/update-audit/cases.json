@@ -460,7 +460,7 @@
     "type": "AWS::CodeDeploy::DeploymentGroup",
     "fixed": {"ApplicationName": "@{Deployable}", "DeploymentGroupName": "g{S}"},
     "a": {"ServiceRoleArn": "@{RoleAArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"ServiceRoleArn": "@{RoleBArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "DeploymentConfigName": "CodeDeployDefault.AllAtOnce", "AlarmConfiguration": {"Enabled": true, "Alarms": [{"Name": "@{Alarm}"}]}, "AutoScalingGroups": ["@{Group}"], "AutoRollbackConfiguration": {"Enabled": true, "Events": ["DEPLOYMENT_FAILURE"]}, "DeploymentStyle": {"DeploymentType": "IN_PLACE", "DeploymentOption": "WITHOUT_TRAFFIC_CONTROL"}, "OutdatedInstancesStrategy": "IGNORE", "TerminationHookEnabled": true, "TriggerConfigurations": [{"TriggerName": "t", "TriggerEvents": ["DeploymentFailure"], "TriggerTargetArn": "@{TopicA}"}]}
+    "b": {"ServiceRoleArn": "@{RoleBArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "DeploymentConfigName": "CodeDeployDefault.AllAtOnce", "AlarmConfiguration": {"Enabled": true, "Alarms": [{"Name": "@{Alarm}"}]}, "AutoScalingGroups": ["@{Group}"], "AutoRollbackConfiguration": {"Enabled": true, "Events": ["DEPLOYMENT_FAILURE"]}, "DeploymentStyle": {"DeploymentType": "IN_PLACE", "DeploymentOption": "WITHOUT_TRAFFIC_CONTROL"}, "DeploymentQueue": {"Status": "ENABLED"}, "OutdatedInstancesStrategy": "IGNORE", "TerminationHookEnabled": true, "TriggerConfigurations": [{"TriggerName": "t", "TriggerEvents": ["DeploymentFailure"], "TriggerTargetArn": "@{TopicA}"}]}
   },
   "Trail": {
     "type": "AWS::CloudTrail::Trail",

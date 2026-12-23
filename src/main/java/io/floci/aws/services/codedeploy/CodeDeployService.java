@@ -3059,6 +3059,14 @@ public class CodeDeployService {
         if (fields.containsKey("terminationHookEnabled")) {
             group.setTerminationHookEnabled((Boolean) fields.get("terminationHookEnabled"));
         }
+        if (fields.get("deploymentQueue") instanceof Map<?, ?> queue) {
+            Object status = queue.get("status");
+            if (!"ENABLED".equals(status) && !"DISABLED".equals(status)) {
+                throw new AwsException("InvalidInputException",
+                        "deploymentQueue.status must be ENABLED or DISABLED", 400);
+            }
+        }
+        setMapField(group, fields, "deploymentQueue", DeploymentGroup::setDeploymentQueue);
     }
 
     @SuppressWarnings("unchecked")

@@ -47,7 +47,7 @@ existing application storage and region visibility.
 
 | Operation | Notes |
 |---|---|
-| `CreateDeploymentGroup` | Stores group config; supports `ecsServices` and `loadBalancerInfo` for ECS blue/green; deployment config defaults to `CodeDeployDefault.OneAtATime` |
+| `CreateDeploymentGroup` | Stores group config; supports `ecsServices` and `loadBalancerInfo` for ECS blue/green; deployment config defaults to `CodeDeployDefault.OneAtATime`; `deploymentQueue.status` (`ENABLED` or `DISABLED`) is stored and returned, but a deployment created while another is in progress is not queued |
 | `GetDeploymentGroup` | Returns group metadata |
 | `UpdateDeploymentGroup` | Partial update; supports rename via `newDeploymentGroupName` |
 | `DeleteDeploymentGroup` | Removes managed launch hooks and reports any `hooksNotCleanedUp`; succeeds when the group or its application does not exist |
