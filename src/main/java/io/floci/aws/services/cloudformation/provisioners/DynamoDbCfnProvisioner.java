@@ -27,6 +27,7 @@ import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.dynamodb.model.VectorIndex;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -40,6 +41,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -388,6 +390,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // DynamoDB Local has no ImportTable, so its table is made empty.
         JsonNode importSource = plainTable && props != null && dynamoDb.tables().keepsTableSettings()
                 ? engine.resolveNodeOmittingNoValue(props.get("ImportSourceSpecification")) : null;
+        List<VectorIndex> vectorIndexes = props != null && dynamoDb.tables().keepsTableSettings()
+                ? DynamoDbCfnVectorIndexes.read(engine.resolveNodeOmittingNoValue(props.get("VectorIndexes")))
+                : List.of();
+        DynamoDbCfnTableShape.Shape newShape = new DynamoDbCfnTableShape.Shape(onDemand, tableThroughput.capacity(),
+                attrDefs, gsis, vectorIndexes);
+        boolean throughputPending = false;
         String importArn = null;
         // An update of an imported table finds it here: ImportTable is not asked again whether the table exists.
         TableDefinition table = declares(importSource) ? describeOrNull(scope, tableName) : null;
@@ -399,10 +407,15 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         throw new AwsException("ValidationException",
                                 "A table imported from S3 cannot be created with local secondary indexes.", 400);
                     }
-                    importArn = tableImport.start(scope, importSource, DynamoDbCfnTableShape.creationParameters(
-                            tableName, keySchema,
-                            new DynamoDbCfnTableShape.Shape(onDemand, tableThroughput.capacity(), attrDefs, gsis)));
+                    importArn = tableImport.start(scope, importSource,
+                            DynamoDbCfnTableShape.creationParameters(tableName, keySchema, newShape));
                     table = dynamoDb.tables().describeTable(scope, tableName);
+                    throughputPending = true;
+                } else if (!vectorIndexes.isEmpty()) {
+                    callDynamoDb(scope, "CreateTable",
+                            DynamoDbCfnTableShape.createTableRequest(tableName, keySchema, newShape, lsis));
+                    table = tableShape.awaitActive(scope, tableName);
+                    throughputPending = true;
                 } else if (throughputDeclared) {
                     table = dynamoDb.tables().createTable(scope, tableName, keySchema, attrDefs, onDemand,
                             tableThroughput, gsis, lsis);
@@ -424,6 +437,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         try {
             if (importArn != null) {
                 tableImport.await(scope, importArn);
+            }
+            // The requests above carry no warm throughput of the table.
+            if (throughputPending) {
                 table = reconcileThroughput(scope, tableName, dynamoDb.tables().describeTable(scope, tableName),
                         tableThroughput, indexThroughput);
             }
@@ -454,7 +470,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     || !Objects.equals(desiredPolicy, r.getAttributes().get(APPLIED_POLICY_ATTR))
                     && (desiredPolicy != null || globalTable));
             if (inPlaceUpdate) {
-                DynamoDbCfnTableShape.requireIndexChangeAllowed(table, gsis, previousIndexes(ctx));
+                DynamoDbCfnTableShape.requireIndexChangeAllowed(table, gsis, vectorIndexes, previousIndexes(ctx));
             }
             if (inPlaceUpdate) {
                 String priorPolicy = policyApplies
@@ -483,7 +499,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 Kind billingMode = ctx.changes(TABLE, props).kindOf("BillingMode");
                 table = tableShape.moveTo(scope, tableName, table, new DynamoDbCfnTableShape.Shape(
                         billingMode == null || billingMode == Kind.UNCHANGED ? null : onDemand,
-                        tableThroughput.capacity(), attrDefs, gsis), previousIndexes::contains);
+                        tableThroughput.capacity(), attrDefs, gsis, vectorIndexes), previousIndexes::contains);
                 Kind encryption = ctx.changes(TABLE, props).kindOf("SSESpecification");
                 if (encryption != null && encryption != Kind.UNCHANGED) {
                     boolean enabled = sseSpec != null
@@ -592,9 +608,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         return property != null && property.isObject();
     }
 
-    /** The global secondary indexes the previous template declared; an index made outside the stack stays. */
+    /** The global secondary and vector indexes the previous template declared; one made outside the stack stays. */
     private static Set<String> previousIndexes(ProvisionContext ctx) {
-        return members(ctx.priorProperties(), "GlobalSecondaryIndexes", "IndexName", ctx.priorEngine()).keySet();
+        Set<String> names = new HashSet<>();
+        for (String indexes : List.of("GlobalSecondaryIndexes", "VectorIndexes")) {
+            names.addAll(members(ctx.priorProperties(), indexes, "IndexName", ctx.priorEngine()).keySet());
+        }
+        return names;
     }
 
     private static boolean changesKeys(JsonNode props, ProvisionContext ctx) {
