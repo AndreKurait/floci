@@ -451,6 +451,35 @@ class ContainerCaBundleTest {
     }
 
     @Test
+    void theOverridingOptionComesLastBehindTheContainersOwnOrTheImagesJavaOptions() {
+        String option = "-Djavax.net.ssl.trustStore=/etc/floci-ca-bundle.p12";
+        List<String> image = List.of("_JAVA_OPTIONS=-Dimage=1", "_JAVA_OPTIONS=-Dimage=2", "JAVA_TOOL_OPTIONS=-Xss1m");
+
+        assertEquals(List.of("JAVA_TOOL_OPTIONS=-Xss2m", "_JAVA_OPTIONS=-Dimage=2 " + option),
+                ContainerCaBundle.appendOverridingJavaTrustEnv(List.of("JAVA_TOOL_OPTIONS=-Xss2m"), image, "/etc"));
+        assertEquals(List.of("FOO=bar", "_JAVA_OPTIONS=-Djavax.net.ssl.trustStore=/own.p12 " + option),
+                ContainerCaBundle.appendOverridingJavaTrustEnv(
+                        List.of("_JAVA_OPTIONS=-Djavax.net.ssl.trustStore=/own.p12", "FOO=bar"), image, "/etc"));
+        // A bare key unsets the image's value, so none is kept.
+        assertEquals(List.of("_JAVA_OPTIONS=" + option),
+                ContainerCaBundle.appendOverridingJavaTrustEnv(List.of("_JAVA_OPTIONS"), image, "/etc"));
+    }
+
+    @Test
+    void aJvmTakesTheOverridingOptionBeforeTheTrustStoreOfItsCommandLine() throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        ProcessBuilder builder = new ProcessBuilder(java, "-Djavax.net.ssl.trustStore=/opt/own.p12", "-XshowSettings:properties", "-version");
+        String entry = ContainerCaBundle.appendOverridingJavaTrustEnv(List.of(), List.of(), "/etc").getFirst();
+        builder.environment().put("_JAVA_OPTIONS", entry.substring(entry.indexOf('=') + 1));
+        Process process = builder.redirectErrorStream(true).start();
+        String said = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+
+        assertEquals(0, process.waitFor(), said);
+        assertTrue(said.contains("javax.net.ssl.trustStore = /etc/floci-ca-bundle.p12"), said);
+        assertTrue(said.contains("Picked up _JAVA_OPTIONS: "), said);
+    }
+
+    @Test
     void theJavaTrustStoreHoldsEveryCertificateOfTheBundleAsATrustedEntry() throws Exception {
         Path tlsDir = tempDir.resolve("tls");
         FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(tlsDir);

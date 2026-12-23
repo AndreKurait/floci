@@ -6187,6 +6187,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         Optional<String> extraCaPath();
 
+        /**
+         * Names the trust store to a container's JVMs in {@code _JAVA_OPTIONS} instead of {@code JAVA_TOOL_OPTIONS}. A JVM
+         * reads that variable after its command line, so Floci's store also replaces one that the container's command names.
+         * Off by default, because it replaces what the workload chose.
+         * Env: FLOCI_TLS_JAVA_TRUST_OVERRIDES_COMMAND_LINE
+         */
+        @WithDefault("false")
+        boolean javaTrustOverridesCommandLine();
+
         /** Optional local TLS destination for names without an owned listener on the AWS HTTPS port. */
         @WithDefault("0")
         int awsHttpsFallbackPort();
