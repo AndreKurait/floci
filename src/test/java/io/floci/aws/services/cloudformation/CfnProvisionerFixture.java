@@ -167,6 +167,7 @@ import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelem
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsDbClusterEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyTargetGroupCfnProvisioner;
@@ -819,6 +820,7 @@ final class CfnProvisionerFixture {
             }
             if (rdsService != null) {
                 discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences, rdsOperationCaller));
+                discovered.add(new RdsDbClusterEndpointCfnProvisioner(rdsService));
                 discovered.add(new RdsDbProxyCfnProvisioner(rdsService));
                 discovered.add(new RdsDbProxyEndpointCfnProvisioner(rdsService));
                 discovered.add(new RdsDbProxyTargetGroupCfnProvisioner(rdsService));

@@ -261,6 +261,7 @@ AWS::Organizations::Policy	none:the update cannot clear every property
 AWS::Organizations::ResourcePolicy	none:the update cannot clear every property
 AWS::Pipes::Pipe	own
 AWS::RDS::DBCluster	unchecked:replaying the previous properties is not checked yet
+AWS::RDS::DBClusterEndpoint	own
 AWS::RDS::DBClusterParameterGroup	own
 AWS::RDS::DBInstance	own
 AWS::RDS::DBParameterGroup	own

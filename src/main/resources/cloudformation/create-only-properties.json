@@ -1257,6 +1257,10 @@
     "StorageEncrypted",
     "UseLatestRestorableTime"
   ],
+  "AWS::RDS::DBClusterEndpoint": [
+    "DBClusterEndpointIdentifier",
+    "DBClusterIdentifier"
+  ],
   "AWS::RDS::DBClusterParameterGroup": [
     "DBClusterParameterGroupName",
     "Description",

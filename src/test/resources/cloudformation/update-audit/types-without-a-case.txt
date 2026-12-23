@@ -137,6 +137,7 @@ AWS::Organizations::OrganizationalUnit
 AWS::Organizations::Policy
 AWS::Organizations::ResourcePolicy
 AWS::RDS::DBCluster
+AWS::RDS::DBClusterEndpoint
 AWS::RDS::DBClusterParameterGroup
 AWS::RDS::DBParameterGroup
 AWS::RDS::DBProxy

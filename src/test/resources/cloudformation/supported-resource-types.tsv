@@ -261,6 +261,7 @@ AWS::Organizations::Policy	OrganizationsCfnProvisioner
 AWS::Organizations::ResourcePolicy	OrganizationsCfnProvisioner
 AWS::Pipes::Pipe	PipesCfnProvisioner
 AWS::RDS::DBCluster	RdsCfnProvisioner
+AWS::RDS::DBClusterEndpoint	RdsDbClusterEndpointCfnProvisioner
 AWS::RDS::DBClusterParameterGroup	RdsCfnProvisioner
 AWS::RDS::DBInstance	RdsCfnProvisioner
 AWS::RDS::DBParameterGroup	RdsCfnProvisioner

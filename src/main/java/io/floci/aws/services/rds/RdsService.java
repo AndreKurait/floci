@@ -15319,7 +15319,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return clusterEndpointHost(cluster);
     }
 
-    private DbClusterEndpoint requireClusterEndpoint(String region, String endpointId) {
+    /** The custom endpoint as it is stored, with a member that is the cluster's writer for now. */
+    public synchronized DbClusterEndpoint requireClusterEndpoint(String region, String endpointId) {
         if (isBlank(endpointId)) {
             throw new AwsException("InvalidParameterValue", "DBClusterEndpointIdentifier is required.", 400);
         }
