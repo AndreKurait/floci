@@ -100,7 +100,8 @@ public class NativeDynamoDbTableService {
                               List<GsiThroughputUpdate> gsiUpdates,
                               List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
                               List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
-                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows) {
+                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows,
+                              DynamoDbConsistencyChange consistency) {
         UpdateTableRequest(String tableName, Throughput provisionedThroughput,
                               List<AttributeDefinition> attributeDefinitions,
                               List<GlobalSecondaryIndex> gsiCreates, List<String> gsiDeletes,
@@ -110,6 +111,18 @@ public class NativeDynamoDbTableService {
                               TableSettings settings) {
             this(tableName, provisionedThroughput, attributeDefinitions, gsiCreates, gsiDeletes, gsiUpdates,
                     vectorCreates, vectorDeletes, replicaAdds, replicaRemoves, replicaUpdates, settings, null, false);
+        }
+
+        UpdateTableRequest(String tableName, Throughput provisionedThroughput,
+                           List<AttributeDefinition> attributeDefinitions,
+                           List<GlobalSecondaryIndex> gsiCreates, List<String> gsiDeletes,
+                           List<GsiThroughputUpdate> gsiUpdates,
+                           List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
+                           List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
+                           TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows) {
+            this(tableName, provisionedThroughput, attributeDefinitions, gsiCreates, gsiDeletes, gsiUpdates,
+                    vectorCreates, vectorDeletes, replicaAdds, replicaRemoves, replicaUpdates, settings,
+                    warmThroughput, indexWindows, DynamoDbConsistencyChange.NONE);
         }
 
         UpdateTableRequest(String tableName, Throughput provisionedThroughput,
@@ -533,11 +546,13 @@ public class NativeDynamoDbTableService {
         List<String> addRegions = request.replicaAdds();
         List<String> removeRegions = request.replicaRemoves();
         List<String> updateRegions = request.replicaUpdates();
-        boolean replicaUpdates = !addRegions.isEmpty() || !removeRegions.isEmpty() || !updateRegions.isEmpty();
+        DynamoDbConsistencyChange consistency = request.consistency();
+        boolean replicaUpdates = !addRegions.isEmpty() || !removeRegions.isEmpty() || !updateRegions.isEmpty()
+                || !consistency.none();
 
         if (replicaUpdates) {
             dynamoDbService.validateReplicaUpdates(
-                    tableName, addRegions, removeRegions, updateRegions, region);
+                    tableName, addRegions, removeRegions, updateRegions, consistency, region);
         }
 
         // Validated up front, same as the replica check above: updateTable and the mutations that
@@ -644,7 +659,8 @@ public class NativeDynamoDbTableService {
         dynamoDbService.persistTable(tableName, table, region);
 
         if (replicaUpdates) {
-            table = dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions, region);
+            table = dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions,
+                    consistency, region);
         }
         return table;
     }

@@ -69,6 +69,10 @@ public class TableDefinition {
     private Map<String, Long> replicaIndexReadCapacity = new LinkedHashMap<>();
     private Map<String, String> replicaTableClasses = new LinkedHashMap<>();
     private String globalTableHomeRegion;
+    // STRONG for a global table with multi-Region strong consistency, null for any other table, and
+    // the Region that is its witness when it has two replicas instead of three.
+    private String multiRegionConsistency;
+    private String witnessRegion;
     // Resource-based policy attached via PutResourcePolicy (JSON policy document text), and the
     // revision id AWS hands back so callers can pass ExpectedRevisionId for optimistic
     // concurrency on subsequent Put/DeleteResourcePolicy calls. The policy is null when none is
@@ -375,6 +379,14 @@ public class TableDefinition {
     public void setGlobalTableHomeRegion(String globalTableHomeRegion) {
         this.globalTableHomeRegion = globalTableHomeRegion;
     }
+
+    public String getMultiRegionConsistency() { return multiRegionConsistency; }
+    public void setMultiRegionConsistency(String multiRegionConsistency) {
+        this.multiRegionConsistency = multiRegionConsistency;
+    }
+
+    public String getWitnessRegion() { return witnessRegion; }
+    public void setWitnessRegion(String witnessRegion) { this.witnessRegion = witnessRegion; }
 
     public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
     public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = v; }

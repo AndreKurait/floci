@@ -30,7 +30,7 @@ class DynamoDbUnknownReplicaRegionTest {
     @Test
     void updateTableRefusesAnUnknownReplicaRegionWithTheSupportedList() {
         AwsException refused = assertThrows(AwsException.class, () -> service.validateReplicaUpdates(
-                "regiontable", List.of("local-1"), List.of(), List.of(), "us-east-1"));
+                "regiontable", List.of("local-1"), List.of(), List.of(), DynamoDbConsistencyChange.NONE, "us-east-1"));
 
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
@@ -45,7 +45,7 @@ class DynamoDbUnknownReplicaRegionTest {
     void updateTableDoesNotRefuseAPublishedOrPatternAdmittedRegion() {
         for (String replica : List.of("eu-west-1", "eu-fake-9")) {
             AwsException error = assertThrows(AwsException.class, () -> service.validateReplicaUpdates(
-                    "regiontable", List.of(replica), List.of(), List.of(), "us-east-1"));
+                    "regiontable", List.of(replica), List.of(), List.of(), DynamoDbConsistencyChange.NONE, "us-east-1"));
             assertFalse(error.getMessage().contains("is not supported"), error.getMessage());
         }
     }
@@ -71,7 +71,7 @@ class DynamoDbUnknownReplicaRegionTest {
     @Test
     void updateTableRefusesAnUnknownReplicaToDeleteWithTheSameWords() {
         AwsException refused = assertThrows(AwsException.class, () -> service.validateReplicaUpdates(
-                "regiontable", List.of(), List.of("local-1"), List.of(), "us-east-1"));
+                "regiontable", List.of(), List.of("local-1"), List.of(), DynamoDbConsistencyChange.NONE, "us-east-1"));
 
         assertEquals("ValidationException", refused.getErrorCode());
         assertTrue(refused.getMessage().startsWith("Region local-1 is not supported. The latest version of global tables"

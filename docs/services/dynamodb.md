@@ -492,8 +492,8 @@ region is rejected.
 
 - **No emulator reset.** `POST /_floci/state/reset` is refused with HTTP 409. Reset the DynamoDB
   Local instance instead.
-- **No replicas.** Replicas and global table replica updates (`UpdateTable` with `ReplicaUpdates`)
-  are refused with a `ValidationException`. A CloudFormation global table with no extra replica
+- **No replicas.** Replicas and global table replica updates (`UpdateTable` with `ReplicaUpdates` or
+  `GlobalTableWitnessUpdates`) are refused with a `ValidationException`. A CloudFormation global table with no extra replica
   regions deploys as a single table.
 - **No `TableId`.** DynamoDB Local returns none, so `DescribeTable` has no `TableId` and
   CloudFormation `Fn::GetAtt` on `TableId` is empty.
@@ -881,6 +881,25 @@ Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionTy
 and reported but do not change how fast Floci writes. `BulkOperationUsage` is not reported. The object count, object
 size and total size quotas are not enforced, and global tables are not refused. Reports are written once, when the
 operation ends, instead of while it runs.
+
+## Multi-Region strong consistency
+
+`UpdateTable` with `MultiRegionConsistency: STRONG` makes a table a global table with
+[multi-Region strong consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/global-tables-mrsc.html),
+and `GlobalTableWitnessUpdates` gives it a witness. `DescribeTable` returns both. Floci serves every
+replica from one table, so what the mode changes here is which requests are refused, each with a
+`ValidationException` in Floci's own words:
+
+- **Three Regions.** The request adds two replicas, or one replica and a witness, all in the Regions
+  AWS supports for this mode.
+- **Fixed once made.** A replica or witness cannot be added later, and the others are removed
+  together in one request, which makes the table a single-Region table again. A global table with
+  eventual consistency cannot be changed to strong consistency.
+- **Not supported with it.** A table with Time to Live or a local secondary index is refused, and
+  so are `UpdateTimeToLive`, `TransactWriteItems`, `TransactGetItems` and `ExecuteTransaction` on a
+  table that has it.
+
+`ReplicatedWriteConflictException` is never returned.
 
 ## Replica auto scaling
 

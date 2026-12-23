@@ -54,6 +54,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
@@ -2590,7 +2591,7 @@ public class NativeDynamoDbJsonHandler {
                 TableDefinition table = tableService.updateTable(new UpdateTableRequest(tableName,
                         throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates,
                         vectorDeletes, addRegions, removeRegions, updateRegions, settings,
-                        parseWarmThroughput(request.path("WarmThroughput")), true), region);
+                        parseWarmThroughput(request.path("WarmThroughput")), true, consistencyChange(request)), region);
                 if (startsWindow) {
                     table = dynamoDbService.startUpdatingWindow(table, region);
                 }
@@ -2607,6 +2608,17 @@ public class NativeDynamoDbJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", tableNode);
         return Response.ok(response).build();
+    }
+
+    private static DynamoDbConsistencyChange consistencyChange(JsonNode request) {
+        JsonNode witness = request.path("GlobalTableWitnessUpdates").path(0);
+        String added = textOrNull(witness.path("Create"), "RegionName");
+        String removed = textOrNull(witness.path("Delete"), "RegionName");
+        if (added != null && removed != null) {
+            throw new AwsException("ValidationException",
+                    "GlobalTableWitnessUpdates can create or delete a witness, not both", 400);
+        }
+        return new DynamoDbConsistencyChange(textOrNull(request, "MultiRegionConsistency"), added, removed);
     }
 
     private static boolean changesTableState(TableDefinition before, Throughput throughput, TableSettings settings) {
@@ -3114,7 +3126,26 @@ public class NativeDynamoDbJsonHandler {
         }
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
+        addOlderEnumError(request, "MultiRegionConsistency", "multiRegionConsistency", DynamoDbConsistencyChange.MODES,
+                violations);
+        addWitnessViolations(request.path("GlobalTableWitnessUpdates"), violations);
         return violations;
+    }
+
+    private static void addWitnessViolations(JsonNode updates, List<String> violations) {
+        String size = updates.isArray()
+                ? SmithyValidationErrors.sizeOutOfRange("globalTableWitnessUpdates", updates.size(), 1, 1) : null;
+        if (size != null) {
+            violations.add(size);
+        }
+        forEachMember(updates, "globalTableWitnessUpdates", (update, member) -> {
+            for (String action : List.of("Create", "Delete")) {
+                if (update.path(action).isObject() && !update.path(action).hasNonNull("RegionName")) {
+                    violations.add(SmithyValidationErrors.notNull(
+                            member + "." + action.toLowerCase(Locale.ROOT) + ".regionName"));
+                }
+            }
+        });
     }
 
     private static List<String> sseSpecificationViolations(JsonNode sse) {
@@ -4612,6 +4643,15 @@ public class NativeDynamoDbJsonHandler {
             }
             node.set("Replicas", replicas);
             node.put("GlobalTableVersion", "2019.11.21");
+            node.put("MultiRegionConsistency", DynamoDbConsistencyChange.strong(table)
+                    ? DynamoDbConsistencyChange.STRONG : DynamoDbConsistencyChange.EVENTUAL);
+        }
+
+        if (table.getWitnessRegion() != null) {
+            ObjectNode witness = objectMapper.createObjectNode();
+            witness.put("RegionName", table.getWitnessRegion());
+            witness.put("WitnessStatus", "ACTIVE");
+            node.set("GlobalTableWitnesses", objectMapper.createArrayNode().add(witness));
         }
 
         ArrayNode keySchemaArray = objectMapper.createArrayNode();

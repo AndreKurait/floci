@@ -178,7 +178,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 yield new Reply(200, reply, Map.of());
             }
             case "UpdateTable" -> {
-                if (body.has("ReplicaUpdates")) {
+                if (body.has("ReplicaUpdates") || body.has("GlobalTableWitnessUpdates")) {
                     throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
                 }
                 yield null;

@@ -3033,6 +3033,7 @@ public class DynamoDbService {
                                         Map<String, DynamoDbWriteCapacity.Cost> replayCapacity) {}
 
     private AppliedTransactWrite applyTransactWrite(List<JsonNode> transactItems, String region) {
+        requireTransactionsSupported(transactItems, region);
         requireKnownTransactIndexKeyTypes(transactItems, region);
         // Acquire every participant's item lock in a deterministic (storageKey, itemKey)
         // order before evaluating conditions or applying writes. Total-ordered acquisition
@@ -3317,6 +3318,27 @@ public class DynamoDbService {
         }
     }
 
+    private void requireTransactionsSupported(List<JsonNode> transactItems, String region) {
+        for (JsonNode transactItem : transactItems) {
+            for (JsonNode action : transactItem) {
+                String tableName = JsonNodes.asText(action.path("TableName"), null);
+                TableDefinition table = tableName == null ? null : readableTable(tableName, region);
+                if (table != null) {
+                    DynamoDbConsistencyChange.requireSupported(table, "A transaction");
+                }
+            }
+        }
+    }
+
+    private TableDefinition readableTable(String tableName, String region) {
+        try {
+            return findTable(tableName, region).orElse(null);
+        } catch (AwsException e) {
+            // The action that has the name reports it.
+            return null;
+        }
+    }
+
     private static JsonNode transactTarget(JsonNode transactItem) {
         return transactItem.has("Put") ? transactItem.get("Put")
                 : transactItem.has("Update") ? transactItem.get("Update")
@@ -3539,6 +3561,7 @@ public class DynamoDbService {
     }
 
     public TransactGetResult transactGetItems(List<JsonNode> transactItems, String region) {
+        requireTransactionsSupported(transactItems, region);
         TreeMap<TransactParticipant, DynamoDbTransactionConflicts.Item> toAcquire = new TreeMap<>(PARTICIPANT_ORDER);
         for (JsonNode transactItem : transactItems) {
             try {
@@ -4261,20 +4284,28 @@ public class DynamoDbService {
 
     public TableDefinition applyReplicaUpdates(String tableName, List<String> addRegions,
                                                List<String> removeRegions, List<String> updateRegions, String region) {
+        return applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions,
+                DynamoDbConsistencyChange.NONE, region);
+    }
+
+    public TableDefinition applyReplicaUpdates(String tableName, List<String> addRegions,
+                                               List<String> removeRegions, List<String> updateRegions,
+                                               DynamoDbConsistencyChange consistency, String region) {
         // The checks that come before the table is looked for keep coming first.
         validateReplicaRegions(addRegions, region);
         validateReplicaRegions(removeRegions, region);
         validateReplicaRegions(updateRegions, region);
         synchronized (tableControlLock(tableName, region)) {
-            return applyReplicaUpdatesLocked(tableName, addRegions, removeRegions, updateRegions, region);
+            return applyReplicaUpdatesLocked(tableName, addRegions, removeRegions, updateRegions, consistency,
+                    region);
         }
     }
 
     private TableDefinition applyReplicaUpdatesLocked(String tableName, List<String> addRegions,
                                                       List<String> removeRegions, List<String> updateRegions,
-                                                      String region) {
+                                                      DynamoDbConsistencyChange consistency, String region) {
         TableDefinition table = validateReplicaUpdatesAndGetTable(
-                tableName, addRegions, removeRegions, updateRegions, region);
+                tableName, addRegions, removeRegions, updateRegions, consistency, region);
         List<String> replicas = new ArrayList<>(table.getReplicaRegions());
         if (removeRegions != null) {
             replicas.removeAll(removeRegions);
@@ -4294,6 +4325,7 @@ public class DynamoDbService {
                 table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.startsWith(removed + "/"));
             }
         }
+        consistency.applyTo(table);
         // Adding a replica turns the table into a global table, whose home region is the one the
         // update runs in. Once set it stays, matching AWS keeping the table a global table. This is
         // what lets DescribeTable list the home region as an ACTIVE replica alongside the others.
@@ -4512,15 +4544,16 @@ public class DynamoDbService {
     }
 
     public void validateReplicaUpdates(String tableName, List<String> addRegions,
-                                       List<String> removeRegions, List<String> updateRegions, String region) {
+                                       List<String> removeRegions, List<String> updateRegions,
+                                       DynamoDbConsistencyChange consistency, String region) {
         requireKnownReplicaRegions(addRegions);
         requireKnownReplicaRegions(removeRegions);
-        validateReplicaUpdatesAndGetTable(tableName, addRegions, removeRegions, updateRegions, region);
+        validateReplicaUpdatesAndGetTable(tableName, addRegions, removeRegions, updateRegions, consistency, region);
     }
 
     private TableDefinition validateReplicaUpdatesAndGetTable(
             String tableName, List<String> addRegions, List<String> removeRegions,
-            List<String> updateRegions, String region) {
+            List<String> updateRegions, DynamoDbConsistencyChange consistency, String region) {
         validateReplicaRegions(addRegions, region);
         validateReplicaRegions(removeRegions, region);
         validateReplicaRegions(updateRegions, region);
@@ -4536,6 +4569,8 @@ public class DynamoDbService {
                 }
             }
         }
+        consistency.requireAllowed(table, addRegions != null ? addRegions : List.of(),
+                removeRegions != null ? removeRegions : List.of(), region);
         return table;
     }
 
@@ -4571,6 +4606,9 @@ public class DynamoDbService {
                 throw new AwsException("ResourceInUseException",
                         RESOURCE_IN_USE + "Table " + table.getTableName()
                         + " is being deleted", 400);
+            }
+            if (enabled) {
+                DynamoDbConsistencyChange.requireSupported(table, "Time to Live");
             }
             boolean ttlOn = table.isTtlActive();
             if (!ttlOn && !enabled) {

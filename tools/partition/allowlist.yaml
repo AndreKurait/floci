@@ -10,7 +10,8 @@ files:
     reason: the VPCRegion enum transcribed verbatim from the Route 53 model.
   - path: src/main/java/io/floci/aws/services/dynamodb/DynamoDbGlobalTableRegions.java
     reason: the Region lists AWS quotes in its refusals of an unknown replica Region, transcribed verbatim
-      as message text; none is compared against a Region.
+      as message text and compared against no Region, and the developer guide's table of the Regions with
+      multi-Region strong consistency, which a global table's Regions are checked against.
   - path: src/main/java/io/floci/aws/services/elbv2/ElbV2LegacyLogDeliveryAccounts.java
     reason: the Region-to-account table transcribed from the ALB guide's legacy bucket policy
       list; each Region is a key looked up by the load balancer's own Region, never a default.
