@@ -1791,6 +1791,10 @@ public class ApiGatewayExecuteController {
             return invokeLambdaAuthorizer(scope, region, apiId, stageName, httpMethod, requestPath,
                     resourcePath, resourceId, stage, method, headers, uriInfo, resolvedApiKey);
         }
+        if (!ApiGatewayService.methodAuthorizationTypeAllowed(authorizationType)) {
+            // A method stored with a type AWS does not have is refused, not served as NONE.
+            return authorizerError(scope, GatewayResponseType.AUTHORIZER_CONFIGURATION_ERROR, 500);
+        }
         return new AuthorizerResult(null, null, null);
     }
 
@@ -3751,6 +3755,11 @@ public class ApiGatewayExecuteController {
                                             String path, HttpHeaders headers, UriInfo uriInfo, byte[] body,
                                             String region) {
         Map<String, String> stageVariables = apiGatewayV2Service.getStageVariables(region, apiId, stageName);
+        if (!ApiGatewayV2Service.routeAuthorizationTypeAllowed("HTTP", route.getAuthorizationType())) {
+            // A route stored with a type AWS does not have is refused, not served as NONE.
+            return Response.status(500).entity(jsonMessage("Unsupported authorization type"))
+                    .type(MediaType.APPLICATION_JSON).build();
+        }
 
         // A route carries exactly one authorizationType, so AWS_IAM, JWT and CUSTOM are mutually
         // exclusive branches. AWS_IAM was previously absent here, which let an unsigned request

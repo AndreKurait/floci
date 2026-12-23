@@ -120,4 +120,18 @@ class WebSocketConnectAuthorizerTest {
         route.setAuthorizerId("auth");
         return route;
     }
+
+    /** A $connect route stored with a type a WebSocket route does not have is refused, and nothing connects. */
+    @Test
+    void aStoredJwtConnectRouteIsRefusedNotConnected() {
+        Route route = customRoute();
+        route.setAuthorizationType("JWT");
+
+        handler.connect(ctx, route, connection, null, Map.of());
+
+        verify(response).setStatusCode(500);
+        verify(response).end();
+        verify(handler, never()).completeUpgrade(any(), any());
+        verifyNoInteractions(authorizerService);
+    }
 }
