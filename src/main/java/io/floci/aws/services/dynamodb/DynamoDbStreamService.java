@@ -148,9 +148,10 @@ public class DynamoDbStreamService {
         if (tableStore == null) {
             return;
         }
-        // No request scope at startup, so keys() would only see the default account's tables.
+        // No request scope at startup, so keys() would only see the default account's tables. Reading them leaves
+        // the entries from before accounts where they are: DynamoDbService gives each to the account its ARN names.
         if (tableStore instanceof AccountAwareStorageBackend<TableDefinition> aware) {
-            aware.scanAllAccountsRaw().values().forEach(this::loadPersistedStream);
+            aware.scanAllAccountsWithRawKeys().values().forEach(this::loadPersistedStream);
             return;
         }
         for (String tableKey : tableStore.keys()) {
