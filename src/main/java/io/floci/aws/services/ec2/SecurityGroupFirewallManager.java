@@ -1910,6 +1910,9 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                 new AttachedPolicy(attached, handle, prefixListsNow(attached, prefixLists)));
         try {
             reconcileAll();
+            if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+                vpcRouting.get().attachInterface(primary.endpoint(), attached, device);
+            }
         } catch (RuntimeException failure) {
             if (previous == null) {
                 held.remove(attached.eniId());
@@ -1935,6 +1938,10 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
         retiredDevices.computeIfAbsent(primaryEniId, ignored -> new LinkedHashSet<>()).add(removed.device());
         reconcileAll();
+        ProtectedEndpoint primary = endpoints.get(primaryEniId);
+        if (primary != null && vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+            vpcRouting.get().detachInterface(primary.endpoint(), attachedEniId);
+        }
     }
 
     /** The device {@link #attachDevice} enforces for {@code attachedEniId}, if any. */

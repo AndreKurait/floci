@@ -174,6 +174,25 @@ final class VpcRoutingCommands {
                                         List<ControlListener> listeners, NativeApi nativeApi,
                                         List<VpcFrontendIngress> frontends, VpcPublicInstanceIngress instanceIngress,
                                         List<String> localIpv6Routes) {
+        return endpointWithFrontends(privateAddress, privateDevice, localRoutes, hops, deniedDestinations, resolvers,
+                controls, instanceMetadataAllowed, publicDevice, inboundPublicSources, listeners, nativeApi,
+                frontends, instanceIngress, localIpv6Routes, List.of());
+    }
+
+    /**
+     * The device of an interface that was attached to the running instance, and the ranges that the route table of its own
+     * subnet keeps in its VPC.
+     */
+    record AttachedInterface(String device, List<Cidr4> localRoutes) {}
+
+    /** As above, with the interfaces that were attached to the running instance. */
+    static String endpointWithFrontends(String privateAddress, String privateDevice, List<LocalRoute> localRoutes,
+                                        List<Hop> hops, List<String> deniedDestinations, List<String> resolvers,
+                                        List<ControlConnection> controls, boolean instanceMetadataAllowed,
+                                        String publicDevice, List<String> inboundPublicSources,
+                                        List<ControlListener> listeners, NativeApi nativeApi,
+                                        List<VpcFrontendIngress> frontends, VpcPublicInstanceIngress instanceIngress,
+                                        List<String> localIpv6Routes, List<AttachedInterface> attached) {
         String source = VpcRouteSelection.ipv4(privateAddress);
         StringBuilder script = new StringBuilder("set -eu\n");
         pruneManagedRoutes(script, hops, deniedDestinations);
@@ -197,6 +216,13 @@ final class VpcRoutingCommands {
         StringBuilder rules = new StringBuilder("flush chain inet floci_vpc_routes ingress\n")
                 .append("flush chain inet floci_vpc_routes egress\n")
                 .append("add rule inet floci_vpc_routes egress oifname lo counter accept\n");
+        // Before the primary interface's routes, which drop what they do not name whatever device it leaves by.
+        for (AttachedInterface each : attached) {
+            for (Cidr4 range : each.localRoutes()) {
+                rules.append("add rule inet floci_vpc_routes egress oifname \"").append(device(each.device()))
+                        .append("\" ip daddr ").append(range).append(" counter accept\n");
+            }
+        }
         if (frontends.size() > 1) {
             appendFrontendControls(rules, resolvers, controls, listeners);
         }

@@ -23,6 +23,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,6 +49,7 @@ import java.util.UUID;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -263,19 +265,7 @@ class VpcHotAttachAcrossAddressSpacesPacketIntegrationTest {
         firewall.reconcileAll();
         String primaryRules = execute(instance.helper(), "nft", "list", "chain", "inet", "floci_sg", "ingress").stdout();
 
-        String device = RequestScopes.callAs(ACCOUNT, REGION, () -> networks.attachInterfaceAcrossAddressSpaces(REGION,
-                customer.vpcId(), customer.subnetId(), instance.helper(), ACCOUNT, "10.87.2.10",
-                attached.getMacAddress(), customerAccount).orElseThrow());
-        Runnable detach = () -> RequestScopes.runAs(customerAccount, REGION, () -> {
-            firewall.detachDevice(instance.eni(), attachedEni);
-            networks.detachInterfaceAcrossAddressSpaces(REGION, customer.vpcId(), instance.helper(), "10.87.2.10",
-                    attached.getMacAddress(), customerAccount);
-        });
-        cleanup.addFirst(detach::run);
-        RequestScopes.runAs(ACCOUNT, REGION, () -> firewall.attachDevice(instance.eni(),
-                new SecurityGroupNftCompiler.Endpoint(customerAccount, REGION, customer.vpcId(), attachedEni, "10.87.2.10",
-                        "10.87.2.10", Set.of(customerGroup), groups(customer, customerGroup), List.of(), false,
-                        Set.of("10.87.2.10"), List.of(), Map.of()), device, Map.of()));
+        String device = attach(instance, customer, customerGroup, attached, "10.87.2.10");
 
         assertEquals(Optional.of(device), RequestScopes.callAs(ACCOUNT, REGION,
                 () -> networks.restoreInterfaceAcrossAddressSpaces(REGION, customer.vpcId(), customer.subnetId(),
@@ -305,14 +295,61 @@ class VpcHotAttachAcrossAddressSpacesPacketIntegrationTest {
         assertEquals(strip(primaryRules), strip(withDevice.lines()
                 .filter(line -> !line.contains("\"" + device + "\"") && !line.contains("10.87.2.10")).toList()));
 
-        detach.run();
-        cleanup.removeFirst();
+        detach();
 
         assertNotEquals(0, request(client.helper(), null, "10.87.2.10", 8080).exitCode());
         assertFalse(execute(instance.helper(), "ip", "-o", "link").stdout().toLowerCase()
                 .contains(attached.getMacAddress().toLowerCase()));
         assertTrue(execute(instance.helper(), "ip", "-4", "rule").stdout().lines()
                 .noneMatch(line -> line.contains("10.87.2.10")));
+    }
+
+    /** A range that the primary interface's route table does not keep: the attached interface's own one decides. */
+    @Test
+    void anAttachedInterfaceAnswersInAVpcOfAnotherRange() {
+        Vpc home = vpc(ACCOUNT, "10.89.0.0/16", "10.89.1.0/24");
+        Vpc customer = vpc("222222222222", "10.97.0.0/16", "10.97.2.0/24");
+        String customerGroup = group(customer, "customer");
+        Member instance = member(home, group(home, "home"), "10.89.1.10");
+        Member client = member(customer, customerGroup, "10.97.2.20");
+        NetworkInterface attached = describe(customer, eni(customer, customerGroup, "10.97.2.10"));
+        String device = attach(instance, customer, customerGroup, attached, "10.97.2.10");
+        listen(instance.helper(), "10.97.2.10", 8080);
+        listen(client.helper(), "10.97.2.20", 9090);
+
+        assertEquals("ok", request(client.helper(), null, "10.97.2.10", 8080).stdout());
+        assertEquals("ok", request(instance.helper(), "10.97.2.10", "10.97.2.20", 9090).stdout());
+        String rule = "oifname \"" + device + "\" ip daddr 10.97.0.0/16";
+        assertTrue(execute(instance.helper(), "nft", "list", "chain", "inet", "floci_vpc_routes", "egress").stdout()
+                .contains(rule));
+
+        detach();
+
+        assertFalse(execute(instance.helper(), "nft", "list", "chain", "inet", "floci_vpc_routes", "egress").stdout()
+                .contains(rule));
+    }
+
+    /** Attaches the interface of {@code customer} to {@code instance} and returns its device; {@link #detach} ends it. */
+    private String attach(Member instance, Vpc customer, String group, NetworkInterface attached, String address) {
+        String eni = attached.getNetworkInterfaceId();
+        String device = RequestScopes.callAs(ACCOUNT, REGION, () -> networks.attachInterfaceAcrossAddressSpaces(REGION,
+                customer.vpcId(), customer.subnetId(), instance.helper(), ACCOUNT, address,
+                attached.getMacAddress(), customer.account()).orElseThrow());
+        cleanup.addFirst(() -> RequestScopes.runAs(customer.account(), REGION, () -> {
+            firewall.detachDevice(instance.eni(), eni);
+            networks.detachInterfaceAcrossAddressSpaces(REGION, customer.vpcId(), instance.helper(), address,
+                    attached.getMacAddress(), customer.account());
+        }));
+        RequestScopes.runAs(ACCOUNT, REGION, () -> firewall.attachDevice(instance.eni(),
+                new SecurityGroupNftCompiler.Endpoint(customer.account(), REGION, customer.vpcId(), eni, address, address,
+                        Set.of(group), groups(customer, group), List.of(), false, Set.of(address), List.of(), Map.of()),
+                device, Map.of()));
+        return device;
+    }
+
+    /** Runs what {@link #attach} left last for the clean-up. */
+    private void detach() {
+        assertDoesNotThrow(cleanup.removeFirst());
     }
 
     private static List<String> strip(String rules) {
