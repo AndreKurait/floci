@@ -90,6 +90,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private static final Logger LOG = Logger.getLogger(EventBridgeService.class);
     private static final int MAX_LIST_LIMIT = 100;
+    private static final String ARCHIVE_KEY_PREFIX = "archive:";
+    private static final String ARCHIVED_EVENTS_KEY_PREFIX = "archivedEvents:";
     private static final List<String> REQUIRED_ENTRY_FIELDS = List.of("Source", "DetailType", "Detail");
     /** AWS refuses a caller's entry whose source starts with {@code aws.}, so no such entry meets a managed rule. */
     private static final String SERVICE_EVENT = "ServiceEvent";
@@ -305,22 +307,34 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     /**
-     * Moves the buses, rules, targets, archives, archived events, replays, connections and API destinations saved
-     * before stores kept accounts apart, which sit under bare keys and are the default account's, into the default
-     * account. A read by name in another account then finds none of them instead of taking it into its own.
+     * A resource saved before accounts kept their own, under a key with no account prefix, belongs to the account its
+     * ARN names, and moves there before the first request, so a read by name in another account finds none of them
+     * instead of taking it into its own. Targets and archived events name no owner and go with their rule and their
+     * archive, before it; those without one, as any resource whose ARN names no account, are the default account's.
      */
-    void moveLegacyKeysToTheDefaultAccount() {
-        for (StorageBackend<String, ?> store : List.of(busStore, ruleStore, targetStore, archiveStore,
-                archivedEventStore, replayStore, connectionStore, apiDestinationStore)) {
-            if (store instanceof AccountAwareStorageBackend<?> accounts) {
-                accounts.moveLegacyEntriesToTheirOwners();
-            }
-        }
+    void registerLegacyOwners() {
+        Function<Rule, String> ruleOwner = rule -> AwsArnUtils.accountOrDefault(rule.getArn(), rule.getAccountId());
+        AccountAwareStorageBackend.moveLegacyFollowers(ruleStore, ruleOwner, targetStore, (key, rule) -> key);
+        AccountAwareStorageBackend.registerLegacyOwner(ruleStore, ruleOwner);
+        AccountAwareStorageBackend.registerLegacyOwner(targetStore, targets -> null);
+        Function<Archive, String> archiveOwner = archive -> AwsArnUtils.accountOrDefault(archive.getArchiveArn(), null);
+        AccountAwareStorageBackend.moveLegacyFollowers(archiveStore, archiveOwner, archivedEventStore,
+                (key, archive) -> ARCHIVED_EVENTS_KEY_PREFIX + key.substring(ARCHIVE_KEY_PREFIX.length()));
+        AccountAwareStorageBackend.registerLegacyOwner(archiveStore, archiveOwner);
+        AccountAwareStorageBackend.registerLegacyOwner(archivedEventStore, events -> null);
+        AccountAwareStorageBackend.registerLegacyOwner(busStore,
+                bus -> AwsArnUtils.accountOrDefault(bus.getArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(replayStore,
+                replay -> AwsArnUtils.accountOrDefault(replay.getReplayArn(), replay.getAccountId()));
+        AccountAwareStorageBackend.registerLegacyOwner(connectionStore,
+                connection -> AwsArnUtils.accountOrDefault(connection.getConnectionArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(apiDestinationStore,
+                destination -> AwsArnUtils.accountOrDefault(destination.getArn(), null));
     }
 
     @PostConstruct
     void init() {
-        moveLegacyKeysToTheDefaultAccount();
+        registerLegacyOwners();
         if (ruleScheduler != null) {
             List<Rule> allRules = ruleStore instanceof AccountAwareStorageBackend<Rule> aware
                     ? aware.scanAllAccounts()
@@ -2621,7 +2635,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public List<Archive> listArchives(String namePrefix, String eventSourceArn,
                                       ArchiveState state, String region) {
-        String prefix = "archive:" + region + ":";
+        String prefix = ARCHIVE_KEY_PREFIX + region + ":";
         return archiveStore.scan(k -> {
             if (!k.startsWith(prefix)) return false;
             Archive a = archiveStore.get(k).orElse(null);
@@ -3246,7 +3260,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return;
         }
         String busArn = bus.getArn();
-        String archivePrefix = "archive:" + region + ":";
+        String archivePrefix = ARCHIVE_KEY_PREFIX + region + ":";
         List<Archive> candidates = scanInAccount(archiveStore, accountId, k -> k.startsWith(archivePrefix));
         for (Archive candidate : candidates) {
             if (!isEnabledForBus(candidate, busArn)) {
@@ -3446,11 +3460,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     // ──────────────────────────── Storage key helpers ────────────────────────────
 
     private static String archiveKey(String region, String archiveName) {
-        return "archive:" + region + ":" + archiveName;
+        return ARCHIVE_KEY_PREFIX + region + ":" + archiveName;
     }
 
     private static String archivedEventKey(String region, String archiveName) {
-        return "archivedEvents:" + region + ":" + archiveName;
+        return ARCHIVED_EVENTS_KEY_PREFIX + region + ":" + archiveName;
     }
 
     private static String replayKey(String region, String replayName) {

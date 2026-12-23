@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * Resources saved before stores kept accounts apart sit under bare keys, and they are the default account's. At load
- * they move into the default account, so a call of another account naming one finds nothing and cannot take it.
+ * Resources saved before stores kept accounts apart sit under bare keys. At load those of the default account, by their
+ * ARN or for want of one, move into it, so a call of another account naming one finds nothing and cannot take it.
  */
 class EventBridgeLegacyKeysAtLoadTest {
     private static final String ACCOUNT = "000000000000";

@@ -63,9 +63,9 @@ class EventBridgeTargetLookupIamIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"bus-resource", "wrong-action", "explicit-deny"})
     void authorizationUsesWildcardAndBothDeniedAndAllowedReadsPreserveLegacyRows(String kind) throws Exception {
-        // The service moves rows saved under bare keys into the default account when it is first built, which would be
-        // on the denied call below if no class before this one had used it: build it now, before the rows are seeded.
-        events.moveLegacyKeysToTheDefaultAccount();
+        // The service moves rows saved under bare keys into their owners' accounts when it is first built, which would
+        // be on the denied call below if no class before this one had used it: build it now, before the rows are seeded.
+        events.registerLegacyOwners();
         StorageBackend<String, EventBus> buses = raw(factory.create("eventbridge", "eventbridge-buses.json",
                 new TypeReference<Map<String, EventBus>>() {}));
         StorageBackend<String, Rule> rules = raw(factory.create("eventbridge", "eventbridge-rules.json",
