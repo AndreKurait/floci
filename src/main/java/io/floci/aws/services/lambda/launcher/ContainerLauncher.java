@@ -925,8 +925,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             // leaks one per attempt and exhausts the pool) and reap any half-built container (leaked
             // "Created" containers bog the daemon and starve reuse). containerId is null when we
             // failed before the container was created (e.g. a code-volume populate failure).
-            if (e instanceof DockerCapacityExceededException) {
-                // A full Docker budget is a throttle the caller sees, not a failed launch.
+            if (e instanceof DockerCapacityExceededException || e instanceof CodeChangedException) {
+                // A full Docker budget is a throttle the caller sees, and code that changed is launched again.
                 LOG.warnv("Not launching a container for function {0}: {1}", fn.getFunctionName(), e.getMessage());
             } else {
                 LOG.errorv("Container launch failed for function {0}; cleaning up: {1}",

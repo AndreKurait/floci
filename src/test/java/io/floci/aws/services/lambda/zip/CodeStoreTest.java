@@ -313,13 +313,35 @@ class CodeStoreTest {
             });
             try {
                 for (int run = 0; run < 2_000; run++) {
-                    new CodeStore(baseDir).hold(path).close();
+                    new CodeStore(baseDir).copyForVersion(ACCOUNT_A, REGION, "fn", "1", path);
                 }
             } finally {
                 counted.set(true);
             }
             deletion.get(10, TimeUnit.SECONDS);
         }
+        assertEquals("handler", Files.readString(path.resolve("index.js")));
+    }
+
+    /** Every start holds its package, so that must not depend on what other functions have. */
+    @Test
+    void aHoldAfterARestartLooksAtNoOtherFunction(@TempDir Path baseDir) throws IOException {
+        CodeStore before = new CodeStore(baseDir);
+        Path path = before.getCodePath(ACCOUNT_A, REGION, "fn");
+        deploy(before, path, "handler");
+        deploy(before, before.getCodePath(ACCOUNT_A, REGION, "other"), "other");
+        List<Path> looked = new ArrayList<>();
+        CodeStore store = new CodeStore(baseDir) {
+            @Override
+            Path packageAt(Path codePath) throws IOException {
+                looked.add(codePath);
+                return super.packageAt(codePath);
+            }
+        };
+
+        store.hold(path).close();
+
+        assertEquals(List.of(path), looked);
         assertEquals("handler", Files.readString(path.resolve("index.js")));
     }
 
