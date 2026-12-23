@@ -109,6 +109,13 @@ public class Ec2IpamService {
         this.asnAssociations = asnAssociations;
         this.ec2 = ec2;
         this.requestContextInstance = requestContextInstance;
+        Ec2LegacyOwners owners = new Ec2LegacyOwners("|");
+        owners.leader(ipams, Ipam::getOwnerId);
+        owners.leader(pools, IpamPool::getOwnerId);
+        owners.follower(asnAssociations, (key, association) -> owners.accountOfId(association.getIpamId()));
+        if (ec2 != null) {
+            ec2.moveLegacyTagsToTheirOwners(owners::accountOfId);
+        }
     }
 
     /**

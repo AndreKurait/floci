@@ -133,6 +133,11 @@ public class FlowLogService {
         this.ec2Service = ec2Service;
         this.s3Service = s3Service;
         this.flowLogs = flowLogs;
+        Ec2LegacyOwners owners = new Ec2LegacyOwners("::");
+        owners.leader(flowLogs, FlowLog::getAccountId);
+        if (ec2Service != null) {
+            ec2Service.moveLegacyTagsToTheirOwners(owners::accountOfId);
+        }
     }
 
     void onStart(@Observes StartupEvent ev) {
