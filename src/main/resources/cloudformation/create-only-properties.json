@@ -575,6 +575,12 @@
     "TransitGatewayId",
     "VpcId"
   ],
+  "AWS::EC2::TransitGatewayPeeringAttachment": [
+    "PeerAccountId",
+    "PeerRegion",
+    "PeerTransitGatewayId",
+    "TransitGatewayId"
+  ],
   "AWS::EC2::TransitGatewayRoute": [
     "Blackhole",
     "DestinationCidrBlock",

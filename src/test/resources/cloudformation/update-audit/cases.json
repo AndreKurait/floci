@@ -364,6 +364,13 @@
     "a": {"Description": "before", "AutoAcceptSharedAttachments": "enable", "DnsSupport": "disable", "SecurityGroupReferencingSupport": "enable", "VpnEcmpSupport": "disable", "TransitGatewayCidrBlocks": ["10.90.0.0/24", "10.91.0.0/24"], "Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Description": "after", "TransitGatewayCidrBlocks": ["10.91.0.0/24", "10.92.0.0/24"], "Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "TransitGatewayPeeringAttachment": {
+    "type": "AWS::EC2::TransitGatewayPeeringAttachment",
+    "extra": {"T": {"Type": "AWS::EC2::TransitGateway"}},
+    "fixed": {"TransitGatewayId": {"Ref": "T"}, "PeerTransitGatewayId": "tgw-0123456789abcdef0", "PeerAccountId": "000000000000", "PeerRegion": "us-west-2"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "TransitGatewayRouteTable": {
     "type": "AWS::EC2::TransitGatewayRouteTable",
     "fixed": {"TransitGatewayId": "@{Transit}"},

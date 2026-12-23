@@ -129,6 +129,7 @@ AWS::EC2::SubnetNetworkAclAssociation	own
 AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::TransitGateway	own
 AWS::EC2::TransitGatewayAttachment	own
+AWS::EC2::TransitGatewayPeeringAttachment	own
 AWS::EC2::TransitGatewayRoute	own
 AWS::EC2::TransitGatewayRouteTable	own
 AWS::EC2::TransitGatewayRouteTableAssociation	own

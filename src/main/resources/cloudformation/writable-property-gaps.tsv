@@ -59,6 +59,7 @@ AWS::EC2::Subnet	Ipv4NetmaskLength	accepted and ignored
 AWS::EC2::Subnet	Ipv6IpamPoolId	accepted and ignored
 AWS::EC2::Subnet	Ipv6NetmaskLength	accepted and ignored
 AWS::EC2::TransitGateway	EncryptionSupport	accepted and ignored: Floci does not encrypt what passes a transit gateway
+AWS::EC2::TransitGatewayPeeringAttachment	Options	accepted and ignored: Floci has no multipath resilience
 AWS::EC2::VPC	Ipv4IpamPoolId	accepted and ignored
 AWS::EC2::VPC	Ipv4NetmaskLength	accepted and ignored
 AWS::EC2::VPC	VpcEncryptionControl	accepted and ignored

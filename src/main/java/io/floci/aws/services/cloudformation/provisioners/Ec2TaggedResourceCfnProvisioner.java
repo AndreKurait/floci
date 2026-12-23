@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.InstanceConnectEndpoint;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.TransitGatewayPeeringAttachment;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -18,13 +19,15 @@ import java.util.Set;
 
 /**
  * Provisions the EC2 types of which an update changes nothing but {@code Tags} in place:
- * {@code AWS::EC2::CustomerGateway} and {@code AWS::EC2::InstanceConnectEndpoint}.
+ * {@code AWS::EC2::CustomerGateway}, {@code AWS::EC2::InstanceConnectEndpoint} and
+ * {@code AWS::EC2::TransitGatewayPeeringAttachment}.
  */
 @ApplicationScoped
 public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String CUSTOMER_GATEWAY = "AWS::EC2::CustomerGateway";
     private static final String CONNECT_ENDPOINT = "AWS::EC2::InstanceConnectEndpoint";
+    private static final String GATEWAY_PEERING = "AWS::EC2::TransitGatewayPeeringAttachment";
     private static final String SNAPSHOT_ATTR = "__FlociEc2TaggedResourceUpdateSnapshot";
     private static final String TAG_KEYS_ATTR = "__FlociEc2TaggedResourceTagKeys";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -39,7 +42,7 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(CUSTOMER_GATEWAY, CONNECT_ENDPOINT);
+        return Set.of(CUSTOMER_GATEWAY, CONNECT_ENDPOINT, GATEWAY_PEERING);
     }
 
     @Override
@@ -66,6 +69,7 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
             switch (r.getResourceType()) {
                 case CUSTOMER_GATEWAY -> createCustomerGateway(r, props, ctx, newTags);
                 case CONNECT_ENDPOINT -> createConnectEndpoint(r, props, ctx, newTags);
+                case GATEWAY_PEERING -> createGatewayPeering(r, props, ctx, newTags);
                 default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
             }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
@@ -101,6 +105,17 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("VpcId", made.getVpcId());
     }
 
+    /** Waits for the peer gateway's owner to accept it, whoever that is: accepting is no property of the type. */
+    private void createGatewayPeering(StackResource r, JsonNode props, ProvisionContext ctx, List<Tag> tags) {
+        TransitGatewayPeeringAttachment made = ec2.createTransitGatewayPeeringAttachment(ctx.region(),
+                ctx.resolveOptional(props, "TransitGatewayId"), ctx.resolveOptional(props, "PeerTransitGatewayId"),
+                ctx.resolveOptional(props, "PeerAccountId"), ctx.resolveOptional(props, "PeerRegion"), null, tags);
+        r.setPhysicalId(made.getTransitGatewayAttachmentId());
+        r.getAttributes().put("TransitGatewayAttachmentId", made.getTransitGatewayAttachmentId());
+        r.getAttributes().put("CreationTime", made.getCreationTime());
+        r.getAttributes().put("State", made.getState());
+    }
+
     private void retag(StackResource r, Map<String, String> tags, ProvisionContext ctx) {
         String region = ctx.region();
         String id = ctx.priorPhysicalId();
@@ -126,11 +141,13 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        if (CUSTOMER_GATEWAY.equals(resourceType)) {
-            CfnDeletes.safeDelete("customer gateway", physicalId, () -> customerGateways.delete(region, physicalId),
-                    "InvalidCustomerGatewayID.NotFound");
-        } else {
-            CfnDeletes.safeDelete("instance connect endpoint", physicalId,
+        switch (resourceType) {
+            case CUSTOMER_GATEWAY -> CfnDeletes.safeDelete("customer gateway", physicalId,
+                    () -> customerGateways.delete(region, physicalId), "InvalidCustomerGatewayID.NotFound");
+            case GATEWAY_PEERING -> CfnDeletes.safeDelete("transit gateway peering attachment", physicalId,
+                    () -> ec2.deleteTransitGatewayPeeringAttachment(region, physicalId),
+                    "InvalidTransitGatewayAttachmentID.NotFound");
+            default -> CfnDeletes.safeDelete("instance connect endpoint", physicalId,
                     () -> ec2.deleteInstanceConnectEndpoint(region, physicalId),
                     "InvalidInstanceConnectEndpointId.NotFound");
         }

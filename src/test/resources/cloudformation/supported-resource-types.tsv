@@ -129,6 +129,7 @@ AWS::EC2::SubnetNetworkAclAssociation	Ec2NetworkAclCfnProvisioner
 AWS::EC2::SubnetRouteTableAssociation	Ec2NetworkCfnProvisioner
 AWS::EC2::TransitGateway	Ec2TransitGatewayCfnProvisioner
 AWS::EC2::TransitGatewayAttachment	Ec2TransitGatewayCfnProvisioner
+AWS::EC2::TransitGatewayPeeringAttachment	Ec2TaggedResourceCfnProvisioner
 AWS::EC2::TransitGatewayRoute	Ec2TransitGatewayRouteCfnProvisioner
 AWS::EC2::TransitGatewayRouteTable	Ec2TransitGatewayCfnProvisioner
 AWS::EC2::TransitGatewayRouteTableAssociation	Ec2TransitGatewayRouteCfnProvisioner

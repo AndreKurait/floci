@@ -129,6 +129,7 @@ AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
 AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::TransitGateway	engine
 AWS::EC2::TransitGatewayAttachment	engine
+AWS::EC2::TransitGatewayPeeringAttachment	engine
 AWS::EC2::TransitGatewayRoute	engine
 AWS::EC2::TransitGatewayRouteTable	engine
 AWS::EC2::TransitGatewayRouteTableAssociation	engine
