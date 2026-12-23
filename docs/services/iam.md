@@ -4447,7 +4447,7 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - An explicit **Deny** in a resource policy overrides any allows.
 - A Deny statement's `NotPrincipal` spares an IAM caller only when it names the caller's account as well as the caller itself, the user, role or role session (the account alone for the account root), and never spares a caller that has a permissions boundary attached, as the IAM User Guide's "AWS JSON policy elements: NotPrincipal" describes: without the account, AWS "might deny access to the entire account", and with a boundary it "will always deny". An Allow with `NotPrincipal`, which Access Analyzer warns can grant to anonymous callers, grants everyone it does not name, and one that names nobody spares nobody and so covers nobody, rather than covering every caller there is; a Deny written that way denies nobody for the same reason.
 - In cross-account scenarios or resource-controlled access, an explicit **Allow** in a resource policy grants access to the principal.
-- A request on a resource whose ARN names another account is cross-account whether or not its service holds a policy on it, so the owner's resource-based policy has to allow it beside the caller's own policies, as the IAM User Guide's cross-account policy evaluation logic requires: "AWS allows the request only if both account policy evaluations allow the request". A resource of another account with no policy refuses it, whatever its tags. An ARN that names no account, as an S3 bucket's does, is judged within the caller's account, and so is one that no resource-based policy can give the action on, which its service acts on in the account the ARN names (a RAM invitation sent to the caller or a share another account owns, an SSM document another account shares, a Redshift snapshot another account authorizes, an organization member's account as the management account or a delegated administrator names it for its Region settings, an Organizations handshake sent to the caller, accepted or declined): that account has no policy to judge it by, its service sharing the resource by its own means, and whether the caller may use it is the handler's to answer. Which policies give nothing is vendored in `resource-policy-requirements.json` from the AWS pages saying so: a service whose resources take no resource-based policy (Systems Manager's and Amazon Redshift's IAM pages, "Systems Manager doesn't support resource-based policies", and the IAM User Guide's table of services that work with IAM, whose "Resource-based policies" column gives "No" for AWS RAM and for AWS Account Management), and one whose policy gives only the actions its page lists, as an Organizations delegation policy gives those the Organizations User Guide lists ("The following actions are supported for delegation policy:"), describing a handshake among them and accepting or declining one not. So an invitee accepts or declines the handshake inviting it on its own policies, while describing it is judged across accounts, the delegation policy deciding beside the invitee's own. Every other service's resource of another account is judged across accounts, its policy or none deciding: a repository the ECR registry a request names does not hold has no policy, so the request is refused as one on a repository holding none.
+- A request on a resource whose ARN names another account is cross-account whether or not its service holds a policy on it, so the owner's resource-based policy has to allow it beside the caller's own policies, as the IAM User Guide's cross-account policy evaluation logic requires: "AWS allows the request only if both account policy evaluations allow the request". That holds for an account's root as well, which its own account allows everything. A resource of another account with no policy refuses it, whatever its tags. An ARN that names no account, as an S3 bucket's does, is judged within the caller's account, and so is one that no resource-based policy can give the action on, which its service acts on in the account the ARN names (a RAM invitation sent to the caller or a share another account owns, an SSM document another account shares, a Redshift snapshot another account authorizes, an organization member's account as the management account or a delegated administrator names it for its Region settings, an Organizations handshake sent to the caller, accepted or declined): that account has no policy to judge it by, its service sharing the resource by its own means, and whether the caller may use it is the handler's to answer. Which policies give nothing is vendored in `resource-policy-requirements.json` from the AWS pages saying so: a service whose resources take no resource-based policy (Systems Manager's and Amazon Redshift's IAM pages, "Systems Manager doesn't support resource-based policies", and the IAM User Guide's table of services that work with IAM, whose "Resource-based policies" column gives "No" for AWS RAM and for AWS Account Management), and one whose policy gives only the actions its page lists, as an Organizations delegation policy gives those the Organizations User Guide lists ("The following actions are supported for delegation policy:"), describing a handshake among them and accepting or declining one not. So an invitee accepts or declines the handshake inviting it on its own policies, while describing it is judged across accounts, the delegation policy deciding beside the invitee's own. Every other service's resource of another account is judged across accounts, its policy or none deciding: a repository the ECR registry a request names does not hold has no policy, so the request is refused as one on a repository holding none.
 - Beside the services below, these give IAM the policy they hold on a resource, read in the account its ARN names: AWS Backup vault access policies, Bedrock guardrail and guardrail profile policies, Bedrock AgentCore resource policies, CloudHSM backup policies, CloudWatch Logs destination policies, DynamoDB table policies (for the table and its indexes), ECR repository policies and the registry policy, the Glue Data Catalog policy (for the Data Catalog's resources alone, never a job or crawler), Lambda web function policies (for the function and its revisions and endpoints), AWS Marketplace entity policies, OAM sink policies, the Organizations resource policy, Payment Cryptography key policies, Redshift Serverless snapshot policies, S3 Tables table bucket and table policies, S3 Vectors bucket policies (for the bucket and its indexes), Secrets Manager secret policies, SES identity policies, SSM parameter policies and WAF rule group permission policies. A policy AWS applies only to callers or features Floci does not check is not supplied: an OpenSearch domain access policy, which governs the domain's subresources and never its configuration API; an EFS file system policy, which governs NFS client access; the resource policies CloudWatch Logs' `PutResourcePolicy` sets, which AWS enforces only for AWS service principals; and a Redshift cluster's or Serverless namespace's resource policy, which authorizes zero-ETL integrations.
 - A statement that names the caller only through its account, by its id, its root ARN or its S3 canonical user ID, delegates to the account, as the IAM User Guide's "AWS account principals" describes: across accounts it is the resource owner's half of the grant, and within the account it grants nothing on its own, so the caller's identity policies have to allow the request. A statement naming the user, role or role session itself, or `"*"`, grants on its own within the account.
 - For detailed S3 bucket policy behavior and configuration, see [S3 Bucket Policy Enforcement](s3.md#bucket-policy-enforcement).
@@ -4523,16 +4523,15 @@ any organization is unaffected. The `test` credential is never SCP-denied.
 
 **The account-root principal is subject to SCPs.** floci's account root is a bare
 12-digit account-id access key (the LocalStack multi-account convention). It carries no
-registered IAM identity, so it normally takes the unknown-key bypass. But when the access
-key equals its own account ID **and** that account has an effective SCP ceiling
-(`effectiveScpLevels != null` — i.e. it is a non-management member under a root with the
-SCP policy type enabled and at least one attached SCP), floci synthesizes an
-allow-everything root identity and evaluates the request against the SCP chain. In that
-case **SCPs apply and nothing else does** — no identity policies, permission boundary, or
-session policy attaches to the bare account key. If the account has no effective SCP
-ceiling (the management account, an account outside any organization, or the SCP type
-disabled), the bare key still bypasses enforcement entirely. An `AKIA…` key that exists
-nowhere is rejected rather than bypassed.
+registered IAM identity, so floci evaluates it as an allow-everything root identity: no
+identity policies, permission boundary, or session policy attaches to it. When its account
+has an effective SCP ceiling (`effectiveScpLevels != null`: it is a non-management member
+under a root with the SCP policy type enabled and at least one attached SCP), the SCP chain
+and the resource's own policy limit it. Without one (the management account, an account
+outside any organization, or the SCP type disabled), nothing limits it in its own account,
+not even an explicit deny in a resource's policy, which AWS applies to the root as well. On
+another account's resource that account's policy has to allow it either way, as it has to
+allow any caller. An `AKIA…` key that exists nowhere is rejected.
 
 ### Bypass rules
 
@@ -4806,10 +4805,9 @@ its original name and path. An update that changes neither the name nor the path
 resource. The destination ARN is built beside the stored one, keeping the resource's own partition
 and account, since a rename moves a resource within an account rather than between partitions.
 
-**Exception:** a bare 12-digit account-id key that equals its own account and sits under
-an effective SCP ceiling is **not** treated as an unknown key — it is evaluated against
-the SCP chain as the account root (see [Service control policies](#service-control-policies-scps)
-above). Identity-policy enforcement of a member account still requires an assumable,
+**Exception:** a bare 12-digit account-id key that equals its own account is **not** treated
+as an unknown key: it is evaluated as the account root (see
+[Service control policies](#service-control-policies-scps) above). Identity-policy enforcement of a member account still requires an assumable,
 account-routable identity such as the `OrganizationAccountAccessRole` session; the bare
 account key carries no identity policies of its own.
 
@@ -6141,9 +6139,9 @@ chain is skipped entirely and evaluation falls back to identity policies alone.
 A member account's own bare 12-digit access key is floci's account-root principal. It is not a
 registered IAM identity, but like the AWS account root it is still bounded by SCPs, so an SCP `Deny`
 (for example a `DenyLeaveOrganization` guardrail) blocks it. What that key does *not* carry is any
-identity policy — it behaves as allow-everything bounded only by the SCP ceiling. To exercise
-**identity-policy** enforcement, use account-routable credentials for the member instead, most
-naturally the `ASIA…` session from assuming its `OrganizationAccountAccessRole`.
+identity policy: it behaves as allow-everything bounded by the SCP ceiling and by the resource policies
+of the other accounts it reaches. To exercise **identity-policy** enforcement, use account-routable
+credentials for the member instead, most naturally the `ASIA…` session from assuming its `OrganizationAccountAccessRole`.
 
 Note that `aws:PrincipalArn` is populated for the account-root principal too, as
 `arn:aws:iam::<account>:root`, so a principal-scoped guardrail keyed on `aws:PrincipalArn`
@@ -6429,8 +6427,8 @@ the emulator cannot reason about:
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3. Once Floci has removed an expired session it no longer knows the key, and answers as for one that exists nowhere. |
 | `Authorization` header with no readable credential | **Rejected** with `400`, in each protocol's own vocabulary: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. Without a key or a scope there is nothing to check, so allowing it would skip enforcement altogether. As with no header, an operation AWS serves without credentials is left alone, and a declared REST management route also rejects unreadable Basic or Bearer headers, with modeled Bearer operations retaining their token contract. Endpoint-owned alternative authentication remains separate. |
 | Known credential with no mappable caller context | Allowed. A stored session carrying no role ARN is a real credential, so it is not treated as unauthenticated. |
-| Bare account-id key with no SCP ceiling | Allowed. With no organization or SCP enforcement off, the account root keeps the historical bypass. |
-| Bare account-id key **with** an SCP ceiling | Enforced as the account root, bounded by the SCP chain. |
+| Bare account-id key with no SCP ceiling | Allowed in its own account. With no organization or SCP enforcement off, the account root keeps the historical bypass there. On another account's resource it is enforced as the account root: that account's resource policy has to allow it. |
+| Bare account-id key **with** an SCP ceiling | Enforced as the account root, bounded by the SCP chain and the resource's own policy. |
 
 ## Service-linked roles
 

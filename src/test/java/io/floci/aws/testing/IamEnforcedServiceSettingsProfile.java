@@ -30,13 +30,15 @@ import java.util.Map;
  *   relies on it.</li>
  *   <li>{@code floci.services.s3.global-bucket-namespace=true} resolves a bucket name across
  *   accounts, so finding the bucket does not depend on the ambient account.
- *   {@code S3PresignedPostBucketPolicyAccountContextIntegrationTest} and
- *   {@code LambdaLayerS3ReadIamIntegrationTest}, which reads another account's bucket, rely on it.</li>
+ *   {@code S3PresignedPostBucketPolicyAccountContextIntegrationTest},
+ *   {@code LambdaLayerS3ReadIamIntegrationTest} and
+ *   {@code AccountRootAcrossAccountsEnforcementIntegrationTest}, which reach another account's bucket, rely on
+ *   it.</li>
  *   <li>{@code floci.services.ec2.image-catalog-path} names
  *   {@code src/test/resources/ec2/kubelet-image-catalog.yaml}, a full EC2 image catalog in place of
  *   the built-in one, whose kubelet worker image registers its node itself.
  *   {@code EksKubeletRegistrationIntegrationTest} relies on it. Its one request through the HTTP
- *   layer signs with a 12-digit account id as the access key, which IAM enforcement passes through,
+ *   layer signs with a 12-digit account id as the access key, which IAM enforcement lets act in its account,
  *   and it creates its cluster through the service directly, so enforcement never reaches it.</li>
  *   <li>The HTTP port, {@code floci.port} and {@code floci.base-url} name one free port, chosen once
  *   when the class loads, so a Lambda container calls back to the port the application listens on.

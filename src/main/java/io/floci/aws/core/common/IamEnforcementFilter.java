@@ -584,14 +584,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             // A bare 12-digit account-id key is floci's account-root principal: not a registered
             // IAM identity (resolveCallerContext → null), but in AWS the account root is still
-            // bounded by SCPs. Enforce them when the account actually has an SCP ceiling, and the
-            // policy of a VPC endpoint the request was made through, which the AWS PrivateLink guide
-            // has control "which AWS principals can use the endpoint", the account root among them.
-            // A request on a resource called in its own Region is routed there, below, once its
-            // resources are known.
-            if (scpLevels == null && !mayBeThroughEndpoint(action, region)) {
-                return; // account root with no ceiling and no endpoint → nothing to enforce
-            }
+            // bounded by SCPs, by the policy of a VPC endpoint the request was made through, which the
+            // AWS PrivateLink guide has control "which AWS principals can use the endpoint", the account
+            // root among them, and, on another account's resource, by that account's resource policy.
             caller = CallerContext.accountRoot();
             accountRootPrincipal = true;
         }
@@ -603,7 +598,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         List<String> resources = resolveResourceArns(credentialScope, action,
                 targetResources(credentialScope, resolvedOperation.operation(), ctx, region, accountId));
         if (accountRootPrincipal && scpLevels == null && !throughEndpoint(action, resources, region)) {
-            return; // account root with no ceiling and no endpoint in its resources' Regions either
+            // Neither a ceiling nor an endpoint in its resources' Regions: only other accounts can refuse it.
+            caller = CallerContext.accountRootUncheckedInOwnAccount();
         }
 
         boolean restXml = servesRestXml(credentialScope);
@@ -2871,8 +2867,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * As the public overloads; a denial is also recorded in CloudTrail when {@code deniedEvent} is given,
-     * {@code requestConditions}, when given, joins the condition context, and an account's root key is checked as the
-     * account's root, its service control policies aside, when {@code accountRootChecked} is set
+     * {@code requestConditions}, when given, joins the condition context, and an account's root key no service control
+     * policy limits is checked on its own account's resources as well when {@code accountRootChecked} is set
      * ({@link #authorizeSignedCaller}). {@code connection} is the one the checked request arrives on, null for one
      * another service sends on.
      */
@@ -3236,13 +3232,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * The caller {@code akid} acts as in {@code accountId}: the policies IAM holds for it, or, for the account's own
      * root key, which IAM holds none for, an allow of everything its service control policies still limit. Null for
-     * a key IAM holds nothing for and has nothing else to check it against, and for a root key no service control
-     * policy limits unless {@code accountRootChecked}, when the resource's own policy still has a say.
+     * a key IAM holds nothing for and has nothing else to check it against. A root key no service control policy
+     * limits is asked its own account's resource policies only when {@code accountRootChecked}, and another account's
+     * always.
      */
-    private Caller callerOf(String akid, String accountId, Instant now) {
-        return callerOf(akid, accountId, now, false, false);
-    }
-
     private Caller callerOf(String akid, String accountId, Instant now, boolean accountRootChecked) {
         return callerOf(akid, accountId, now, accountRootChecked, false);
     }
@@ -3255,10 +3248,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (caller == null) {
             boolean rootKey = akid.equals(accountId)
                     || authenticatedDelegation && LEGACY_ACCESS_KEY_ID.equals(akid);
-            if (!rootKey || scpLevels == null && !authenticatedDelegation && !accountRootChecked) {
+            if (!rootKey) {
                 return null;
             }
-            caller = CallerContext.accountRoot();
+            caller = scpLevels != null || authenticatedDelegation || accountRootChecked
+                    ? CallerContext.accountRoot() : CallerContext.accountRootUncheckedInOwnAccount();
             accountRootPrincipal = true;
         }
         if (scpLevels != null) {
@@ -3340,24 +3334,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private boolean throughEndpoint(RequestConnection connection, String action, String region) {
         RequestConnection routedConnection = routed(connection, action, region);
         return routedConnection != null && routedConnection.endpoint() != null;
-    }
-
-    /**
-     * Whether the request being checked, for {@code action} signed for {@code region}, may be made through an endpoint
-     * before its resources are known: routed in {@code region}, or, for a service that serves a resource only in its
-     * own Region ({@link #calledInResourceRegion}), in the Region of its client's VPC, where a resource of the request
-     * may be ({@link RequestEndpoints#clientRegion}).
-     */
-    private boolean mayBeThroughEndpoint(String action, String region) {
-        if (throughEndpoint(requestConnection(), action, region)) {
-            return true;
-        }
-        if (requestEndpoints == null || !calledInResourceRegion(action)) {
-            return false;
-        }
-        return requestEndpoints.clientRegion(requestConnection())
-                .filter(clientRegion -> throughEndpoint(requestConnection(), action, clientRegion))
-                .isPresent();
     }
 
     /**

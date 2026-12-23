@@ -368,6 +368,30 @@ class IamPolicyEvaluatorTest {
     }
 
     @Test
+    void aRootUncheckedInItsOwnAccountStillNeedsAnotherAccountsResourcePolicy() {
+        CallerContext unchecked = CallerContext.accountRootUncheckedInOwnAccount()
+                .withPrincipalArn("arn:aws:iam::111111111111:root");
+
+        assertEquals(Decision.DENY, rootReads(unchecked, ResourcePolicyDecision.NEUTRAL,
+                ResourceAccountRelationship.CROSS_ACCOUNT));
+        assertEquals(Decision.DENY, rootReads(unchecked, ResourcePolicyDecision.EXPLICIT_DENY,
+                ResourceAccountRelationship.CROSS_ACCOUNT));
+        assertEquals(Decision.DENY, rootReads(unchecked, ResourcePolicyDecision.NEUTRAL, null));
+        assertEquals(Decision.ALLOW, rootReads(unchecked, ResourcePolicyDecision.ALLOW_ACCOUNT,
+                ResourceAccountRelationship.CROSS_ACCOUNT));
+        assertEquals(Decision.ALLOW, rootReads(unchecked, ResourcePolicyDecision.EXPLICIT_DENY,
+                ResourceAccountRelationship.SAME_ACCOUNT));
+        assertEquals(Decision.DENY, rootReads(CallerContext.accountRoot(), ResourcePolicyDecision.EXPLICIT_DENY,
+                ResourceAccountRelationship.SAME_ACCOUNT));
+    }
+
+    private Decision rootReads(CallerContext root, ResourcePolicyDecision decision,
+                               ResourceAccountRelationship relationship) {
+        return evaluator.evaluateResolvedResourcePolicy(root, decision, relationship, "s3:GetObject",
+                "arn:aws:s3:::bucket/key", null);
+    }
+
+    @Test
     void crossAccountResourceAllowRequiresIdentityAllow() {
         CallerContext caller = CallerContext.of(List.of());
 

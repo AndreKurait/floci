@@ -21,6 +21,8 @@ import java.util.List;
  *   <li>{@code identityPolicySources}: where each identity policy came from, position for position
  *       with {@code identityPolicies}, for the statement a simulation reports as deciding.
  *       {@code null} where nothing needs naming, which is every path but a simulation.</li>
+ *   <li>{@code uncheckedInOwnAccount}: whether the resource policies of the caller's own account are not asked
+ *       ({@link #accountRootUncheckedInOwnAccount}).</li>
  * </ul>
  */
 public record CallerContext(
@@ -31,11 +33,20 @@ public record CallerContext(
         String principalArn,
         List<PolicySource> identityPolicySources,
         List<String> managedSessionPolicyDocuments,
-        VerifiedIdentityContext verifiedIdentityContext
+        VerifiedIdentityContext verifiedIdentityContext,
+        boolean uncheckedInOwnAccount
 ) {
     public CallerContext {
         managedSessionPolicyDocuments = managedSessionPolicyDocuments == null
                 ? List.of() : List.copyOf(managedSessionPolicyDocuments);
+    }
+
+    public CallerContext(List<String> identityPolicies, String sessionPolicyDocument,
+                         String boundaryPolicyDocument, List<List<String>> scpLevels, String principalArn,
+                         List<PolicySource> identityPolicySources, List<String> managedSessionPolicyDocuments,
+                         VerifiedIdentityContext verifiedIdentityContext) {
+        this(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument, scpLevels, principalArn,
+                identityPolicySources, managedSessionPolicyDocuments, verifiedIdentityContext, false);
     }
 
     public CallerContext(List<String> identityPolicies, String sessionPolicyDocument,
@@ -62,12 +73,14 @@ public record CallerContext(
 
     public CallerContext withManagedSessionPolicies(List<String> documents) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument,
-                scpLevels, principalArn, identityPolicySources, documents, verifiedIdentityContext);
+                scpLevels, principalArn, identityPolicySources, documents, verifiedIdentityContext,
+                uncheckedInOwnAccount);
     }
 
     public CallerContext withVerifiedIdentityContext(VerifiedIdentityContext context) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument,
-                scpLevels, principalArn, identityPolicySources, managedSessionPolicyDocuments, context);
+                scpLevels, principalArn, identityPolicySources, managedSessionPolicyDocuments, context,
+                uncheckedInOwnAccount);
     }
 
     /** The account root's implicit identity policy: it is no registered IAM identity, so it holds no stored policy. */
@@ -106,6 +119,15 @@ public record CallerContext(
         return of(List.of(ROOT_ALLOW_ALL));
     }
 
+    /**
+     * As {@link #accountRoot}, for a root user no service control policy or endpoint policy limits, which Floci lets
+     * act on its own account's resources whatever their policies say. On another account's it is decided as any caller
+     * is: that account's resource policy has to allow it as well.
+     */
+    public static CallerContext accountRootUncheckedInOwnAccount() {
+        return new CallerContext(List.of(ROOT_ALLOW_ALL), null, null, null, null, null, null, null, true);
+    }
+
     /** The context with each identity policy named by where it came from. */
     public static CallerContext named(List<String> identityPolicies, List<PolicySource> sources,
                                       String boundaryPolicyDocument) {
@@ -124,10 +146,11 @@ public record CallerContext(
         return identityPolicySources.get(index);
     }
 
-    /** Copy of this context with the effective SCP levels attached. */
+    /** Copy of this context with the effective SCP levels attached, which limit a root in its own account too. */
     public CallerContext withScpLevels(List<List<String>> levels) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument, levels,
-                principalArn, identityPolicySources, managedSessionPolicyDocuments, verifiedIdentityContext);
+                principalArn, identityPolicySources, managedSessionPolicyDocuments, verifiedIdentityContext,
+                uncheckedInOwnAccount && levels == null);
     }
 
     /** Copy of this context with one more identity policy, evaluated like the caller's own. */
@@ -161,19 +184,22 @@ public record CallerContext(
             named.addAll(padded(sources, policyDocuments.size()));
         }
         return new CallerContext(policies, sessionPolicyDocument, boundaryPolicyDocument, scpLevels,
-                principalArn, named, managedSessionPolicyDocuments, verifiedIdentityContext);
+                principalArn, named, managedSessionPolicyDocuments, verifiedIdentityContext,
+                uncheckedInOwnAccount);
     }
 
     /** Copy of this context with the permissions boundary document a caller handed in instead. */
     public CallerContext withBoundaryPolicy(String policyDocument) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, policyDocument, scpLevels,
-                principalArn, identityPolicySources, managedSessionPolicyDocuments, verifiedIdentityContext);
+                principalArn, identityPolicySources, managedSessionPolicyDocuments, verifiedIdentityContext,
+                uncheckedInOwnAccount);
     }
 
     /** Copy of this context with the caller principal ARN attached. */
     public CallerContext withPrincipalArn(String principalArn) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument, scpLevels,
-                principalArn, identityPolicySources, managedSessionPolicyDocuments, verifiedIdentityContext);
+                principalArn, identityPolicySources, managedSessionPolicyDocuments, verifiedIdentityContext,
+                uncheckedInOwnAccount);
     }
 
     /** {@code sources} as a list of exactly {@code size}, naming nothing where it says nothing. */
