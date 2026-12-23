@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2ServiceFixture;
+import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
@@ -17,6 +18,7 @@ import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.CfnProvisionerFixture.engine;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -26,7 +28,12 @@ class ApiGatewayV2SettingsTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    private static final String ROUTE = "AWS::ApiGatewayV2::Route";
     private static final String STAGE = "AWS::ApiGatewayV2::Stage";
+    private static final String ROUTE_SETTINGS = """
+            ,"ApiKeyRequired":"true","OperationName":"connect","ModelSelectionExpression":"$request.body.kind",
+            "RouteResponseSelectionExpression":"$default","RequestModels":{"$default":"Order"},
+            "RequestParameters":{"route.request.querystring.token":{"Required":true},"route.request.header.X-Id":{}}""";
     private static final String STAGE_SETTINGS = """
             ,"Description":"first","DeploymentId":"dep-1","ClientCertificateId":"cert-1",
             "AccessLogSettings":{"DestinationArn":"arn:aws:logs:us-east-1:000000000000:log-group:a","Format":"$context.requestId"},
@@ -118,6 +125,54 @@ class ApiGatewayV2SettingsTest {
         StackResource logs = update(created, stage(STAGE_SETTINGS), stage(",\"AccessLogSettings\":\"on\""));
         assertTrue(logs.getStatusReason().contains("AccessLogSettings"), logs.getStatusReason());
         assertStageSettings();
+    }
+
+    @Test
+    void aRouteIsCreatedWithEverySetting() throws Exception {
+        assertRouteSettings(create(ROUTE, route(ROUTE_SETTINGS)));
+    }
+
+    @Test
+    void aRouteSettingAddedByAnUpdateIsStoredAndOneTheTemplateDropsIsKept() throws Exception {
+        StackResource created = create(ROUTE, route(""));
+
+        update(created, route(""), route(ROUTE_SETTINGS));
+        assertRouteSettings(created);
+
+        update(created, route(ROUTE_SETTINGS), route(",\"Target\":\"integrations/int-1\""));
+        assertRouteSettings(created);
+        assertEquals("integrations/int-1", service.getRoute(REGION, apiId, created.getPhysicalId()).getTarget());
+    }
+
+    @Test
+    void aRolledBackRouteUpdatePutsTheRouteBack() throws Exception {
+        String before = ROUTE_SETTINGS + ",\"Target\":\"integrations/int-1\"";
+        StackResource created = create(ROUTE, route(before));
+
+        StackResource updated = update(created, route(before),
+                route(",\"ApiKeyRequired\":false,\"OperationName\":\"other\",\"RequestModels\":{}"));
+        Route changed = service.getRoute(REGION, apiId, created.getPhysicalId());
+        assertFalse(changed.isApiKeyRequired());
+        assertNull(changed.getTarget());
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+        assertRouteSettings(created);
+        assertEquals("integrations/int-1", service.getRoute(REGION, apiId, created.getPhysicalId()).getTarget());
+    }
+
+    private void assertRouteSettings(StackResource resource) {
+        Route route = service.getRoute(REGION, apiId, resource.getPhysicalId());
+        assertTrue(route.isApiKeyRequired());
+        assertEquals("connect", route.getOperationName());
+        assertEquals("$request.body.kind", route.getModelSelectionExpression());
+        assertEquals("$default", route.getRouteResponseSelectionExpression());
+        assertEquals(Map.of("$default", "Order"), route.getRequestModels());
+        assertEquals(Map.of("route.request.querystring.token", new Route.ParameterConstraints(true),
+                "route.request.header.X-Id", new Route.ParameterConstraints(null)), route.getRequestParameters());
+    }
+
+    private String route(String settings) {
+        return "{\"ApiId\":\"" + apiId + "\",\"RouteKey\":\"$connect\"" + settings + "}";
     }
 
     private void assertStageSettings() {

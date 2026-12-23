@@ -61,6 +61,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String VPC_LINK = "AWS::ApiGatewayV2::VpcLink";
 
     private static final String AUTHORIZER_SNAPSHOT = CfnRollback.API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
+    private static final String ROUTE_SNAPSHOT = CfnRollback.API_GATEWAY_V2_ROUTE_UPDATE_SNAPSHOT_ATTR;
     private static final String STAGE_SNAPSHOT = CfnRollback.API_GATEWAY_V2_STAGE_UPDATE_SNAPSHOT_ATTR;
     private static final String BODY_ROUTE_IDS_ATTR = "__FlociApiGatewayV2BodyRouteIds";
     private static final String BODY_INTEGRATION_IDS_ATTR = "__FlociApiGatewayV2BodyIntegrationIds";
@@ -255,6 +256,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (!result.applicable()
                 && (resource.getAttributes().containsKey(AUTHORIZER_SNAPSHOT)
                         || resource.getAttributes().containsKey(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR)
+                        || resource.getAttributes().containsKey(ROUTE_SNAPSHOT)
                         || resource.getAttributes().containsKey(STAGE_SNAPSHOT))) {
             return new UpdateCleanupResult(true, true, null, 0, null);
         }
@@ -266,6 +268,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(API_REPLACEMENT_BODY_IDS_ATTR);
         resource.getAttributes().remove(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT);
+        resource.getAttributes().remove(ROUTE_SNAPSHOT);
         resource.getAttributes().remove(STAGE_SNAPSHOT);
         resource.getAttributes().remove(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);
@@ -294,6 +297,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (INTEGRATION.equals(resource.getResourceType())) {
             return rollbackIntegrationConnection(resource);
         }
+        if (ROUTE.equals(resource.getResourceType())) {
+            return rollbackRouteUpdate(resource);
+        }
         if (STAGE.equals(resource.getResourceType())) {
             return rollbackStageUpdate(resource);
         }
@@ -305,6 +311,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (AUTHORIZER.equals(previous.getResourceType())) {
             CfnRollback.carryFailedUndoSnapshot(previous, attempted, AUTHORIZER_SNAPSHOT);
             CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
+            return;
+        }
+        if (ROUTE.equals(previous.getResourceType())) {
+            CfnRollback.carryFailedUndoSnapshot(previous, attempted, ROUTE_SNAPSHOT);
             return;
         }
         if (STAGE.equals(previous.getResourceType())) {
@@ -1139,28 +1149,86 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         // AuthorizationScopes from the template clears the route's scopes instead of keeping them.
         req.put("authorizationScopes", resolveStringListOrEmpty(props, "AuthorizationScopes", ctx.engine()));
         req.put("target", ctx.resolveOptional(props, "Target"));
+        // UpdateRoute keeps a field it is given no value for, so an update that drops one of these leaves it.
+        req.put("apiKeyRequired", ctx.resolveOptionalBoolean(props, "ApiKeyRequired"));
+        req.put("modelSelectionExpression", ctx.resolveOptionalWritten(props, "ModelSelectionExpression"));
+        req.put("operationName", ctx.resolveOptionalWritten(props, "OperationName"));
+        req.put("routeResponseSelectionExpression",
+                ctx.resolveOptionalWritten(props, "RouteResponseSelectionExpression"));
+        req.put("requestModels", resolveStringMap(props, "RequestModels", ctx.engine()));
+        req.put("requestParameters",
+                parameterConstraints(objectOrNull(props, "RequestParameters", ctx.engine()), ctx));
 
-        Route route;
+        // A snapshot describes the update in flight; one an earlier update left behind is stale.
+        r.getAttributes().remove(ROUTE_SNAPSHOT);
+        String routeId;
         if (!ctx.isUpdate() || replacingChild(r, apiId, ctx)) {
-            route = apiGatewayV2Service.createRoute(region, apiId, req);
+            routeId = apiGatewayV2Service.createRoute(region, apiId, req).getRouteId();
         } else {
-            route = apiGatewayV2Service.updateRoute(region, apiId, r.getPhysicalId(), req);
+            routeId = r.getPhysicalId();
             Set<String> dropped = ctx.changes(ROUTE, props).dropped();
-            if (dropped.contains("AuthorizerId") || dropped.contains("Target")) {
-                // UpdateRoute keeps a field it is not given, so a dropped one is cleared here and the
-                // other keeps what the update left, a value set outside the stack included.
-                // A route that stays JWT or CUSTOM keeps its authorizer: without it the route would be
-                // served without any authorizer.
-                String type = route.getAuthorizationType();
-                boolean protectedRoute = "JWT".equalsIgnoreCase(type) || "CUSTOM".equalsIgnoreCase(type);
-                route = apiGatewayV2Service.replaceRouteLinks(region, apiId, r.getPhysicalId(),
-                        dropped.contains("AuthorizerId") && !protectedRoute ? null : route.getAuthorizerId(),
-                        dropped.contains("Target") ? null : route.getTarget());
+            rememberRoute(r, region, apiId, routeId);
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackRouteUpdate(r),
+                    () -> updateRoute(region, apiId, routeId, req, dropped));
+        }
+        r.setPhysicalId(routeId);
+        r.getAttributes().put("RouteId", routeId);
+        r.getAttributes().put("ApiId", apiId);
+    }
+
+    private void updateRoute(String region, String apiId, String routeId, Map<String, Object> req,
+                             Set<String> dropped) {
+        Route route = apiGatewayV2Service.updateRoute(region, apiId, routeId, req);
+        if (dropped.contains("AuthorizerId") || dropped.contains("Target")) {
+            // UpdateRoute keeps a field it is not given, so a dropped one is cleared here and the
+            // other keeps what the update left, a value set outside the stack included.
+            // A route that stays JWT or CUSTOM keeps its authorizer: without it the route would be
+            // served without any authorizer.
+            String type = route.getAuthorizationType();
+            boolean protectedRoute = "JWT".equalsIgnoreCase(type) || "CUSTOM".equalsIgnoreCase(type);
+            apiGatewayV2Service.replaceRouteLinks(region, apiId, routeId,
+                    dropped.contains("AuthorizerId") && !protectedRoute ? null : route.getAuthorizerId(),
+                    dropped.contains("Target") ? null : route.getTarget());
+        }
+    }
+
+    /** The constraints of each request parameter, by its {@code route.request.*} name. */
+    private static Map<String, Object> parameterConstraints(JsonNode parameters, ProvisionContext ctx) {
+        if (parameters == null) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String name : parameters.propertyNames()) {
+            JsonNode constraints = objectOrNull(parameters, name, ctx.engine());
+            if (constraints != null) {
+                Map<String, Object> parameter = new HashMap<>();
+                parameter.put("required", ctx.resolveOptionalBoolean(constraints, "Required"));
+                out.put(name, parameter);
             }
         }
-        r.setPhysicalId(route.getRouteId());
-        r.getAttributes().put("RouteId", route.getRouteId());
-        r.getAttributes().put("ApiId", apiId);
+        return out;
+    }
+
+    private void rememberRoute(StackResource resource, String region, String apiId, String routeId) {
+        ObjectNode snapshot = objectMapper.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("apiId", apiId);
+        snapshot.set("route", objectMapper.valueToTree(apiGatewayV2Service.getRoute(region, apiId, routeId)));
+        resource.getAttributes().put(ROUTE_SNAPSHOT, snapshot.toString());
+    }
+
+    /** Puts the route back from the snapshot taken before an in-place update. */
+    private boolean rollbackRouteUpdate(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, ROUTE_SNAPSHOT);
+        if (snapshot == null) {
+            return false;
+        }
+        apiGatewayV2Service.restoreRoute(JsonNodes.asText(snapshot.required("region")),
+                JsonNodes.asText(snapshot.required("apiId")),
+                objectMapper.convertValue(snapshot.required("route"), Route.class));
+        // Spent only once the restore succeeded, so a restore that throws can be tried again.
+        resource.getAttributes().remove(ROUTE_SNAPSHOT);
+        return true;
     }
 
     // ── Integration ──────────────────────────────────────────────────────────

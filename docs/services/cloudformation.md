@@ -1583,8 +1583,9 @@ so the stored count stays, while a new service without one starts at 1. A servic
 template clears it; a failed stabilisation puts the prior values back, and a deployment configuration
 the service did not have goes back to none. A `Stage`'s dropped `StageVariables` become empty and
 its dropped `Tags` are removed. Its dropped `AccessLogSettings`, `ClientCertificateId`, `DefaultRouteSettings`,
-`DeploymentId`, `Description` and `RouteSettings` are kept: AWS does not document what a drop does. A `Route`'s
-dropped `Target` and `AuthorizerId`, and an `Authorizer`'s dropped `AuthorizerUri`,
+`DeploymentId`, `Description` and `RouteSettings` are kept: AWS does not document what a drop does. So are
+a `Route`'s dropped `ApiKeyRequired`, `ModelSelectionExpression`, `OperationName`, `RequestModels`,
+`RequestParameters` and `RouteResponseSelectionExpression`. A `Route`'s dropped `Target` and `AuthorizerId`, and an `Authorizer`'s dropped `AuthorizerUri`,
 `AuthorizerPayloadFormatVersion`, `JwtConfiguration`, `AuthorizerResultTtlInSeconds` and
 `EnableSimpleResponses`, read back absent, as on a create without them. A dropped `AuthorizerId` is kept
 while the route's authorization type stays `JWT` or `CUSTOM`. An authorizer keeps its

@@ -66,6 +66,52 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
                 .body("accessLogSettings.destinationArn", equalTo(LOG_GROUP));
     }
 
+    @Test
+    void routeSettingsFollowTheTemplateAndComeBackAfterAFailedUpdate() {
+        String stackName = "v2-route-settings-stack";
+        String settings = """
+                ,"ApiKeyRequired":%s,"OperationName":"%s","ModelSelectionExpression":"$request.body.kind",
+                "RouteResponseSelectionExpression":"$default","RequestModels":{"$default":"Order"},
+                "RequestParameters":{"route.request.querystring.token":{"Required":true}}
+                """;
+        stackAction("CreateStack", stackName, routeTemplate(settings.formatted("true", "first"), ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+
+        Stack created = stack(cloudFormationService, stackName);
+        assertRoute(created, true, "first");
+
+        stackAction("UpdateStack", stackName, routeTemplate(settings.formatted("false", "second"),
+                failingResourceAfter("Route")));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertRoute(created, true, "first");
+
+        stackAction("UpdateStack", stackName, routeTemplate(settings.formatted("false", "second"), ""));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+        assertRoute(created, false, "second");
+    }
+
+    private void assertRoute(Stack stack, boolean apiKeyRequired, String operationName) {
+        get(stack, "/routes/" + stack.getResources().get("Route").getPhysicalId())
+                .body("apiKeyRequired", equalTo(apiKeyRequired))
+                .body("operationName", equalTo(operationName))
+                .body("modelSelectionExpression", equalTo("$request.body.kind"))
+                .body("routeResponseSelectionExpression", equalTo("$default"))
+                .body("requestModels", equalTo(Map.of("$default", "Order")))
+                .body("requestParameters",
+                        equalTo(Map.of("route.request.querystring.token", Map.of("required", true))));
+    }
+
+    /** A WebSocket API with a $connect route; {@code settings} adds route properties, starting with a comma. */
+    private static String routeTemplate(String settings, String extraResources) {
+        return """
+                {"Resources":{
+                  "Api":{"Type":"AWS::ApiGatewayV2::Api","Properties":{"Name":"route-settings-api",
+                    "ProtocolType":"WEBSOCKET","RouteSelectionExpression":"$request.body.action"}},
+                  "Route":{"Type":"AWS::ApiGatewayV2::Route","Properties":{
+                    "ApiId":{"Ref":"Api"},"RouteKey":"$connect"%s}}%s}}
+                """.formatted(settings, extraResources);
+    }
+
     private void assertFirstStage(Stack stack) {
         get(stack, "/stages/prod")
                 .body("description", equalTo("first"))

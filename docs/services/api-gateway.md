@@ -1986,10 +1986,11 @@ recovery remain outside this rollback support.
 
 ### CloudFormation V2 settings
 
-An `AWS::ApiGatewayV2::Stage` takes every property of the resource. A failed stack update puts the stage back
-as it was, its tags included. `AccessLogSettings`, `DefaultRouteSettings`, `RouteSettings` and
+`AWS::ApiGatewayV2::Stage` and `AWS::ApiGatewayV2::Route` take every property of the resource. A failed stack
+update puts the stage or route back as it was, a stage's tags included. `AccessLogSettings`, `DefaultRouteSettings`, `RouteSettings` and
 `ClientCertificateId` are stored and returned, but a v2 stage writes no access or execution log, throttles no
-request and sends no client certificate.
+request and sends no client certificate. A route's `RequestModels` and `RequestParameters` are stored too, and no
+message is validated against them.
 
 ### CloudFormation V2 child replacement
 

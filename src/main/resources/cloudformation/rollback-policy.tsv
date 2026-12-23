@@ -21,7 +21,7 @@ AWS::ApiGatewayV2::Authorizer	own
 AWS::ApiGatewayV2::Deployment	none:an update changes nothing
 AWS::ApiGatewayV2::DomainName	own
 AWS::ApiGatewayV2::Integration	own
-AWS::ApiGatewayV2::Route	unchecked:replaying the previous properties is not checked yet
+AWS::ApiGatewayV2::Route	own
 AWS::ApiGatewayV2::Stage	own
 AWS::ApiGatewayV2::VpcLink	own
 AWS::AppConfig::Application	own
