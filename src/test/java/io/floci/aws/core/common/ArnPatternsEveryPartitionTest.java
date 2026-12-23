@@ -62,7 +62,7 @@ class ArnPatternsEveryPartitionTest {
             Row.of("io.floci.aws.services.lambda.LambdaService", "ROLE_ARN_PATTERN", (p, r) -> iam(p, "role/app")),
             Row.of("io.floci.aws.services.lambda.LambdaService", "KMS_KEY_ARN_PATTERN",
                     (p, r) -> "arn:" + p + ":kms:" + r + ":" + ACCOUNT + ":key/abc"),
-            Row.of("io.floci.aws.services.lambda.LambdaService", "DURABLE_KMS_KEY_ARN_PATTERN",
+            Row.of("io.floci.aws.services.lambda.LambdaService", "MODEL_KMS_KEY_ARN_PATTERN",
                     (p, r) -> "arn:" + p + ":kms:" + r + ":" + ACCOUNT + ":key/abc"),
             Row.of("io.floci.aws.services.lambda.LambdaService", "EVENT_SOURCE_ARN_PATTERN",
                     (p, r) -> "arn:" + p + ":sqs:" + r + ":" + ACCOUNT + ":queue"),
