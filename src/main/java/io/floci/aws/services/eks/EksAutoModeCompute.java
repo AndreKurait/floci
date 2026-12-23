@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.EbsKeyUser;
@@ -28,6 +29,7 @@ import io.floci.aws.services.eks.EksAutoModeNodes.NodePool;
 import io.floci.aws.services.eks.EksAutoModeNodes.Taint;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.quarkus.runtime.StartupEvent;
@@ -141,6 +143,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
     private final IamService iam;
     private final Ec2InstanceTypeCatalog instanceTypes;
     private final EmulatorConfig config;
+    private final ServiceRoleCallAuthorizer roleAuthorizer;
     private final Clock clock;
     private Duration terminationWait = TERMINATION_WAIT;
     /**
@@ -159,13 +162,15 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
             Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "eks-auto-mode-compute"));
 
     public EksAutoModeCompute(EksService eksService, EksClusterManager clusterManager, Ec2Service ec2,
-                              IamService iam, Ec2InstanceTypeCatalog instanceTypes, EmulatorConfig config) {
-        this(eksService, clusterManager, ec2, iam, instanceTypes, config, Clock.systemUTC());
+                              IamService iam, Ec2InstanceTypeCatalog instanceTypes, EmulatorConfig config,
+                              ServiceRoleCallAuthorizer roleAuthorizer) {
+        this(eksService, clusterManager, ec2, iam, instanceTypes, config, roleAuthorizer, Clock.systemUTC());
     }
 
     @Inject
     public EksAutoModeCompute(EksService eksService, EksClusterManager clusterManager, Ec2Service ec2,
-                              IamService iam, Ec2InstanceTypeCatalog instanceTypes, EmulatorConfig config, Clock clock) {
+                              IamService iam, Ec2InstanceTypeCatalog instanceTypes, EmulatorConfig config,
+                              ServiceRoleCallAuthorizer roleAuthorizer, Clock clock) {
 
         this.eksService = eksService;
         this.clusterManager = clusterManager;
@@ -173,6 +178,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
         this.iam = iam;
         this.instanceTypes = instanceTypes;
         this.config = config;
+        this.roleAuthorizer = roleAuthorizer;
         this.clock = clock;
     }
 
@@ -797,6 +803,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
         if (!stillRunning(cluster)) {
             return null;
         }
+        requirePassRole(cluster, launch.pool().nodeClass(), role);
         String profileArn = instanceProfile(cluster, region, launch.pool().nodeClass(), role).getArn();
         String clientToken = UUID.randomUUID().toString();
         String launchKey = launchKey(accountAndRegion(cluster.getArn())[0], clientToken);
@@ -1713,6 +1720,23 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
         return ec2.describeInstances(region, List.of(), filters).stream()
                 .flatMap(reservation -> reservation.getInstances().stream())
                 .toList();
+    }
+
+    /**
+     * Checks that the cluster role may pass a NodeClass's role to EC2. Whoever may write a NodeClass in the cluster
+     * names any role of the account in it, and the cluster role is the one that launches the nodes, for which
+     * {@code AmazonEKSComputePolicy} gives it {@code iam:PassRole}. It comes before the instance profile takes the
+     * role, as the NodeClass's running nodes use the same profile.
+     */
+    private void requirePassRole(Cluster cluster, String nodeClass, String role) {
+        String account = accountAndRegion(cluster.getArn())[0];
+        String roleArn = roleAuthorizer.heldRoleArn(account, role).orElseThrow(() -> new IllegalStateException(
+                "its NodeClass " + nodeClass + " names role " + role + ", which isn't in the cluster's account"));
+        if (roleAuthorizer.authorizePassRole("eks", cluster.getRoleArn(), roleArn, ServicePrincipals.of("ec2"),
+                cluster.getArn(), account) != Decision.ALLOW) {
+            throw new IllegalStateException("the cluster role " + cluster.getRoleArn() + " may not pass role " + roleArn
+                    + " of its NodeClass " + nodeClass + " to EC2 (iam:PassRole)");
+        }
     }
 
     /**
