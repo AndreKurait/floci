@@ -73,7 +73,8 @@ class CfnResolvedChangesTest {
     /** A resource that was last given its values while {@code engine} resolved the lookups of {@code property}. */
     private static StackResource writtenWith(String property, CloudFormationTemplateEngine engine) {
         StackResource resource = new StackResource();
-        CfnResolvedChanges.remember(resource, CfnResolvedChanges.lookupValues(properties(property), engine));
+        CfnResolvedChanges.remember(resource,
+                CfnResolvedChanges.lookupValues(properties(property), engine, resource));
         return resource;
     }
 
@@ -200,11 +201,51 @@ class CfnResolvedChangesTest {
     }
 
     @Test
+    void aLookupWithNoDigestIsComparedOverThePreviousAndTheCurrentState() {
+        String mixed = "{\"Fn::Join\": [\"-\", [{\"Ref\": \"Role\"}, " + IMPORTED + "]]}";
+        CloudFormationTemplateEngine previous = engine(Map.of("Role", "old-role"), Map.of());
+        CloudFormationTemplateEngine current = engine(Map.of("Role", "new-role"), Map.of());
+
+        assertEquals(Kind.CHANGED, moved(mixed, previous, current));
+        assertEquals(Kind.UNCHANGED, moved(mixed, current, current));
+    }
+
+    @Test
+    void aLookupWithNoDigestReadsChangedWhenOnlyThePreviousSideCannotResolveIt() {
+        String mixed = "{\"Fn::Join\": [\"-\", [{\"Fn::GetAtt\": [\"Role\", \"Arn\"]}, " + IMPORTED + "]]}";
+        CloudFormationTemplateEngine previous = engine(Map.of("Role", "r"),
+                Map.of("Role", Map.of(CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR, "true")));
+        CloudFormationTemplateEngine current = engine(Map.of("Role", "r"), Map.of("Role", Map.of("Arn", "arn:new")));
+
+        assertEquals(Kind.CHANGED, moved(mixed, previous, current));
+    }
+
+    @Test
+    void aLookupWithADigestIsReadAgainstTheDigestAndNotAgainstThePreviousState() {
+        String mixed = "{\"Fn::Join\": [\"-\", [{\"Ref\": \"Role\"}, " + IMPORTED + "]]}";
+        CloudFormationTemplateEngine written = engine(Map.of("Role", "new-role"), Map.of());
+        CloudFormationTemplateEngine previous = engine(Map.of("Role", "old-role"), Map.of());
+
+        assertEquals(Kind.UNCHANGED, moved(mixed, previous, written, writtenWith(mixed, written)));
+    }
+
+    @Test
+    void aPropertyThatCannotBeResolvedAtThatMomentKeepsTheDigestItHad() {
+        String unresolvable = "{\"Fn::Join\": [\"-\", [{\"Fn::GetAtt\": [\"OnlyTheResource\"]}, " + IMPORTED + "]]}";
+        StackResource resource = writtenWith(IMPORTED, reading("arn:old"));
+        String kept = resource.getAttributes().get(CfnResolvedChanges.LOOKUP_VALUES_ATTR);
+        JsonNode props = json("{\"Value\": " + unresolvable + "}");
+
+        assertNull(CfnResolvedChanges.lookupValues(props, reading("arn:new"), new StackResource()));
+        assertEquals(kept, CfnResolvedChanges.lookupValues(props, reading("arn:new"), resource));
+    }
+
+    @Test
     void anImportedPropertyReadsUnchangedWhenItStayedAndChangedWhenItMoved() {
         JsonNode props = json("{\"RoleName\": " + IMPORTED + "}");
         PropertyChanges changes = PropertyChanges.between(TYPE, true, props, props);
         StackResource resource = new StackResource();
-        CfnResolvedChanges.remember(resource, CfnResolvedChanges.lookupValues(props, reading("arn:role")));
+        CfnResolvedChanges.remember(resource, CfnResolvedChanges.lookupValues(props, reading("arn:role"), resource));
 
         PropertyChanges stayed = CfnResolvedChanges.withResolvedMoves(changes, "Role", TYPE,
                 reading("arn:role"), reading("arn:role"), resource);
@@ -271,25 +312,28 @@ class CfnResolvedChangesTest {
     void theLookupValuesAreKeptPerPropertyAndLeaveOutWhatNoLookupReads() {
         JsonNode props = json("{\"A\": " + IMPORTED + ", \"B\": {\"Ref\": \"Role\"}, \"C\": 1, \"D\": " + OUTPUT + "}");
 
-        String values = CfnResolvedChanges.lookupValues(props, reading("arn:role"));
+        String values = CfnResolvedChanges.lookupValues(props, reading("arn:role"), new StackResource());
 
         assertNotNull(values);
         assertTrue(values.contains("A="));
         assertTrue(values.contains("D="));
         assertFalse(values.contains("B="));
         assertFalse(values.contains("C="));
-        assertNull(CfnResolvedChanges.lookupValues(json("{\"B\": {\"Ref\": \"Role\"}, \"C\": 1}"), reading("x")));
+        assertNull(CfnResolvedChanges.lookupValues(json("{\"B\": {\"Ref\": \"Role\"}, \"C\": 1}"), reading("x"),
+                new StackResource()));
     }
 
     @Test
     void theLookupValuesFollowTheResourceThroughAWriteAndARollback() {
         StackResource before = new StackResource();
-        CfnResolvedChanges.remember(before, CfnResolvedChanges.lookupValues(properties(IMPORTED), reading("arn:old")));
+        CfnResolvedChanges.remember(before,
+                CfnResolvedChanges.lookupValues(properties(IMPORTED), reading("arn:old"), before));
         String kept = before.getAttributes().get(CfnResolvedChanges.LOOKUP_VALUES_ATTR);
         StackResource after = new StackResource();
         after.getAttributes().put("Arn", "arn:resource");
 
-        CfnResolvedChanges.remember(after, CfnResolvedChanges.lookupValues(properties(IMPORTED), reading("arn:new")));
+        CfnResolvedChanges.remember(after,
+                CfnResolvedChanges.lookupValues(properties(IMPORTED), reading("arn:new"), after));
         assertNotNull(after.getAttributes().get(CfnResolvedChanges.LOOKUP_VALUES_ATTR));
         assertEquals("arn:resource", after.getAttributes().get("Arn"));
 
@@ -305,7 +349,8 @@ class CfnResolvedChangesTest {
     void aResourceWrittenWithoutLookupsDropsTheValuesItKept() {
         StackResource resource = writtenWith(IMPORTED, reading("arn:old"));
 
-        CfnResolvedChanges.remember(resource, CfnResolvedChanges.lookupValues(json("{\"A\": 1}"), reading("x")));
+        CfnResolvedChanges.remember(resource,
+                CfnResolvedChanges.lookupValues(json("{\"A\": 1}"), reading("x"), resource));
 
         assertFalse(resource.getAttributes().containsKey(CfnResolvedChanges.LOOKUP_VALUES_ATTR));
     }

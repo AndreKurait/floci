@@ -4663,7 +4663,7 @@ public class CloudFormationService implements ResourceProvider {
                             changes = CfnResolvedChanges.withResolvedMoves(changes, logicalId, type,
                                     previousEngine, engine, resource);
                         }
-                        String lookupValues = CfnResolvedChanges.lookupValues(provisionProps, engine);
+                        String lookupValues = CfnResolvedChanges.lookupValues(provisionProps, engine, resource);
                         resource = dispatcher.provision(logicalId, type, provisionProps,
                                 engine, region, accountId, stack.getStackName(),
                                 resource.getPhysicalId(), resource.getAttributes(),

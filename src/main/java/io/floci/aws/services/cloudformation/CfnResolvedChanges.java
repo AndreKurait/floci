@@ -27,8 +27,12 @@ import java.util.TreeMap;
  * output and a dynamic reference are read now on both sides, so the earlier value is the one stored: a
  * resource keeps a digest of what each such property resolved to when it was last given its values
  * ({@link #lookupValues}), and the property reads as changed when the digest of what it resolves to now
- * differs. A resource that has no digest yet (it was last written by a build that kept none) reads as it
- * did: unchanged, since reading it as changed would act on every update of it, as a rotation does.
+ * differs. A property that has no digest yet (the resource was last written by a build that kept none, or
+ * the lookup could not be read then) is compared as a {@code Ref} is, over the previous and the current
+ * state: that finds a {@code Ref} or {@code Fn::GetAtt} that moved inside the same expression, or a value
+ * only the previous deployment cannot resolve, and leaves a lookup both sides read alike as unchanged, so an
+ * update that is owed a write is not skipped for good while one that is not is not acted on again, as a
+ * rotation would be.
  * A value that cannot be resolved now is left to the provisioner, which fails on it; one that only the
  * previous deployment cannot resolve reads as changed, since skipping is the unsafe direction.
  */
@@ -77,7 +81,11 @@ final class CfnResolvedChanges {
         }
         if (lookup) {
             String before = recorded.get(change.name());
-            return before != null && !before.equals(digest(now));
+            if (before != null) {
+                return !before.equals(digest(now));
+            }
+            LOG.debugv("No digest of property {0} of {1} ({2}) is kept, so it is compared with the previous deployment",
+                    change.name(), logicalId, resourceType);
         }
         if (previous == null || change.prior() == null) {
             return false;
@@ -93,13 +101,15 @@ final class CfnResolvedChanges {
 
     /**
      * What each property of the resource that reads an export, a stack output or a dynamic reference
-     * resolves to now, as one digest each; null when there is none. Taken before the resource is written
+     * resolves to now, as one digest each; null when there is none. A property that cannot be resolved at
+     * this moment keeps the digest {@code resource} holds for it. Taken before the resource is written
      * and kept with {@link #remember} once it is.
      */
-    static String lookupValues(JsonNode properties, CloudFormationTemplateEngine engine) {
+    static String lookupValues(JsonNode properties, CloudFormationTemplateEngine engine, StackResource resource) {
         if (properties == null || engine == null || !properties.isObject()) {
             return null;
         }
+        Map<String, String> kept = recorded(resource);
         Map<String, String> digests = new TreeMap<>();
         for (Map.Entry<String, JsonNode> property : properties.properties()) {
             if (!readsElsewhere(property.getValue())) {
@@ -110,8 +120,12 @@ final class CfnResolvedChanges {
                     digests.put(property.getKey(), digest(engine.resolveNodeOmittingNoValue(property.getValue())));
                 }
             } catch (RuntimeException e) {
-                LOG.debugv("The value of property {0} cannot be resolved, so none is kept for it: {1}",
+                LOG.debugv("The value of property {0} cannot be resolved, so the digest it had is kept: {1}",
                         property.getKey(), e.getMessage());
+                String before = kept.get(property.getKey());
+                if (before != null) {
+                    digests.put(property.getKey(), before);
+                }
             }
         }
         if (digests.isEmpty()) {
