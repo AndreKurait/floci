@@ -49,6 +49,6 @@ class IamServiceLinkedRoleCfnProvisionerTest {
         provisioner.provision(scaling, props, ctx(role.getRoleName(), prior));
 
         assertEquals(role.getRoleName(), scaling.getPhysicalId());
-        verify(iam).updateRole(role.getRoleName(), "", 0, role.getRoleId());
+        verify(iam).updateRole(role.getRoleName(), "", 0, null, false, role.getRoleId());
     }
 }
