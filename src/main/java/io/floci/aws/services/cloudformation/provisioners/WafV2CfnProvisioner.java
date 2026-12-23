@@ -9,7 +9,6 @@ import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -23,7 +22,6 @@ import java.util.function.UnaryOperator;
 @ApplicationScoped
 public class WafV2CfnProvisioner implements CfnResourceProvisioner {
 
-    private static final Logger LOG = Logger.getLogger(WafV2CfnProvisioner.class);
     private static final String WEB_ACL = "AWS::WAFv2::WebACL";
     private static final String WEB_ACL_ASSOCIATION = "AWS::WAFv2::WebACLAssociation";
     private static final String IP_SET = "AWS::WAFv2::IPSet";
@@ -64,6 +62,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             provisionLoggingConfiguration(resource, props, ctx);
             return;
         }
+        ReplacementCleanup.endRollbackRetry(resource);
         JsonNode resolved = ctx.engine().resolveNode(props);
         String scope = required(text(resolved, "Scope"), WEB_ACL, "Scope");
         required(raw(resolved, "DefaultAction"), WEB_ACL, "DefaultAction");
@@ -83,18 +82,6 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             reconcileTags(acl.getArn(), desired.getTags());
         } else {
             acl = wafV2Service.createWebAcl(desired, scope, name, ctx.region());
-            setReferences(resource, acl);
-            if (existing != null) {
-                try {
-                    wafV2Service.deleteWebAcl(existing.getScope(), existing.getId(), existing.getName(),
-                            existing.getLockToken());
-                } catch (RuntimeException e) {
-                    // old ACL may still be associated with a resource; new ACL is already tracked
-                    LOG.warnv("WAFv2 CFN replacement cleanup of {0}|{1}|{2} tolerated: {3}",
-                            existing.getName(), existing.getId(), existing.getScope(), e.getMessage());
-                }
-            }
-            return;
         }
         setReferences(resource, acl);
     }
@@ -297,7 +284,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             }
             return true;
         }
-        if (IP_SET.equals(resource.getResourceType())) {
+        if (IP_SET.equals(resource.getResourceType()) || WEB_ACL.equals(resource.getResourceType())) {
             return ReplacementCleanup.rollback(resource, this::delete);
         }
         if (LOGGING_CONFIGURATION.equals(resource.getResourceType())) {
