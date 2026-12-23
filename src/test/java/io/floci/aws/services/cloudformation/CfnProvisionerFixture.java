@@ -233,6 +233,7 @@ import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.scheduler.SchedulerService;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesIdentityService;
@@ -689,7 +690,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences, rdsOperationCaller));
             }
             if (secretsManagerService != null) {
-                discovered.add(new SecretsManagerCfnProvisioner(secretsManagerService));
+                discovered.add(new SecretsManagerCfnProvisioner(secretsManagerService,
+                        mock(SecretKeyAuthorizer.class), mock(CfnOperationCaller.class)));
                 discovered.add(new SecretTargetAttachmentCfnProvisioner(
                         secretsManagerService, rdsService, docDbService, objectMapper));
             }

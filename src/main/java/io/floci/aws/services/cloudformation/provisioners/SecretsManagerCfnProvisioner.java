@@ -3,9 +3,11 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.secretsmanager.RandomPasswordGenerator;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService.ReplicaRegion;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -54,10 +56,15 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(SecretsManagerCfnProvisioner.class);
 
     private final SecretsManagerService secretsManagerService;
+    private final SecretKeyAuthorizer secretKeys;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public SecretsManagerCfnProvisioner(SecretsManagerService secretsManagerService) {
+    public SecretsManagerCfnProvisioner(SecretsManagerService secretsManagerService, SecretKeyAuthorizer secretKeys,
+                                        CfnOperationCaller operationCaller) {
         this.secretsManagerService = secretsManagerService;
+        this.secretKeys = secretKeys;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -137,7 +144,7 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
             if (!replicas.isEmpty()) {
                 String arn = secret.getArn();
                 CfnRollback.guarded(r, ctx, true, () -> deleteSecretSafe(arn, region), () -> { },
-                        () -> secretsManagerService.replicateSecretToRegions(arn, replicas, false, region));
+                        () -> replicate(arn, replicas, region));
             }
         }
         r.setPhysicalId(secret.getArn());
@@ -175,11 +182,16 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
                         && Objects.equals(status.kmsKeyId(), replica.kmsKeyId())))
                 .toList();
         if (!missing.isEmpty()) {
-            secretsManagerService.replicateSecretToRegions(secret.getArn(), missing, false, ctx.region());
+            replicate(secret.getArn(), missing, ctx.region());
         }
         if (!dropped.isEmpty()) {
             secretsManagerService.removeRegionsFromReplication(secret.getArn(), dropped, ctx.region());
         }
+    }
+
+    /** Whoever runs the stack needs the permissions on the keys that the caller of ReplicateSecretToRegions does. */
+    private void replicate(String arn, List<ReplicaRegion> replicas, String region) {
+        secretKeys.replicateSecretToRegions(operationCaller.caller(region), arn, replicas, false, region);
     }
 
     /** The resolved {@code GenerateSecretString} object, or null when the template has none. */

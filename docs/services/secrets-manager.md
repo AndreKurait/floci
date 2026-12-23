@@ -133,7 +133,8 @@ tags and resource policy, and for `kms:Decrypt` on its key:
 - [CloudFormation](cloudformation.md) dynamic references, for the stack's execution role or the operation's caller.
 
 **Not covered.** These still read a secret without checking the role or caller for `secretsmanager:GetSecretValue` or
-for the secret's key, and still get a value whose key is disabled or deleted: CloudFormation secret resources.
+for the secret's key, and still get a value whose key is disabled or deleted: CloudFormation secret resources, but for
+[the keys of their replicas](cloudformation.md#secret-replicas-under-iam-enforcement).
 [RDS](rds.md#managed-passwords-under-iam-enforcement), [Redshift](redshift.md#managed-passwords-under-iam-enforcement)
 and Redshift Serverless check who has them manage a password, through CloudFormation too.
 [MSK](msk.md#reading-the-secret-under-iam-enforcement) reads its SCRAM secrets by their resource policy, without a check

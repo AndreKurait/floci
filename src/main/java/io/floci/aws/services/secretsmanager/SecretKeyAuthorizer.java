@@ -14,6 +14,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.secretsmanager.SecretsManagerService.ReplicaRegion;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -148,6 +149,16 @@ public class SecretKeyAuthorizer {
     public void updateManagedSecretKey(Caller caller, String secretArn, String kmsKeyId, String region,
                                        Runnable storeOwner) {
         service.updateManagedSecretKey(secretArn, kmsKeyId, region, storeOwner, access(caller, "UpdateSecret"));
+    }
+
+    /**
+     * {@link SecretsManagerService#replicateSecretToRegions} for {@code caller}, checked for the keys as
+     * ReplicateSecretToRegions checks it: a Region whose copy the caller may not make comes back {@code Failed}, and
+     * a replica it already holds stays as it is.
+     */
+    public Secret replicateSecretToRegions(Caller caller, String secretArn, List<ReplicaRegion> targets,
+                                           boolean forceOverwrite, String region) {
+        return service.replicateSecretToRegions(secretArn, targets, forceOverwrite, region, access(caller, REPLICATE));
     }
 
     /** The full ARN of the secret {@code secretId} finds, once {@code caller} may read it; the ID where IAM is off. */

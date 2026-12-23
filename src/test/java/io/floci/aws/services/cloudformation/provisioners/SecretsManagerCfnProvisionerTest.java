@@ -6,8 +6,12 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.secretsmanager.SecretsManagerService.ReplicaRegion;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.Test;
@@ -44,8 +48,14 @@ class SecretsManagerCfnProvisionerTest {
     private static final String ARN = "arn:aws:secretsmanager:us-east-1:000000000000:secret:app/db-AbCdEf";
 
     private final SecretsManagerService secrets = mock(SecretsManagerService.class);
-    private final SecretsManagerCfnProvisioner provisioner = new SecretsManagerCfnProvisioner(secrets);
+    private final SecretKeyAuthorizer secretKeys = mock(SecretKeyAuthorizer.class);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final SecretsManagerCfnProvisioner provisioner = provisioner(secrets);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    private SecretsManagerCfnProvisioner provisioner(SecretsManagerService service) {
+        return new SecretsManagerCfnProvisioner(service, secretKeys, operationCaller);
+    }
 
     private ProvisionContext ctx(String priorPhysicalId) {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(),
@@ -314,15 +324,30 @@ class SecretsManagerCfnProvisionerTest {
                 new RegionResolver(REGION, "000000000000"), null, JacksonConfig.jsonMapper(), null);
     }
 
+    @Test
+    void replicasAreMadeForWhoeverRunsTheStack() {
+        Caller caller = Caller.role("arn:aws:iam::000000000000:role/deployer");
+        List<ReplicaRegion> replicas = List.of(new ReplicaRegion("us-west-2", "alias/replica"));
+        when(operationCaller.caller(REGION)).thenReturn(caller);
+        when(secrets.createSecret(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(secret("app/db", null, Map.of()));
+        ObjectNode props = props("app/db", "v1", Map.of());
+        props.putArray("ReplicaRegions").addObject().put("Region", "us-west-2").put("KmsKeyId", "alias/replica");
+
+        provisioner.provision(resource(), props, ctx(null));
+
+        verify(secretKeys).replicateSecretToRegions(caller, ARN, replicas, false, REGION);
+    }
+
     private StackResource deploySecret(SecretsManagerService real, String properties) throws Exception {
         StackResource r = resource();
-        new SecretsManagerCfnProvisioner(real).provision(r, mapper.readTree(properties), ctx(null));
+        provisioner(real).provision(r, mapper.readTree(properties), ctx(null));
         return r;
     }
 
     private void updateSecret(SecretsManagerService real, StackResource r, String previous, String current)
             throws Exception {
-        new SecretsManagerCfnProvisioner(real).provision(r, mapper.readTree(current),
+        provisioner(real).provision(r, mapper.readTree(current),
                 ProvisionContexts.update(REGION, "000000000000", "my-stack",
                         r.getPhysicalId(), previous));
     }
