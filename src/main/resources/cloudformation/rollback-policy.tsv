@@ -270,7 +270,7 @@ AWS::RDS::DBParameterGroup	own
 AWS::RDS::DBProxy	own
 AWS::RDS::DBProxyEndpoint	own
 AWS::RDS::DBProxyTargetGroup	own
-AWS::RDS::DBSubnetGroup	unchecked:replaying the previous properties is not checked yet
+AWS::RDS::DBSubnetGroup	replay
 AWS::RDS::EventSubscription	own
 AWS::RDS::GlobalCluster	own
 AWS::RDS::Integration	own
