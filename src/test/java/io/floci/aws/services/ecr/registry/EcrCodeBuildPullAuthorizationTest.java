@@ -26,7 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /** CodeBuild's own image pull: the repository policy names its principal, and its project is the source. */
@@ -74,7 +76,9 @@ class EcrCodeBuildPullAuthorizationTest {
             assertThrows(AwsException.class, () -> authorization.requirePermission(identity,
                     "ecr:PutImage", REPOSITORY, POLICY));
             assertTrue(storage.isEmpty());
-            verifyNoInteractions(iam, request);
+            verify(iam).accountClosed(ACCOUNT);
+            verifyNoMoreInteractions(iam);
+            verifyNoInteractions(request);
         }
     }
 
