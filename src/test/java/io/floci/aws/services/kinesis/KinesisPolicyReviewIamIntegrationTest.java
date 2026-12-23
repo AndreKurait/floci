@@ -41,6 +41,8 @@ class KinesisPolicyReviewIamIntegrationTest {
     StorageFactory factory;
     @Inject
     EmulatorConfig config;
+    @Inject
+    KinesisService kinesis;
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
@@ -60,6 +62,9 @@ class KinesisPolicyReviewIamIntegrationTest {
     void firstSignedRequestHonorsNondefaultLegacyTagDenyWithoutMigrating(boolean child, String action)
             throws Exception {
         assertNotEquals(ACCOUNT, config.defaultAccountId());
+        // Starts the service before the entries are stored: its start moves each entry it finds to its ARN's account,
+        // and what is under test here is that the denied request itself moves nothing.
+        kinesis.listStreamDetails(REGION);
         AccountAwareStorageBackend<KinesisStream> streamStore = factory.create("kinesis", "kinesis-streams.json",
                 new TypeReference<Map<String, KinesisStream>>() {});
         AccountAwareStorageBackend<KinesisConsumer> consumerStore = factory.create("kinesis", "kinesis-consumers.json",
