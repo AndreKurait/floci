@@ -1285,6 +1285,28 @@ class SqsEventSourcePollerTest {
         verify(executorService, never()).invoke(any(), any(), any());
     }
 
+    // Catches: a mapping of a closed account that is still polled, and another account's that no longer is.
+    @Test
+    void aPurgeStopsThePollingOfItsAccountOnly() {
+        TestTime time = TestTime.startingAt(TIMELINE_START);
+        EventSourceMapping closed = esm();
+        EventSourceMapping other = esm();
+        other.setUuid("other-esm");
+        other.setAccountId("222222222222");
+        EsmStore store = mock(EsmStore.class);
+        when(store.listAll()).thenReturn(List.of(closed, other));
+        SqsEventSourcePoller timed = new SqsEventSourcePoller(TimelineVertx.timersOn(time), sqsService,
+                executorService, new LambdaTargetResolver(functionStore, aliasStore), store, emulatorConfig,
+                OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), PollExecutor.inline(), allowQueueKeys());
+        timed.startPolling(closed);
+        timed.startPolling(other);
+
+        timed.purgeAccount("000000000000");
+        assertEquals(1, time.pendingTasks());
+        timed.purgeAccount("222222222222");
+        assertEquals(0, time.pendingTasks());
+    }
+
     @Test
     void startPersistedPollersSkipsAnEnabledMappingWithoutAnEventSourceArn() {
         EventSourceMapping selfManagedKafka = new EventSourceMapping();

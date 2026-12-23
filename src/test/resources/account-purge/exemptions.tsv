@@ -98,16 +98,6 @@ services.inspector2.Inspector2Service	storage only
 services.iot.IotMqttBrokerService	to do: MQTT sessions and their timers
 services.kinesisvideo.KinesisVideoService	storage only
 services.kms.KmsCustomKeyStoreService	to do: key store connection attempts in flight
-services.lambda.DynamoDbStreamsEventSourcePoller	to do: event source mapping timers
-services.lambda.KinesisEventSourcePoller	to do: event source mapping timers
-services.lambda.LambdaConcurrencyLimiter	to do: concurrency counters
-services.lambda.LambdaExecutorService	to do: asynchronous invocations waiting for a retry
-services.lambda.LambdaFunctionStore	to do: the function URL index
-services.lambda.ProvisionedConcurrencyPool	to do: provisioned function containers
-services.lambda.SqsEventSourcePoller	to do: event source mapping timers and pending batches
-services.lambda.WarmPool	to do: warm function containers
-services.lambda.durable.DurableExecutionService	to do: running durable executions
-services.lambda.launcher.AppConfigAgentRelay	to do: the agent relays of its function containers
 services.lambdaweb.LambdaWebEnvironmentManager	to do: web function containers
 services.lambdaweb.LambdaWebService	to do: web function code and endpoint hosts
 services.macie2.MacieService	storage only

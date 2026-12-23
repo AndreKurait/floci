@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
@@ -55,7 +56,7 @@ import java.util.function.Predicate;
  */
 @ApplicationScoped
 @Startup
-public class WarmPool implements ContainerTeardown, Resettable {
+public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(WarmPool.class);
 
@@ -836,6 +837,33 @@ public class WarmPool implements ContainerTeardown, Resettable {
     public void drainFunction(LambdaFunction fn) {
         String scope = functionScope(fn);
         drainFunction(fn.getFunctionName(), key -> matchesFunctionScope(key, scope));
+    }
+
+    /**
+     * Stops every on-demand environment of the account, also one that still runs a call. The call that an environment
+     * is starting for stops it, so the purge fails until that is over, as it does while one cannot be removed.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        Predicate<String> ofAccount = key -> accountId.equals(AwsArnUtils.accountOrDefault(key, null));
+        poolStates.forEach((functionName, poolState) -> {
+            boolean used;
+            synchronized (poolState) {
+                used = poolState.epochByEnvironment.keySet().stream().anyMatch(ofAccount);
+            }
+            if (used) {
+                detachFunction(functionName, ofAccount);
+            }
+        });
+        stopInParallel(owned.entrySet().stream().filter(environment -> ofAccount.test(environment.getValue()))
+                .map(Map.Entry::getKey).toList());
+        // The launches first: one that ends in between has its container among the owned ones.
+        long left = launches.values().stream().filter(ofAccount).count()
+                + owned.values().stream().filter(ofAccount).count();
+        if (left > 0) {
+            throw new IllegalStateException(left + " on-demand Lambda environment(s) of account " + accountId
+                    + " are still there");
+        }
     }
 
     /**

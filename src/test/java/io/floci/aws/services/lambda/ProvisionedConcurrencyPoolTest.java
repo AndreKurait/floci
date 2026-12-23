@@ -892,6 +892,52 @@ class ProvisionedConcurrencyPoolTest {
         assertThrows(AwsException.class, this::get);
     }
 
+    // Catches: a provisioned environment of a closed account that keeps running or is started again, a removal that
+    // failed and is not tried again, and another account's environment that goes with them.
+    @Test
+    void aPurgeStopsTheAccountsEnvironmentsAndFailsWhileOneStays() throws Exception {
+        put(1);
+        Environment owned = launched();
+        owned.initialized.complete(null);
+        ready();
+        function("222222222222", REGION, "$LATEST");
+        function("222222222222", REGION, "1");
+        alias("222222222222", REGION, "live", "1", Map.of());
+        pool.put(REGION, "example", "live", 1, "222222222222");
+        Environment other = launched();
+        other.initialized.complete(null);
+        assertSame(owned.handle, pool.acquire(version, "live"));
+        launcher.stopFailures.set(1);
+
+        assertThrows(IllegalStateException.class, () -> pool.purgeAccount(ACCOUNT));
+        assertTrue(owned.alive);
+        pool.purgeAccount(ACCOUNT);
+        assertFalse(owned.alive);
+        assertTrue(pool.release(owned.handle, false));
+        pool.reconcile();
+
+        assertEquals(2, owned.stops.get());
+        assertEquals(2, launcher.starts.get());
+        assertTrue(other.alive);
+        assertEquals(2, storage.scanAllAccounts().size(), "the records are deleted later");
+    }
+
+    // Catches: a purge that ends while an environment of the account is still starting, and one that lets it stay.
+    @Test
+    void aPurgeFailsUntilAnEnvironmentThatWasStartingIsStopped() throws Exception {
+        launcher.launchGate = new CompletableFuture<>();
+        put(1);
+        Environment late = launched();
+
+        assertThrows(IllegalStateException.class, () -> pool.purgeAccount(ACCOUNT));
+        launcher.launchGate.complete(null);
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> !pool.hasEnvironments(version));
+        assertEquals(1, late.stops.get());
+        pool.purgeAccount(ACCOUNT);
+        assertEquals(1, launcher.starts.get());
+    }
+
     @Test
     void failedStopRemainsOwnedAfterDeleteCommits() throws Exception {
         put(1);

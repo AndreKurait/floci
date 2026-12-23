@@ -1518,6 +1518,25 @@ class KinesisEventSourcePollerTest {
                 .filter(invocation -> invocation.getMethod().getName().equals("getRecordsForAccount")).count();
     }
 
+    // Catches: a mapping of a closed account that is still polled, and another account's that no longer is.
+    @Test
+    void aPurgeStopsThePollingOfItsAccountOnly() {
+        TestTime time = TestTime.startingAt(FIRST_ARRIVAL);
+        EventSourceMapping closed = esm();
+        EventSourceMapping other = esm();
+        other.setUuid("other-esm");
+        other.setAccountId("222222222222");
+        when(esmStore.listAll()).thenReturn(List.of(closed, other));
+        KinesisEventSourcePoller timed = timelinePoller(time);
+        timed.startPolling(closed);
+        timed.startPolling(other);
+
+        timed.purgeAccount(ACCOUNT);
+        assertEquals(1, time.pendingTasks());
+        timed.purgeAccount("222222222222");
+        assertEquals(0, time.pendingTasks());
+    }
+
     @Test
     void timerPollsAnEnabledMappingOncePerConfiguredIntervalUntilItIsStopped() {
         TestTime time = TestTime.startingAt(FIRST_ARRIVAL);

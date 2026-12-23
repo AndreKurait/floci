@@ -2621,6 +2621,24 @@ class DynamoDbStreamsEventSourcePollerTest {
         return esmStore.getForAccount(ACCOUNT_ID, esm.getUuid()).orElseThrow().getShardSequenceNumbers().get(SHARD_ID);
     }
 
+    // Catches: a mapping of a closed account that is still polled, and another account's that no longer is.
+    @Test
+    void aPurgeStopsThePollingOfItsAccountOnly() {
+        TestTime time = TestTime.startingAt(TIMELINE_START);
+        DynamoDbStreamsEventSourcePoller timed = timelinePoller(time);
+        for (String account : List.of(ACCOUNT_ID, "222222222222")) {
+            EventSourceMapping esm = streamsEsm("esm-" + account, "LATEST");
+            esm.setAccountId(account);
+            esmStore.saveForAccount(account, esm);
+            timed.startPolling(esm);
+        }
+
+        timed.purgeAccount(ACCOUNT_ID);
+        assertEquals(1, time.pendingTasks());
+        timed.purgeAccount("222222222222");
+        assertEquals(0, time.pendingTasks());
+    }
+
     @Test
     void timerPollsAnEnabledMappingOncePerConfiguredIntervalUntilItIsStopped() {
         TestTime time = TestTime.startingAt(TIMELINE_START);

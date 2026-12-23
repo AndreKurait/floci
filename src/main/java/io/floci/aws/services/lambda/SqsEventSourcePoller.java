@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -50,7 +51,7 @@ import java.util.stream.Collectors;
  * to avoid a circular CDI dependency.
  */
 @ApplicationScoped
-public class SqsEventSourcePoller implements Resettable {
+public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SqsEventSourcePoller.class);
 
@@ -200,6 +201,13 @@ public class SqsEventSourcePoller implements Resettable {
         timerIds.put(uuid, timerId);
         LOG.debugv("Started polling ESM {0} → {1} every {2}ms",
                 esm.getUuid(), esm.getQueueUrl(), pollIntervalMs);
+    }
+
+    /** Stops the timers of the account's mappings and drops the batches they still collect. */
+    @Override
+    public void purgeAccount(String accountId) {
+        esmStore.listAll().stream().filter(esm -> accountId.equals(esm.getAccountId()))
+                .forEach(esm -> stopPolling(esm.getUuid()));
     }
 
     public void stopPolling(String uuid) {

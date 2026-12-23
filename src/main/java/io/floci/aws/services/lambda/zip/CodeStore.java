@@ -1,12 +1,14 @@
 package io.floci.aws.services.lambda.zip;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.FileTrees;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystemException;
 import java.nio.file.FileVisitResult;
@@ -40,7 +42,7 @@ import java.util.stream.Stream;
  * links.
  */
 @ApplicationScoped
-public class CodeStore {
+public class CodeStore implements AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(CodeStore.class);
 
@@ -375,6 +377,21 @@ public class CodeStore {
      */
     public void deleteLegacy(String functionName) {
         deleteDirectory(getLegacyCodePath(functionName), functionName);
+    }
+
+    /** Deletes the code of every function and version of the account, also what no record leads to any more. */
+    @Override
+    public void purgeAccount(String accountId) {
+        Path account = baseDir.toAbsolutePath().normalize().resolve(sanitizeName(accountId));
+        synchronized (users) {
+            users.keySet().removeIf(directory -> directory.startsWith(account));
+            countedAccounts.remove(account);
+        }
+        try {
+            FileTrees.delete(account);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not delete the function code of account " + accountId, e);
+        }
     }
 
     private void deleteDirectory(Path path, String functionName) {

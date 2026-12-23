@@ -1418,6 +1418,24 @@ class LambdaExecutorServiceTest {
         verify(rtas, times(1)).enqueue(any(PendingInvocation.class));
     }
 
+    // Catches: a retry that still runs a closed account's function, and a purge that drops another account's retry.
+    @ParameterizedTest
+    @CsvSource({"000000000000, 1", "222222222222, 2"})
+    void eventInvocation_purgeDropsThePendingRetriesOfItsAccountOnly(String purgedAccount, int attempts) {
+        LambdaExecutorService retryExecutor = retryingExecutor(mock(AsyncInvokeDestinationRouter.class),
+                eventInvokeConfig(2, 21600), RETRY_DELAY);
+        RuntimeApiServer rtas = mock(RuntimeApiServer.class);
+        List<Instant> enqueuedAt = failEveryAttempt(rtas, failedAttempt("req-purged"));
+        retryExecutor.invoke(fn, "{}".getBytes(), InvocationType.Event);
+        time.runDue();
+        assertEquals(1, time.pendingTasks(), "the retry is waiting for its delay");
+
+        retryExecutor.purgeAccount(purgedAccount);
+        time.advance(RETRY_DELAY);
+
+        assertEquals(attempts, enqueuedAt.size());
+    }
+
     @Test
     void eventInvocation_dropsThePendingRetryOfADeletedFunction() {
         AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);

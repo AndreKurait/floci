@@ -1509,6 +1509,68 @@ class WarmPoolTest {
         verify(containerLauncher, times(1)).stop(foreign);
     }
 
+    // Catches: an idle or busy environment of a closed account that keeps running, a removal that failed and is not
+    // tried again, and another account's environment that goes with them.
+    @Test
+    void aPurgeStopsIdleAndBusyEnvironmentsOfItsAccountAndFailsWhileOneStays() {
+        WarmPool pool = buildPool();
+        pool.init();
+        LambdaFunction idleOwner = scopedFunction("111111111111", "us-east-1", "$LATEST");
+        LambdaFunction busyOwner = scopedFunction("111111111111", "eu-west-1", "1");
+        LambdaFunction other = scopedFunction("222222222222", "us-east-1", "$LATEST");
+        ContainerHandle idle = new ContainerHandle("purged-idle", "shared", null, ContainerState.WARM);
+        ContainerHandle busy = new ContainerHandle("purged-busy", "shared", null, ContainerState.WARM);
+        ContainerHandle foreign = new ContainerHandle("foreign", "shared", null, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(idle, busy, foreign);
+        when(containerLauncher.isAlive(foreign)).thenReturn(true);
+        doThrow(new IllegalStateException("removal failed")).doNothing().when(containerLauncher).stop(idle);
+        try {
+            pool.release(pool.acquire(idleOwner));
+            assertSame(busy, pool.acquire(busyOwner));
+            pool.release(pool.acquire(other));
+
+            assertThrows(IllegalStateException.class, () -> pool.purgeAccount("111111111111"));
+            verify(containerLauncher).stop(busy);
+            pool.purgeAccount("111111111111");
+            pool.release(busy);
+
+            verify(containerLauncher, times(2)).stop(idle);
+            verify(containerLauncher, times(1)).stop(busy);
+            assertSame(foreign, pool.acquire(other));
+            verify(containerLauncher, never()).stop(foreign);
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    // Catches: a purge that ends while an environment of the account is still starting, and one that lets it stay.
+    @Test
+    void aPurgeFailsUntilAnEnvironmentThatWasStartingIsStopped() throws Exception {
+        WarmPool pool = buildPool();
+        pool.init();
+        LambdaFunction fn = scopedFunction("111111111111", "us-east-1", "$LATEST");
+        ContainerHandle late = new ContainerHandle("late", "shared", null, ContainerState.WARM);
+        CountDownLatch finishLaunch = new CountDownLatch(1);
+        when(containerLauncher.launch(fn)).thenAnswer(invocation -> {
+            assertTrue(finishLaunch.await(10, TimeUnit.SECONDS));
+            return late;
+        });
+        try (ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<ContainerHandle> call = calls.submit(() -> pool.acquire(fn));
+            verify(containerLauncher, timeout(5000)).launch(fn);
+
+            assertThrows(IllegalStateException.class, () -> pool.purgeAccount("111111111111"));
+            finishLaunch.countDown();
+            pool.release(call.get(5, TimeUnit.SECONDS));
+
+            verify(containerLauncher).stop(late);
+            pool.purgeAccount("111111111111");
+        } finally {
+            finishLaunch.countDown();
+            pool.shutdown();
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"222222222222,us-east-1", "111111111111,eu-west-1"})
     void scopedDeletionRetriesOnlyItsOwnFailedRemoval(String account, String region) {
