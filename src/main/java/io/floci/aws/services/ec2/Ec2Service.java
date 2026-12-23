@@ -9327,8 +9327,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 instanceIds.forEach(id -> requireEc2ManagedInstance(region, id, "terminated"));
                 throw dryRunOperation();
             }
+            requireTerminationAllowed(region, instanceIds);
             return terminateInstances(region, instanceIds, null, null);
         });
+    }
+
+    /**
+     * Refuses to end an instance whose {@code disableApiTermination} attribute is set, as
+     * TerminateInstances does, before any instance of the request is touched. Only a request made
+     * through the API or by a stack goes through it: the Auto Scaling and node-group teardowns and an
+     * instance-initiated shutdown set to terminate end such an instance, as on AWS. An instance that
+     * is already ending, or unknown (TerminateInstances answers that itself), is not refused.
+     */
+    public void requireTerminationAllowed(String region, List<String> instanceIds) {
+        for (String id : instanceIds) {
+            Instance inst = instances.get(key(region, id)).orElse(null);
+            if (inst == null || !inst.isDisableApiTermination()) {
+                continue;
+            }
+            String state = inst.getState() != null ? inst.getState().getName() : null;
+            if ("shutting-down".equals(state) || "terminated".equals(state)) {
+                continue;
+            }
+            throw new AwsException("OperationNotPermitted", "The instance '" + id
+                    + "' may not be terminated. Modify its 'disableApiTermination' instance attribute and try again.",
+                    400);
+        }
     }
 
     /**
@@ -10774,6 +10798,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 inst.setSourceDestCheck(Boolean.parseBoolean(value));
             }
             case "ebsOptimized" -> inst.setEbsOptimized(Boolean.parseBoolean(value));
+            case "disableApiTermination" -> inst.setDisableApiTermination(Boolean.parseBoolean(value));
             case "instanceInitiatedShutdownBehavior" -> {
                 requireShutdownBehavior(value);
                 inst.setInstanceInitiatedShutdownBehavior(value);

@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -699,6 +700,144 @@ class Ec2InstanceCfnProvisionerTest {
 
         verify(ec2, never()).setInstanceMonitoring(anyString(), anyList(), anyBoolean());
         verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void launchSetsDisableApiTerminationOnlyOnceTheLaunchHasSettled() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx());
+
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).awaitContainerLaunch(instance);
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+    }
+
+    @Test
+    void launchDeclaringNoTerminationProtectionLeavesTheAttributeAlone() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": false}"), ctx());
+
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void updateAppliesAChangedDisableApiTerminationInPlace() throws Exception {
+        reusable("i-1");
+
+        StackResource r = resource("Server");
+        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx("i-1"));
+
+        assertEquals("i-1", r.getPhysicalId());
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void updateDeclaringTheProtectionTheInstanceAlreadyHasChangesNothing() throws Exception {
+        reusable("i-1").setDisableApiTermination(true);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx("i-1"));
+
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    // The two tests below pin the DisableApiTermination row of drop-policy.tsv: a dropped one goes back
+    // to the default the RunInstances page gives, false, and one never declared is left as it is.
+    @Test
+    void aDroppedDisableApiTerminationGoesBackToFalse() throws Exception {
+        reusable("i-1").setDisableApiTermination(true);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"),
+                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}")));
+
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "false");
+    }
+
+    @Test
+    void protectionSetOutsideTheStackSurvivesAnUpdateThatNeverDeclaredIt() throws Exception {
+        reusable("i-1").setDisableApiTermination(true);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"),
+                ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
+
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aRolledBackUpdatePutsTheTerminationProtectionBack() throws Exception {
+        reusable("i-1");
+        StackResource r = resource("Server");
+        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx("i-1"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "false");
+    }
+
+    @Test
+    void deleteIsRefusedWhileTheInstanceIsProtected() {
+        doThrow(new AwsException("OperationNotPermitted", "The instance 'i-1' may not be terminated.", 400))
+                .when(ec2).requireTerminationAllowed("us-east-1", List.of("i-1"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.delete(TYPE, "i-1", "us-east-1"));
+
+        assertEquals("OperationNotPermitted", failure.getErrorCode());
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+    }
+
+    @Test
+    void launchTagsTheVolumesAttachedAtLaunchWhenAsked() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        VolumeAttachment root = new VolumeAttachment();
+        root.setVolumeId("vol-root");
+        VolumeAttachment data = new VolumeAttachment();
+        data.setVolumeId("vol-data");
+        when(ec2.instanceVolumeAttachments("us-east-1", "i-1")).thenReturn(List.of(root, data));
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "PropagateTagsToVolumeOnCreation": true,
+                 "Tags": [{"Key": "team", "Value": "blue"}]}
+                """), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Tag>> tagged = ArgumentCaptor.forClass(List.class);
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).awaitContainerLaunch(instance);
+        order.verify(ec2).createTags(eq("us-east-1"), eq(List.of("vol-root", "vol-data")), tagged.capture());
+        assertEquals(1, tagged.getValue().size());
+        assertEquals("team", tagged.getValue().get(0).getKey());
+        assertEquals("blue", tagged.getValue().get(0).getValue());
+    }
+
+    @Test
+    void launchLeavesTheVolumesUntaggedUnlessAsked() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        VolumeAttachment root = new VolumeAttachment();
+        root.setVolumeId("vol-root");
+        when(ec2.instanceVolumeAttachments("us-east-1", "i-1")).thenReturn(List.of(root));
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "PropagateTagsToVolumeOnCreation": false,
+                 "Tags": [{"Key": "team", "Value": "blue"}]}
+                """), ctx());
+
+        verify(ec2, never()).createTags(eq("us-east-1"), eq(List.of("vol-root")), anyList());
     }
 
     @Test

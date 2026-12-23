@@ -171,6 +171,7 @@ AWS::EC2::EgressOnlyInternetGateway	VpcId	create-only	a drop is refused
 AWS::EC2::Instance	AvailabilityZone	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	BlockDeviceMappings	keep:read only when an instance launches
 AWS::EC2::Instance	CreditSpecification	keep:read only when an instance launches
+AWS::EC2::Instance	DisableApiTermination	default:false
 AWS::EC2::Instance	EbsOptimized	keep:no AWS page gives a default, which depends on the instance type, so the stored value stays
 AWS::EC2::Instance	IamInstanceProfile	clear	the profile is disassociated, unless a launch template still supplies one, which takes its place
 AWS::EC2::Instance	ImageId	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different image, which replaces it
@@ -182,6 +183,7 @@ AWS::EC2::Instance	MetadataOptions	default:launch defaults, member by member	a m
 AWS::EC2::Instance	Monitoring	default:false
 AWS::EC2::Instance	NetworkInterfaces	keep:read only when an instance launches
 AWS::EC2::Instance	PrivateIpAddress	create-only	a drop differs from the declared value, so the instance is replaced
+AWS::EC2::Instance	PropagateTagsToVolumeOnCreation	keep:read only when an instance launches
 AWS::EC2::Instance	SecurityGroupIds	keep:only a declared set is applied
 AWS::EC2::Instance	SecurityGroups	create-only	currently read only to reject instance-level group names with NetworkInterfaces; names are not applied to native instance groups
 AWS::EC2::Instance	SourceDestCheck	default:true

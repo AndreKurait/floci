@@ -17,6 +17,7 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.VolumeAttachment;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -190,6 +191,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         Boolean monitoring = ctx.resolveOptionalBoolean(props, "Monitoring");
         Boolean sourceDestCheck = ctx.resolveOptionalBoolean(props, "SourceDestCheck");
         Boolean ebsOptimized = ctx.resolveOptionalBoolean(props, "EbsOptimized");
+        Boolean disableApiTermination = ctx.resolveOptionalBoolean(props, "DisableApiTermination");
+        Boolean propagateTags = ctx.resolveOptionalBoolean(props, "PropagateTagsToVolumeOnCreation");
         String shutdownBehavior = shutdownBehavior(ctx.resolveOptional(props, "InstanceInitiatedShutdownBehavior"));
         String tenancy = declaredText(ctx.resolveOptional(props, "Tenancy"));
         String cpuCredits = cpuCredits(props, engine);
@@ -233,16 +236,24 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             String profileBefore = prior.getIamInstanceProfileArn();
             boolean profileChange = reconcileIamInstanceProfile(region, prior, iamInstanceProfileArn,
                     attributesBefore.get(DECLARED_IAM_PROFILE_ATTR));
+            Boolean wantedTermination = disableApiTermination != null ? disableApiTermination
+                    : dropped.contains("DisableApiTermination") ? Boolean.FALSE : null;
+            Boolean terminationBefore = wantedTermination != null
+                    && wantedTermination != prior.isDisableApiTermination() ? prior.isDisableApiTermination() : null;
             // Saved on every update that keeps the instance, also one that changes no EC2 setting but
             // only what is declared, so a rollback can always put the declarations back.
             r.getAttributes().put(PRIOR_IN_PLACE_ATTR, priorInPlaceUpdate(region,
                     metadataOptionsChange ? optionsBefore : null, profileChange, profileBefore, attributesBefore,
-                    otherChange || tagsChanged));
+                    otherChange || tagsChanged, terminationBefore));
             if (metadataOptionsChange) {
                 // The last change the step makes: when an earlier one fails, the engine restores the
                 // resource as it was, without the record saved above, so the options must not have
                 // changed yet.
                 ec2Service.modifyInstanceMetadataOptions(region, prior.getInstanceId(), metadataOptionsToApply);
+            }
+            if (terminationBefore != null) {
+                ec2Service.modifyInstanceAttribute(region, prior.getInstanceId(), "disableApiTermination",
+                        wantedTermination.toString());
             }
             Instance reconciled = findInstance(region, prior.getInstanceId());
             Instance current = reconciled != null ? reconciled : prior;
@@ -286,6 +297,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         reconcileInstanceSettings(region, instance, monitoring, sourceDestCheck, ebsOptimized, null, Set.of());
         ec2Service.awaitContainerLaunch(instance);
+        if (Boolean.TRUE.equals(propagateTags) && !tags.isEmpty()) {
+            tagVolumesAttachedAtLaunch(region, instance.getInstanceId(), tags);
+        }
+        // The last change before the rollback mark is lifted: a protected instance refuses the
+        // delete a failed launch step would roll back with.
+        if (Boolean.TRUE.equals(disableApiTermination)) {
+            ec2Service.modifyInstanceAttribute(region, instance.getInstanceId(), "disableApiTermination", "true");
+        }
         r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         // Re-read once the launch settles, as CloudFormation's own stabilization does, so the
         // published State is the settled instance's rather than the pending one RunInstances returned.
@@ -297,6 +316,19 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
         putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
         Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
+    }
+
+    /**
+     * PropagateTagsToVolumeOnCreation: the instance's tags go onto the volumes attached when it
+     * launched, its root volume and the ones its block device mappings create. A volume attached
+     * later is none of them.
+     */
+    private void tagVolumesAttachedAtLaunch(String region, String instanceId, List<Tag> tags) {
+        List<String> volumeIds = ec2Service.instanceVolumeAttachments(region, instanceId).stream()
+                .map(VolumeAttachment::getVolumeId).toList();
+        if (!volumeIds.isEmpty()) {
+            ec2Service.createTags(region, volumeIds, tags);
+        }
     }
 
     private static List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings(
@@ -784,6 +816,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             }
             ec2Service.modifyInstanceMetadataOptions(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(), restored);
         }
+        JsonNode termination = prior.path("disableApiTermination");
+        if (termination.isBoolean()) {
+            ec2Service.modifyInstanceAttribute(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(),
+                    "disableApiTermination", String.valueOf(JsonNodes.asBoolean(termination, false)));
+        }
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(DECLARED_PREFIX));
         prior.path("declarations").properties().iterator()
                 .forEachRemaining(e -> resource.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));
@@ -809,11 +846,13 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * What {@link #restoreInPlaceUpdate} needs, as a JSON object: {@code options} is the instance's
      * MetadataOptions before the update, or null when the update left them as they were, and
      * {@code profile} holds the instance profile ARN before the update, null for none, only when the
-     * update changed it.
+     * update changed it, and {@code disableApiTermination} the attribute before the update, only when
+     * the update changed it.
      */
     private static String priorInPlaceUpdate(String region, LaunchTemplateData.MetadataOptions options,
                                              boolean profileChanged, String profileBefore,
-                                             Map<String, String> attributesBefore, boolean otherChanges) {
+                                             Map<String, String> attributesBefore, boolean otherChanges,
+                                             Boolean terminationBefore) {
         ObjectNode saved = MAPPER.createObjectNode();
         saved.put("region", region);
         if (options != null) {
@@ -826,6 +865,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         if (profileChanged) {
             saved.putObject("profile").put("arn", profileBefore);
+        }
+        if (terminationBefore != null) {
+            saved.put("disableApiTermination", terminationBefore);
         }
         ObjectNode declared = saved.putObject("declarations");
         attributesBefore.forEach((key, value) -> {
@@ -874,8 +916,13 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         // Tolerate an instance already terminated out of band, so DeleteStack does not fail on it.
+        // An instance with termination protection set is refused, as on AWS: the stack update that
+        // clears DisableApiTermination comes first.
         CfnDeletes.safeDelete("EC2 instance", physicalId,
-                () -> ec2Service.terminateInstances(region, List.of(physicalId)),
+                () -> {
+                    ec2Service.requireTerminationAllowed(region, List.of(physicalId));
+                    ec2Service.terminateInstances(region, List.of(physicalId));
+                },
                 "InvalidInstanceID.NotFound");
         awaitTerminated(region, physicalId);
     }
