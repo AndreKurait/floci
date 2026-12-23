@@ -73,6 +73,9 @@
     "AWS::Glue::Trigger": "AWS::Glue::Trigger",
     "AWS::Glue::UserDefinedFunction": "AWS::Glue::UserDefinedFunction",
     "AWS::Glue::Workflow": "AWS::Glue::Workflow",
+    "AWS::GuardDuty::Detector": "AWS::GuardDuty::Detector",
+    "AWS::GuardDuty::Member": "AWS::GuardDuty::Member",
+    "AWS::GuardDuty::PublishingDestination": "AWS::GuardDuty::PublishingDestination",
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
@@ -8877,6 +8880,201 @@
         "Name": "String",
         "MaxConcurrentRuns": "Integer"
       }
+    },
+    "AWS::GuardDuty::Detector": {
+      "type": "structure",
+      "members": {
+        "FindingPublishingFrequency": "String",
+        "Enable": "Boolean",
+        "DataSources": "AWS::GuardDuty::Detector/CFNDataSourceConfigurations",
+        "Features": "AWS::GuardDuty::Detector.Features",
+        "Id": "String",
+        "Tags": "AWS::GuardDuty::Detector.Tags"
+      },
+      "required": [
+        "Enable"
+      ]
+    },
+    "AWS::GuardDuty::Detector.Features": {
+      "type": "list",
+      "member": "AWS::GuardDuty::Detector/CFNFeatureConfiguration"
+    },
+    "AWS::GuardDuty::Detector.Tags": {
+      "type": "list",
+      "member": "AWS::GuardDuty::Detector/TagItem"
+    },
+    "AWS::GuardDuty::Detector/CFNDataSourceConfigurations": {
+      "type": "structure",
+      "members": {
+        "S3Logs": "AWS::GuardDuty::Detector/CFNS3LogsConfiguration",
+        "Kubernetes": "AWS::GuardDuty::Detector/CFNKubernetesConfiguration",
+        "MalwareProtection": "AWS::GuardDuty::Detector/CFNMalwareProtectionConfiguration"
+      }
+    },
+    "AWS::GuardDuty::Detector/CFNFeatureAdditionalConfiguration": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::GuardDuty::Detector/CFNFeatureAdditionalConfiguration.Name",
+        "Status": "AWS::GuardDuty::Detector/CFNFeatureAdditionalConfiguration.Status"
+      }
+    },
+    "AWS::GuardDuty::Detector/CFNFeatureAdditionalConfiguration.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::GuardDuty::Detector/CFNFeatureAdditionalConfiguration.Status": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::GuardDuty::Detector/CFNFeatureConfiguration": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::GuardDuty::Detector/CFNFeatureConfiguration.Name",
+        "Status": "String",
+        "AdditionalConfiguration": "AWS::GuardDuty::Detector/CFNFeatureConfiguration.AdditionalConfiguration"
+      },
+      "required": [
+        "Name",
+        "Status"
+      ]
+    },
+    "AWS::GuardDuty::Detector/CFNFeatureConfiguration.AdditionalConfiguration": {
+      "type": "list",
+      "member": "AWS::GuardDuty::Detector/CFNFeatureAdditionalConfiguration"
+    },
+    "AWS::GuardDuty::Detector/CFNFeatureConfiguration.Name": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "AWS::GuardDuty::Detector/CFNKubernetesAuditLogsConfiguration": {
+      "type": "structure",
+      "members": {
+        "Enable": "Boolean"
+      },
+      "required": [
+        "Enable"
+      ]
+    },
+    "AWS::GuardDuty::Detector/CFNKubernetesConfiguration": {
+      "type": "structure",
+      "members": {
+        "AuditLogs": "AWS::GuardDuty::Detector/CFNKubernetesAuditLogsConfiguration"
+      },
+      "required": [
+        "AuditLogs"
+      ]
+    },
+    "AWS::GuardDuty::Detector/CFNMalwareProtectionConfiguration": {
+      "type": "structure",
+      "members": {
+        "ScanEc2InstanceWithFindings": "AWS::GuardDuty::Detector/CFNScanEc2InstanceWithFindingsConfiguration"
+      }
+    },
+    "AWS::GuardDuty::Detector/CFNS3LogsConfiguration": {
+      "type": "structure",
+      "members": {
+        "Enable": "Boolean"
+      },
+      "required": [
+        "Enable"
+      ]
+    },
+    "AWS::GuardDuty::Detector/CFNScanEc2InstanceWithFindingsConfiguration": {
+      "type": "structure",
+      "members": {
+        "EbsVolumes": "Boolean"
+      }
+    },
+    "AWS::GuardDuty::Detector/TagItem": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::GuardDuty::Detector/TagItem.Key",
+        "Value": "AWS::GuardDuty::Detector/TagItem.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::GuardDuty::Detector/TagItem.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::GuardDuty::Detector/TagItem.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::GuardDuty::Member": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "MemberId": "String",
+        "Email": "String",
+        "Message": "String",
+        "DisableEmailNotification": "Boolean",
+        "DetectorId": "String"
+      },
+      "required": [
+        "Email"
+      ]
+    },
+    "AWS::GuardDuty::PublishingDestination": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "DetectorId": "AWS::GuardDuty::PublishingDestination.DetectorId",
+        "DestinationType": "String",
+        "DestinationProperties": "AWS::GuardDuty::PublishingDestination/CFNDestinationProperties",
+        "Status": "String",
+        "PublishingFailureStartTimestamp": "String",
+        "Tags": "AWS::GuardDuty::PublishingDestination.Tags"
+      },
+      "required": [
+        "DetectorId",
+        "DestinationType",
+        "DestinationProperties"
+      ]
+    },
+    "AWS::GuardDuty::PublishingDestination.DetectorId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::PublishingDestination.Tags": {
+      "type": "list",
+      "member": "AWS::GuardDuty::PublishingDestination/TagItem"
+    },
+    "AWS::GuardDuty::PublishingDestination/CFNDestinationProperties": {
+      "type": "structure",
+      "members": {
+        "DestinationArn": "String",
+        "KmsKeyArn": "String"
+      }
+    },
+    "AWS::GuardDuty::PublishingDestination/TagItem": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::GuardDuty::PublishingDestination/TagItem.Key",
+        "Value": "AWS::GuardDuty::PublishingDestination/TagItem.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::GuardDuty::PublishingDestination/TagItem.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::GuardDuty::PublishingDestination/TagItem.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::Lambda::Function": {
       "type": "structure",

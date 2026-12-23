@@ -1101,6 +1101,12 @@
     "a": {"ReportPlanDescription": "one", "ReportDeliveryChannel": {"S3BucketName": "@{BucketA}", "S3KeyPrefix": "one", "Formats": ["JSON"]}, "ReportSetting": {"ReportTemplate": "BACKUP_JOB_REPORT", "Regions": ["us-east-1"]}, "ReportPlanTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"ReportPlanDescription": "two", "ReportDeliveryChannel": {"S3BucketName": "@{BucketB}"}, "ReportSetting": {"ReportTemplate": "BACKUP_JOB_REPORT", "Accounts": ["000000000000"]}, "ReportPlanTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "PublishingDestination": {
+    "type": "AWS::GuardDuty::PublishingDestination",
+    "fixed": {"DetectorId": "@{Detector}", "DestinationType": "S3"},
+    "a": {"DestinationProperties": {"DestinationArn": "arn:aws:s3:::@{BucketA}", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/one"}},
+    "b": {"DestinationProperties": {"DestinationArn": "arn:aws:s3:::@{BucketB}", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/two"}}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

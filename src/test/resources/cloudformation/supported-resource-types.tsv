@@ -237,7 +237,10 @@ AWS::Glue::Table	GlueTableCfnProvisioner
 AWS::Glue::Trigger	GlueDefinitionCfnProvisioner
 AWS::Glue::UserDefinedFunction	GlueCatalogCfnProvisioner
 AWS::Glue::Workflow	GlueDefinitionCfnProvisioner
+AWS::GuardDuty::Detector	GuardDutyDetectorCfnProvisioner
 AWS::GuardDuty::MalwareProtectionPlan	GuardDutyMalwareProtectionPlanCfnProvisioner
+AWS::GuardDuty::Member	GuardDutyDetectorCfnProvisioner
+AWS::GuardDuty::PublishingDestination	GuardDutyDetectorCfnProvisioner
 AWS::IAM::AccessKey	IamAccessKeyCfnProvisioner
 AWS::IAM::Group	IamGroupCfnProvisioner
 AWS::IAM::GroupPolicy	IamInlinePolicyCfnProvisioner

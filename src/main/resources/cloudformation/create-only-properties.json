@@ -1138,7 +1138,15 @@
   "AWS::Glue::Workflow": [
     "Name"
   ],
+  "AWS::GuardDuty::Detector": [],
   "AWS::GuardDuty::MalwareProtectionPlan": [],
+  "AWS::GuardDuty::Member": [
+    "DetectorId",
+    "MemberId"
+  ],
+  "AWS::GuardDuty::PublishingDestination": [
+    "DetectorId"
+  ],
   "AWS::IAM::AccessKey": [
     "UserName",
     "Serial"

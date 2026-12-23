@@ -119,5 +119,9 @@ aws guardduty delete-detector --detector-id "$DETECTOR_ID"
 - No findings are generated: detection, malware scans, and the findings APIs
   (`ListFindings`, `GetFindings`, filters, and publishing destinations) are not implemented.
 - Member creation and listing are implemented. Invitation, IP-set, threat-intel, and coverage APIs are not implemented.
+- A stack makes `AWS::GuardDuty::Detector`, `Member` and `PublishingDestination` besides `MalwareProtectionPlan`. An
+  account has one detector in a Region, so a second one fails the stack. A detector's `DataSources` turn on the
+  features that [replaced them](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty-feature-object-api-changes-march2023.html).
+  A member with the `Status` `Invited` stays invited: no invitation is sent, and nothing can accept it.
 - The deprecated `dataSources` request/response structures are not modeled; the Terraform
   provider treats their absence as "not configured".

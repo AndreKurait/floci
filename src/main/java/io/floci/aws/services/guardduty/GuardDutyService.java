@@ -247,6 +247,16 @@ public class GuardDutyService implements StoredResourceArns {
         detectorStore.put(key, detector);
     }
 
+    /** Puts back the settings {@code earlier} had. An update can add a feature, but not take one away again. */
+    public synchronized void restoreSettings(String region, Detector earlier) {
+        Detector detector = getDetector(region, earlier.getId());
+        detector.setStatus(earlier.getStatus());
+        detector.setFindingPublishingFrequency(earlier.getFindingPublishingFrequency());
+        detector.setFeatures(earlier.getFeatures());
+        detector.setUpdatedAt(isoTimestamp());
+        detectorStore.put(storageKey(region, detector.getId()), detector);
+    }
+
     /**
      * The role "is automatically created when you enable GuardDuty for the first time or enable
      * GuardDuty in a supported Region where you previously didn't have it enabled", so it comes with
@@ -370,7 +380,7 @@ public class GuardDutyService implements StoredResourceArns {
             if (!validMemberEmail(email)) {
                 throw badRequest("email must be a valid GuardDuty member email address.");
             }
-            String key = region + "::" + detectorId + "::" + accountId;
+            String key = memberKey(region, detectorId, accountId);
             MemberAccount existing = memberStore.get(key).orElse(null);
             writes.add(new MemberWrite(key, new MemberAccount(
                     accountId,
@@ -384,6 +394,23 @@ public class GuardDutyService implements StoredResourceArns {
         for (MemberWrite write : writes) {
             memberStore.put(write.key(), write.member());
         }
+    }
+
+    public Optional<MemberAccount> findMember(String region, String detectorId, String accountId) {
+        return memberStore.get(memberKey(region, detectorId, accountId));
+    }
+
+    /** Stores {@code member} as it is, for a stack that invites a member or puts back an earlier one. */
+    public synchronized void putMember(String region, MemberAccount member) {
+        memberStore.put(memberKey(region, member.detectorId(), member.accountId()), member);
+    }
+
+    public synchronized void deleteMember(String region, String detectorId, String accountId) {
+        memberStore.delete(memberKey(region, detectorId, accountId));
+    }
+
+    private static String memberKey(String region, String detectorId, String accountId) {
+        return region + "::" + detectorId + "::" + accountId;
     }
 
     public Page<MemberAccount> listMembers(String region, String detectorId, String maxResults,

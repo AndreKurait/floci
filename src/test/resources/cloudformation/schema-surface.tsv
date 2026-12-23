@@ -236,7 +236,10 @@ AWS::Glue::Table		CatalogId,DatabaseName,Name,OpenTableFormatInput,TableInput	ia
 AWS::Glue::Trigger		Actions,Description,EventBatchingCondition,Name,Predicate,Schedule,StartOnCreation,Tags,Type,WorkflowName
 AWS::Glue::UserDefinedFunction	Arn	ArtifactLocation,ClassName,DatabaseName,FunctionName,FunctionType,GovernanceMode,OwnerName,OwnerType,ResourceUris
 AWS::Glue::Workflow		DefaultRunProperties,Description,MaxConcurrentRuns,Name,Tags
+AWS::GuardDuty::Detector	Id	DataSources,Enable,Features,FindingPublishingFrequency,Tags
 AWS::GuardDuty::MalwareProtectionPlan	Arn,CreatedAt,MalwareProtectionPlanId,Status,StatusReasons	Actions,ProtectedResource,Role,Tags	iam:PassRole
+AWS::GuardDuty::Member		DetectorId,DisableEmailNotification,Email,MemberId,Message,Status
+AWS::GuardDuty::PublishingDestination	Id,PublishingFailureStartTimestamp,Status	DestinationProperties,DestinationType,DetectorId,Tags
 AWS::IAM::AccessKey	Id,SecretAccessKey	Serial,Status,UserName
 AWS::IAM::Group	Arn	GroupName,ManagedPolicyArns,Path,Policies
 AWS::IAM::GroupPolicy		GroupName,PolicyDocument,PolicyName

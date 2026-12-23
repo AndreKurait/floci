@@ -269,8 +269,8 @@ public class CloudControlService {
     /** Types identified by several of their own properties, which the desired state already names. */
     private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of("AWS::Athena::PreparedStatement",
             "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization", "AWS::Glue::Partition",
-            "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::Logs::AccountPolicy",
-            "AWS::S3Tables::Namespace");
+            "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Member",
+            "AWS::Logs::AccountPolicy", "AWS::S3Tables::Namespace");
 
     private static String createdKey(String accountId, String region, String typeName, String identifier) {
         return accountId + "|" + region + "|" + typeName + "|" + identifier;
@@ -636,6 +636,10 @@ public class CloudControlService {
         if ("AWS::Glue::Connection".equals(typeName) && desiredState != null
                 && desiredState.path("CatalogId").isString()) {
             return JsonNodes.asText(desiredState.path("CatalogId")) + "|" + physicalId;
+        }
+        if (("AWS::GuardDuty::Member".equals(typeName) || "AWS::GuardDuty::PublishingDestination".equals(typeName))
+                && desiredState != null && desiredState.path("DetectorId").isString()) {
+            return JsonNodes.asText(desiredState.path("DetectorId")) + "|" + physicalId;
         }
         if (("AWS::VerifiedPermissions::Policy".equals(typeName)
                 || "AWS::VerifiedPermissions::IdentitySource".equals(typeName)) && desiredState != null

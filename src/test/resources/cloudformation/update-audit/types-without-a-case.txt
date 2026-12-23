@@ -117,7 +117,9 @@ AWS::EventsV2::Subscriber
 AWS::Glue::DataCatalogEncryptionSettings
 AWS::Glue::SchemaVersion
 AWS::Glue::SchemaVersionMetadata
+AWS::GuardDuty::Detector
 AWS::GuardDuty::MalwareProtectionPlan
+AWS::GuardDuty::Member
 AWS::IAM::AccessKey
 AWS::IAM::ServerCertificate
 AWS::IoT::Authorizer

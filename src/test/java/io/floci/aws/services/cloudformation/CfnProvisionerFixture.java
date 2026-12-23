@@ -140,6 +140,7 @@ import io.floci.aws.services.cloudformation.provisioners.GlueCatalogCfnProvision
 import io.floci.aws.services.cloudformation.provisioners.GlueDefinitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueSchemaRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueTableCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GuardDutyDetectorCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyMalwareProtectionPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamAccessKeyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamGroupCfnProvisioner;
@@ -975,6 +976,8 @@ final class CfnProvisionerFixture {
             }
             if (guardDutyService != null) {
                 discovered.add(new GuardDutyMalwareProtectionPlanCfnProvisioner(guardDutyService));
+                discovered.add(new GuardDutyDetectorCfnProvisioner(guardDutyService,
+                        new RegionResolver("us-east-1", "000000000000")));
             }
             if (bedrockService != null) {
                 discovered.add(new BedrockCfnProvisioner(bedrockService));
