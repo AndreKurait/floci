@@ -920,4 +920,17 @@ public final class CfnRollback {
             tag.accept(desired);
         }
     }
+
+    /**
+     * As above, but asks for nothing {@code current} already has. For a service whose tag requests need a permission:
+     * undoing an update that was refused before it reached the tags must not need the right to change them.
+     */
+    static void reconcileTags(Map<String, String> current, Collection<String> managedKeys, Map<String, String> desired,
+                              Consumer<List<String>> untag, Consumer<Map<String, String>> tag) {
+        List<String> dropped = managedKeys.stream()
+                .filter(key -> current.containsKey(key) && !desired.containsKey(key)).toList();
+        Map<String, String> changed = new LinkedHashMap<>(desired);
+        changed.entrySet().removeAll(current.entrySet());
+        reconcileTags(dropped, changed, untag, tag);
+    }
 }

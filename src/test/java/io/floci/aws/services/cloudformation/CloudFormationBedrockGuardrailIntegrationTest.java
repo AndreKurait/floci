@@ -66,6 +66,23 @@ class CloudFormationBedrockGuardrailIntegrationTest extends CloudFormationEnforc
         assertTrue(bedrock.listGuardrails(request -> { }).guardrails().isEmpty());
     }
 
+    @Test
+    void aRefusedUpdateIsRolledBackAndChangesNothing() {
+        deploy("CreateStack", root, template("one", "stage"), "CREATE_COMPLETE");
+        String arn = CfnRequests.output(CfnRequests.describe(stack, root.get("Authorization")), "Guardrail");
+
+        deploy("UpdateStack", caller(STACKS_ONLY), template("two", "stage"), "UPDATE_ROLLBACK_COMPLETE");
+        assertHolds(arn);
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("bedrock:UpdateGuardrail")), template("two", "team"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertHolds(arn);
+    }
+
+    private void assertHolds(String arn) {
+        assertEquals("one", bedrock.getGuardrail(request -> request.guardrailIdentifier(arn)).blockedInputMessaging());
+        assertEquals("stage", bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags().getFirst().key());
+    }
+
     private String template(String message, String tag) {
         return """
                 {"Resources":{

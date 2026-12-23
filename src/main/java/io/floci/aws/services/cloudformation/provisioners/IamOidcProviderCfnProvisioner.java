@@ -130,7 +130,8 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
 
     /** Gives the provider these settings and tags; of its other tags the ones of {@code managedTags} go. */
     private void settle(String arn, Settings desired, Collection<String> managedTags, Map<String, String> tags) {
-        Settings held = Settings.of(iam.getOidcProvider(arn));
+        OpenIDConnectProvider provider = iam.getOidcProvider(arn);
+        Settings held = Settings.of(provider);
         desired.clientIds().stream().filter(id -> !held.clientIds().contains(id))
                 .forEach(id -> iam.addOidcClientId(arn, id));
         held.clientIds().stream().filter(id -> !desired.clientIds().contains(id))
@@ -149,7 +150,7 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
         if (desired.instanceArn() != null && !desired.instanceArn().equals(held.instanceArn())) {
             iam.updateOidcIdentityCenterInstance(arn, desired.instanceArn());
         }
-        CfnRollback.reconcileTags(managedTags, tags, keys -> iam.untagOidcProvider(arn, keys),
+        CfnRollback.reconcileTags(provider.getTags(), managedTags, tags, keys -> iam.untagOidcProvider(arn, keys),
                 changed -> iam.tagOidcProvider(arn, changed));
     }
 

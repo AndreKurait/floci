@@ -134,6 +134,18 @@ class CloudFormationPermissionSetIntegrationTest extends CloudFormationEnforceme
         assertEquals(Map.of("stage", "old", "dropped", "x"), tags(permissionSet()));
     }
 
+    @Test
+    void anUpdateRefusedAtTheTagsIsUndoneWithoutTheRightToTag() {
+        deploy("CreateStack", root, template(BEFORE), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("sso:UpdatePermissionSet", "sso:ProvisionPermissionSet")),
+                template(BEFORE.replace("\"one\"", "\"two\"").replace("\"old\"", "\"new\"")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        describe(permissionSet()).body("PermissionSet.Description", equalTo("one"));
+        assertEquals(Map.of("stage", "old", "dropped", "x"), tags(permissionSet()));
+    }
+
     /** The boundary is not there in the account, so its role can't get it. */
     @Test
     void anUpdateThatCanNotBeProvisionedChangesNothing() {

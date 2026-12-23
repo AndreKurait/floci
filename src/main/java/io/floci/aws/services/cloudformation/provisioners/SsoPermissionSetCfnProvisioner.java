@@ -188,7 +188,7 @@ public class SsoPermissionSetCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void reconcileTags(Target target, Collection<String> managed, Map<String, String> desired) {
-        CfnRollback.reconcileTags(managed, desired, keys -> {
+        CfnRollback.reconcileTags(sso.storedTags(target.arn()), managed, desired, keys -> {
             ObjectNode request = target.tagging();
             keys.forEach(request.putArray("TagKeys")::add);
             send("UntagResource", request, target, sso::untagResource);
