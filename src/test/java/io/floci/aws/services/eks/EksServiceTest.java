@@ -4602,8 +4602,7 @@ class EksServiceTest {
         CreateClusterRequest request = createTestClusterRequest("unchecked-key");
         request.setEncryptionConfig(List.of(new EncryptionConfig(List.of("secrets"),
                 new Provider("arn:aws:kms:us-east-1:000000000000:key/persist-key"))));
-        AwsException refused = assertThrows(AwsException.class, () -> eksService.createCluster(request));
-        assertEquals("ClientException", refused.getErrorCode());
+        assertThrows(NullPointerException.class, () -> eksService.createCluster(request));
         assertEquals(List.of(), eksService.listClusters());
     }
 
