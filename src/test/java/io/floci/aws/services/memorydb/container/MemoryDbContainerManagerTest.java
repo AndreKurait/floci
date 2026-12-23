@@ -8,6 +8,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.memorydb.model.Cluster;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
@@ -290,6 +291,100 @@ class MemoryDbContainerManagerTest {
             verify(lifecycle).stopAndRemoveStrict("earlier-id", null, 5, true);
             verify(lifecycle).stopAndRemoveStrict("container-id", poller, 5, true);
         }
+    }
+
+    // Catches: a cluster taken for removed while its container or its volume is still there.
+    @Test
+    void removingAClusterThrowsWhileItsContainerOrVolumeStays() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            CompletableFuture<Void> responder = startPongResponder(serverSocket, 1);
+            ContainerLifecycleManager lifecycle = lifecycleAnswering(serverSocket);
+            MemoryDbContainerManager manager = removingVolumes(lifecycle);
+            manager.start(IDENTITY, "valkey/valkey:8", null, "000000000000", "us-east-1", "cluster1");
+            responder.get(5, TimeUnit.SECONDS);
+            Mockito.clearInvocations(lifecycle);
+            doThrow(new IllegalStateException("daemon busy")).doNothing()
+                    .when(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(5), eq(true));
+            doThrow(new IllegalStateException("volume in use")).doNothing()
+                    .when(lifecycle).removeOwnedVolumeStrict("floci-aws-memorydb-vol-1");
+            Cluster cluster = cluster("container-id");
+
+            assertThrows(IllegalStateException.class, () -> remove(manager, cluster));
+            verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
+            assertThrows(IllegalStateException.class, () -> remove(manager, cluster));
+            remove(manager, cluster);
+
+            verify(lifecycle, times(2)).removeOwnedVolumeStrict("floci-aws-memorydb-vol-1");
+            verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-memorydb-cluster1"), eq(true), any());
+        }
+    }
+
+    // Catches: a container of this process given up for want of Docker, or a reset that fails for one that is not.
+    @Test
+    void aResetGivesUpOnlyWhatThisProcessDoesNotRunAndRemovesTheRest() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            CompletableFuture<Void> responder = startPongResponder(serverSocket, 1);
+            ContainerLifecycleManager lifecycle = lifecycleAnswering(serverSocket);
+            MemoryDbContainerManager manager = removingVolumes(lifecycle);
+            manager.start(IDENTITY, "valkey/valkey:8", null, "000000000000", "us-east-1", "cluster1");
+            responder.get(5, TimeUnit.SECONDS);
+            when(lifecycle.givesUpForReset(anyString(), eq(false))).thenReturn(true);
+            doThrow(new IllegalStateException("daemon busy")).doNothing()
+                    .when(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(5), eq(true));
+
+            manager.removeClusterForReset("000000000000-us-east-1-earlier", "000000000000", "us-east-1",
+                    cluster("of-an-earlier-run"));
+            verify(lifecycle, never()).stopAndRemoveStrict(anyString(), any(), anyInt(), anyBoolean());
+            verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
+
+            assertThrows(IllegalStateException.class, () -> manager.removeClusterForReset(IDENTITY, "000000000000",
+                    "us-east-1", cluster("container-id")));
+            manager.removeContainersForReset();
+            manager.removeContainersForReset();
+            verify(lifecycle, times(2)).stopAndRemoveStrict(eq("container-id"), any(), eq(5), eq(true));
+        }
+    }
+
+    // Catches: a purge that never finishes for a cluster made without a container where there is no Docker.
+    @Test
+    void aClusterMadeWithoutDockerAsksNothingOfItWhenRemoved() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        MemoryDbContainerManager manager = removingVolumes(lifecycle);
+
+        remove(manager, cluster(null));
+        verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
+
+        when(lifecycle.isDockerReachable()).thenReturn(true);
+        remove(manager, cluster(null));
+        verify(lifecycle).removeOwnedVolumeStrict("floci-aws-memorydb-vol-1");
+    }
+
+    private static final String IDENTITY = "000000000000-us-east-1-cluster1";
+
+    private static void remove(MemoryDbContainerManager manager, Cluster cluster) {
+        manager.removeCluster(IDENTITY, "000000000000", "us-east-1", cluster);
+    }
+
+    private static Cluster cluster(String containerId) {
+        Cluster cluster = new Cluster();
+        cluster.setName("cluster1");
+        cluster.setContainerId(containerId);
+        cluster.setVolumeId("vol-1");
+        return cluster;
+    }
+
+    /** A manager whose storage policy removes a cluster's volume with it. */
+    private static MemoryDbContainerManager removingVolumes(ContainerLifecycleManager lifecycle) {
+        EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.storage().hostPersistentPath()).thenReturn(null);
+        when(config.storage().mode()).thenReturn("memory");
+        when(config.services().memorydb().containerMemoryMb()).thenReturn(Optional.empty());
+        when(config.services().memorydb().containerCpuUnits()).thenReturn(Optional.empty());
+        return new MemoryDbContainerManager(containers(builder()), lifecycle, polling(mock(Closeable.class)),
+                mock(ContainerDetector.class), config, new RegionResolver("us-east-1", "000000000000"),
+                mock(BackendNetworks.class));
     }
 
     /** A log streamer whose engine-log poller for every container is {@code poller}. */

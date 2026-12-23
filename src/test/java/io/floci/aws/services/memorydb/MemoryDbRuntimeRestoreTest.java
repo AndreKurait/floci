@@ -3,6 +3,7 @@ package io.floci.aws.services.memorydb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
@@ -15,11 +16,14 @@ import io.floci.aws.services.memorydb.model.ClusterStatus;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
+import io.floci.aws.testing.StateResets;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.InOrder;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -509,6 +513,134 @@ class MemoryDbRuntimeRestoreTest {
         service.restorePersistedRuntime().get(5, TimeUnit.SECONDS);
 
         verifyNoInteractions(containers, proxies);
+    }
+
+    // Catches: a reset that forgets the clusters and leaves their proxies, containers and ports behind.
+    @Test
+    void aResetRemovesEveryAccountsClustersBeforeTheWipe() {
+        startsContainers();
+        int port = service.createCluster(spec("own"), "us-east-1").getProxyPort();
+        persisted("111111111111", "eu-west-1", "other", 17401);
+
+        reset(() -> {
+            verify(proxies).stopProxy("000000000000-us-east-1-own");
+            verify(containers).removeClusterForReset(eq("000000000000-us-east-1-own"), eq(DEFAULT_ACCOUNT),
+                    eq("us-east-1"), named("own"));
+            verify(proxies).stopProxy("111111111111-eu-west-1-other");
+            verify(containers).removeClusterForReset(eq("111111111111-eu-west-1-other"), eq("111111111111"),
+                    eq("eu-west-1"), named("other"));
+            verify(containers).removeContainersForReset();
+            for (Executable change : List.<Executable>of(() -> service.createCluster(spec("late"), "us-east-1"),
+                    () -> service.deleteCluster("own", "us-east-1"))) {
+                assertEquals("ServiceUnavailable", assertThrows(AwsException.class, change).getErrorCode());
+            }
+        });
+
+        assertTrue(clusters.scanAllAccounts().isEmpty());
+        assertEquals(port, service.createCluster(spec("next"), "us-east-1").getProxyPort());
+    }
+
+    // Catches: a cluster forgotten, or its port handed on, although its container or its volume is still there.
+    @Test
+    void aClusterThatCannotBeRemovedFailsTheResetAndStaysForTheNextOne() {
+        startsContainers();
+        int port = service.createCluster(spec("stuck"), "us-east-1").getProxyPort();
+        service.createCluster(spec("gone"), "us-east-1");
+        doThrow(new IllegalStateException("volume in use")).doNothing()
+                .when(containers).removeClusterForReset(any(), any(), any(), named("stuck"));
+
+        assertThrows(IllegalStateException.class, () -> reset(() -> fail("the storage is kept")));
+
+        assertEquals(List.of("stuck"), clusters.scanAllAccounts().stream().map(Cluster::getName).toList());
+        assertNotEquals(port, service.createCluster(spec("new"), "us-east-1").getProxyPort());
+        reset(() -> { });
+        verify(containers, times(1)).removeClusterForReset(any(), any(), any(), named("gone"));
+        verify(containers, times(2)).removeClusterForReset(any(), any(), any(), named("stuck"));
+        assertTrue(clusters.scanAllAccounts().isEmpty());
+    }
+
+    // Catches: a cluster the restore brings up after the reset has looked for what there is to remove.
+    @Test
+    void aResetIsRefusedWhileClustersAreStillRestored() throws Exception {
+        service.gate = new ResetGate("MemoryDB", Duration.ofMillis(50));
+        persisted(DEFAULT_ACCOUNT, "us-east-1", "first", 17400);
+        persisted("111111111111", "eu-west-1", "second", 17401);
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(containers.tryStart(anyString(), anyString(), any(), anyString(), anyString(), anyString()))
+                .thenAnswer(inv -> {
+                    starting.countDown();
+                    assertTrue(release.await(10, TimeUnit.SECONDS));
+                    return new MemoryDbContainerHandle("started", inv.getArgument(0), "localhost", 6379);
+                });
+        CompletableFuture<Void> restore = service.restorePersistedRuntime();
+        assertTrue(starting.await(10, TimeUnit.SECONDS));
+
+        assertEquals("ServiceUnavailable", assertThrows(AwsException.class,
+                () -> reset(() -> fail("the storage is kept"))).getErrorCode());
+        verify(containers, never()).removeClusterForReset(any(), any(), any(), any());
+        release.countDown();
+        restore.get(10, TimeUnit.SECONDS);
+        reset(() -> { });
+
+        verify(containers, times(2)).removeClusterForReset(any(), any(), any(), any());
+        assertTrue(clusters.scanAllAccounts().isEmpty());
+    }
+
+    @Test
+    void aResetLooksForNoContainersOfMockClusters() {
+        when(config.services().memorydb().mock()).thenReturn(true);
+        service.createCluster(spec("own"), "us-east-1");
+
+        reset(() -> { });
+
+        verifyNoInteractions(containers, proxies);
+        assertTrue(clusters.scanAllAccounts().isEmpty());
+    }
+
+    // Catches: a purge that takes another account's clusters, or a create of the closed account that comes after it.
+    @Test
+    void aPurgeRemovesTheAccountsClustersAndRefusesNewOnesUntilAReset() {
+        startsContainers();
+        service.createCluster(spec("first"), "us-east-1");
+        service.createCluster(spec("second"), "us-east-1");
+        persisted("111111111111", "eu-west-1", "other", 17409);
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(containers).removeCluster(any(), any(), any(), named("first"));
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(DEFAULT_ACCOUNT));
+        assertEquals("first", service.getCluster("first", "us-east-1").getName());
+        service.purgeAccount(DEFAULT_ACCOUNT);
+
+        verify(containers, times(2)).removeCluster(any(), any(), any(), named("first"));
+        verify(containers, times(2)).removeCluster(any(), any(), any(), named("second"));
+        verify(containers, never()).removeCluster(any(), any(), any(), named("other"));
+        verify(proxies, never()).stopProxy("111111111111-eu-west-1-other");
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> service.createCluster(spec("late"), "us-east-1")).getErrorCode());
+        reset(() -> { });
+        assertEquals(ClusterStatus.AVAILABLE, service.createCluster(spec("late"), "us-east-1").getStatus());
+    }
+
+    private void startsContainers() {
+        when(containers.tryStart(anyString(), anyString(), any(), anyString(), anyString(), anyString()))
+                .thenAnswer(inv -> new MemoryDbContainerHandle("cid-of-" + inv.getArgument(0), inv.getArgument(0),
+                        "localhost", 6379));
+    }
+
+    private static Cluster named(String name) {
+        return argThat(cluster -> cluster != null && name.equals(cluster.getName()));
+    }
+
+    /** Resets the state, with {@code atTheWipe} run before the storage goes. */
+    private void reset(Runnable atTheWipe) {
+        StorageFactory factory = mock(StorageFactory.class);
+        doAnswer(wipe -> {
+            atTheWipe.run();
+            clusters.clear();
+            return null;
+        }).when(factory).clearAll();
+        StateResets.reset(factory, service);
     }
 
     private Cluster persisted(String account, String region, String name, int port) {

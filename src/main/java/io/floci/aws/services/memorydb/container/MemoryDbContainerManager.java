@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.elasticache.container.RespLineReader;
+import io.floci.aws.services.memorydb.model.Cluster;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -316,6 +317,39 @@ public class MemoryDbContainerManager implements ShutdownHook {
         }
         ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager,
                 containerName(accountId, region, logicalName), true);
+    }
+
+    /**
+     * Removes a stored cluster's container, and its volume as a delete does, or throws when one of them may still be
+     * there. The container is looked for under the cluster's name too: a restore that failed clears it from the
+     * record, and may have left one of an earlier run of Floci. A cluster with none on record where no Docker daemon
+     * answers was made without one, as {@link #tryStart} says.
+     */
+    public void removeCluster(String runtimeIdentity, String accountId, String region, Cluster cluster) {
+        MemoryDbContainerHandle active = activeContainers.get(runtimeIdentity);
+        if (active != null) {
+            stop(active);
+        } else if (cluster.getContainerId() != null) {
+            lifecycleManager.stopAndRemoveStrict(cluster.getContainerId(), null, 5, true);
+        } else if (!isDockerReachable()) {
+            return;
+        }
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager,
+                containerName(accountId, region, cluster.getName()), true);
+        removeStorage(runtimeIdentity, cluster.getVolumeId());
+    }
+
+    /** As {@link #removeCluster}, unless a reset gives up the container of an earlier run of Floci. */
+    public void removeClusterForReset(String runtimeIdentity, String accountId, String region, Cluster cluster) {
+        if (!lifecycleManager.givesUpForReset(containerName(accountId, region, cluster.getName()),
+                activeContainers.containsKey(runtimeIdentity))) {
+            removeCluster(runtimeIdentity, accountId, region, cluster);
+        }
+    }
+
+    /** Removes the containers this process still runs, for a reset, once those of the stored clusters are gone. */
+    public void removeContainersForReset() {
+        ContainerTeardowns.stopForReset(List.copyOf(activeContainers.values()), this::stop);
     }
 
     private String containerName(String accountId, String region, String logicalName) {

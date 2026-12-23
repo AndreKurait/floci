@@ -1,10 +1,13 @@
 package io.floci.aws.services.memorydb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
@@ -21,6 +24,7 @@ import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -55,7 +59,7 @@ import java.util.regex.Pattern;
  * stored, so they always exist for every account and map to the no-auth path.
  */
 @ApplicationScoped
-public class MemoryDbService {
+public class MemoryDbService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(MemoryDbService.class);
     private static final String DEFAULT_ENGINE = "redis";
@@ -83,6 +87,8 @@ public class MemoryDbService {
     private final Set<String> provisioningClusterNames = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> ownedProxyPorts = new ConcurrentHashMap<>();
     private final StripedLocks clusterLocks = new StripedLocks(256);
+    // What starts or removes a cluster's container is inside, so that a reset or a purge can wait for it.
+    ResetGate gate = new ResetGate("MemoryDB");
 
     /** The groups that tell the VPCs of the clusters, for their listeners too; set by CDI. */
     @Inject
@@ -122,6 +128,10 @@ public class MemoryDbService {
     // ──────────────────────────── Clusters ────────────────────────────
 
     public Cluster createCluster(Cluster spec, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> provisionCluster(spec, region));
+    }
+
+    private Cluster provisionCluster(Cluster spec, String region) {
         String name = spec.getName();
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameterValueException", "ClusterName is required.", 400);
@@ -230,6 +240,10 @@ public class MemoryDbService {
     }
 
     public Cluster deleteCluster(String name, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> removeCluster(name, region));
+    }
+
+    private Cluster removeCluster(String name, String region) {
         Cluster cluster = getCluster(name, region);
         String ownerKey = cluster.getAccountId() + "/" + key(region, name);
         boolean pendingBackend;
@@ -266,7 +280,8 @@ public class MemoryDbService {
         }
         List<RuntimeException> migrationFailures = new ArrayList<>();
         List<AccountEntry<Cluster>> persisted = migratePersistedClusters(migrationFailures);
-        List<AccountEntry<Cluster>> pending = new ArrayList<>();
+        // Each is let in at once, so that a reset waits for the clusters not reached yet too.
+        Map<AccountEntry<Cluster>, ResetGate.Pass> pending = new LinkedHashMap<>();
         RuntimeException reservationFailure = null;
         for (RuntimeException failure : migrationFailures) {
             if (reservationFailure == null) {
@@ -305,7 +320,7 @@ public class MemoryDbService {
                         cluster.setVolumeId(UUID.randomUUID().toString());
                     }
                     clusters.putAllAtomicallyForAccount(entry.accountId(), Map.of(entry.key(), cluster));
-                    pending.add(entry);
+                    pending.put(entry, gate.enter(entry.accountId()));
                 } catch (RuntimeException e) {
                     releaseOwnedProxyPort(ownerKey, cluster.getProxyPort());
                     provisioningClusterNames.remove(ownerKey);
@@ -330,9 +345,12 @@ public class MemoryDbService {
         RuntimeException initialFailure = reservationFailure;
         return CompletableFuture.runAsync(() -> {
             RuntimeException failure = initialFailure;
-            for (AccountEntry<Cluster> entry : pending) {
-                try {
-                    restoreCluster(entry);
+            for (Map.Entry<AccountEntry<Cluster>, ResetGate.Pass> restoring : pending.entrySet()) {
+                try (ResetGate.Pass pass = restoring.getValue()) {
+                    pass.call(() -> {
+                        restoreCluster(restoring.getKey());
+                        return null;
+                    });
                 } catch (RuntimeException e) {
                     if (failure == null) {
                         failure = e;
@@ -527,6 +545,72 @@ public class MemoryDbService {
         cluster.setContainerId(null);
         cluster.setContainerHost(null);
         cluster.setContainerPort(0);
+    }
+
+    // ──────────────────────────── Reset and account closing ────────────────────────────
+
+    @Override
+    public void checkReset() {
+        gate.close();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes every account's proxies and containers, and their volumes as a delete does, while the clusters still
+     * name them. A cluster whose container or volume stays is kept with its port and fails the reset, which can then
+     * run again.
+     */
+    @Override
+    public void beforeReset() {
+        if (config.services().memorydb().mock()) {
+            return;
+        }
+        ContainerTeardowns.stopForReset(clusters.scanAllAccountEntries(storedKey -> true), entry -> {
+            removeBackend(entry, containerManager::removeClusterForReset);
+            AccountAwareStorageBackend.deleteInRecordAccount(clusters, entry.accountId(), entry.key());
+        });
+        containerManager.removeContainersForReset();
+    }
+
+    @Override
+    public void clear() {
+        gate.openAccounts();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
+    }
+
+    /** Removes the proxies and containers of the account's clusters, and their volumes as a delete does. */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (config.services().memorydb().mock()) {
+            return;
+        }
+        gate.closeAccount(accountId);
+        AccountPurgeable.purgeEach(clusters.scanAllAccountEntries(storedKey -> true).stream()
+                .filter(entry -> accountId.equals(entry.accountId())).toList(),
+                entry -> removeBackend(entry, containerManager::removeCluster));
+    }
+
+    /** Stops a stored cluster's proxy, has {@code removal} remove its container and volume, and frees its port. */
+    private void removeBackend(AccountEntry<Cluster> entry, BackendRemoval removal) {
+        Cluster cluster = entry.value();
+        String region = restoredRegion(cluster);
+        String identity = identityName(entry.accountId(), region, cluster.getName());
+        proxyManager.stopProxy(identity);
+        removal.remove(identity, entry.accountId(), region, cluster);
+        releaseOwnedProxyPort(entry.accountId() + "/" + key(region, cluster.getName()), cluster.getProxyPort());
+    }
+
+    @FunctionalInterface
+    private interface BackendRemoval {
+        void remove(String identity, String accountId, String region, Cluster cluster);
     }
 
     // ──────────────────────────── Users ────────────────────────────
