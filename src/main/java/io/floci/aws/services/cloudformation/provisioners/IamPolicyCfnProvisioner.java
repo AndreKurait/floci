@@ -379,17 +379,17 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
                     (principal, document) -> iam.putRolePolicy(principal, name, document),
                     (principal, document) -> iam.putRolePolicyWithRollback(principal, name, document),
                     principal -> iam.deleteRolePolicyWithRollback(principal, name),
-                    principal -> iam.rolePolicyDocument(principal, name));
+                    principal -> iam.getRolePolicyDocument(principal, name));
             case "User" -> new InlinePolicyAccess(kind, name,
                     (principal, document) -> iam.putUserPolicy(principal, name, document),
                     (principal, document) -> iam.putUserPolicyWithRollback(principal, name, document),
                     principal -> iam.deleteUserPolicyWithRollback(principal, name),
-                    principal -> iam.userPolicyDocument(principal, name));
+                    principal -> iam.getUserPolicyDocument(principal, name));
             case "Group" -> new InlinePolicyAccess(kind, name,
                     (principal, document) -> iam.putGroupPolicy(principal, name, document),
                     (principal, document) -> iam.putGroupPolicyWithRollback(principal, name, document),
                     principal -> iam.deleteGroupPolicyWithRollback(principal, name),
-                    principal -> iam.groupPolicyDocument(principal, name));
+                    principal -> iam.getGroupPolicyDocument(principal, name));
             default -> throw new IllegalArgumentException(kind);
         };
     }

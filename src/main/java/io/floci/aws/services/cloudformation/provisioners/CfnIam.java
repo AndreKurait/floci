@@ -240,7 +240,7 @@ public class CfnIam {
      * reads it before it takes the policy off, to leave one that another resource of the stack wrote
      * ({@link CfnWrittenPolicy}). Asked whatever enforcement is on, since it reads for the resource's own sake.
      */
-    Optional<String> rolePolicyDocument(String roleName, String policyName) {
+    Optional<String> getRolePolicyDocument(String roleName, String policyName) {
         return held(() -> iam.getRolePolicy(roleName, policyName));
     }
 
@@ -405,8 +405,8 @@ public class CfnIam {
         return holds(() -> iam.getUser(userName), user -> document.equals(user.getInlinePolicies().get(policyName)));
     }
 
-    /** As {@link #rolePolicyDocument} for a user. */
-    Optional<String> userPolicyDocument(String userName, String policyName) {
+    /** As {@link #getRolePolicyDocument} for a user. */
+    Optional<String> getUserPolicyDocument(String userName, String policyName) {
         return held(() -> iam.getUserPolicy(userName, policyName));
     }
 
@@ -526,8 +526,8 @@ public class CfnIam {
                 group -> document.equals(group.getInlinePolicies().get(policyName)));
     }
 
-    /** As {@link #rolePolicyDocument} for a group. */
-    Optional<String> groupPolicyDocument(String groupName, String policyName) {
+    /** As {@link #getRolePolicyDocument} for a group. */
+    Optional<String> getGroupPolicyDocument(String groupName, String policyName) {
         return held(() -> iam.getGroupPolicy(groupName, policyName));
     }
 
