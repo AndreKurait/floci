@@ -47,6 +47,7 @@ services.ec2.Ec2TerminatedInstanceScheduler	no account state: a sweep over store
 services.ec2.Ec2VolumeBlockDeviceManager	no account state: Ec2Service deletes the files of an account's volumes
 services.ecr.EcrLifecycleScheduler	no account state: a sweep over stored records
 services.ecs.container.EcsCredentialsProxy	no account state: one forwarding container per Docker network
+services.efs.EfsAccessPointRecord	no account state: one volume for the access points of every account
 services.efs.EfsService	storage only
 services.elasticache.ElastiCacheServerlessService	storage only
 services.elasticbeanstalk.ElasticBeanstalkService	storage only
