@@ -972,6 +972,13 @@
     "a": {"MinSize": "0", "Recurrence": "0 7 * * *"},
     "b": {"MinSize": "1", "MaxSize": "3", "DesiredCapacity": "2", "Recurrence": "0 9 * * 1", "TimeZone": "Etc/GMT+9", "StartTime": "2031-06-01T00:00:00Z", "EndTime": "2032-06-01T00:00:00Z"}
   },
+  "GroupWarmPool": {
+    "type": "AWS::AutoScaling::WarmPool",
+    "extra": {"Own": {"Type": "AWS::AutoScaling::AutoScalingGroup", "Properties": {"MinSize": "0", "MaxSize": "3", "DesiredCapacity": "0", "AvailabilityZones": ["us-east-1a"], "LaunchConfigurationName": {"Ref": "Launch"}}}, "Launch": {"Type": "AWS::AutoScaling::LaunchConfiguration", "Properties": {"ImageId": "ami-12345678", "InstanceType": "t3.micro"}}},
+    "fixed": {"AutoScalingGroupName": {"Ref": "Own"}},
+    "a": {"MaxGroupPreparedCapacity": 3, "MinSize": 1, "PoolState": "Running", "InstanceReusePolicy": {"ReuseOnScaleIn": true}},
+    "b": {"MinSize": 2}
+  },
   "GroupStepPolicy": {
     "type": "AWS::AutoScaling::ScalingPolicy",
     "fixed": {"AutoScalingGroupName": "@{Group}", "PolicyType": "StepScaling"},

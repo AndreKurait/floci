@@ -40,6 +40,7 @@ import io.floci.aws.services.cloudformation.provisioners.AutoScalingGroupCfnProv
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingLifecycleHookCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingScalingPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingScheduledActionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AutoScalingWarmPoolCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BackupVaultCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BatchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProvisioner;
@@ -735,6 +736,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new AutoScalingLifecycleHookCfnProvisioner(autoScalingService));
                 discovered.add(new AutoScalingScalingPolicyCfnProvisioner(autoScalingService));
                 discovered.add(new AutoScalingScheduledActionCfnProvisioner(autoScalingService));
+                discovered.add(new AutoScalingWarmPoolCfnProvisioner(autoScalingService));
             }
             if (acmService != null) {
                 discovered.add(new AcmCfnProvisioner(acmService, route53Service));

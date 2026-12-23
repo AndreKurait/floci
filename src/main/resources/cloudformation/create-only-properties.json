@@ -201,6 +201,9 @@
   "AWS::AutoScaling::ScheduledAction": [
     "AutoScalingGroupName"
   ],
+  "AWS::AutoScaling::WarmPool": [
+    "AutoScalingGroupName"
+  ],
   "AWS::Backup::BackupVault": [
     "BackupVaultName",
     "EncryptionKeyArn"

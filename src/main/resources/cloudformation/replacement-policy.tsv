@@ -45,6 +45,7 @@ AWS::AutoScaling::LaunchConfiguration	own:Reusing a live configuration returns b
 AWS::AutoScaling::LifecycleHook	unchecked:not read yet
 AWS::AutoScaling::ScalingPolicy	unchecked:not read yet
 AWS::AutoScaling::ScheduledAction	engine
+AWS::AutoScaling::WarmPool	engine
 AWS::Backup::BackupVault	unchecked:not read yet
 AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.

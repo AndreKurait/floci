@@ -622,6 +622,7 @@ public class CloudControlService {
     private static String primaryIdentifierField(String typeName) {
         return switch (typeName) {
             case "AWS::EC2::TransitGatewayPeeringAttachment" -> "TransitGatewayAttachmentId";
+            case "AWS::AutoScaling::WarmPool" -> "AutoScalingGroupName";
             case "AWS::AutoScaling::ScheduledAction" -> "ScheduledActionName";
             case "AWS::EC2::VPC" -> "VpcId";
             case "AWS::EC2::Subnet" -> "SubnetId";
