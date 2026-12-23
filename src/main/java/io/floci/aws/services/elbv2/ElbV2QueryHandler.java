@@ -193,7 +193,7 @@ public class ElbV2QueryHandler {
 
     private Response handleDeleteLoadBalancer(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("LoadBalancerArn");
-        service.deleteLoadBalancer(region, arn);
+        service.startLoadBalancerDeletion(region, arn);
         return voidResponse("DeleteLoadBalancerResponse");
     }
 

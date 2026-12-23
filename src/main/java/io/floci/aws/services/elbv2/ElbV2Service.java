@@ -44,6 +44,7 @@ import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -62,6 +63,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -90,6 +92,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
     private static final List<String> PREFIX_FOR_IPV6_SOURCE_NAT_VALUES = List.of("on", "off");
     private static final String NETWORK = "network";
+    /** How often a load balancer that has left tries to give its network interfaces back, before Floci starts again. */
+    private static final int RELEASE_ATTEMPTS = 5;
 
     private final ElbV2VpcNetworkManager vpcNetworks;
 
@@ -170,12 +174,15 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private Map<String, Map<String, TargetGroup>> targetGroups = new ConcurrentHashMap<>();
     private Map<String, Map<String, Listener>> listeners = new ConcurrentHashMap<>();
     private Map<String, Map<String, Rule>> rules = new ConcurrentHashMap<>();
+    /** Load balancers that DeleteLoadBalancer has taken away and whose network interfaces are still to be released. */
+    private Map<String, Map<String, LoadBalancer>> leavingLoadBalancers = new ConcurrentHashMap<>();
 
     // The stores behind the maps above, which only see the current account; null without a StorageFactory
     private AccountAwareStorageBackend<Map<String, LoadBalancer>> loadBalancerStore;
     private AccountAwareStorageBackend<Map<String, TargetGroup>> targetGroupStore;
     private AccountAwareStorageBackend<Map<String, Listener>> listenerStore;
     private AccountAwareStorageBackend<Map<String, Rule>> ruleStore;
+    private AccountAwareStorageBackend<Map<String, LoadBalancer>> leavingLoadBalancerStore;
     private AccountAwareStorageBackend<Map<String, String>> tagStore;
 
     // indexes
@@ -279,6 +286,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         this.ruleStore = storageFactory.create("elbv2", "elbv2-rules.json",
                 new TypeReference<Map<String, Map<String, Rule>>>() {});
         this.rules = new StorageBackedMap<>(ruleStore);
+        this.leavingLoadBalancerStore = storageFactory.create("elbv2", "elbv2-leaving-load-balancers.json",
+                new TypeReference<Map<String, Map<String, LoadBalancer>>>() {});
+        this.leavingLoadBalancers = new StorageBackedMap<>(leavingLoadBalancerStore);
         this.tagStore = storageFactory.create("elbv2", "elbv2-tags.json",
                 new TypeReference<Map<String, Map<String, String>>>() {});
         this.tags = new StorageBackedMap<>(tagStore);
@@ -286,6 +296,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         normalizeStoredRegions(targetGroups, targetGroupStore);
         normalizeStoredRegions(listeners, listenerStore);
         normalizeStoredRegions(rules, ruleStore);
+        normalizeStoredRegions(leavingLoadBalancers, leavingLoadBalancerStore);
         normalizeRegionMaps(tags);
         rebuildIndexes();
     }
@@ -407,6 +418,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         refreshCanonicalHostedZones();
         if (vpcNetworks != null) {
+            for (StoredRegion<LoadBalancer> stored : storedRegions(leavingLoadBalancers, leavingLoadBalancerStore)) {
+                stored.resources().values().forEach(balancer ->
+                        releaseInBackground(stored.accountId(), stored.region(), balancer));
+            }
             for (StoredRegion<LoadBalancer> stored : storedRegions(loadBalancers, loadBalancerStore)) {
                 Runnable persist = () -> persistStoredLoadBalancers(stored);
                 for (LoadBalancer balancer : stored.resources().values()) {
@@ -861,7 +876,72 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return result;
     }
 
+    /** Deletes the load balancer with its listeners and its network interfaces. When that fails, it stays for another attempt. */
     public void deleteLoadBalancer(String region, String arn) {
+        removeLoadBalancer(region, arn, lb -> {
+            if (vpcNetworks != null) {
+                vpcNetworks.release(lb, () -> persistRegion(loadBalancers, region));
+            }
+        });
+    }
+
+    /**
+     * {@link #deleteLoadBalancer} for DeleteLoadBalancer, which doesn't wait for the network. The load balancer and its
+     * listeners are gone when this returns. Its network interfaces go afterwards, as those that an AWS service made do
+     * once their resource is deleted, and until then they keep their subnets and security groups in use.
+     */
+    void startLoadBalancerDeletion(String region, String arn) {
+        List<LoadBalancer> leaving = new ArrayList<>();
+        removeLoadBalancer(region, arn, lb -> {
+            if (vpcNetworks == null) {
+                return;
+            }
+            if (lb.getBackendNetworkInterfaceIds().isEmpty()) {
+                vpcNetworks.release(lb, () -> { });
+                return;
+            }
+            leavingLoadBalancers.computeIfAbsent(region, ignored -> new ConcurrentHashMap<>()).put(arn, lb);
+            persistRegion(leavingLoadBalancers, region);
+            leaving.add(lb);
+        });
+        leaving.forEach(lb -> releaseInBackground(AwsArnUtils.parse(arn).accountId(), region, lb));
+    }
+
+    private void releaseInBackground(String account, String region, LoadBalancer lb) {
+        Thread.ofVirtual().name("load-balancer-deletion-" + lb.getLoadBalancerName())
+                .start(() -> RequestScopes.runAs(account, region, () -> releaseLeaving(region, lb)));
+    }
+
+    /** Tries again after a failure, a few times now and once more whenever Floci starts, and gives up when a reset forgets it. */
+    private void releaseLeaving(String region, LoadBalancer lb) {
+        String arn = lb.getLoadBalancerArn();
+        for (int attempt = 1; leavingLoadBalancers.getOrDefault(region, Map.of()).containsKey(arn); attempt++) {
+            try {
+                vpcNetworks.release(lb, () -> persistRegion(leavingLoadBalancers, region));
+                Map<String, LoadBalancer> leaving = leavingLoadBalancers.get(region);
+                if (leaving != null) {
+                    leaving.remove(arn);
+                    persistRegion(leavingLoadBalancers, region);
+                }
+            } catch (RuntimeException failure) {
+                if (attempt == RELEASE_ATTEMPTS) {
+                    LOG.errorv(failure, "Load balancer {0} is deleted, but its network interfaces {1} could not be released",
+                            arn, lb.getBackendNetworkInterfaceIds());
+                    return;
+                }
+                LOG.debugv(failure, "The network interfaces of {0} could not be released yet", arn);
+                try {
+                    Thread.sleep(Duration.ofSeconds(attempt));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    /** Takes the load balancer and its listeners away once {@code network} has dealt with its network interfaces. */
+    private void removeLoadBalancer(String region, String arn, Consumer<LoadBalancer> network) {
         Map<String, LoadBalancer> regionLbs = loadBalancers.get(region);
         if (regionLbs == null) {
             return; // AWS silently ignores non-existent LBs on delete
@@ -875,9 +955,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             if (regionLbs.get(arn) != lb) {
                 return;
             }
-            if (vpcNetworks != null) {
-                vpcNetworks.release(lb, () -> persistRegion(loadBalancers, region));
-            }
+            network.accept(lb);
             if (!regionLbs.remove(arn, lb)) {
                 return;
             }

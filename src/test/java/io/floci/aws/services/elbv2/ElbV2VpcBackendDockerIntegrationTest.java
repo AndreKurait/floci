@@ -200,9 +200,12 @@ class ElbV2VpcBackendDockerIntegrationTest {
         String balancerArn = alb.loadBalancer().loadBalancerArn();
         alb.elb().deleteLoadBalancer(r -> r.loadBalancerArn(balancerArn));
         cleanup.remove(alb.deleteBalancer());
-        assertTrue(albInterfaces(alb.ec2(), alb.vpc()).isEmpty());
-        assertTrue(docker.listContainersCmd().withShowAll(true).withLabelFilter(
-                Map.of(ElbV2VpcNetworkManager.BALANCER_LABEL, balancerArn)).exec().isEmpty());
+        // The answer doesn't wait for the network.
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            assertEquals(List.of(), albInterfaces(alb.ec2(), alb.vpc()));
+            assertEquals(List.of(), docker.listContainersCmd().withShowAll(true).withLabelFilter(
+                    Map.of(ElbV2VpcNetworkManager.BALANCER_LABEL, balancerArn)).exec());
+        });
     }
 
     private void response(Balancer alb, List<NetworkInterface> interfaces, boolean permitted) throws Exception {
