@@ -149,6 +149,7 @@ class RouteAuthorizerIdResponseTest {
                         {
                           "routeKey":"GET /norm",
                           "authorizationType":"JWT",
+                          "authorizerId":"auth-1",
                           "authorizationScopes":["orders/read", 42]
                         }
                         """)
@@ -177,6 +178,7 @@ class RouteAuthorizerIdResponseTest {
                         {
                           "routeKey":"GET /bad",
                           "authorizationType":"JWT",
+                          "authorizerId":"auth-1",
                           "authorizationScopes":"orders/read"
                         }
                         """)
@@ -189,6 +191,7 @@ class RouteAuthorizerIdResponseTest {
                         {
                           "routeKey":"GET /guarded",
                           "authorizationType":"JWT",
+                          "authorizerId":"auth-1",
                           "authorizationScopes":["orders/read"]
                         }
                         """)
@@ -286,5 +289,66 @@ class RouteAuthorizerIdResponseTest {
                 .when().get("/v2/apis/" + apiId + "/routes/" + routeId)
                 .then().statusCode(200)
                 .body("authorizerId", equalTo(authorizerId));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"JWT", "CUSTOM"})
+    void createRouteRefusesAJwtOrCustomRouteThatNamesNoAuthorizer(String authorizationType) {
+        // Such a route has no authorizer to check a request with, so it would be served with no check.
+        String apiId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"authz-route-no-authorizer","protocolType":"HTTP"}
+                        """)
+                .when().post("/v2/apis")
+                .then().statusCode(201)
+                .extract().path("apiId");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"GET /unguarded","authorizationType":"%s"}
+                        """.formatted(authorizationType))
+                .when().post("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(400);
+
+        given()
+                .when().get("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(200)
+                .body("items.size()", equalTo(0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"JWT", "CUSTOM"})
+    void updateRouteRefusesMakingARouteJwtOrCustomWithNoAuthorizer(String authorizationType) {
+        String apiId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"name":"authz-route-update-no-authorizer","protocolType":"HTTP"}
+                        """)
+                .when().post("/v2/apis")
+                .then().statusCode(201)
+                .extract().path("apiId");
+        String routeId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"GET /open-then-guarded","authorizationType":"NONE"}
+                        """)
+                .when().post("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(201)
+                .extract().path("routeId");
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"authorizationType":"%s"}
+                        """.formatted(authorizationType))
+                .when().patch("/v2/apis/" + apiId + "/routes/" + routeId)
+                .then().statusCode(400);
+
+        given()
+                .when().get("/v2/apis/" + apiId + "/routes/" + routeId)
+                .then().statusCode(200)
+                .body("authorizationType", equalTo("NONE"));
     }
 }

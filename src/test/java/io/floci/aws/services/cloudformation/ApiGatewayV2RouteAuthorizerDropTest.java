@@ -152,11 +152,13 @@ class ApiGatewayV2RouteAuthorizerDropTest {
 
     @Test
     void routeAuthorizationScopesDroppedFromTheTemplateReadBackAsAnEmptyList() throws Exception {
-        String declared = ",\"AuthorizationType\":\"JWT\",\"AuthorizationScopes\":[\"read\",\"write\"]";
+        String authorizerId = createAuthorizerId();
+        String declared = ",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":\"" + authorizerId
+                + "\",\"AuthorizationScopes\":[\"read\",\"write\"]";
         StackResource created = createRoute(declared);
         assertEquals(List.of("read", "write"), route(created).getAuthorizationScopes());
 
-        updateRoute(created, declared, ",\"AuthorizationType\":\"JWT\"");
+        updateRoute(created, declared, ",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":\"" + authorizerId + "\"");
 
         assertEquals(List.of(), route(created).getAuthorizationScopes());
     }
