@@ -1100,8 +1100,9 @@ every discovered extension to send their first Runtime API `Next` request. Provi
 does not enqueue a handler event. Initialization failures become `FAILED`; the initialization
 deadline is the greater of 130 seconds and the configured function timeout. A later ordinary
 Invoke for that exact alias or version uses an available initialized environment, with
-on-demand spillover when all its environments are busy. Other aliases, versions, accounts
-and regions do not borrow that allocation.
+on-demand spillover when all its environments are busy. A call that spills over takes the
+provisioned environment after all if one becomes free before its own is ready. Other aliases,
+versions, accounts and regions do not borrow that allocation.
 
 `floci.services.lambda.max-provisioned-environments` (`FLOCI_SERVICES_LAMBDA_MAX_PROVISIONED_ENVIRONMENTS`)
 starts fewer environments than the configurations ask for, where a machine has no room for all of

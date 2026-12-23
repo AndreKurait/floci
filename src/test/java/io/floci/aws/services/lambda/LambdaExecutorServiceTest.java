@@ -133,7 +133,7 @@ class LambdaExecutorServiceTest {
         assertEquals(202, result.getStatusCode());
         assertNotNull(result.getRequestId());
         verify(concurrencyLimiter, never()).acquire(any());
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     @Test
@@ -169,7 +169,7 @@ class LambdaExecutorServiceTest {
                 () -> versionExecutor.invoke(version, "{}".getBytes(), InvocationType.RequestResponse));
 
         assertEquals("TooManyRequestsException", ex.getErrorCode());
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     @Test
@@ -194,7 +194,7 @@ class LambdaExecutorServiceTest {
         assertEquals("TooManyRequestsException", assertThrows(AwsException.class,
                 () -> provisionedExecutor.invoke(fn, "{}".getBytes(),
                         InvocationType.RequestResponse, 0, "live")).getErrorCode());
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     @Test
@@ -241,7 +241,7 @@ class LambdaExecutorServiceTest {
 
         assertEquals("encoded-log-tail", result.getLogResult());
         verify(warmPool).release(handle);
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     @Test
@@ -304,7 +304,7 @@ class LambdaExecutorServiceTest {
 
         verify(warmPool, times(2)).acquireProvisioned(fn, "live");
         verify(warmPool, times(2)).release(handle);
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
         verify(concurrencyLimiter, never()).acquire(any());
         verify(permit).close();
         verify(router).route(eq(fn), any(), eq(success), eq(1), eq(0), eq("live"));
@@ -352,7 +352,7 @@ class LambdaExecutorServiceTest {
 
         executor.invoke(fn, "{}".getBytes(), InvocationType.Event, LambdaInvocationChain.MAX_DEPTH);
 
-        verify(warmPool, timeout(5000).atLeastOnce()).acquire(fn);
+        verify(warmPool, timeout(5000).atLeastOnce()).acquire(eq(fn), any());
     }
 
     @Test
@@ -362,14 +362,14 @@ class LambdaExecutorServiceTest {
         LambdaExecutorService scheduled = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(),
                 concurrencyLimiter, null, null, retries.clock, Duration.ZERO, Duration.ofSeconds(30), retries));
         fn.setRecursiveLoop("Allow");
-        when(warmPool.acquire(fn)).thenThrow(new IllegalStateException("no container in this test"));
+        when(warmPool.acquire(eq(fn), any())).thenThrow(new IllegalStateException("no container in this test"));
 
         scheduled.invoke(fn, "{}".getBytes(), InvocationType.Event, LambdaInvocationChain.MAX_DEPTH);
 
         assertEquals(List.of(0L), retries.delays);
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
         retries.due.remove().run();
-        verify(warmPool).acquire(fn);
+        verify(warmPool).acquire(eq(fn), any());
     }
 
     @Test
@@ -390,14 +390,14 @@ class LambdaExecutorServiceTest {
 
         versionExecutor.invoke(version, "{}".getBytes(), InvocationType.Event, LambdaInvocationChain.MAX_DEPTH);
 
-        verify(warmPool, timeout(5000).atLeastOnce()).acquire(version);
+        verify(warmPool, timeout(5000).atLeastOnce()).acquire(eq(version), any());
     }
 
     @Test
     void asyncInvocationShortOfTheChainBound_stillRuns() {
         executor.invoke(fn, "{}".getBytes(), InvocationType.Event, LambdaInvocationChain.MAX_DEPTH - 1);
 
-        verify(warmPool, timeout(5000).atLeastOnce()).acquire(fn);
+        verify(warmPool, timeout(5000).atLeastOnce()).acquire(eq(fn), any());
     }
 
     @Test
@@ -407,7 +407,7 @@ class LambdaExecutorServiceTest {
         executor = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, router));
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-alias", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(fn)).thenReturn(handle);
+        when(warmPool.acquire(eq(fn), any())).thenReturn(handle);
         doAnswer(inv -> {
             PendingInvocation invocation = inv.getArgument(0);
             invocation.getResultFuture().complete(
@@ -427,7 +427,7 @@ class LambdaExecutorServiceTest {
         // RequestResponse invoke would need an error shape AWS does not define here.
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-bound", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         doAnswer(inv -> {
             PendingInvocation invocation = inv.getArgument(0);
             invocation.getResultFuture().complete(
@@ -438,7 +438,7 @@ class LambdaExecutorServiceTest {
         InvokeResult result = timedExecutor(null, null, RETRY_DELAY).invoke(fn, "{}".getBytes(), InvocationType.RequestResponse,
                 LambdaInvocationChain.MAX_DEPTH);
 
-        verify(warmPool).acquire(fn);
+        verify(warmPool).acquire(eq(fn), any());
         assertNull(result.getFunctionError());
     }
 
@@ -450,7 +450,7 @@ class LambdaExecutorServiceTest {
         RuntimeApiServer free = mock(RuntimeApiServer.class);
         ContainerHandle own = new ContainerHandle("cid-own", "test-fn", starting, ContainerState.WARM);
         ContainerHandle freed = new ContainerHandle("cid-freed", "test-fn", free, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(own);
+        when(warmPool.acquire(any(), any())).thenReturn(own);
         when(warmPool.freedBefore(own)).thenReturn(CompletableFuture.completedFuture(freed));
         when(starting.withdraw(any())).thenReturn(stillQueued);
         for (RuntimeApiServer runtime : List.of(starting, free)) {
@@ -482,7 +482,7 @@ class LambdaExecutorServiceTest {
         RuntimeApiServer starting = mock(RuntimeApiServer.class);
         RuntimeApiServer free = mock(RuntimeApiServer.class);
         ContainerHandle own = new ContainerHandle("cid-own", "test-fn", starting, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(own);
+        when(warmPool.acquire(any(), any())).thenReturn(own);
         when(warmPool.freedBefore(own)).thenReturn(CompletableFuture.completedFuture(
                 new ContainerHandle("cid-freed", "test-fn", free, ContainerState.WARM)));
         when(starting.withdraw(any())).thenReturn(true);
@@ -508,7 +508,7 @@ class LambdaExecutorServiceTest {
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-1", "test-fn", rtas, ContainerState.WARM);
 
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         when(rtas.enqueue(any())).thenReturn(new CompletableFuture<>());
 
         InvokeResult result = timedExecutor(null, null, RETRY_DELAY)
@@ -532,7 +532,7 @@ class LambdaExecutorServiceTest {
     void syncInvoke_clientContext_isPlacedOnTheEnqueuedInvocation() {
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-ctx", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         AtomicReference<String> seen = new AtomicReference<>();
         doAnswer(inv -> {
             PendingInvocation pi = inv.getArgument(0);
@@ -551,7 +551,7 @@ class LambdaExecutorServiceTest {
     void aTaskInvocationDecodesItsClientContextAndPlacesItOnTheEnqueuedInvocation() {
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-task-ctx", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         AtomicReference<String> seen = new AtomicReference<>();
         doAnswer(inv -> {
             PendingInvocation pi = inv.getArgument(0);
@@ -574,7 +574,7 @@ class LambdaExecutorServiceTest {
                 InvocationType.RequestResponse, null, "not base64 json", null, false));
 
         assertEquals("InvalidRequestContentException", refused.getErrorCode());
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     @Test
@@ -583,7 +583,7 @@ class LambdaExecutorServiceTest {
                 "not base64 json", null, true);
 
         assertEquals(204, result.getStatusCode());
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     @ParameterizedTest
@@ -609,7 +609,7 @@ class LambdaExecutorServiceTest {
         }
         RuntimeApiServer runtime = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-context", "test-fn", runtime, ContainerState.WARM);
-        when(warmPool.acquire(fn)).thenReturn(handle);
+        when(warmPool.acquire(eq(fn), any())).thenReturn(handle);
         if (provisioned) {
             when(warmPool.acquireProvisioned(fn, qualifier)).thenReturn(handle);
             when(concurrencyLimiter.acquireProvisioned(fn)).thenReturn(() -> {});
@@ -637,7 +637,7 @@ class LambdaExecutorServiceTest {
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-2", "test-fn", rtas, ContainerState.WARM);
 
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         InvokeResult expected = new InvokeResult(200, null, "{\"ok\":true}".getBytes(), null, "req-1");
         doAnswer(inv -> {
             PendingInvocation pi = inv.getArgument(0);
@@ -718,7 +718,7 @@ class LambdaExecutorServiceTest {
         AtomicReference<String> header = new AtomicReference<>();
         RuntimeApiServer runtime = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("traced", "test-fn", runtime, ContainerState.WARM);
-        when(warmPool.acquire(fn)).thenReturn(handle);
+        when(warmPool.acquire(eq(fn), any())).thenReturn(handle);
         doAnswer(call -> {
             PendingInvocation pending = call.getArgument(0);
             header.set(pending.getTraceId());
@@ -776,7 +776,7 @@ class LambdaExecutorServiceTest {
     }
 
     private void stubInvocationResult(ContainerHandle handle, InvokeResult result) {
-        when(warmPool.acquire(fn)).thenReturn(handle);
+        when(warmPool.acquire(eq(fn), any())).thenReturn(handle);
         doAnswer(call -> {
             PendingInvocation invocation = call.getArgument(0);
             invocation.getResultFuture().complete(result);
@@ -825,7 +825,7 @@ class LambdaExecutorServiceTest {
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-late", "test-fn", rtas, ContainerState.WARM);
 
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         dispatchAndCompleteAfter(rtas, Duration.ofMillis(1200), "req-late");
 
         InvokeResult result = timedExecutor(null, null, RETRY_DELAY)
@@ -843,7 +843,7 @@ class LambdaExecutorServiceTest {
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-in-time", "test-fn", rtas, ContainerState.WARM);
 
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         dispatchAndCompleteAfter(rtas, Duration.ofSeconds(1).minus(TICK), "req-in-time");
 
         InvokeResult result = timedExecutor(null, null, RETRY_DELAY)
@@ -862,7 +862,7 @@ class LambdaExecutorServiceTest {
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-3", "test-fn", rtas, ContainerState.WARM);
 
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         when(rtas.enqueue(any())).thenReturn(new CompletableFuture<>());
 
         InvokeResult result = timedExecutor(null, null, RETRY_DELAY)
@@ -880,7 +880,7 @@ class LambdaExecutorServiceTest {
     void dryRunInvocation_doesNotAcquireContainer() {
         InvokeResult result = executor.invoke(fn, "{}".getBytes(), InvocationType.DryRun);
 
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
         verify(warmPool, never()).release(any());
         verify(warmPool, never()).destroyHandle(any());
         assertEquals(204, result.getStatusCode());
@@ -892,7 +892,7 @@ class LambdaExecutorServiceTest {
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-int", "test-fn", rtas, ContainerState.WARM);
 
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         CountDownLatch enqueued = new CountDownLatch(1);
         doAnswer(inv -> {
             PendingInvocation pi = inv.getArgument(0);
@@ -926,7 +926,7 @@ class LambdaExecutorServiceTest {
 
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-async", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         InvokeResult expected = new InvokeResult(200, null, "{\"ok\":true}".getBytes(), null, "req-async");
         doAnswer(inv -> {
             PendingInvocation pi = inv.getArgument(0);
@@ -963,7 +963,7 @@ class LambdaExecutorServiceTest {
                         concurrencyLimiter, router, lambdaService));
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-retry", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         InvokeResult failureResult = new InvokeResult(200, "Unhandled",
                 "{\"errorMessage\":\"fails\"}".getBytes(), null, "req-retry");
         doAnswer(invocation -> {
@@ -1011,7 +1011,7 @@ class LambdaExecutorServiceTest {
 
         assertEquals(202, result.getStatusCode());
         assertTrue(routed.await(5, TimeUnit.SECONDS), "destination routing never ran");
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
         ArgumentCaptor<InvokeResult> resultCaptor = ArgumentCaptor.forClass(InvokeResult.class);
         verify(router).route(eq(fn), eq(payload), resultCaptor.capture(), eq(0), eq(0), isNull());
         assertTrue(new String(resultCaptor.getValue().getPayload()).contains("EventAgeExceeded"),
@@ -1033,7 +1033,7 @@ class LambdaExecutorServiceTest {
 
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-age-after-failure", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         InvokeResult failedAttempt = new InvokeResult(200, "Unhandled",
                 "{\"errorMessage\":\"fails\"}".getBytes(), null, "req-age");
         doAnswer(invocation -> {
@@ -1102,12 +1102,12 @@ class LambdaExecutorServiceTest {
             stubInvocationResult(handle, start <= failures ? failed : answered);
             handles.add(handle);
         }
-        when(warmPool.acquire(fn)).thenReturn(handles.get(0), handles.get(1), handles.get(2));
+        when(warmPool.acquire(eq(fn), any())).thenReturn(handles.get(0), handles.get(1), handles.get(2));
 
         InvokeResult result = executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
 
         assertSame(failures == 1 ? answered : failed, result);
-        verify(warmPool, times(2)).acquire(fn);
+        verify(warmPool, times(2)).acquire(eq(fn), any());
         verify(warmPool).release(handles.get(0));
         verify(warmPool).release(handles.get(1));
     }
@@ -1116,7 +1116,7 @@ class LambdaExecutorServiceTest {
     void anInvocationARuntimeTookIsNotRunAgainWhenTheRuntimeExits() {
         RuntimeApiServer runtime = mock(RuntimeApiServer.class);
         when(runtime.isFaulted()).thenReturn(true);
-        when(warmPool.acquire(fn)).thenReturn(new ContainerHandle("cid-took-it", "test-fn", runtime, ContainerState.WARM));
+        when(warmPool.acquire(eq(fn), any())).thenReturn(new ContainerHandle("cid-took-it", "test-fn", runtime, ContainerState.WARM));
         InvokeResult exited = new InvokeResult(200, "Unhandled", "{}".getBytes(), null, "r");
         doAnswer(call -> {
             PendingInvocation invocation = call.getArgument(0);
@@ -1127,7 +1127,7 @@ class LambdaExecutorServiceTest {
         }).when(runtime).enqueue(any());
 
         assertSame(exited, executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse));
-        verify(warmPool, times(1)).acquire(fn);
+        verify(warmPool, times(1)).acquire(eq(fn), any());
     }
 
     @Test
@@ -1255,7 +1255,7 @@ class LambdaExecutorServiceTest {
 
         // 1 to 16 seconds, then the 30 second cap, bring the event to 91 s of its 100 s age; the last wait ends there.
         assertEquals(List.of(1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L, 9000L), retries.delays);
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
         ArgumentCaptor<InvokeResult> outcome = ArgumentCaptor.forClass(InvokeResult.class);
         verify(router).route(eq(fn), eq(payload), outcome.capture(), eq(0), eq(0), isNull());
         assertTrue(new String(outcome.getValue().getPayload()).contains("EventAgeExceeded"));
@@ -1293,7 +1293,7 @@ class LambdaExecutorServiceTest {
         CountDownLatch routed = countRoutes(router);
 
         assertInvokeRoutesUnknownError(retryExecutor, router, retries, routed);
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     @Test
@@ -1303,7 +1303,7 @@ class LambdaExecutorServiceTest {
         LambdaExecutorService retryExecutor = manualRetryExecutor(router, eventInvokeConfig(2, 21600), retries);
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         when(rtas.hasRuntimePolled()).thenThrow(new IllegalStateException("runtime unavailable"));
-        when(warmPool.acquire(fn)).thenReturn(new ContainerHandle("cid-broken", "test-fn", rtas, ContainerState.WARM));
+        when(warmPool.acquire(eq(fn), any())).thenReturn(new ContainerHandle("cid-broken", "test-fn", rtas, ContainerState.WARM));
         CountDownLatch routed = countRoutes(router);
 
         assertInvokeRoutesUnknownError(retryExecutor, router, retries, routed);
@@ -1348,7 +1348,7 @@ class LambdaExecutorServiceTest {
         assertEquals("Unhandled", outcome.getValue().getFunctionError());
         assertTrue(new String(outcome.getValue().getPayload()).contains("TooManyRequestsException"));
         assertEquals(List.of(), retries.delays);
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     // Catches: a run started outside Invoke (an event source mapping, a task, a durable step) handing the
@@ -1366,7 +1366,7 @@ class LambdaExecutorServiceTest {
 
         assertEquals("KMSNotFoundException", ex.getErrorCode());
         assertEquals(502, ex.getHttpStatus());
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     // Catches: an asynchronous attempt starting a function whose environment key is refused, which Invoke
@@ -1420,7 +1420,7 @@ class LambdaExecutorServiceTest {
 
         assertEquals(204, result.getStatusCode());
         verify(lambdaService, never()).environmentRefusal(any());
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     // Catches: a refused run taking the one provisioned environment and not giving it back, so the next call after
@@ -1459,7 +1459,7 @@ class LambdaExecutorServiceTest {
 
         verify(warmPool).acquireProvisioned(fn, "live");
         verify(runtime).enqueue(any());
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
         verify(router).route(eq(fn), any(), eq(success), eq(1), eq(0), eq("live"));
         assertSame(environment, idle.get());
     }
@@ -1502,7 +1502,7 @@ class LambdaExecutorServiceTest {
 
         verify(lambdaService).environmentRefusal(version);
         verify(lambdaService, never()).environmentRefusal(fn);
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
         assertEquals(1, time.pendingTasks());
     }
 
@@ -1510,7 +1510,7 @@ class LambdaExecutorServiceTest {
     // the function's init, which Lambda does not do for a key it cannot use.
     @Test
     void syncInvocation_whoseKeyIsRefusedAtTheStartOfTheEnvironment_answersTheKmsError() {
-        when(warmPool.acquire(fn)).thenThrow(new IllegalStateException("launch failed",
+        when(warmPool.acquire(eq(fn), any())).thenThrow(new IllegalStateException("launch failed",
                 new EnvironmentKeyRefusedException(new AwsException("KMSDisabledException", "the key is disabled", 502))));
 
         AwsException ex = assertThrows(AwsException.class,
@@ -1528,8 +1528,8 @@ class LambdaExecutorServiceTest {
         LambdaExecutorService retryExecutor = manualRetryExecutor(router, eventInvokeConfig(0, 21600), retries);
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         List<Instant> enqueuedAt = failEveryAttempt(rtas, failedAttempt("req-key-at-start"));
-        ContainerHandle handle = warmPool.acquire(fn);
-        when(warmPool.acquire(any()))
+        ContainerHandle handle = warmPool.acquire(fn, null);
+        when(warmPool.acquire(any(), any()))
                 .thenThrow(new IllegalStateException("launch failed", new EnvironmentKeyRefusedException(
                         new AwsException("KMSDisabledException", "the key is disabled", 502))))
                 .thenReturn(handle);
@@ -1548,7 +1548,7 @@ class LambdaExecutorServiceTest {
     // instead of the throttle an SDK backs off from, or the refusal lost when the launch wraps it.
     @Test
     void syncInvocation_overTheDockerBudget_answersTooManyRequests() {
-        when(warmPool.acquire(fn)).thenThrow(
+        when(warmPool.acquire(eq(fn), any())).thenThrow(
                 new IllegalStateException("launch failed", new DockerCapacityExceededException("lambda", 2)));
 
         AwsException ex = assertThrows(AwsException.class,
@@ -1567,8 +1567,8 @@ class LambdaExecutorServiceTest {
         LambdaExecutorService retryExecutor = manualRetryExecutor(router, eventInvokeConfig(0, 21600), retries);
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         List<Instant> enqueuedAt = failEveryAttempt(rtas, failedAttempt("req-over-budget"));
-        ContainerHandle handle = warmPool.acquire(fn);
-        when(warmPool.acquire(any()))
+        ContainerHandle handle = warmPool.acquire(fn, null);
+        when(warmPool.acquire(any(), any()))
                 .thenThrow(new DockerCapacityExceededException("lambda", 2))
                 .thenReturn(handle);
         CountDownLatch routed = countRoutes(router);
@@ -1593,7 +1593,7 @@ class LambdaExecutorServiceTest {
 
         assertEquals("TooManyRequestsException", ex.getErrorCode());
         assertEquals(429, ex.getHttpStatus());
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     @Test
@@ -1627,7 +1627,7 @@ class LambdaExecutorServiceTest {
                 retryingExecutor(router, eventInvokeConfig(2, 21600), RETRY_DELAY);
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-reset", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         InvokeResult failure = failedAttempt("req-reset");
         doAnswer(invocation -> {
             retryExecutor.clear();
@@ -1654,7 +1654,7 @@ class LambdaExecutorServiceTest {
                 retryingExecutor(router, eventInvokeConfig(2, 21600), RETRY_DELAY);
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-before-reset", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         InvokeResult failure = failedAttempt("req-before-reset");
         doAnswer(invocation -> {
             retryExecutor.beforeReset();
@@ -1698,7 +1698,7 @@ class LambdaExecutorServiceTest {
         LambdaExecutorService retryExecutor = retryingExecutor(router, eventInvokeConfig(2, 21600), RETRY_DELAY);
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-deleted", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         InvokeResult failure = failedAttempt("req-deleted");
         doAnswer(invocation -> {
             retryExecutor.dropPending(fn);
@@ -1726,7 +1726,7 @@ class LambdaExecutorServiceTest {
                 eventInvokeConfig(2, (int) maximumEventAge.toSeconds()), RETRY_DELAY);
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-deleted-expiry", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         InvokeResult failure = failedAttempt("req-deleted-expiry");
         doAnswer(invocation -> {
             retryExecutor.dropPending(fn);
@@ -1762,7 +1762,7 @@ class LambdaExecutorServiceTest {
 
         assertEquals(202, result.getStatusCode());
         assertEquals(0, time.pendingTasks(), "no attempt may be handed to the executor");
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
         verify(router, never()).route(any(), any(), any(), anyInt(), anyInt(), any());
         verify(concurrencyLimiter, never()).acquire(any());
     }
@@ -1772,7 +1772,7 @@ class LambdaExecutorServiceTest {
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-exc", "test-fn", rtas, ContainerState.WARM);
 
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         doAnswer(inv -> {
             PendingInvocation pi = inv.getArgument(0);
             pi.getResultFuture().completeExceptionally(new RuntimeException("runtime crash"));
@@ -1793,7 +1793,7 @@ class LambdaExecutorServiceTest {
     void syncInvocation_isCountedWithTheTimeTheRuntimeTookToAnswer() {
         LambdaInvocationActivity activity = new LambdaInvocationActivity();
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
-        when(warmPool.acquire(any())).thenReturn(new ContainerHandle("cid-metric", "test-fn", rtas, ContainerState.WARM));
+        when(warmPool.acquire(any(), any())).thenReturn(new ContainerHandle("cid-metric", "test-fn", rtas, ContainerState.WARM));
         dispatchAndCompleteAfter(rtas, Duration.ofMillis(400), "req-metric");
 
         activityExecutor(activity).invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
@@ -1811,7 +1811,7 @@ class LambdaExecutorServiceTest {
     void syncInvocation_thatEndsInAFunctionError_isCountedAsAnError() {
         LambdaInvocationActivity activity = new LambdaInvocationActivity();
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
-        when(warmPool.acquire(any())).thenReturn(new ContainerHandle("cid-error", "test-fn", rtas, ContainerState.WARM));
+        when(warmPool.acquire(any(), any())).thenReturn(new ContainerHandle("cid-error", "test-fn", rtas, ContainerState.WARM));
         failEveryAttempt(rtas, failedAttempt("req-error"));
 
         activityExecutor(activity).invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
@@ -1826,7 +1826,7 @@ class LambdaExecutorServiceTest {
     void syncInvocation_thatTimesOut_isCountedAsAnErrorWithTheTimeoutAsItsDuration() {
         LambdaInvocationActivity activity = new LambdaInvocationActivity();
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
-        when(warmPool.acquire(any())).thenReturn(new ContainerHandle("cid-slow", "test-fn", rtas, ContainerState.WARM));
+        when(warmPool.acquire(any(), any())).thenReturn(new ContainerHandle("cid-slow", "test-fn", rtas, ContainerState.WARM));
         dispatchAndCompleteAfter(rtas, Duration.ofMillis(1200), "req-slow");
 
         activityExecutor(activity).invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
@@ -1856,7 +1856,7 @@ class LambdaExecutorServiceTest {
     @Test
     void syncInvocation_overTheDockerBudget_isCountedAsThrottledAndReleasesItsConcurrency() {
         LambdaInvocationActivity activity = new LambdaInvocationActivity();
-        when(warmPool.acquire(fn)).thenThrow(
+        when(warmPool.acquire(eq(fn), any())).thenThrow(
                 new IllegalStateException("launch failed", new DockerCapacityExceededException("lambda", 2)));
 
         assertThrows(AwsException.class,
@@ -1940,7 +1940,7 @@ class LambdaExecutorServiceTest {
     /** Makes every attempt fail with {@code failure}; the list records when each one reached the runtime. */
     private List<Instant> failEveryAttempt(RuntimeApiServer rtas, InvokeResult failure) {
         ContainerHandle handle = new ContainerHandle("cid-failing", "test-fn", rtas, ContainerState.WARM);
-        when(warmPool.acquire(any())).thenReturn(handle);
+        when(warmPool.acquire(any(), any())).thenReturn(handle);
         List<Instant> enqueuedAt = new ArrayList<>();
         doAnswer(invocation -> {
             enqueuedAt.add(time.now());
@@ -2017,7 +2017,7 @@ class LambdaExecutorServiceTest {
         assertTrue(body.contains(errorCode), body);
         assertTrue(body.contains(message), body);
         assertFalse(body.contains("Lambda.UnknownError"), body);
-        verify(warmPool, never()).acquire(any());
+        verify(warmPool, never()).acquire(any(), any());
     }
 
     private static CountDownLatch countRoutes(AsyncInvokeDestinationRouter router) {

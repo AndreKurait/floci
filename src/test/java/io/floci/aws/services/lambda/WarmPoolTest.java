@@ -2276,7 +2276,8 @@ class WarmPoolTest {
             most.accumulateAndGet(started.size(), Math::max);
             return handle;
         });
-        when(containerLauncher.isAlive(any())).thenReturn(true);
+        // Lenient, because on a busy machine every environment can go from one call to the next without ever being idle.
+        lenient().when(containerLauncher.isAlive(any())).thenReturn(true);
         AtomicInteger moved = new AtomicInteger();
         List<Future<?>> calls = new ArrayList<>();
         try (ExecutorService callers = Executors.newFixedThreadPool(atOnce)) {
