@@ -77,7 +77,7 @@ class CodeBuildArtifactPathTest {
         dockerClient = mock(DockerClient.class);
         s3Service = mock(S3Service.class);
         runner = new CodeBuildRunner(dockerClient, null, null, null, null, s3Service, null, null, null, null, null,
-                null, null, null);
+                null, null, null, null, null, mock(CodeBuildS3Access.class));
         build = new Build();
         build.setId("p:1");
         build.setBuildNumber(1L);

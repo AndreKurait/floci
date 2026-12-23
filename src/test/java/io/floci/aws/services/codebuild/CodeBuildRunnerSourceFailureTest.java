@@ -179,7 +179,7 @@ class CodeBuildRunnerSourceFailureTest {
                 .thenReturn(new CodeBuildRoleCredentials.BuildCredentials(Map.of(), null));
         CodeBuildRunner runner = spy(new CodeBuildRunner(docker, docker, containerBuilder, lifecycle, logStreamer,
                 s3, null, null, config, mock(ContainerDetector.class), regionResolver, endpoint, ec2,
-                roleCredentials));
+                roleCredentials, null, null, new CodeBuildS3Access(config, null, null, null, s3)));
         doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
 

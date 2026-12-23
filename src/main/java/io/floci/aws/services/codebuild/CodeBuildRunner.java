@@ -34,7 +34,6 @@ import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
-import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.ssm.SsmService;
@@ -667,13 +666,8 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
      * request context, so a bucket name would otherwise be looked up in whichever account the emulator falls back to.
      */
     private byte[] readSource(String region, Build build, Project project, String bucket, String key) {
-        return RequestScopes.callAs(projectAccount(project), region, () -> {
-            if (s3Access != null) {
-                return s3Access.readSource(project, serviceRoleOf(build, project), region, bucket, key);
-            }
-            S3Object source = s3Service.getObject(bucket, key);
-            return source == null ? null : source.getData();
-        });
+        return RequestScopes.callAs(projectAccount(project), region,
+                () -> s3Access.readSource(project, serviceRoleOf(build, project), region, bucket, key));
     }
 
     /** The service role the build was started with, which a later change to the project does not move. */
@@ -1101,9 +1095,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                              String contentType) {
         String encryptionKey = artifactEncryptionKey(build, project);
         RequestScopes.runAs(projectAccount(project), region, () -> {
-            if (s3Access != null) {
-                s3Access.requireMayWrite(project, serviceRoleOf(build, project), region, bucket, key, encryptionKey);
-            }
+            s3Access.requireMayWrite(project, serviceRoleOf(build, project), region, bucket, key, encryptionKey);
             if (encryptionKey == null) {
                 s3Service.putObject(bucket, key, data, contentType, Map.of());
                 return;
