@@ -5998,9 +5998,10 @@ public class S3Controller {
         String credential = iamCredential(httpHeaders, uriInfo);
         String resource = S3ResourceArns.bucket(AwsRegions.partitionFor(region), bucket);
         ResourcePolicyDecision policyDecision = s3Service.ownsBucket(bucket) ? null : ResourcePolicyDecision.NEUTRAL;
+        String operationAction = S3ObjectActions.forOperation("CreateBucket");
         for (String action : actions) {
-            iamEnforcementFilter.authorizeAdditionalResource(
-                    credential, action, resource, policyDecision, null,
+            iamEnforcementFilter.authorizeOperationAction(
+                    credential, action, operationAction, resource, policyDecision,
                     S3SignatureConditions.request(httpHeaders.getHeaderString("Authorization"),
                             uriInfo.getQueryParameters()),
                     IamConditionContextResolver.requestConditionsOfHeaders(action, httpHeaders::getHeaderString));

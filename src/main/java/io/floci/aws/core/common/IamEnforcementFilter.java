@@ -2770,6 +2770,24 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 resourceOwnerAccountId, authenticationConditions, null, requestConditions);
     }
 
+    /**
+     * Authorizes {@code action}, which a request of {@code operationAction} needs besides its own, on {@code resource}
+     * as {@link #filter} authorizes one: a setting the resource's service keeps on a resource that does not refuse
+     * the operation does not refuse what the operation needs either ({@link ResourcePolicyProviders#withGrants}).
+     * S3's CreateBucket naming a bucket that exists is answered as a name taken, which reads no public-access setting
+     * of that bucket, so the settings it asks for are checked as they would be on the bucket it would create.
+     */
+    public void authorizeOperationAction(String authorizationHeader, String action, String operationAction,
+                                         String resource, ResourcePolicyDecision resourcePolicyDecision,
+                                         Map<String, List<String>> authenticationConditions,
+                                         Map<String, List<String>> requestConditions) {
+        additionalResourceRefusal(authorizationHeader, action, resource, resourcePolicyDecision, null,
+                authenticationConditions, null, requestConditions, null, false, requestConnection(), null,
+                operationAction).ifPresent(refusal -> {
+                    throw new AwsException("AccessDenied", refusal.message(), 403);
+                });
+    }
+
     /** Authorizes a secondary resource with service-parsed request condition keys. */
     public void authorizeAdditionalResource(String authorizationHeader, String action, String resource,
                                               Map<String, List<String>> requestConditions) {
@@ -3094,6 +3112,26 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             Map<String, List<String>> requestConditions,
             List<String> providedPolicyDocuments,
             boolean accountRootChecked, RequestConnection connection, JsonNode request) {
+        return additionalResourceRefusal(authorizationHeader, action, resource, resourcePolicyDecision,
+                resourceOwnerAccountId, authenticationConditions, deniedEvent, requestConditions,
+                providedPolicyDocuments, accountRootChecked, connection, request, action);
+    }
+
+    /**
+     * As above, for an {@code action} a request of {@code operationAction} needs besides its own
+     * ({@link ResourcePolicyProviders#withGrants}).
+     */
+    private Optional<CallerRefusal> additionalResourceRefusal(
+            String authorizationHeader,
+            String action,
+            String resource,
+            ResourcePolicyDecision resourcePolicyDecision,
+            String resourceOwnerAccountId,
+            Map<String, List<String>> authenticationConditions,
+            DeniedEvent deniedEvent,
+            Map<String, List<String>> requestConditions,
+            List<String> providedPolicyDocuments,
+            boolean accountRootChecked, RequestConnection connection, JsonNode request, String operationAction) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
@@ -3114,7 +3152,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String accountId = resolveCredentialAccountId(akid, authorizationHeader);
         return resolvedAdditionalResourceRefusal(akid, credentialScope, accountId, action, resource,
                 resourcePolicyDecision, resourceOwnerAccountId, authenticationConditions, deniedEvent,
-                requestConditions, providedPolicyDocuments, false, accountRootChecked, connection, request);
+                requestConditions, providedPolicyDocuments, false, accountRootChecked, connection, request,
+                operationAction);
     }
 
     private void authorizeResolvedAdditionalResource(
@@ -3139,6 +3178,19 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             Map<String, List<String>> requestConditions, List<String> providedPolicyDocuments,
             boolean authenticatedDelegation, boolean accountRootChecked, RequestConnection connection,
             JsonNode request) {
+        return resolvedAdditionalResourceRefusal(akid, credentialScope, accountId, action, resource,
+                resourcePolicyDecision, resourceOwnerAccountId, authenticationConditions, deniedEvent,
+                requestConditions, providedPolicyDocuments, authenticatedDelegation, accountRootChecked, connection,
+                request, action);
+    }
+
+    private Optional<CallerRefusal> resolvedAdditionalResourceRefusal(
+            String akid, String credentialScope, String accountId, String action, String resource,
+            ResourcePolicyDecision resourcePolicyDecision, String resourceOwnerAccountId,
+            Map<String, List<String>> authenticationConditions, DeniedEvent deniedEvent,
+            Map<String, List<String>> requestConditions, List<String> providedPolicyDocuments,
+            boolean authenticatedDelegation, boolean accountRootChecked, RequestConnection connection,
+            JsonNode request, String operationAction) {
         String previousAccountId = requestContext.getAccountId();
         requestContext.setAccountId(accountId);
         try {
@@ -3202,8 +3254,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 conditionContext.putAll(requestConditions);
             }
 
-            Decided decided = decideAs(caller, accountId, region, action, resource, conditionContext,
-                    resourcePolicyDecision, resourceOwnerAccountId, providedPolicyDocuments, connection, request);
+            Decided decided = decideAs(caller, accountId, region, action, operationAction, resource,
+                    conditionContext, resourcePolicyDecision, resourceOwnerAccountId, providedPolicyDocuments,
+                    connection, request);
             if (decided.decision() != Decision.DENY) {
                 return Optional.empty();
             }
@@ -3619,6 +3672,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                              Map<String, List<String>> conditionContext, ResourcePolicyDecision resourcePolicyDecision,
                              String resourceOwnerAccountId, List<String> providedPolicyDocuments,
                              RequestConnection connection, JsonNode request) {
+        return decideAs(caller, accountId, region, action, action, resource, conditionContext, resourcePolicyDecision,
+                resourceOwnerAccountId, providedPolicyDocuments, connection, request);
+    }
+
+    /**
+     * As above, for an {@code action} a request of {@code operationAction} needs besides its own, decided as
+     * {@link #firstDenial} decides one: by what the resource's policies and settings say of the operation.
+     */
+    private Decided decideAs(Caller caller, String accountId, String region, String action, String operationAction,
+                             String resource, Map<String, List<String>> conditionContext,
+                             ResourcePolicyDecision resourcePolicyDecision, String resourceOwnerAccountId,
+                             List<String> providedPolicyDocuments, RequestConnection connection, JsonNode request) {
         ResourcePolicyDecision effectiveDecision = resourcePolicyDecision;
         String effectiveOwnerAccountId = resourceOwnerAccountId;
         List<String> policyDocs = providedPolicyDocuments;
@@ -3629,8 +3694,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // serving service for the same reason; a credential scoped to another service, s3express
             // included, would otherwise see no bucket policy at all.
             String resourcePolicyScope = catalog.canonicalCredentialScope(action.split(":", 2)[0]);
-            List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies = resolveResourcePolicies(
-                    resourcePolicyScope, action, resource);
+            List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies = ResourcePolicyProviders.policiesFor(
+                    resourcePolicyProviders, resourcePolicyScope, action, operationAction, resource);
             resourceGrantRequired = resourcePolicies.stream()
                     .anyMatch(ResourcePolicyProvider.ResourcePolicy::grantRequired);
             effectiveOwnerAccountId = resourceOwner(resourcePolicyScope, action, resourcePolicies, resource,
@@ -3651,7 +3716,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         policyDocs.isEmpty() ? null : policyDocs, principal, action, resource, effectiveContext),
                         !policyDocs.isEmpty(), resource);
         effectiveDecision = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator, policyDecision,
-                principal, action, resource, effectiveContext, request == null ? null : () -> request);
+                principal, action, operationAction, resource, effectiveContext, request == null ? null : () -> request);
 
         ResourceAccountRelationship accountRelationship = effectiveOwnerAccountId == null
                 || accountId.equals(effectiveOwnerAccountId)

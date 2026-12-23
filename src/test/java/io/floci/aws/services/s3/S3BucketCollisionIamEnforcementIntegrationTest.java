@@ -264,15 +264,7 @@ class S3BucketCollisionIamEnforcementIntegrationTest {
         UserCredentials callerKeys = user(CALLER, ALLOW_S3);
         try (S3Client owner = client(ownerKeys); S3Client caller = client(callerKeys)) {
             String bucket = createBucket(owner, ownerKeys);
-            owner.deletePublicAccessBlock(request -> request.bucket(bucket));
-            owner.putBucketPolicy(request -> request.bucket(bucket).policy("""
-                    {"Version":"2012-10-17","Statement":[
-                      {"Effect":"Allow","Principal":"*","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"},
-                      {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"s3:*",
-                       "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}
-                    """.formatted(bucket, CALLER, bucket, bucket)));
-            owner.putPublicAccessBlock(request -> request.bucket(bucket)
-                    .publicAccessBlockConfiguration(configuration -> configuration.restrictPublicBuckets(true)));
+            restrictPublicPolicy(owner, bucket);
 
             assertEquals(403, assertThrows(S3Exception.class,
                     () -> caller.headBucket(request -> request.bucket(bucket))).statusCode());
@@ -282,6 +274,38 @@ class S3BucketCollisionIamEnforcementIntegrationTest {
             }
             owner.headBucket(request -> request.bucket(bucket));
         }
+    }
+
+    /**
+     * The collision a restricted bucket answers is not a way past the caller's own permissions: a setting its
+     * identity policy does not allow is refused before the name is found taken, as on a bucket that is not restricted.
+     */
+    @ParameterizedTest
+    @EnumSource(Setting.class)
+    void aBucketRestrictingItsPublicPolicyDoesNotGrantTheCreationSettingsItsCallerLacks(Setting setting) {
+        UserCredentials ownerKeys = user(OWNER, ALLOW_S3);
+        UserCredentials callerKeys = user(CALLER, allow(List.of("s3:CreateBucket"), setting.alongside));
+        try (S3Client owner = client(ownerKeys); S3Client caller = client(callerKeys)) {
+            String bucket = createBucket(owner, ownerKeys);
+            restrictPublicPolicy(owner, bucket);
+
+            assertAwsError("AccessDenied", 403, () -> caller.createBucket(setting.request(bucket)));
+            assertAwsError("BucketAlreadyExists", 409, () -> caller.createBucket(createRequest(bucket)));
+            owner.headBucket(request -> request.bucket(bucket));
+        }
+    }
+
+    /** A public policy delegating everything to the caller's account, which RestrictPublicBuckets withholds. */
+    private void restrictPublicPolicy(S3Client owner, String bucket) {
+        owner.deletePublicAccessBlock(request -> request.bucket(bucket));
+        owner.putBucketPolicy(request -> request.bucket(bucket).policy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":"*","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"},
+                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"s3:*",
+                   "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}
+                """.formatted(bucket, CALLER, bucket, bucket)));
+        owner.putPublicAccessBlock(request -> request.bucket(bucket)
+                .publicAccessBlockConfiguration(configuration -> configuration.restrictPublicBuckets(true)));
     }
 
     private UserCredentials user(String account, String policy) {
