@@ -65,6 +65,27 @@ class SecurityGroupFirewallRuleRefreshTest extends SecurityGroupFirewallPeerFixt
         assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
     }
 
+    /** A network load balancer can have interfaces without security groups. No rule change concerns them. */
+    @Test
+    void ruleChangesLeaveAnInterfaceWithoutSecurityGroupsItsRules() {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint first = endpoint(0);
+        SecurityGroupNftCompiler.Endpoint grouped = peer(1, first.accountId(), first.region(), "sg-b");
+        SecurityGroupNftCompiler.Endpoint open = grouped.withPolicy(Set.of(), grouped.groups());
+        manager.register(first, helper(0), Map.of());
+        manager.register(open, helper(1), Map.of());
+        String before = installed.get(helper(1));
+        installs.clear();
+
+        SecurityGroup group = first.groups().getFirst();
+        group.setIpPermissions(List.of());
+        manager.refreshPolicies(first.accountId(), first.region(), Map.of(group.getGroupId(), group), Map.of());
+
+        assertEquals(List.of(helper(0)), touched());
+        assertEquals(before, installed.get(helper(1)));
+        assertPolicies(List.of(first, open), Map.of());
+    }
+
     @Test
     void prefixListChangesReplaceTheOldAddresses() {
         SecurityGroupFirewallManager manager = manager();

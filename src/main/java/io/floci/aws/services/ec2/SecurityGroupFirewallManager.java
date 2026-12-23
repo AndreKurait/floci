@@ -2275,7 +2275,9 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             if (!accountId.equals(identity.accountId()) || !region.equals(identity.region())) {
                 continue;
             }
-            List<SecurityGroup> attached = identity.groupIds().stream().map(groups::get).toList();
+            // An interface without security groups, as a network load balancer can have, keeps the rules it came with.
+            List<SecurityGroup> attached = identity.groupIds().isEmpty() ? identity.groups()
+                    : identity.groupIds().stream().map(groups::get).toList();
             if (attached.stream().anyMatch(group -> group == null)) {
                 policiesUnsettled = true;
                 quarantineAll(endpoints.values().stream()

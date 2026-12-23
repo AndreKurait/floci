@@ -213,13 +213,13 @@ class ElbV2DnsRecordSourceTest {
         assertEquals(Optional.empty(),
                 nativeSource.resolveAuthoritative("owned.elb.example", 1, "192.0.2.10", owner, "172.18.0.9"));
 
+        target.setSecurityGroups(List.of());
+        assertEquals(nodes, nativeSource.resolve("owned.elb.example", 1, owner), "It has nodes without security groups too");
+        assertEquals(nodes, nativeSource.resolveAliasTarget("owned.elb.example", "OWNED", 1, owner));
+
         when(networks.frontendAddresses(target, owner)).thenReturn(List.of());
         assertEquals(Optional.empty(), nativeSource.resolve("owned.elb.example", 1, owner),
                 "Its name keeps Floci's address until its frontends serve every listener");
-        target.setSecurityGroups(List.of());
-        assertEquals(Optional.of(DnsAnswer.refused()),
-                nativeSource.resolveAliasTarget("owned.elb.example", "OWNED", 1, owner),
-                "Without security groups it has no frontends");
         verifyNoInteractions(dns);
     }
 

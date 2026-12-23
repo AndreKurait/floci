@@ -27284,13 +27284,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Updates the policy identity of an interface already held by a service. */
     public void setNetworkInterfaceGroupsForService(String region, String networkInterfaceId,
                                                     List<String> groupIds) {
+        setGroupsForService(region, networkInterfaceId,
+                ni -> resolveSecurityGroups(region, ni.getVpcId(), groupIds, null));
+    }
+
+    /** Leaves a service-held ENI without any security group, as a Network Load Balancer created without one has it. */
+    public void removeNetworkInterfaceGroupsForService(String region, String networkInterfaceId) {
+        setGroupsForService(region, networkInterfaceId, ni -> new ArrayList<>());
+    }
+
+    private void setGroupsForService(String region, String networkInterfaceId,
+                                     Function<NetworkInterface, List<GroupIdentifier>> groups) {
         synchronized (attachmentTopologyLock(region)) {
             NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
             if (ni.getAttachment() != null || !"in-use".equals(ni.getStatus())) {
                 throw new AwsException("InvalidNetworkInterface.InUse",
                         "The network interface is not held by a service.", 400);
             }
-            ni.setGroups(resolveSecurityGroups(region, ni.getVpcId(), groupIds, null));
+            ni.setGroups(groups.apply(ni));
             networkInterfaces.put(key(region, networkInterfaceId), ni);
         }
     }

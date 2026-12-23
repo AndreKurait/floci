@@ -1,7 +1,6 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.concurrent.KeyedWorkQueue;
 import io.floci.aws.core.common.concurrent.SocketDeadline;
@@ -337,10 +336,8 @@ public class ElbV2HealthChecker implements Resettable {
                     String origin = ElbV2TargetResolver.healthCheckOrigin(work.group());
                     int probePort = healthCheckPort(work.group(), work.port());
                     Set<String> groups = originGroups(origin);
-                    boolean nativeNlb = vpcNetworks != null && vpcNetworks.enabled() && origin != null
-                            && "ip".equals(work.group().getTargetType()) && !groups.isEmpty()
-                            && AwsArnUtils.isArnFor(origin, "elasticloadbalancing")
-                            && AwsArnUtils.parse(origin).resource().startsWith(ElbResourceType.NETWORK_LOAD_BALANCER.prefix());
+                    boolean nativeNlb = vpcNetworks != null && vpcNetworks.enabled()
+                            && ElbV2VpcNetworkManager.nodesConnect(origin, work.group());
                     Proxy proxy = vpcNetworks == null ? Proxy.NO_PROXY : (nativeNlb
                             ? vpcNetworks.healthProbeProxy(work.group(), origin) : vpcNetworks.proxy(work.group())).javaProxy();
                     Ec2InstancePorts.Endpoint endpoint = nativeNlb

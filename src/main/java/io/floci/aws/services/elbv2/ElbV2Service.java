@@ -394,19 +394,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 for (LoadBalancer balancer : stored.resources().values()) {
                     try {
                         if (vpcNetworks.enabled()
-                                && ElbV2VpcNetworkManager.needsBackendInterfaces(balancer.getType(), balancer.getSecurityGroups())) {
+                                && ElbV2VpcNetworkManager.needsBackendInterfaces(balancer.getType())) {
                             balancer.setState("provisioning");
                             persist.run();
                         }
                         vpcNetworks.reconcile(balancer, persist);
                         if (vpcNetworks.enabled()
-                                && ElbV2VpcNetworkManager.needsBackendInterfaces(balancer.getType(), balancer.getSecurityGroups())) {
+                                && ElbV2VpcNetworkManager.needsBackendInterfaces(balancer.getType())) {
                             balancer.setState("active");
                             persist.run();
                         }
                     } catch (RuntimeException failure) {
                         if (vpcNetworks.enabled()
-                                && ElbV2VpcNetworkManager.needsBackendInterfaces(balancer.getType(), balancer.getSecurityGroups())) {
+                                && ElbV2VpcNetworkManager.needsBackendInterfaces(balancer.getType())) {
                             balancer.setState("failed");
                             persist.run();
                         }
@@ -638,7 +638,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         lb.setScheme(lbScheme);
         lb.setVpcId(vpcId);
         lb.setState(vpcNetworks != null && vpcNetworks.enabled()
-                && ElbV2VpcNetworkManager.needsBackendInterfaces(lbType, securityGroups)
+                && ElbV2VpcNetworkManager.needsBackendInterfaces(lbType)
                 ? "provisioning" : "active");
         lb.setType(lbType);
         lb.setIpAddressType(ipType);

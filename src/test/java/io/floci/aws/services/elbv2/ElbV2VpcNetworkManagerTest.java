@@ -7,6 +7,8 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
@@ -14,6 +16,7 @@ import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.core.docker.ContainerTeardown;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.net.Proxy;
@@ -84,9 +87,9 @@ class ElbV2VpcNetworkManagerTest {
     }
 
     @Test
-    void securityGroupBackedNlbProbesRequireAnInterfaceAndMatchingNetworkOwner() {
-        assertTrue(ElbV2VpcNetworkManager.needsBackendInterfaces("network", List.of("sg-node")));
-        assertFalse(ElbV2VpcNetworkManager.needsBackendInterfaces("network", List.of()));
+    void networkLoadBalancerProbesRequireAnInterfaceAndMatchingNetworkOwner() {
+        assertTrue(ElbV2VpcNetworkManager.needsBackendInterfaces("network"));
+        assertFalse(ElbV2VpcNetworkManager.needsBackendInterfaces("gateway"));
         nativeDocker();
         String origin = "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123";
         LoadBalancer lb = new LoadBalancer();
@@ -374,6 +377,46 @@ class ElbV2VpcNetworkManagerTest {
         balancer.setRegion("us-east-1");
         balancer.getBackendNetworkInterfaceIds().add("eni-first");
         return balancer;
+    }
+
+    /**
+     * On AWS a Network Load Balancer created without security groups has interfaces without any: it filters nothing,
+     * and a target's rule that admits its subnets admits its nodes.
+     */
+    @Test
+    void aNetworkLoadBalancerWithoutSecurityGroupsHasNodesThatFilterNothing() {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setType("network");
+        balancer.setRegion("us-east-1");
+        balancer.setVpcId("vpc-a");
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123");
+        balancer.setAvailabilityZones(List.of(zone("subnet-a")));
+        NetworkInterface eni = new NetworkInterface();
+        eni.setNetworkInterfaceId("eni-node");
+        eni.setSubnetId("subnet-a");
+        eni.setVpcId("vpc-a");
+        eni.setPrivateIpAddress("10.0.1.10");
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
+                .thenReturn(eni);
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "127.0.0.1"));
+        when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("10.0.1.10"));
+        ArgumentCaptor<SecurityGroupNftCompiler.Endpoint> node = ArgumentCaptor.forClass(SecurityGroupNftCompiler.Endpoint.class);
+        doThrow(new IllegalStateException("the test ends here")).when(firewall).register(node.capture(), anyString(), anyMap());
+
+        assertThrows(IllegalStateException.class, () -> manager.reconcile(balancer, () -> {}));
+
+        verify(ec2).removeNetworkInterfaceGroupsForService("us-east-1", "eni-node");
+        verify(ec2, never()).setNetworkInterfaceGroupsForService(anyString(), anyString(), anyList());
+        assertEquals(List.of(), balancer.getSecurityGroups(), "the load balancer still has no security group");
+        assertEquals(Set.of(), node.getValue().groupIds());
+        SecurityGroupPolicy.Peer anyone = new SecurityGroupPolicy.Peer("203.0.113.9", null, null, Set.of());
+        for (boolean egress : new boolean[]{false, true}) {
+            assertTrue(SecurityGroupPolicy.allows(node.getValue().groups(), egress, "tcp", 443, -1, anyone, Map.of()));
+        }
     }
 
     /** Interfaces that register together share one refresh of every protected namespace's policy. */

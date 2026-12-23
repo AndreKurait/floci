@@ -16,6 +16,9 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
+import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.IpRange;
+import io.floci.aws.services.ec2.model.Ipv6Range;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -93,13 +96,23 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return firewall.enabled() && vpcNetworks.enabled() && !config.services().elbv2().mock();
     }
 
-    static boolean needsBackendInterfaces(String type, List<String> groups) {
-        return "application".equals(type) || ("network".equals(type) && groups != null && !groups.isEmpty());
+    static boolean needsBackendInterfaces(String type) {
+        return "application".equals(type) || "network".equals(type);
     }
 
     static boolean networkFrontend(LoadBalancer balancer) {
-        return balancer != null && "network".equals(balancer.getType())
-                && balancer.getSecurityGroups() != null && !balancer.getSecurityGroups().isEmpty();
+        return balancer != null && "network".equals(balancer.getType());
+    }
+
+    /**
+     * Whether the load balancer's nodes connect to {@code group}'s targets, with their addresses in its subnets, as a
+     * Network Load Balancer's do for ip targets: a target's security groups then see those addresses, as on AWS.
+     */
+    static boolean nodesConnect(String loadBalancerArn, TargetGroup group) {
+        return "ip".equals(group.getTargetType())
+                && AwsArnUtils.resourceIfArnFor(loadBalancerArn, "elasticloadbalancing")
+                        .filter(resource -> resource.startsWith(ElbResourceType.NETWORK_LOAD_BALANCER.prefix()))
+                        .isPresent();
     }
 
     static boolean publicNetworkFrontend(LoadBalancer balancer) {
@@ -186,7 +199,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
 
     /** The owner persists ENI identities before starting their network processes. */
     synchronized void reconcile(LoadBalancer balancer, Runnable persist) {
-        if (!enabled() || !needsBackendInterfaces(balancer.getType(), balancer.getSecurityGroups())) {
+        if (!enabled() || !needsBackendInterfaces(balancer.getType())) {
             return;
         }
         if (draining) {
@@ -235,14 +248,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                     persist.run();
                 }
                 ec2.holdNetworkInterfaceForService(region, eni.getNetworkInterfaceId());
-                List<String> groups = balancer.getSecurityGroups().isEmpty()
-                        ? eni.getGroups().stream().map(GroupIdentifier::getGroupId).toList()
-                        : List.copyOf(balancer.getSecurityGroups());
-                if (balancer.getSecurityGroups().isEmpty()) {
-                    balancer.setSecurityGroups(new ArrayList<>(groups));
-                    persist.run();
-                }
-                ec2.setNetworkInterfaceGroupsForService(region, eni.getNetworkInterfaceId(), groups);
+                List<String> groups = nodeGroups(balancer, region, eni, persist);
                 Attachment attachment = live.remove(eni.getNetworkInterfaceId());
                 if (attachment == null) {
                     NetworkInterface node = eni;
@@ -314,6 +320,42 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return List.copyOf(results);
     }
 
+    /**
+     * Gives a node's interface the load balancer's security groups and returns their IDs. An Application Load Balancer
+     * created without any takes its VPC's default group. A Network Load Balancer goes without and filters nothing.
+     */
+    private List<String> nodeGroups(LoadBalancer balancer, String region, NetworkInterface eni, Runnable persist) {
+        if (balancer.getSecurityGroups().isEmpty()) {
+            if (networkFrontend(balancer)) {
+                ec2.removeNetworkInterfaceGroupsForService(region, eni.getNetworkInterfaceId());
+                return List.of();
+            }
+            balancer.setSecurityGroups(new ArrayList<>(eni.getGroups().stream().map(GroupIdentifier::getGroupId).toList()));
+            persist.run();
+        }
+        List<String> groups = List.copyOf(balancer.getSecurityGroups());
+        ec2.setNetworkInterfaceGroupsForService(region, eni.getNetworkInterfaceId(), groups);
+        return groups;
+    }
+
+    /** The rules of an interface without any security group. It holds none, so no rule of another group admits it by name. */
+    private static SecurityGroup unfiltered(String account, String vpcId) {
+        IpRange ipv4 = new IpRange();
+        ipv4.setCidrIp("0.0.0.0/0");
+        Ipv6Range ipv6 = new Ipv6Range();
+        ipv6.setCidrIpv6("::/0");
+        IpPermission everything = new IpPermission();
+        everything.setIpProtocol("-1");
+        everything.setIpRanges(List.of(ipv4));
+        everything.setIpv6Ranges(List.of(ipv6));
+        SecurityGroup none = new SecurityGroup();
+        none.setOwnerId(account);
+        none.setVpcId(vpcId);
+        none.setIpPermissions(List.of(everything));
+        none.setIpPermissionsEgress(List.of(everything));
+        return none;
+    }
+
     private Attachment prepare(LoadBalancer balancer, String account, String region, String arn, NetworkInterface eni,
                                List<String> groups) {
         SecurityGroupFirewallManager.Namespace namespace = firewall.createNamespace("elbv2",
@@ -363,12 +405,19 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         }
     }
 
-    private void register(String account, String region, NetworkInterface eni, List<String> groupIds,
-                          Attachment attachment) {
+    private List<SecurityGroup> securityGroups(String region, List<String> groupIds) {
         List<SecurityGroup> groups = ec2.describeSecurityGroups(region, groupIds, List.of(), Map.of());
         if (!Set.copyOf(groupIds).equals(groups.stream().map(SecurityGroup::getGroupId).collect(Collectors.toSet()))) {
             throw new IllegalStateException("An ALB security group disappeared");
         }
+        return groups;
+    }
+
+    /** Registers the interface's policy: its security groups' rules, or with none everything. */
+    private void register(String account, String region, NetworkInterface eni, List<String> groupIds,
+                          Attachment attachment) {
+        List<SecurityGroup> groups = groupIds.isEmpty() ? List.of(unfiltered(account, eni.getVpcId()))
+                : securityGroups(region, groupIds);
         Map<String, List<String>> prefixLists = new LinkedHashMap<>();
         for (SecurityGroup group : groups) {
             Stream.concat(group.getIpPermissions().stream(), group.getIpPermissionsEgress().stream())
@@ -401,6 +450,9 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
 
     void attachPrivateLink(String account, String region, String balancer, NetworkInterface eni,
                            List<String> groups) {
+        if (groups.isEmpty()) {
+            throw new IllegalStateException("A PrivateLink interface needs a security group");
+        }
         String id = eni.getNetworkInterfaceId();
         // Match the exact endpoint, provider and resource namespace when recovering after a killed parent.
         removeSavedHelpers(balancer, id, account);
