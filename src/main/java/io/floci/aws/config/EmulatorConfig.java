@@ -1706,6 +1706,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("false")
         boolean forceDeleteAwaitsInstances();
+
+        /**
+         * Whether an UpdateAutoScalingGroup answers only once the group has its desired number of instances in service.
+         * AWS answers at once, so that a client that looks at the group right away waits for its next look.
+         */
+        @WithDefault("false")
+        boolean updateAwaitsInstances();
     }
 
     interface ApplicationAutoScalingServiceConfig {
