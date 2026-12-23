@@ -7,7 +7,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -82,7 +81,7 @@ class SamEventInvokeConfigTransformTest {
         assertEquals(expectedIds.stream().sorted().toList(), generated.stream().sorted().toList(),
                 "the resources SAM generates for EventInvokeConfig");
         for (String id : expectedIds) {
-            assertEquals(withFlociAliasId(expected.path(id), resources), resources.path(id), id);
+            assertEquals(expected.path(id), resources.path(id), id);
         }
 
         JsonNode expectedRole = expected.path("FnRole");
@@ -132,27 +131,6 @@ class SamEventInvokeConfigTransformTest {
             assertEquals(condition.getValue(), expanded.path("Conditions").path(condition.getKey()),
                     condition.getKey());
         }
-    }
-
-    /**
-     * The expected resource with a {@code DependsOn} on SAM's alias id replaced by floci's. SAM
-     * names an {@code AutoPublishAlias} alias {@code FnAlias<name>} with the name as written; floci
-     * capitalises it ({@code FnAliasLive}), which predates this expansion and would rename the alias
-     * in existing stacks if changed. The configuration must depend on the alias floci creates.
-     */
-    private JsonNode withFlociAliasId(JsonNode expected, JsonNode resources) {
-        if (!expected.path("DependsOn").isArray()) {
-            return expected;
-        }
-        String flociAlias = null;
-        for (Map.Entry<String, JsonNode> resource : resources.properties()) {
-            if ("AWS::Lambda::Alias".equals(resource.getValue().path("Type").asString())) {
-                flociAlias = resource.getKey();
-            }
-        }
-        ObjectNode copy = (ObjectNode) expected.deepCopy();
-        copy.set("DependsOn", mapper.createArrayNode().add(flociAlias));
-        return copy;
     }
 
     /** Without the property nothing changes: no configuration, and the generated role carries no inline policies. */

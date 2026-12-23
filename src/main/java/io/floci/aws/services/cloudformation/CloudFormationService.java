@@ -1197,7 +1197,7 @@ public class CloudFormationService implements ResourceProvider {
         String previewBody = includes.body() != null ? includes.body() : resolvedTemplate;
         PreparedChangeSetTemplate preparedTemplate = includes.failureReason() != null
                 ? new PreparedChangeSetTemplate(null, includes.failureReason())
-                : prepareChangeSetTemplate(stackName, previewBody, parameters, region);
+                : prepareChangeSetTemplate(stackName, previewBody, parameters, region, live);
 
         if (includes.failureReason() == null) {
             validateGetStackOutputPlacement(previewBody, parameters, preflightStackName, preflightStackId,
@@ -1439,7 +1439,7 @@ public class CloudFormationService implements ResourceProvider {
                     stack.getStackName(), stack.getStackId());
             if (samTransformProcessor.hasSamTransform(template)) {
                 return samTransformProcessor.expandSamTemplate(template,
-                        samTransformParameters(template, parameters, region));
+                        samTransformParameters(template, parameters, region), aliasIds(stack));
             }
             return template;
         } catch (AwsException e) {
@@ -1602,7 +1602,8 @@ public class CloudFormationService implements ResourceProvider {
      * throws on the first bad resource rather than accumulating them.
      */
     private PreparedChangeSetTemplate prepareChangeSetTemplate(String stackName, String templateBody,
-                                                               Map<String, String> parameters, String region) {
+                                                               Map<String, String> parameters, String region,
+                                                               Stack updated) {
         JsonNode template = readTemplate(templateBody);
         JsonNode expanded;
         try {
@@ -1616,7 +1617,7 @@ public class CloudFormationService implements ResourceProvider {
         if (sam) {
             try {
                 expanded = samTransformProcessor.expandSamTemplate(expanded,
-                        samTransformParameters(expanded, parameters, region));
+                        samTransformParameters(expanded, parameters, region), aliasIds(updated));
             } catch (AwsException e) {
                 return new PreparedChangeSetTemplate(null,
                         "Transform AWS::Serverless-2016-10-31 failed with: Invalid Serverless "
@@ -1699,7 +1700,7 @@ public class CloudFormationService implements ResourceProvider {
                 // executeTemplate); comparing the change set's raw SAM source against it would
                 // report every SAM-generated resource as Add/Remove even on a no-op update.
                 newTemplate = samTransformProcessor.expandSamTemplate(newTemplate,
-                        samTransformParameters(newTemplate, cs.getParameters(), region));
+                        samTransformParameters(newTemplate, cs.getParameters(), region), aliasIds(stack));
             }
             JsonNode newResources = newTemplate.path("Resources");
             boolean createType = "CREATE".equalsIgnoreCase(cs.getChangeSetType())
@@ -3884,6 +3885,13 @@ public class CloudFormationService implements ResourceProvider {
         return resolved;
     }
 
+    /** The logical ids of the Lambda aliases a stack has, none without a stack. The SAM transform keeps them. */
+    private static Set<String> aliasIds(Stack stack) {
+        return stack == null ? Set.of() : stack.resourcesSnapshot().values().stream()
+                .filter(resource -> "AWS::Lambda::Alias".equals(resource.getResourceType()))
+                .map(StackResource::getLogicalId).collect(Collectors.toSet());
+    }
+
     /**
      * The parameter values the SAM transform sees: the given ones over each {@code Default}, with
      * {@code AWS::SSM::Parameter::Value<String>} parameters and their list forms already read from
@@ -3999,7 +4007,8 @@ public class CloudFormationService implements ResourceProvider {
         JsonNode template = awsIncludeProcessor.mergeIncludes(readTemplate(changeSetExecutionTemplate(changeSet)));
         Map<String, String> supplied = changeSet.getParameters() == null ? Map.of() : changeSet.getParameters();
         if (samTransformProcessor.hasSamTransform(template)) {
-            template = samTransformProcessor.expandSamTemplate(template, samTransformParameters(template, supplied, region));
+            template = samTransformProcessor.expandSamTemplate(template, samTransformParameters(template, supplied, region),
+                    aliasIds(stack));
         }
         requireValidConditionsIn(template);
         Map<String, String> parameters = resolveDefaultParameters(template, supplied);
@@ -4227,7 +4236,8 @@ public class CloudFormationService implements ResourceProvider {
             boolean hasSamTransform = samTransformProcessor.hasSamTransform(template);
             if (hasSamTransform) {
                 LOG.infov("Applying SAM transform for stack {0}", stack.getStackName());
-                template = samTransformProcessor.expandSamTemplate(template, samTransformParameters(template, params, region));
+                template = samTransformProcessor.expandSamTemplate(template, samTransformParameters(template, params, region),
+                        aliasIds(stack));
             }
 
             // Persist the merged/expanded tree, not the raw submitted body, whenever either
