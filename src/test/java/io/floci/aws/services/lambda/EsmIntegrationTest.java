@@ -2043,4 +2043,75 @@ class EsmIntegrationTest {
 
         given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
     }
+
+    @Test
+    @Order(95)
+    void metricsConfigRoundTripsAndAnUpdateReplacesOrClearsIt() {
+        String uuid = given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s",
+                    "MetricsConfig": { "Metrics": ["EventCount"] }
+                }
+                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(202)
+            .body("MetricsConfig.Metrics", contains("EventCount"))
+        .extract()
+            .path("UUID");
+        try {
+            given().get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(200)
+                .body("MetricsConfig.Metrics", contains("EventCount"));
+
+            given()
+                .contentType("application/json")
+                .body("{\"BatchSize\": 4}")
+            .when()
+                .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(202)
+                .body("MetricsConfig.Metrics", contains("EventCount"));
+
+            given()
+                .contentType("application/json")
+                .body("{\"MetricsConfig\": {\"Metrics\": []}}")
+            .when()
+                .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(202)
+                .body("$", not(hasKey("MetricsConfig")));
+
+            given().get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(200)
+                .body("$", not(hasKey("MetricsConfig")));
+        } finally {
+            given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid);
+        }
+    }
+
+    @Test
+    @Order(96)
+    void metricsConfigOnlyAcceptsEventCount() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s",
+                    "MetricsConfig": { "Metrics": ["ErrorCount"] }
+                }
+                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .body("message", containsString("enum value set: [EventCount]"));
+    }
 }

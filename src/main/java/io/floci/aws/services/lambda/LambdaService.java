@@ -52,6 +52,7 @@ import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaRuntimeManagementConfig;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
+import io.floci.aws.services.lambda.model.MetricsConfig;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import io.floci.aws.services.lambda.model.ScalingConfig;
 import io.floci.aws.services.lambda.zip.CodeStore;
@@ -224,6 +225,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final List<String> INVOKE_MODE_VALUES = List.of("BUFFERED", "RESPONSE_STREAM");
     private static final List<String> FUNCTION_ARCHITECTURES = List.of("x86_64", "arm64");
     private static final List<String> FUNCTION_RESPONSE_TYPES = List.of("ReportBatchItemFailures");
+    private static final List<String> EVENT_SOURCE_MAPPING_METRICS = List.of("EventCount");
 
     /**
      * Structure members {@code UpdateFunctionConfiguration} accepts. Shape-checked before the
@@ -2436,6 +2438,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         List<String> functionResponseTypes = parseFunctionResponseTypes(request);
 
         ScalingConfig scalingConfig = parseScalingConfig(request, eventSourceArn);
+        MetricsConfig metricsConfig = parseMetricsConfig(request);
 
         Boolean bisectBatchOnFunctionError = request.get("BisectBatchOnFunctionError") instanceof Boolean b
                 ? b
@@ -2471,6 +2474,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         esm.setEnabled(enabled);
         esm.setState(enabled ? "Enabled" : "Disabled");
         esm.setScalingConfig(scalingConfig);
+        esm.setMetricsConfig(metricsConfig);
         esm.setFunctionResponseTypes(functionResponseTypes);
         esm.setBisectBatchOnFunctionError(bisectBatchOnFunctionError);
         esm.setMaximumRetryAttempts(maximumRetryAttempts);
@@ -2884,6 +2888,33 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
+     * Parses {@code MetricsConfig} out of a create/update request. {@code Metrics} may only name
+     * {@code EventCount}. Returns {@code null} when no metric is asked for, which clears the setting.
+     */
+    private static MetricsConfig parseMetricsConfig(Map<String, Object> request) {
+        Map<String, Object> map = structureMember(request, "MetricsConfig");
+        if (map == null || map.get("Metrics") == null) {
+            return null;
+        }
+        if (!(map.get("Metrics") instanceof List<?> requested)) {
+            throw new AwsException("SerializationException", "MetricsConfig.Metrics must be a JSON array or null", 400);
+        }
+        List<String> metrics = new ArrayList<>();
+        for (Object metric : requested) {
+            if (!EVENT_SOURCE_MAPPING_METRICS.contains(metric)) {
+                throw SmithyValidationErrors.exception("InvalidParameterValueException",
+                        "Value '" + requested + "' at 'metricsConfig.metrics' "
+                                + "failed to satisfy constraint: Member must satisfy constraint: "
+                                + "[Member must satisfy enum value set: " + EVENT_SOURCE_MAPPING_METRICS + "]");
+            }
+            if (!metrics.contains((String) metric)) {
+                metrics.add((String) metric);
+            }
+        }
+        return metrics.isEmpty() ? null : new MetricsConfig(metrics);
+    }
+
+    /**
      * Parses {@code MaximumBatchingWindowInSeconds} out of a create/update request and applies
      * AWS-level validation: it must be an integer in [0, 300]. Returns {@code null} when the field
      * is absent so a create leaves it unset and an update leaves the stored value untouched.
@@ -3073,6 +3104,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             // with MaximumConcurrency=null clears the cap.
             ScalingConfig scalingConfig = parseScalingConfig(request, esm.getEventSourceArn());
             changes.add(m -> m.setScalingConfig(scalingConfig));
+        }
+        if (request.containsKey("MetricsConfig")) {
+            MetricsConfig metricsConfig = parseMetricsConfig(request);
+            changes.add(m -> m.setMetricsConfig(metricsConfig));
         }
 
         if (request.containsKey("BisectBatchOnFunctionError")) {
@@ -3838,6 +3873,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private static void validateEventSourceMappingStructures(Map<String, Object> request) {
         structureMember(request, "ScalingConfig");
+        structureMember(request, "MetricsConfig");
         Map<String, Object> destinationConfig = structureMember(request, "DestinationConfig");
         if (destinationConfig != null) {
             structureValue(destinationConfig.get("OnFailure"), "DestinationConfig.OnFailure");

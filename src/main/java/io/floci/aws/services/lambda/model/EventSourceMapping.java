@@ -29,6 +29,7 @@ public class EventSourceMapping {
     private List<String> functionResponseTypes = new ArrayList<>();
     private Map<String, String> shardSequenceNumbers = new HashMap<>();
     private ScalingConfig scalingConfig;
+    private MetricsConfig metricsConfig;
     private Boolean bisectBatchOnFunctionError;
     private Integer maximumRetryAttempts;
     private Integer maximumRecordAgeInSeconds;
@@ -107,6 +108,10 @@ public class EventSourceMapping {
 
     public ScalingConfig getScalingConfig() { return scalingConfig; }
     public void setScalingConfig(ScalingConfig scalingConfig) { this.scalingConfig = scalingConfig; }
+
+    /** The metrics the mapping is asked to produce, or {@code null} when none are. */
+    public MetricsConfig getMetricsConfig() { return metricsConfig; }
+    public void setMetricsConfig(MetricsConfig metricsConfig) { this.metricsConfig = metricsConfig; }
 
     /** Convenience accessor: returns {@code null} when no cap is configured. */
     public Integer getMaximumConcurrency() {

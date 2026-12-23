@@ -30,7 +30,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
     // Options that update in place: omitting one from an UpdateStack template clears it.
     private static final List<String> CLEARABLE_OPTIONS = List.of(
             "MaximumBatchingWindowInSeconds", "MaximumRetryAttempts", "MaximumRecordAgeInSeconds",
-            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig");
+            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig");
 
     private final LambdaService lambdaService;
 
@@ -82,7 +82,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             req.put("BisectBatchOnFunctionError", Boolean.parseBoolean(bisect));
         }
 
-        for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig")) {
+        for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig")) {
             if (props != null && props.has(name)) {
                 JsonNode resolved = ctx.engine().resolveNode(props.get(name));
                 if (resolved == null || resolved.isNull() || (resolved.isString() && resolved.stringValue(null).isEmpty())) {

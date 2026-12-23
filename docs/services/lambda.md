@@ -2103,6 +2103,19 @@ use `ParallelizationFactor` instead, which is a separate field.
     at a time regardless). Real parallel dispatch capped by
     `MaximumConcurrency` is tracked as a follow-up.
 
+### MetricsConfig
+
+`CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
+`MetricsConfig.Metrics` list that may name `EventCount`; any other value is
+rejected with `InvalidParameterValueException`. `GetEventSourceMapping` and
+`ListEventSourceMappings` return the list when it is set, and an update that
+passes an empty list clears it. A CloudFormation `AWS::Lambda::EventSourceMapping`
+passes `MetricsConfig` on the same way, and a stack update that drops it clears it.
+
+!!! note "Enforcement status"
+    The setting is stored and returned, but Floci does not publish the
+    event source mapping metrics to CloudWatch yet.
+
 ### ParallelizationFactor (Kinesis and DynamoDB Streams only)
 
 `CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
@@ -2205,8 +2218,8 @@ of `{}` or with an empty `Filters` array clears any existing filters.
 
 !!! warning "SAM event sources"
     CloudFormation `AWS::Lambda::EventSourceMapping` resources forward
-    `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `ScalingConfig` and
-    `DestinationConfig`, so a stack-created mapping behaves as one created
+    `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `ScalingConfig`,
+    `MetricsConfig` and `DestinationConfig`, so a stack-created mapping behaves as one created
     through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
     forward only the queue or stream, `BatchSize` and `Enabled`, so any other
     event property, `FilterCriteria` included, is dropped.

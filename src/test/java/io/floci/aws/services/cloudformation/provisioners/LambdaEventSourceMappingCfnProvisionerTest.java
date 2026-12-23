@@ -46,7 +46,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
 
     private static final List<String> CLEARABLE_OPTIONS = List.of(
             "MaximumBatchingWindowInSeconds", "MaximumRetryAttempts", "MaximumRecordAgeInSeconds",
-            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig");
+            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig");
 
     private final LambdaService lambdaService = mock(LambdaService.class);
     private final LambdaEventSourceMappingCfnProvisioner provisioner =
@@ -457,6 +457,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         props.putObject("DestinationConfig").putObject("OnFailure")
                 .put("Destination", "arn:aws:sqs:us-east-1:000000000000:my-dlq");
         props.putObject("ScalingConfig").put("MaximumConcurrency", 5);
+        props.putObject("MetricsConfig").putArray("Metrics").add("EventCount");
 
         Map<String, Object> req = provisionAndCaptureCreateRequest(props);
 
@@ -468,6 +469,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         assertEquals(Map.of("OnFailure", Map.of("Destination", "arn:aws:sqs:us-east-1:000000000000:my-dlq")),
                 req.get("DestinationConfig"));
         assertEquals(Map.of("MaximumConcurrency", 5), req.get("ScalingConfig"));
+        assertEquals(Map.of("Metrics", List.of("EventCount")), req.get("MetricsConfig"));
     }
 
     @Test

@@ -540,6 +540,10 @@ public class LambdaController {
             ObjectNode scaling = node.putObject("ScalingConfig");
             scaling.put("MaximumConcurrency", maxConcurrency.intValue());
         }
+        if (esm.getMetricsConfig() != null && !esm.getMetricsConfig().getMetrics().isEmpty()) {
+            ArrayNode metrics = node.putObject("MetricsConfig").putArray("Metrics");
+            esm.getMetricsConfig().getMetrics().forEach(metrics::add);
+        }
         // Only emit FilterCriteria when filters are configured: AWS omits the field
         // entirely (rather than returning null or an empty object) when no filter is set.
         if (esm.getFilterCriteria() != null && !esm.getFilterCriteria().getFilters().isEmpty()) {
