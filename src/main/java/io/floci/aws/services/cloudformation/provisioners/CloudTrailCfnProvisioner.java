@@ -13,6 +13,7 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @ApplicationScoped
@@ -45,6 +46,9 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         String s3BucketName = text(resolved, "S3BucketName");
         String s3KeyPrefix = text(resolved, "S3KeyPrefix");
         String snsTopicName = text(resolved, "SnsTopicName");
+        String kmsKeyId = text(resolved, "KMSKeyId");
+        String logGroupArn = text(resolved, "CloudWatchLogsLogGroupArn");
+        String logsRoleArn = text(resolved, "CloudWatchLogsRoleArn");
 
         Trail trail;
         if (isCreate) {
@@ -53,7 +57,8 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             boolean enableLogFileValidation = JsonNodes.asBoolean(resolved.path("EnableLogFileValidation"), false);
             boolean isOrganizationTrail = JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false);
             trail = trailService.createTrail(ctx.region(), name, s3BucketName, s3KeyPrefix, snsTopicName,
-                    includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail);
+                    includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail,
+                    ctx.resolveTags(props, "Tags"), kmsKeyId, logGroupArn, logsRoleArn);
             resource.setPhysicalId(trail.trailArn());
             applySelectors(resolved, ctx.region(), name, false);
             if (JsonNodes.asBoolean(resolved.path("IsLogging"), false)) {
@@ -71,11 +76,19 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
                     : ctx.previouslyDeclared("EnableLogFileValidation") ? Boolean.FALSE : null;
             Boolean isOrganizationTrail = resolved.has("IsOrganizationTrail")
                     ? JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false) : null;
+            Set<String> dropped = ctx.changes(CLOUDTRAIL_TRAIL, props).dropped();
+            // UpdateTrail keeps a setting given as null and removes one given as an empty string, so a key or a
+            // log group the template drops is cleared, and one nobody declared stays.
             trail = trailService.updateTrail(ctx.region(), previousPhysicalId, s3BucketName, s3KeyPrefix,
                     snsTopicName, includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation,
-                    isOrganizationTrail);
-            if (s3KeyPrefix == null && ctx.changes(CLOUDTRAIL_TRAIL, props).dropped().contains("S3KeyPrefix")) {
+                    isOrganizationTrail, clearedWhenDropped(kmsKeyId, dropped.contains("KMSKeyId")),
+                    clearedWhenDropped(logGroupArn, dropped.contains("CloudWatchLogsLogGroupArn")),
+                    clearedWhenDropped(logsRoleArn, dropped.contains("CloudWatchLogsRoleArn")));
+            if (s3KeyPrefix == null && dropped.contains("S3KeyPrefix")) {
                 trail = trailService.replaceTrailS3KeyPrefix(ctx.region(), previousPhysicalId, null);
+            }
+            if (resolved.hasNonNull("Tags") || dropped.contains("Tags")) {
+                reconcileTags(trail.trailArn(), ctx.resolveTags(props, "Tags"));
             }
             applySelectors(resolved, ctx.region(), previousPhysicalId, ctx.previouslyDeclared("EventSelectors"));
             if (resolved.has("IsLogging")) {
@@ -104,6 +117,21 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         boolean exists = !trailService.describeTrails(region, List.of(physicalId)).isEmpty();
         if (exists) {
             trailService.deleteTrail(region, physicalId);
+        }
+    }
+
+    private static String clearedWhenDropped(String declared, boolean dropped) {
+        return declared != null ? declared : dropped ? "" : null;
+    }
+
+    /** Leaves the trail with the tags the template declares, as CloudFormation does on an update. */
+    private void reconcileTags(String trailArn, Map<String, String> desired) {
+        List<String> stale = ProvisionContext.staleTagKeys(trailService.listTags(trailArn), desired);
+        if (!stale.isEmpty()) {
+            trailService.removeTags(trailArn, stale);
+        }
+        if (!desired.isEmpty()) {
+            trailService.addTags(trailArn, desired);
         }
     }
 

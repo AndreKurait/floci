@@ -130,15 +130,19 @@ AWS::AppSync::Resolver	Runtime	clear
 AWS::AppSync::Resolver	SyncConfig	clear
 AWS::AppSync::Resolver	TypeName	create-only
 AWS::CloudTrail::Trail	AdvancedEventSelectors	keep:the selectors are only put when the template declares them
+AWS::CloudTrail::Trail	CloudWatchLogsLogGroupArn	clear
+AWS::CloudTrail::Trail	CloudWatchLogsRoleArn	clear
 AWS::CloudTrail::Trail	EnableLogFileValidation	keep:the update skips an absent flag, so the stored value stays
 AWS::CloudTrail::Trail	EventSelectors	keep:the selectors are only put when the template declares them
 AWS::CloudTrail::Trail	IncludeGlobalServiceEvents	keep:the update skips an absent flag, so the stored value stays
 AWS::CloudTrail::Trail	IsLogging	keep:logging is only started or stopped when the template declares it
 AWS::CloudTrail::Trail	IsMultiRegionTrail	keep:the update skips an absent flag, so the stored value stays
 AWS::CloudTrail::Trail	IsOrganizationTrail	keep:the update skips an absent flag, so the stored value stays
+AWS::CloudTrail::Trail	KMSKeyId	clear
 AWS::CloudTrail::Trail	S3BucketName	keep:the update skips a null, so the stored bucket stays
 AWS::CloudTrail::Trail	S3KeyPrefix	clear
 AWS::CloudTrail::Trail	SnsTopicName	keep:the update skips a null, so the stored topic stays
+AWS::CloudTrail::Trail	Tags	clear
 AWS::CloudTrail::Trail	TrailName	keep:the update finds the trail by its physical id
 AWS::CloudWatch::OTelEnrichment	ExcludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
 AWS::CloudWatch::OTelEnrichment	IncludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty

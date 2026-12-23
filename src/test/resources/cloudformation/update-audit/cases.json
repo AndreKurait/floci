@@ -465,7 +465,7 @@
   "Trail": {
     "type": "AWS::CloudTrail::Trail",
     "a": {"S3BucketName": "@{BucketA}", "IsLogging": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"S3BucketName": "@{BucketB}", "IsLogging": false, "EnableLogFileValidation": true, "IncludeGlobalServiceEvents": false, "S3KeyPrefix": "changed", "SnsTopicName": "@{TopicA}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "KMSKeyId": "@{KeyAArn}", "EventSelectors": [{"ReadWriteType": "WriteOnly", "IncludeManagementEvents": true}]}
+    "b": {"S3BucketName": "@{BucketB}", "IsLogging": false, "EnableLogFileValidation": true, "IncludeGlobalServiceEvents": false, "S3KeyPrefix": "changed", "SnsTopicName": "@{TopicA}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "KMSKeyId": "@{KeyAArn}", "CloudWatchLogsLogGroupArn": "@{LogAArn}", "CloudWatchLogsRoleArn": "@{RoleAArn}", "EventSelectors": [{"ReadWriteType": "WriteOnly", "IncludeManagementEvents": true}]}
   },
   "Deployment": {
     "type": "AWS::ApiGateway::Deployment",
