@@ -4613,7 +4613,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 cors.setAllowMethods(toStringArray(corsMap.get("AllowMethods")));
                 cors.setAllowOrigins(toStringArray(corsMap.get("AllowOrigins")));
                 cors.setExposeHeaders(toStringArray(corsMap.get("ExposeHeaders")));
-                cors.setMaxAge(toInt(corsMap.get("MaxAge"), cors.getMaxAge()));
+                // A URL that had no CORS settings has no MaxAge yet; its create starts from 0, too.
+                cors.setMaxAge(toInt(corsMap.get("MaxAge"), cors.getMaxAge() == null ? 0 : cors.getMaxAge()));
                 urlConfig.setCors(cors);
             } else {
                 urlConfig.setCors(null);
