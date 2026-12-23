@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContexts;
+import io.floci.aws.services.route53.Route53Service;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -39,7 +40,7 @@ class AcmCfnCompletionTest {
         resource.setResourceType("AWS::CertificateManager::Certificate");
         resource.setPhysicalId(priorPhysicalId);
         resource.setAttributes(new HashMap<>());
-        new AcmCfnProvisioner(acm).provision(resource, new ObjectMapper().readTree(PROPS),
+        new AcmCfnProvisioner(acm, mock(Route53Service.class)).provision(resource, new ObjectMapper().readTree(PROPS),
                 new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000",
                         "my-stack", priorPhysicalId));
     }

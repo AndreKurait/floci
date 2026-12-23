@@ -612,7 +612,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new AutoScalingScalingPolicyCfnProvisioner(autoScalingService));
             }
             if (acmService != null) {
-                discovered.add(new AcmCfnProvisioner(acmService));
+                discovered.add(new AcmCfnProvisioner(acmService, route53Service));
             }
             if (acmPcaService != null) {
                 discovered.add(new AcmPcaCfnProvisioner(acmPcaService, config));
