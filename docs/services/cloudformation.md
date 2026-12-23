@@ -1238,6 +1238,17 @@ SAM, `Auth` without a `$connect` route or without an `AuthType` fails the templa
 `MutualTlsAuthentication` or `OwnershipVerificationCertificateArn`. `<Api>.Stage` and `<Api>.DomainName` refer to
 the generated stage and domain name.
 
+## SAM GraphQL APIs
+
+An [`AWS::Serverless::GraphQLApi`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-graphqlapi.html)
+becomes an [AWS AppSync API](appsync.md) with its schema, API keys, data sources, functions and pipeline resolvers. A
+data source gets a role that may use its table or function, unless `ServiceRoleArn` gives one, and a Lambda authorizer
+a permission for this API to invoke it. The API logs to CloudWatch Logs with a generated role, unless `Logging` is
+`false` or names a role. As SAM does it, that default leaves `ExcludeVerboseContent` unset, though the page above says
+it is `true`. A resolver without code returns what its last function returned; one without a `Pipeline`, and an
+`Auth` that has an unknown property or lacks the settings of its `Type`, fail the template. `Cache` and `DomainName`
+expand too, but Floci does not provision the AppSync types behind them, so they create nothing.
+
 ## SAM function events
 
 Each event of an `AWS::Serverless::Function` adds what SAM adds for its
