@@ -75,7 +75,6 @@ services.paymentcryptography.PaymentCryptographyService	storage only
 services.quicksight.QuickSightService	storage only
 services.quicksight.QuickSightSessionExpirationScheduler	no account state: a sweep over stored records
 services.rds.integration.RdsIntegrationService	storage only
-services.rdsdata.RdsDataService	to do: open transactions
 services.redshift.RedshiftDynamoDbZeroEtlConsumer	to do: integration timers and stream positions
 services.redshift.RedshiftS3AutoCopyConsumer	to do: queued COPY jobs
 services.redshift.RedshiftScheduledActionScheduler	no account state: a sweep over stored records
