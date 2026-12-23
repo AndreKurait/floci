@@ -212,8 +212,8 @@ a change to `Path` or `Description` is refused until the name changes too.
 [`AWS::IAM::Group`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-group.html)
 takes a new `Path`, `ManagedPolicyArns` and `Policies` in place; a new `GroupName` replaces the group. An update changes
 the policies the template names now or named before, and keeps others that were added outside the stack. Two inline
-policies of the same name fail the template. A delete removes all policies of the group, and fails while the group has
-users the stack did not add.
+policies of the same name fail the template. A delete removes all policies of the group; while the group has users the
+stack did not add, it fails and takes nothing off.
 
 [`AWS::IAM::UserToGroupAddition`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-usertogroupaddition.html)
 adds its `Users` to a group. Both properties update in place, the new members before the dropped ones are removed, and a
