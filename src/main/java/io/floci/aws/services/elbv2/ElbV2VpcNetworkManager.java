@@ -140,7 +140,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         return clientAddress == null || firewall.hasVpcRoutes(clientAddress);
     }
 
-    boolean frontendsEnabled() {
+    public boolean frontendsEnabled() {
         return enabled() && frontends != null && frontends.enabled();
     }
 
