@@ -7003,6 +7003,7 @@ public class Ec2QueryHandler {
             xml.start("placement")
                     .elem("availabilityZone", inst.getPlacement().getAvailabilityZone())
                     .elem("availabilityZoneId", inst.getPlacement().getAvailabilityZoneId())
+                    .elem("groupName", inst.getPlacement().getGroupName())
                     .elem("tenancy", inst.getPlacement().getTenancy())
                     .elem("hostId", inst.getPlacement().getHostId())
                     .end("placement");
@@ -7100,19 +7101,24 @@ public class Ec2QueryHandler {
                     .elem("message", inst.getStateReasonMessage())
                     .end("stateReason");
         }
+        LaunchTemplateData.CpuOptions cpuOptions = inst.getCpuOptions();
         xml.start("cpuOptions")
-                .elem("coreCount", "1")
-                .elem("threadsPerCore", "1")
+                .elem("coreCount", String.valueOf(cpuOptions != null && cpuOptions.getCoreCount() != null
+                        ? cpuOptions.getCoreCount() : 1))
+                .elem("threadsPerCore", String.valueOf(cpuOptions != null && cpuOptions.getThreadsPerCore() != null
+                        ? cpuOptions.getThreadsPerCore() : 1))
                 .end("cpuOptions");
         appendMetadataOptions(xml, "metadataOptions", inst.effectiveMetadataOptions());
         xml.start("maintenanceOptions")
                 .elem("autoRecovery", "default")
                 .end("maintenanceOptions")
                 .start("enclaveOptions")
-                .elem("enabled", "false")
+                .elem("enabled", String.valueOf(inst.getEnclaveOptions() != null
+                        && Boolean.TRUE.equals(inst.getEnclaveOptions().getEnabled())))
                 .end("enclaveOptions")
                 .start("hibernationOptions")
-                .elem("configured", "false")
+                .elem("configured", String.valueOf(inst.getHibernationOptions() != null
+                        && Boolean.TRUE.equals(inst.getHibernationOptions().getConfigured())))
                 .end("hibernationOptions")
                 .start("privateDnsNameOptions")
                 .elem("hostnameType", "ip-name")

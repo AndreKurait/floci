@@ -9,6 +9,7 @@ import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.EbsKeyUser;
+import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
 import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
@@ -60,6 +61,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     private static final String DECLARED_AZ_ID_ATTR = "__FlociDeclaredAvailabilityZoneId";
     private static final String DECLARED_IPV6_COUNT_ATTR = "__FlociDeclaredIpv6AddressCount";
     private static final String DECLARED_IPV6_ADDRESSES_ATTR = "__FlociDeclaredIpv6Addresses";
+    private static final String DECLARED_PLACEMENT_GROUP_ATTR = "__FlociDeclaredPlacementGroupName";
+    private static final String DECLARED_CPU_OPTIONS_ATTR = "__FlociDeclaredCpuOptions";
+    private static final String DECLARED_HIBERNATION_ATTR = "__FlociDeclaredHibernationOptions";
+    private static final String DECLARED_ENCLAVE_ATTR = "__FlociDeclaredEnclaveOptions";
     // Keep the resolved primary interface so removal and parameter-only changes replace it too.
     private static final String DECLARED_PRIMARY_INTERFACE_ATTR = "__FlociDeclaredPrimaryNetworkInterface";
     // The instance profile declared last time, the instance's own or its launch template's, so an
@@ -195,8 +200,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     "Network interfaces and an instance-level IPv6 address may not be specified on the same request",
                     400);
         }
+        Ec2InstanceLaunchSettings declaredSettings = declaredLaunchSettings(ctx, props, engine);
         Map<String, String> declaredCreateOnly = declaredCreateOnly(privateIpAddress, availabilityZone,
-                availabilityZoneId, ipv6AddressCount, ipv6Addresses);
+                availabilityZoneId, ipv6AddressCount, ipv6Addresses, declaredSettings);
         String userData = ctx.resolveOptional(props, "UserData");
         // The property names a profile; it is resolved to the ARN here, at provision time, as the
         // RunInstances handler resolves IamInstanceProfile.Name, so an unknown name fails the resource.
@@ -301,6 +307,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (ltData != null && primaryInterface == null && !props.has("SecurityGroupIds")) {
             securityGroupIds = ltData.getSecurityGroupIds();
         }
+        // What the properties declare wins over the template's, whole setting by whole setting. Checked before
+        // the launch creates anything, as RunInstances checks them.
+        Ec2InstanceLaunchSettings launchSettings = overTemplate(declaredSettings, ltData);
+        ec2Service.validateInstanceLaunchSettings(region, launchSettings);
         ctx.passRoles(r, props,
                 List.of(new RoleRequest("ec2:RunInstances", profileRequest(iamInstanceProfileArn))));
         Reservation reservation;
@@ -316,6 +326,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(instance.getInstanceId());
         r.getAttributes().put("InstanceId", instance.getInstanceId());
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        ec2Service.applyInstanceLaunchSettings(region, instance.getInstanceId(), launchSettings);
         reconcileInstanceSettings(region, instance, monitoring, sourceDestCheck, ebsOptimized, null, Set.of());
         ec2Service.awaitContainerLaunch(instance);
         assignIpv6Addresses(region, instance, ipv6Addresses, ipv6AddressCount);
@@ -665,7 +676,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Whether a createOnly property recorded as declared (PrivateIpAddress, AvailabilityZone,
-     * AvailabilityZoneId, Ipv6AddressCount, Ipv6Addresses) changed since the last provision. It is
+     * AvailabilityZoneId, Ipv6AddressCount, Ipv6Addresses, PlacementGroupName, CpuOptions,
+     * HibernationOptions, EnclaveOptions) changed since the last provision. It is
      * compared against the value declared then and recorded on the resource, not the instance's own,
      * for the reasons given at {@link #DECLARED_PRIVATE_IP_ATTR}. A property with no recorded prior
      * value is not treated as changed, so adopting this behavior does not replace instances whose
@@ -689,14 +701,81 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
     private static Map<String, String> declaredCreateOnly(String privateIpAddress, String availabilityZone,
                                                           String availabilityZoneId, Integer ipv6AddressCount,
-                                                          List<String> ipv6Addresses) {
+                                                          List<String> ipv6Addresses,
+                                                          Ec2InstanceLaunchSettings settings) {
         Map<String, String> declared = new LinkedHashMap<>();
         declared.put(DECLARED_PRIVATE_IP_ATTR, privateIpAddress);
         declared.put(DECLARED_AZ_ATTR, availabilityZone);
         declared.put(DECLARED_AZ_ID_ATTR, availabilityZoneId);
         declared.put(DECLARED_IPV6_COUNT_ATTR, ipv6AddressCount == null ? null : ipv6AddressCount.toString());
         declared.put(DECLARED_IPV6_ADDRESSES_ATTR, ipv6Addresses.isEmpty() ? null : String.join(",", ipv6Addresses));
+        declared.put(DECLARED_PLACEMENT_GROUP_ATTR, settings.placementGroupName());
+        declared.put(DECLARED_CPU_OPTIONS_ATTR, settings.cpuOptions() == null ? null
+                : settings.cpuOptions().getCoreCount() + "x" + settings.cpuOptions().getThreadsPerCore());
+        declared.put(DECLARED_HIBERNATION_ATTR, settings.hibernationOptions() == null ? null
+                : String.valueOf(settings.hibernationOptions().getConfigured()));
+        declared.put(DECLARED_ENCLAVE_ATTR, settings.enclaveOptions() == null ? null
+                : String.valueOf(settings.enclaveOptions().getEnabled()));
         return declared;
+    }
+
+    /**
+     * PlacementGroupName, CpuOptions, HibernationOptions and EnclaveOptions as the properties declare them. An
+     * option block that resolves to nothing, or none of whose members is set, is not declared.
+     */
+    private static Ec2InstanceLaunchSettings declaredLaunchSettings(ProvisionContext ctx, JsonNode props,
+                                                                    CloudFormationTemplateEngine engine) {
+        String placementGroup = declaredText(ctx.resolveOptional(props, "PlacementGroupName"));
+        LaunchTemplateData.CpuOptions cpu = null;
+        JsonNode cpuNode = declaredObject(props, "CpuOptions", engine);
+        if (cpuNode != null) {
+            Integer cores = ctx.resolveOptionalInt(cpuNode, "CoreCount");
+            Integer threads = ctx.resolveOptionalInt(cpuNode, "ThreadsPerCore");
+            if (cores != null || threads != null) {
+                cpu = new LaunchTemplateData.CpuOptions();
+                cpu.setCoreCount(cores);
+                cpu.setThreadsPerCore(threads);
+            }
+        }
+        LaunchTemplateData.HibernationOptions hibernation = null;
+        JsonNode hibernationNode = declaredObject(props, "HibernationOptions", engine);
+        Boolean configured = hibernationNode == null ? null
+                : ctx.resolveOptionalBoolean(hibernationNode, "Configured");
+        if (configured != null) {
+            hibernation = new LaunchTemplateData.HibernationOptions();
+            hibernation.setConfigured(configured);
+        }
+        LaunchTemplateData.EnclaveOptions enclave = null;
+        JsonNode enclaveNode = declaredObject(props, "EnclaveOptions", engine);
+        Boolean enabled = enclaveNode == null ? null : ctx.resolveOptionalBoolean(enclaveNode, "Enabled");
+        if (enabled != null) {
+            enclave = new LaunchTemplateData.EnclaveOptions();
+            enclave.setEnabled(enabled);
+        }
+        return new Ec2InstanceLaunchSettings(placementGroup, cpu, hibernation, enclave);
+    }
+
+    private static JsonNode declaredObject(JsonNode props, String name, CloudFormationTemplateEngine engine) {
+        if (props == null || !props.has(name)) {
+            return null;
+        }
+        JsonNode node = engine.resolveNodeOmittingNoValue(props.get(name));
+        return node != null && node.isObject() ? node : null;
+    }
+
+    /** The settings the properties declare, over those the instance's launch template supplies. */
+    private static Ec2InstanceLaunchSettings overTemplate(Ec2InstanceLaunchSettings declared,
+                                                          LaunchTemplateData template) {
+        if (template == null) {
+            return declared;
+        }
+        String templateGroup = template.getPlacement() == null ? null : template.getPlacement().getGroupName();
+        return new Ec2InstanceLaunchSettings(
+                declared.placementGroupName() != null ? declared.placementGroupName() : declaredText(templateGroup),
+                declared.cpuOptions() != null ? declared.cpuOptions() : template.getCpuOptions(),
+                declared.hibernationOptions() != null ? declared.hibernationOptions()
+                        : template.getHibernationOptions(),
+                declared.enclaveOptions() != null ? declared.enclaveOptions() : template.getEnclaveOptions());
     }
 
     private static void storeDeclaredCreateOnly(StackResource r, Map<String, String> declared) {

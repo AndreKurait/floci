@@ -86,6 +86,13 @@ public class Instance {
     // its event loop while ModifyInstanceMetadataOptions replaces it from a request thread.
     private volatile LaunchTemplateData.MetadataOptions metadataOptions;
 
+    // What a launch fixes about the instance's CPU, hibernation and enclave support. Null when none was
+    // asked for, which DescribeInstances reports as the defaults: one core with one thread, hibernation
+    // not configured and no enclave.
+    private LaunchTemplateData.CpuOptions cpuOptions;
+    private LaunchTemplateData.HibernationOptions hibernationOptions;
+    private LaunchTemplateData.EnclaveOptions enclaveOptions;
+
     // The credit option this instance acquired, at launch from the request or from its burstable
     // family's default, or at a resize onto a burstable type. Stored rather than derived from the
     // current instance type on read, because AWS keeps reporting the unlimited option of an
@@ -393,6 +400,19 @@ public class Instance {
 
     public boolean isClusterNodeCopy() { return clusterNodeCopy; }
     public void setClusterNodeCopy(boolean clusterNodeCopy) { this.clusterNodeCopy = clusterNodeCopy; }
+
+    public LaunchTemplateData.CpuOptions getCpuOptions() { return cpuOptions; }
+    public void setCpuOptions(LaunchTemplateData.CpuOptions cpuOptions) { this.cpuOptions = cpuOptions; }
+
+    public LaunchTemplateData.HibernationOptions getHibernationOptions() { return hibernationOptions; }
+    public void setHibernationOptions(LaunchTemplateData.HibernationOptions hibernationOptions) {
+        this.hibernationOptions = hibernationOptions;
+    }
+
+    public LaunchTemplateData.EnclaveOptions getEnclaveOptions() { return enclaveOptions; }
+    public void setEnclaveOptions(LaunchTemplateData.EnclaveOptions enclaveOptions) {
+        this.enclaveOptions = enclaveOptions;
+    }
 
     public LaunchTemplateData.MetadataOptions getMetadataOptions() { return metadataOptions; }
     public void setMetadataOptions(LaunchTemplateData.MetadataOptions metadataOptions) { this.metadataOptions = metadataOptions; }

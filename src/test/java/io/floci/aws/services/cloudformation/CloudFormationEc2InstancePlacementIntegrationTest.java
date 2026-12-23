@@ -23,10 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The {@code AvailabilityZoneId} and {@code Ipv6AddressCount} of an {@code AWS::EC2::Instance}
- * through the AWS SDK: a create places the instance in the zone the id names and gives its primary
- * interface the IPv6 addresses, a change to the id replaces the instance, and a subnet with no IPv6
- * block fails the stack and removes the instance it launched.
+ * The placement settings of an {@code AWS::EC2::Instance} through the AWS SDK: a create places the
+ * instance in the zone the {@code AvailabilityZoneId} names and gives its primary interface the IPv6
+ * addresses, a change to the id replaces the instance, and a subnet with no IPv6 block fails the stack
+ * and removes the instance it launched. The placement group, CPU and hibernation options are recorded on
+ * the instance, a change replaces it, and a group that does not exist fails the stack before a launch.
  */
 @QuarkusTest
 class CloudFormationEc2InstancePlacementIntegrationTest {
@@ -36,6 +37,7 @@ class CloudFormationEc2InstancePlacementIntegrationTest {
     private final String stackName = "cfn-ec2-place-" + UUID.randomUUID();
     private CloudFormationClient cfn;
     private Ec2Client ec2;
+    private String placementGroup;
 
     @BeforeEach
     void clients() {
@@ -47,6 +49,9 @@ class CloudFormationEc2InstancePlacementIntegrationTest {
     void cleanUp() {
         try {
             CfnStackWaits.deleteStack(cfn, stackName);
+            if (placementGroup != null) {
+                ec2.deletePlacementGroup(request -> request.groupName(placementGroup));
+            }
         } finally {
             ec2.close();
             cfn.close();
@@ -101,9 +106,61 @@ class CloudFormationEc2InstancePlacementIntegrationTest {
                 launched.getFirst().state().nameAsString());
     }
 
+    @Test
+    void thePlacementGroupAndLaunchOptionsAreAppliedAndAChangeReplacesTheInstance() {
+        placementGroup = "cfn-pg-" + UUID.randomUUID();
+        ec2.createPlacementGroup(request -> request.groupName(placementGroup).strategy("cluster"));
+
+        Stack created = CfnStackWaits.createStack(cfn, stackName, launchSettingsTemplate(placementGroup, 2),
+                "CREATE_COMPLETE");
+        String first = CfnStackWaits.output(created, "InstanceId");
+
+        Instance launched = describe(first);
+        assertEquals(placementGroup, launched.placement().groupName());
+        assertEquals(2, launched.cpuOptions().coreCount());
+        assertEquals(1, launched.cpuOptions().threadsPerCore());
+        assertTrue(launched.hibernationOptions().configured());
+
+        Stack updated = CfnStackWaits.updateStack(cfn, stackName, launchSettingsTemplate(placementGroup, 4),
+                "UPDATE_COMPLETE");
+        String second = CfnStackWaits.output(updated, "InstanceId");
+
+        assertNotEquals(first, second, "CpuOptions is createOnly, so a change replaces the instance");
+        assertEquals(4, describe(second).cpuOptions().coreCount());
+        assertEquals(placementGroup, describe(second).placement().groupName());
+    }
+
+    @Test
+    void aPlacementGroupThatDoesNotExistFailsTheStackBeforeAnythingLaunches() {
+        String marker = UUID.randomUUID().toString();
+        String template = """
+                {"Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                  "ImageId": "ami-12345678", "InstanceType": "t3.micro",
+                  "PlacementGroupName": "cfn-pg-missing-%s",
+                  "Tags": [{"Key": "placement-test", "Value": "%s"}]}}}}
+                """.formatted(marker, marker);
+
+        CfnStackWaits.createStack(cfn, stackName, template, "ROLLBACK_COMPLETE");
+
+        List<Instance> launched = ec2.describeInstances(request -> request.filters(
+                filter -> filter.name("tag:placement-test").values(marker)))
+                .reservations().stream().flatMap(reservation -> reservation.instances().stream()).toList();
+        assertEquals(0, launched.size(), launched.toString());
+    }
+
     private Instance describe(String instanceId) {
         return ec2.describeInstances(request -> request.instanceIds(instanceId))
                 .reservations().getFirst().instances().getFirst();
+    }
+
+    private static String launchSettingsTemplate(String group, int cores) {
+        return """
+                {"Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                  "ImageId": "ami-12345678", "InstanceType": "t3.micro", "PlacementGroupName": "%s",
+                  "CpuOptions": {"CoreCount": %d, "ThreadsPerCore": 1},
+                  "HibernationOptions": {"Configured": true}}}},
+                 "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}}}}
+                """.formatted(group, cores);
     }
 
     private static String zoneTemplate(String zoneId) {

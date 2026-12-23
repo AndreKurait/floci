@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -1710,6 +1711,142 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
+    void launchChecksAndRecordsTheDeclaredPlacementGroupAndOptions() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "PlacementGroupName": "pg-1",
+                 "CpuOptions": {"CoreCount": 2, "ThreadsPerCore": 1},
+                 "HibernationOptions": {"Configured": true}, "EnclaveOptions": {"Enabled": false}}
+                """), ctx());
+
+        Ec2InstanceLaunchSettings applied = appliedSettings();
+        assertEquals("pg-1", applied.placementGroupName());
+        assertEquals(2, applied.cpuOptions().getCoreCount());
+        assertEquals(1, applied.cpuOptions().getThreadsPerCore());
+        assertTrue(applied.hibernationOptions().getConfigured());
+        assertFalse(applied.enclaveOptions().getEnabled());
+        verify(ec2).validateInstanceLaunchSettings("us-east-1", applied);
+    }
+
+    @Test
+    void launchWithoutThePlacementAndOptionsAppliesNone() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"), ctx());
+
+        assertTrue(appliedSettings().isEmpty());
+    }
+
+    @Test
+    void launchTakesThePlacementAndOptionsFromTheLaunchTemplateWhenThePropertiesDeclareNone() throws Exception {
+        LaunchTemplateData data = templateVersion("lt-1", "1");
+        LaunchTemplateData.Placement placement = new LaunchTemplateData.Placement();
+        placement.setGroupName("pg-template");
+        data.setPlacement(placement);
+        LaunchTemplateData.CpuOptions cpu = new LaunchTemplateData.CpuOptions();
+        cpu.setCoreCount(4);
+        data.setCpuOptions(cpu);
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "1"},
+                 "EnclaveOptions": {"Enabled": true}}
+                """), ctx());
+
+        Ec2InstanceLaunchSettings applied = appliedSettings();
+        assertEquals("pg-template", applied.placementGroupName());
+        assertEquals(4, applied.cpuOptions().getCoreCount());
+        assertTrue(applied.enclaveOptions().getEnabled());
+    }
+
+    @Test
+    void launchSettingsTheServiceRefusesFailBeforeAnythingLaunches() throws Exception {
+        doThrow(new AwsException("InvalidPlacementGroup.Unknown", "The placement group 'pg-1' does not exist", 400))
+                .when(ec2).validateInstanceLaunchSettings(eq("us-east-1"), any());
+        StackResource r = resource("Server");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"PlacementGroupName\": \"pg-1\"}"), ctx()));
+
+        assertEquals("InvalidPlacementGroup.Unknown", e.getErrorCode());
+        assertNull(r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void settingsTheServiceRefusesAfterTheLaunchLeaveTheInstanceMarkedForRollback() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        when(ec2.applyInstanceLaunchSettings(eq("us-east-1"), eq("i-1"), any()))
+                .thenThrow(new AwsException("InvalidParameterValue", "refused", 400));
+        StackResource r = resource("Server");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"CpuOptions\": {\"CoreCount\": 2}}"), ctx()));
+
+        assertEquals("i-1", r.getPhysicalId());
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    @Test
+    void changingOrDroppingAPlacementGroupOrOptionReplacesTheInstance() throws Exception {
+        for (String[] change : new String[][] {
+                {"\"PlacementGroupName\": \"pg-1\"", "\"PlacementGroupName\": \"pg-2\""},
+                {"\"CpuOptions\": {\"CoreCount\": 2}", "\"CpuOptions\": {\"CoreCount\": 4}"},
+                {"\"HibernationOptions\": {\"Configured\": true}", "\"HibernationOptions\": {\"Configured\": false}"},
+                {"\"EnclaveOptions\": {\"Enabled\": true}", "\"EnclaveOptions\": {\"Enabled\": false}"},
+                {"\"PlacementGroupName\": \"pg-1\"", null},
+                {"\"CpuOptions\": {\"CoreCount\": 2}", null}}) {
+            Instance i1 = new Instance();
+            i1.setInstanceId("i-1");
+            i1.setImageId("ami-1");
+            Instance i2 = new Instance();
+            i2.setInstanceId("i-2");
+            i2.setImageId("ami-1");
+            when(runInstancesWithAnyArguments(ec2)).thenReturn(reservationOf(i1), reservationOf(i2));
+            StackResource r = resource("Server");
+            provisioner.provision(r, props("{\"ImageId\": \"ami-1\", " + change[0] + "}"), ctx(null));
+
+            when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenReturn(List.of(reservationOf(i1)));
+            String after = change[1] == null ? "{\"ImageId\": \"ami-1\"}"
+                    : "{\"ImageId\": \"ami-1\", " + change[1] + "}";
+            r = ProvisionContexts.provisionUpdate(provisioner, r, props(after), ctx("i-1"));
+
+            assertEquals("i-2", r.getPhysicalId(), change[0]);
+            assertTrue(provisioner.hasReplacementUpdate(r), change[0]);
+        }
+    }
+
+    @Test
+    void unchangedPlacementGroupAndOptionsReuseTheInstance() throws Exception {
+        Instance i1 = new Instance();
+        i1.setInstanceId("i-1");
+        i1.setImageId("ami-1");
+        stubLaunch(i1);
+        StackResource r = resource("Server");
+        String template = """
+                {"ImageId": "ami-1", "PlacementGroupName": "pg-1", "CpuOptions": {"CoreCount": 2},
+                 "HibernationOptions": {"Configured": true}, "EnclaveOptions": {"Enabled": false}}
+                """;
+        provisioner.provision(r, props(template), ctx(null));
+
+        when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenReturn(List.of(reservationOf(i1)));
+        provisioner.provision(r, props(template), ctx("i-1"));
+
+        assertEquals("i-1", r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, times(1)));
+        verify(ec2, times(1)).applyInstanceLaunchSettings(anyString(), anyString(), any());
+    }
+
+    @Test
     void unchangedDeclaredCreateOnlyPropertiesReuseTheInstance() throws Exception {
         Instance i1 = new Instance();
         i1.setInstanceId("i-1");
@@ -2491,6 +2628,13 @@ class Ec2InstanceCfnProvisionerTest {
         r.setResourceType(TYPE);
         r.setAttributes(new HashMap<>());
         return r;
+    }
+
+    /** The settings the launch recorded on its instance. */
+    private Ec2InstanceLaunchSettings appliedSettings() {
+        ArgumentCaptor<Ec2InstanceLaunchSettings> settings = ArgumentCaptor.forClass(Ec2InstanceLaunchSettings.class);
+        verify(ec2).applyInstanceLaunchSettings(eq("us-east-1"), eq("i-1"), settings.capture());
+        return settings.getValue();
     }
 
     /** The zone the launch was asked to place the instance in. */

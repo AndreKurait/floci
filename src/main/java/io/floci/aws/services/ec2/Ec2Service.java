@@ -448,6 +448,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // EBS volumes of guest VMs; null on the hand-built constructors, which then attach none to a guest VM.
     @Inject
     jakarta.enterprise.inject.Instance<Ec2GuestVmVolumes> guestVmVolumesInstances;
+    // The placement groups an instance may name; null on the hand-built constructors, which then admit any name.
+    @Inject
+    jakarta.enterprise.inject.Instance<Ec2PlacementGroupService> placementGroupServices;
     // The group IAM read for a request naming one by GroupName alone; null on the hand-built constructors, which
     // then resolve the name once, in the call.
     @Inject
@@ -11017,6 +11020,53 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         inst.setMetadataOptions(LaunchTemplateData.MetadataOptions.merge(inst.effectiveMetadataOptions(), request));
         storeInstance(region, inst);
+        return inst;
+    }
+
+    /**
+     * Refuses launch settings EC2 would refuse, before a launch creates anything: a value out of range, hibernation
+     * together with enclaves, or a placement group the caller's account does not hold in {@code region}.
+     */
+    public void validateInstanceLaunchSettings(String region, Ec2InstanceLaunchSettings settings) {
+        settings.validate();
+        String group = settings.placementGroupName();
+        if (group != null && placementGroupServices != null && placementGroupServices.isResolvable()) {
+            placementGroupServices.get().describe(region, List.of(group), List.of(), List.of(), false);
+        }
+    }
+
+    /**
+     * Records on a launched instance what {@code settings} fix about it: the placement group it joined and its CPU,
+     * hibernation and enclave options. Members that are null are left as the launch made them.
+     */
+    public Instance applyInstanceLaunchSettings(String region, String instanceId, Ec2InstanceLaunchSettings settings) {
+        return operationAdmission.call(() -> applyInstanceLaunchSettingsAdmitted(region, instanceId, settings));
+    }
+
+    private Instance applyInstanceLaunchSettingsAdmitted(String region, String instanceId,
+                                                         Ec2InstanceLaunchSettings settings) {
+        Instance inst = getRequiredInstance(region, instanceId);
+        if (settings.isEmpty()) {
+            return inst;
+        }
+        synchronized (inst) {
+            if (settings.placementGroupName() != null) {
+                if (inst.getPlacement() == null) {
+                    inst.setPlacement(new Placement(null));
+                }
+                inst.getPlacement().setGroupName(settings.placementGroupName());
+            }
+            if (settings.cpuOptions() != null) {
+                inst.setCpuOptions(settings.cpuOptions());
+            }
+            if (settings.hibernationOptions() != null) {
+                inst.setHibernationOptions(settings.hibernationOptions());
+            }
+            if (settings.enclaveOptions() != null) {
+                inst.setEnclaveOptions(settings.enclaveOptions());
+            }
+            storeInstance(region, inst);
+        }
         return inst;
     }
 

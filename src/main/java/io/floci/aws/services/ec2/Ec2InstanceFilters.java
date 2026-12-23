@@ -321,10 +321,15 @@ final class Ec2InstanceFilters {
         v.put("placement-group-name", s -> s.placement(Placement::getGroupName));
         v.put("tenancy", s -> s.placement(Placement::getTenancy));
 
-        // Values Floci always reports the same: no instance has an enclave or hibernation, recovers on its own
-        // schedule, or resolves a resource name.
-        v.put("enclave-options.enabled", s -> Stream.of("false"));
-        v.put("hibernation-options.configured", s -> Stream.of("false"));
+        // Enclave and hibernation settings, as the launch recorded them.
+        v.put("enclave-options.enabled", s -> Stream.of(String.valueOf(s.instance().getEnclaveOptions() != null
+                && Boolean.TRUE.equals(s.instance().getEnclaveOptions().getEnabled()))));
+        v.put("hibernation-options.configured", s -> Stream.of(String.valueOf(
+                s.instance().getHibernationOptions() != null
+                        && Boolean.TRUE.equals(s.instance().getHibernationOptions().getConfigured()))));
+
+        // Values Floci always reports the same: every instance recovers on its own schedule and resolves no
+        // resource name.
         v.put("maintenance-options.auto-recovery", s -> Stream.of("default"));
         v.put("private-dns-name-options.hostname-type", s -> Stream.of("ip-name"));
         v.put("private-dns-name-options.enable-resource-name-dns-a-record", s -> Stream.of("false"));
