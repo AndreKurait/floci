@@ -1,11 +1,13 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.launcher.LambdaInitException;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
@@ -214,6 +216,16 @@ class LambdaSnapStartInitTest {
     void versionStaysActiveWhenTheDockerBudgetForLambdaIsFull() throws Exception {
         LambdaFunction version = publishAndSettle("snap-budget-full",
                 new DockerCapacityExceededException("lambda", 2));
+
+        assertEquals("Active", version.getState());
+        assertNull(version.getStateReasonCode());
+        assertNull(version.getStateReason());
+    }
+
+    @Test
+    void versionStaysActiveWhenTheEnvironmentKeyIsRefusedAndNoEnvironmentStarted() throws Exception {
+        LambdaFunction version = publishAndSettle("snap-key-refused", new EnvironmentKeyRefusedException(
+                new AwsException("KMSDisabledException", "the key is disabled", 502)));
 
         assertEquals("Active", version.getState());
         assertNull(version.getStateReasonCode());

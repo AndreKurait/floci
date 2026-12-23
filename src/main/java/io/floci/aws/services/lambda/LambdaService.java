@@ -45,6 +45,7 @@ import io.floci.aws.services.lambda.durable.DurableWire;
 import io.floci.aws.services.lambda.durable.model.DurableErrorObject;
 import io.floci.aws.services.lambda.durable.model.DurableExecution;
 import io.floci.aws.services.lambda.durable.model.DurableExecutionStatus;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.launcher.LambdaInitException;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
@@ -3675,9 +3676,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     version.getVersion(), version.getFunctionName());
         } catch (Exception e) {
             LambdaInitException initFailure = causeOfType(e, LambdaInitException.class);
+            EnvironmentKeyRefusedException keyRefusal = EnvironmentKeyRefusedException.findIn(e);
             if (DockerCapacityExceededException.findIn(e) != null) {
                 LOG.infov("Not keeping an environment for version {0} of function {1}: "
                         + "the Docker budget for Lambda is full", version.getVersion(), version.getFunctionName());
+            } else if (keyRefusal != null) {
+                // The init code never ran: Lambda could not decrypt the variables. Calls are refused the same way
+                // until the key is usable again, and the first one then starts the environment.
+                LOG.infov("Not starting an environment for version {0} of function {1}: {2}",
+                        version.getVersion(), version.getFunctionName(), keyRefusal.getMessage());
             } else if (e instanceof TimeoutException) {
                 state = STATE_FAILED;
                 reasonCode = "FunctionError.InitTimeout";

@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer;
 import io.floci.aws.services.lambda.launcher.kubernetes.KubernetesPodLauncher;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.StartupEvent;
@@ -56,12 +57,24 @@ public class LambdaRuntimeLauncherProducer {
         }
     }
 
+    /**
+     * The selected launcher, behind the check of the function's environment key ({@link EnvironmentKeyCheckedLauncher}),
+     * so every environment any caller starts is refused when Lambda could not decrypt the function's variables.
+     */
     @Produces
     @ApplicationScoped
     LambdaRuntimeLauncher launcher(EmulatorConfig config,
                                    Instance<ContainerLauncher> docker,
                                    Instance<KubernetesPodLauncher> kubernetes,
-                                   Instance<ProcessLauncher> process) {
+                                   Instance<ProcessLauncher> process,
+                                   LambdaEnvironmentKeyAuthorizer environmentKeys) {
+        return new EnvironmentKeyCheckedLauncher(selected(config, docker, kubernetes, process), environmentKeys);
+    }
+
+    private static LambdaRuntimeLauncher selected(EmulatorConfig config,
+                                                  Instance<ContainerLauncher> docker,
+                                                  Instance<KubernetesPodLauncher> kubernetes,
+                                                  Instance<ProcessLauncher> process) {
         String executor = requireValidExecutor(config);
         if (executor.equals("kubernetes")) {
             LOG.info("Lambda executor: kubernetes (environments run as pods)");

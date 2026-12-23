@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer;
 import io.floci.aws.services.lambda.launcher.kubernetes.KubernetesPodLauncher;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
@@ -37,9 +38,20 @@ class LambdaRuntimeLauncherProducerTest {
     @Mock KubernetesPodLauncher kubernetesPodLauncher;
     @Mock ProcessLauncher processLauncher;
     @Mock ContainerDetector containerDetector;
+    @Mock LambdaEnvironmentKeyAuthorizer environmentKeys;
 
     private EmulatorConfig.LambdaServiceConfig lambda;
     private final LambdaRuntimeLauncherProducer producer = new LambdaRuntimeLauncherProducer();
+
+    private LambdaRuntimeLauncher produced() {
+        return producer.launcher(config, dockerInstance, kubernetesInstance, processInstance, environmentKeys);
+    }
+
+    /** Every launcher the producer hands out checks the key first, whichever executor it wraps. */
+    private LambdaRuntimeLauncher wrappedBy(LambdaRuntimeLauncher produced) {
+        assertThat(produced).isInstanceOf(EnvironmentKeyCheckedLauncher.class);
+        return ((EnvironmentKeyCheckedLauncher) produced).delegate();
+    }
 
     @BeforeEach
     void setUp() {
@@ -56,24 +68,21 @@ class LambdaRuntimeLauncherProducerTest {
     @Test
     void dockerExecutorSelectsContainerLauncher() {
         when(lambda.executor()).thenReturn("docker");
-        assertThat(producer.launcher(config, dockerInstance, kubernetesInstance, processInstance))
-                .isSameAs(containerLauncher);
+        assertThat(wrappedBy(produced())).isSameAs(containerLauncher);
         verify(kubernetesInstance, never()).get();
     }
 
     @Test
     void kubernetesExecutorSelectsPodLauncher() {
         when(lambda.executor()).thenReturn("kubernetes");
-        assertThat(producer.launcher(config, dockerInstance, kubernetesInstance, processInstance))
-                .isSameAs(kubernetesPodLauncher);
+        assertThat(wrappedBy(produced())).isSameAs(kubernetesPodLauncher);
         verify(dockerInstance, never()).get();
     }
 
     @Test
     void processExecutorSelectsProcessLauncher() {
         when(lambda.executor()).thenReturn("process");
-        assertThat(producer.launcher(config, dockerInstance, kubernetesInstance, processInstance))
-                .isSameAs(processLauncher);
+        assertThat(wrappedBy(produced())).isSameAs(processLauncher);
         verify(dockerInstance, never()).get();
         verify(kubernetesInstance, never()).get();
     }
@@ -109,14 +118,13 @@ class LambdaRuntimeLauncherProducerTest {
     @Test
     void executorValueIsCaseInsensitiveAndTrimmed() {
         when(lambda.executor()).thenReturn(" Kubernetes\n");
-        assertThat(producer.launcher(config, dockerInstance, kubernetesInstance, processInstance))
-                .isSameAs(kubernetesPodLauncher);
+        assertThat(wrappedBy(produced())).isSameAs(kubernetesPodLauncher);
     }
 
     @Test
     void unknownExecutorFailsWithValidValues() {
         when(lambda.executor()).thenReturn("podman");
-        assertThatThrownBy(() -> producer.launcher(config, dockerInstance, kubernetesInstance, processInstance))
+        assertThatThrownBy(this::produced)
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("docker, kubernetes, process");
     }
