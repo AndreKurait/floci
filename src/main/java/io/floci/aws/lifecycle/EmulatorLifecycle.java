@@ -61,6 +61,8 @@ public class EmulatorLifecycle {
     private final Instance<ShutdownHook> shutdownHooks;
     private final PersistentPathValidator persistentPathValidator;
 
+    ShutdownTimes shutdownTimes = new ShutdownTimes(LOG, System::nanoTime);
+
     @Inject
     public EmulatorLifecycle(StorageFactory storageFactory, ServiceRegistry serviceRegistry,
                              EmulatorConfig config,
@@ -254,6 +256,7 @@ public class EmulatorLifecycle {
 
     void onPreShutdown(@Observes ShutdownDelayInitiatedEvent ignored) {
         LOG.info("=== AWS Local Emulator Shutting Down ===");
+        shutdownTimes.enter("shutdown hooks");
         initLifecycleState.markShutdownStarted();
 
         // Log-and-continue for every failure mode. Resource cleanup in onStop() must still run,
@@ -268,16 +271,19 @@ public class EmulatorLifecycle {
         } catch (RuntimeException e) {
             LOG.error("Shutdown hook script failed", e);
         }
+        shutdownTimes.enter("buffer drains and HTTP server");
     }
 
     void onStop(@Observes ShutdownEvent ignored) {
         for (List<ShutdownStep> steps : sideBySide(shutdownSteps())) {
+            shutdownTimes.enter(ShutdownOrder.phase(steps.getFirst().order()));
             if (steps.size() == 1) {
                 runCleanup(steps.getFirst());
             } else {
                 ContainerTeardowns.runForShutdown(steps, this::runCleanup, "Could not run every shutdown step");
             }
         }
+        shutdownTimes.end();
         LOG.info("=== AWS Local Emulator Stopped ===");
     }
 
@@ -310,13 +316,13 @@ public class EmulatorLifecycle {
         steps.add(new ShutdownStep(ShutdownOrder.STORAGE_FLUSH, "storage flush", storageFactory::flushAll));
         steps.add(new ShutdownStep(ShutdownOrder.CONTAINER_TEARDOWN_PREPARE, "container teardown preparation", () -> {
             ContainerTeardowns.beginShutdown(containerTeardowns, LOG);
-            prepared.set(ContainerTeardowns.prepareAll(containerTeardowns, LOG));
+            prepared.set(ContainerTeardowns.prepareAll(containerTeardowns, LOG, shutdownTimes::run));
         }));
         // Centralized teardown for process-bound containers (Lambda warm pool, ECS tasks,
         // EC2 instances, in-flight build/job containers). Runs before the storage shutdown so any
         // state written while stopping is captured by the final flush.
         steps.add(new ShutdownStep(ShutdownOrder.CONTAINER_TEARDOWN, "container teardown",
-                () -> ContainerTeardowns.stopPreparedForShutdown(prepared.get(), LOG)));
+                () -> ContainerTeardowns.stopPreparedForShutdown(prepared.get(), LOG, shutdownTimes::run)));
         steps.add(new ShutdownStep(ShutdownOrder.STORAGE_SHUTDOWN, "storage shutdown", storageFactory::shutdownAll));
 
         for (ShutdownHook hook : shutdownHooks) {
@@ -338,7 +344,7 @@ public class EmulatorLifecycle {
 
     private void runCleanup(ShutdownStep step) {
         try {
-            step.action().run();
+            shutdownTimes.run(step.name(), step.action());
         } catch (RuntimeException | Error e) {
             LOG.warnv(e, "Shutdown cleanup failed for {0}; continuing with the remaining steps", step.name());
         }

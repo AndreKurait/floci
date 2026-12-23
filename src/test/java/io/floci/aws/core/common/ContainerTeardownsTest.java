@@ -234,9 +234,15 @@ class ContainerTeardownsTest {
             }
         };
 
-        ContainerTeardowns.stopPreparedForShutdown(List.of(failing, workloads, workloads, networks), LOG);
+        AtomicInteger timed = new AtomicInteger();
+        ContainerTeardowns.stopPreparedForShutdown(List.of(failing, workloads, workloads, networks), LOG,
+                (name, stop) -> {
+                    timed.incrementAndGet();
+                    stop.run();
+                });
 
         assertEquals(List.of(3), endedBeforeTheNext);
+        assertEquals(4, timed.get());
     }
 
     @Test

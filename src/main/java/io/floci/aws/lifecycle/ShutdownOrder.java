@@ -48,6 +48,23 @@ public final class ShutdownOrder {
     private ShutdownOrder() {
     }
 
+    /** What the phase that owns {@code order} is called in the log. */
+    static String phase(int order) {
+        return switch (order / 1_000) {
+            case 0 -> "early steps";
+            case 1 -> "stream consumers";
+            case 2 -> "storage flush";
+            case 3 -> "container teardown preparation";
+            case 4 -> "servers";
+            case 5 -> "sidecar proxies";
+            case 6 -> "sidecar containers";
+            case 7 -> "shared containers";
+            case 8 -> "container teardown";
+            case 9 -> "backends";
+            default -> "storage shutdown";
+        };
+    }
+
     /** Whether the steps at {@code first} and {@code second} run side by side: both in one phase of containers. */
     static boolean sideBySide(int first, int second) {
         return containerPhase(first) != 0 && containerPhase(first) == containerPhase(second);

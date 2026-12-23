@@ -20,6 +20,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -62,6 +63,12 @@ public final class ContainerTeardowns {
     }
 
     public static List<ContainerTeardown> prepareAll(Instance<ContainerTeardown> teardowns, Logger log) {
+        return prepareAll(teardowns, log, (name, step) -> step.run());
+    }
+
+    /** As {@link #prepareAll(Instance, Logger)}, each preparation run by {@code timed} under its teardown's name. */
+    public static List<ContainerTeardown> prepareAll(Instance<ContainerTeardown> teardowns, Logger log,
+                                                     BiConsumer<String, Runnable> timed) {
         List<ContainerTeardown> ordered = new ArrayList<>();
         for (ContainerTeardown teardown : teardowns) {
             ordered.add(teardown);
@@ -69,7 +76,7 @@ public final class ContainerTeardowns {
         ordered.sort(Comparator.comparingInt(ContainerTeardown::teardownOrder));
         for (ContainerTeardown teardown : ordered) {
             try {
-                teardown.beginTeardown();
+                timed.accept(name(teardown), teardown::beginTeardown);
             } catch (Exception e) {
                 log.warnv(e, "Container teardown preparation failed for {0}; producers may still be active during best-effort cleanup",
                         teardown.getClass().getSimpleName());
@@ -85,13 +92,21 @@ public final class ContainerTeardowns {
     /**
      * {@link #stopPrepared} for the process shutdown: the teardowns of one {@link ContainerTeardown#teardownOrder()}
      * do not depend on each other, so they run side by side, and the next order starts once all of them have ended.
+     * Each is run by {@code timed} under its name.
      */
-    public static void stopPreparedForShutdown(List<ContainerTeardown> ordered, Logger log) {
+    public static void stopPreparedForShutdown(List<ContainerTeardown> ordered, Logger log,
+                                               BiConsumer<String, Runnable> timed) {
         ordered.stream()
                 .collect(Collectors.groupingBy(ContainerTeardown::teardownOrder, TreeMap::new, Collectors.toList()))
                 .values()
-                .forEach(teardowns -> runForShutdown(teardowns, teardown -> stop(teardown, log),
+                .forEach(teardowns -> runForShutdown(teardowns,
+                        teardown -> timed.accept(name(teardown), () -> stop(teardown, log)),
                         "Could not run every container teardown"));
+    }
+
+    /** The teardown's class without what its generated proxy appends, as in {@code EcsService_ClientProxy}. */
+    private static String name(ContainerTeardown teardown) {
+        return teardown.getClass().getSimpleName().replaceFirst("_.*", "");
     }
 
     private static void stop(ContainerTeardown teardown, Logger log) {

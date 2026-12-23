@@ -110,6 +110,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.event.ObservesAsync;
 import jakarta.enterprise.inject.Instance;
+import org.jboss.logging.Logger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -135,6 +136,8 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -587,6 +590,59 @@ class EmulatorLifecycleTest {
         emulatorLifecycle.onStop(new ShutdownEvent());
 
         assertEquals(SHUTDOWN_ORDER, inFixedOrder(calls));
+    }
+
+    /** Named as CDI names the proxy it hands out, which the log leaves out. */
+    private static final class SlowService_ClientProxy implements ContainerTeardown {
+        private final AtomicLong clock;
+
+        private SlowService_ClientProxy(AtomicLong clock) {
+            this.clock = clock;
+        }
+
+        @Override
+        public void beginTeardown() {
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(15_040));
+        }
+
+        @Override
+        public void stopManagedContainers() {
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(900));
+        }
+    }
+
+    @Test
+    void logsHowLongEachPhaseOfTheShutdownTookAndItsSlowSteps() {
+        AtomicLong clock = new AtomicLong();
+        emulatorLifecycle.shutdownTimes =
+                new ShutdownTimes(Logger.getLogger(EmulatorLifecycle.class), clock::get);
+        when(containerTeardowns.iterator())
+                .thenAnswer(ignored -> List.of(new SlowService_ClientProxy(clock)).iterator());
+        doAnswer(ignored -> clock.addAndGet(TimeUnit.SECONDS.toNanos(2))).when(elastiCacheProxyManager).stopAll();
+        doAnswer(ignored -> clock.addAndGet(TimeUnit.SECONDS.toNanos(3))).when(rdsProxyManager).stopAll();
+
+        List<String> messages = lifecycleLogMessages(() -> {
+            emulatorLifecycle.onPreShutdown(new ShutdownDelayInitiatedEvent());
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(300));
+            emulatorLifecycle.onStop(new ShutdownEvent());
+        });
+
+        assertEquals(List.of(
+                "=== AWS Local Emulator Shutting Down ===",
+                "Shutdown: shutdown hooks took 0.0 s",
+                "Shutdown: buffer drains and HTTP server took 0.3 s",
+                "Shutdown: stream consumers took 0.0 s",
+                "Shutdown: storage flush took 0.0 s",
+                "Shutdown: container teardown preparation took 15.0 s (SlowService 15.0 s)",
+                "Shutdown: servers took 0.0 s",
+                "Shutdown: sidecar proxies took 5.0 s (RDS proxy 3.0 s, ElastiCache proxy 2.0 s)",
+                "Shutdown: sidecar containers took 0.0 s",
+                "Shutdown: shared containers took 0.0 s",
+                "Shutdown: container teardown took 0.9 s",
+                "Shutdown: backends took 0.0 s",
+                "Shutdown: storage shutdown took 0.0 s",
+                "Shutdown took 21.2 s",
+                "=== AWS Local Emulator Stopped ==="), messages);
     }
 
     @Test
