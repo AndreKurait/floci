@@ -80,6 +80,32 @@ class CloudFormationKmsReplicaKeyIntegrationTest extends CloudFormationEnforceme
     }
 
     @Test
+    void aCallerWhoMayCreateKeysInThePrimaryRegionAloneMakesNoReplica() {
+        JsonPath primary = primary();
+
+        assertCreateRefused(caller(STACKS_ONLY, allow("kms:ReplicateKey", "kms:TagResource"), """
+                {"Effect":"Allow","Action":"kms:CreateKey","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:RequestedRegion":"%s"}}}""".formatted(PRIMARY)),
+                template(primary, "first", BEFORE, ""), "kms:CreateKey", "kms:CreateKey");
+
+        kms(REPLICA, "DescribeKey", "{\"KeyId\":\"" + primary.getString("KeyMetadata.KeyId") + "\"}", 400);
+    }
+
+    @Test
+    void aCallerWhoMayNotTagMakesAReplicaWithoutTagsOnly() {
+        JsonPath primary = primary();
+        Map<String, String> caller = caller(STACKS_ONLY, allow("kms:ReplicateKey", "kms:CreateKey"));
+
+        assertCreateRefused(caller, template(primary, "first", BEFORE, ""), "kms:TagResource", "kms:TagResource");
+        kms(REPLICA, "DescribeKey", "{\"KeyId\":\"" + primary.getString("KeyMetadata.KeyId") + "\"}", 400);
+        deleteStack(root);
+
+        deploy("CreateStack", caller, template(primary, "first", "\"PendingWindowInDays\":7", ""),
+                "CREATE_COMPLETE");
+        assertEquals(List.of(), tags(output("Id")));
+    }
+
+    @Test
     void aCallerWhoMayNotPutAKeyPolicyChangesEverythingElse() {
         JsonPath primary = primary();
         Map<String, String> caller = caller(STACKS_ONLY, REPLICATE);

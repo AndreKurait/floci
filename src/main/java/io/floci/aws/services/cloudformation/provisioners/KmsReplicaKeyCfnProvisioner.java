@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -81,7 +82,11 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         SettledValues.record(r, digest);
     }
 
-    /** {@code ReplicateKey} is a request to the primary key's Region, checked with the primary key's policy there. */
+    /**
+     * {@code ReplicateKey} is a request to the primary key's Region, checked with the primary key's policy there. The
+     * replica it makes needs {@code kms:CreateKey}, and {@code kms:TagResource} for its tags, in the stack's Region:
+     * https://docs.aws.amazon.com/kms/latest/APIReference/API_ReplicateKey.html
+     */
     private void create(StackResource r, String primary, String description, String policy, Boolean enabled,
                         Map<String, String> tags, ProvisionContext ctx) {
         KmsService.refuseAliases("ReplicateKey", member -> "KeyId".equals(member) ? primary : null);
@@ -94,7 +99,15 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
                 .put("Description", description).put("Policy", policy);
         ArrayNode requested = request.putArray("Tags");
         tags.forEach((key, value) -> requested.addObject().put("TagKey", key).put("TagValue", value));
-        access.require("kms:ReplicateKey", request, primaryRegion);
+        access.requireAction("kms:ReplicateKey", "kms:ReplicateKey", request, primaryRegion);
+        if (access.enforces()) {
+            KmsKey source = kms.describeKey(primary, primaryRegion);
+            ObjectNode made = request.deepCopy().put("MultiRegion", true).put("Origin", source.getOrigin())
+                    .put("KeySpec", Objects.toString(source.getKeySpec(), null))
+                    .put("KeyUsage", Objects.toString(source.getKeyUsage(), null));
+            made.remove(List.of("KeyId", "ReplicaRegion"));
+            access.require("kms:CreateKey", made, region);
+        }
         KmsKey replica = kms.replicateKey(primary, description, policy, tags, region, primaryRegion,
                 KmsCfnProvisioner.operationCaller(kms, ctx));
         String id = replica.getKeyId();
