@@ -1,0 +1,21 @@
+{
+  "schemaVersion":"2.2",
+  "description":"Install or uninstall the Amazon Inspector Classic agent. Floci provides no such agent, so the document only says what it was asked for.",
+  "parameters":{
+    "Operation":{
+      "type":"String",
+      "description":"(Optional) Whether to install or uninstall the agent.",
+      "default":"Install",
+      "allowedValues":["Install","Uninstall"]
+    }
+  },
+  "mainSteps":[
+    {
+      "action":"aws:runShellScript",
+      "name":"manageAwsAgent",
+      "inputs":{
+        "runCommand":["echo '{{ Operation }}: Floci provides no Amazon Inspector Classic agent, so nothing changed.'"]
+      }
+    }
+  ]
+}

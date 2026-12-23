@@ -11,6 +11,7 @@ import tools.jackson.databind.ObjectReader;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -18,7 +19,8 @@ import java.util.regex.Pattern;
 
 /**
  * The supported public rule grammar: JSON, Count, local log-group names and StartsWith filters.
- * Other AWS grammars remain explicitly unsupported instead of producing empty reports.
+ * Other AWS grammars remain explicitly unsupported instead of producing empty reports. Rules of
+ * the schemas {@code stored-insight-rule-schemas} names are kept as they are and never evaluated.
  */
 public record InsightRuleDefinition(List<String> groups, List<String> keys, List<Filter> filters) {
     public static final String SCHEMA = "CloudWatchLogRule/1";
@@ -36,7 +38,27 @@ public record InsightRuleDefinition(List<String> groups, List<String> keys, List
         filters = List.copyOf(filters);
     }
 
-    public static InsightRuleDefinition parse(String definition) {
+    /** Checks the definition of a rule to store: a supported one, or any of a schema in {@code storedSchemas}. */
+    static void check(String definition, Collection<String> storedSchemas) {
+        JsonNode schema = read(definition).path("Schema");
+        if (isEvaluated(definition) || !schema.path("Version").isIntegralNumber()
+                || !storedSchemas.contains(JsonNodes.asText(schema.path("Name")))) {
+            parse(definition);
+        }
+    }
+
+    /** The schema of a stored definition as DescribeInsightRules gives it: its name and version. */
+    static String schemaOf(String definition) {
+        JsonNode schema = read(definition).path("Schema");
+        return JsonNodes.asText(schema.path("Name")) + "/" + JsonNodes.asText(schema.path("Version"));
+    }
+
+    /** Whether Floci evaluates the rule of a stored definition. */
+    static boolean isEvaluated(String definition) {
+        return SCHEMA.equals(schemaOf(definition));
+    }
+
+    private static JsonNode read(String definition) {
         if (definition == null) {
             throw new AwsException("MissingParameter", "RuleDefinition is required.", 400);
         }
@@ -53,6 +75,11 @@ public record InsightRuleDefinition(List<String> groups, List<String> keys, List
         if (root == null || !root.isObject()) {
             throw invalid("RuleDefinition must be a JSON object.");
         }
+        return root;
+    }
+
+    public static InsightRuleDefinition parse(String definition) {
+        JsonNode root = read(definition);
         JsonNode schema = root.path("Schema");
         if (!schema.isObject() || schema.size() != 2
                 || !"CloudWatchLogRule".equals(JsonNodes.asText(schema.path("Name")))

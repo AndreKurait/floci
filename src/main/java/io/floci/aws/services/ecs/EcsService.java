@@ -22,6 +22,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudmap.CloudMapResourceType;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
@@ -162,6 +163,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     // what every such caller already expects.
     private final EcsServiceDiscoveryRegistrar discoveryRegistrar;
     private final CloudWatchMetricsService cloudWatchMetricsService;
+    /** Null in a service that is assembled without CDI. */
+    @Inject
+    CloudWatchLogsService cloudWatchLogsService;
     private final Clock clock;
     private final WaitTimer waitTimer;
     private final boolean dockerMode;
@@ -907,8 +911,17 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (request.getTags() != null && !request.getTags().isEmpty()) {
             cluster.setTags(new LinkedHashMap<>(request.getTags()));
         }
-        if (request.getSettings() != null && !request.getSettings().isEmpty()) {
-            cluster.setSettings(new ArrayList<>(request.getSettings()));
+        List<ClusterSetting> settings = new ArrayList<>(
+                Objects.requireNonNullElse(request.getSettings(), List.<ClusterSetting>of()));
+        // "When you set the containerInsights account setting to enabled, all new clusters have Container Insights
+        // enabled by default", and a value the request gives for the cluster overrides it.
+        String accountInsights = effectiveAccountSetting(rootPrincipalArn(), CONTAINER_INSIGHTS, region);
+        if (CONTAINER_INSIGHTS_ON.contains(accountInsights)
+                && settings.stream().noneMatch(setting -> CONTAINER_INSIGHTS.equals(setting.name()))) {
+            settings.add(new ClusterSetting(CONTAINER_INSIGHTS, accountInsights));
+        }
+        if (!settings.isEmpty()) {
+            cluster.setSettings(settings);
         }
         cluster.setConfiguration(request.getConfiguration());
         cluster.setServiceConnectDefaults(request.getServiceConnectDefaults());
@@ -920,9 +933,36 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (existing != null) {
             return existing;
         }
+        createInsightsLogGroup(cluster, region);
         LOG.infov("Created ECS cluster: {0} in {1}", name, region);
         connectInstancesAwaiting(cluster, region);
         return cluster;
+    }
+
+    private static final String CONTAINER_INSIGHTS = "containerInsights";
+    /** The values of {@code containerInsights} that turn it on, without and with enhanced observability. */
+    private static final Set<String> CONTAINER_INSIGHTS_ON = Set.of("enabled", "enhanced");
+
+    private static boolean hasContainerInsights(EcsCluster cluster) {
+        return cluster.getSettings() != null && cluster.getSettings().stream().anyMatch(setting ->
+                CONTAINER_INSIGHTS.equals(setting.name()) && CONTAINER_INSIGHTS_ON.contains(setting.value()));
+    }
+
+    /**
+     * Container Insights keeps a cluster's performance log events for a day in this log group, which metric filters
+     * and subscriptions are made for. As on AWS, it stays when the cluster no longer needs it.
+     */
+    private void createInsightsLogGroup(EcsCluster cluster, String region) {
+        if (cloudWatchLogsService == null || !hasContainerInsights(cluster)) {
+            return;
+        }
+        try {
+            cloudWatchLogsService.createLogGroup(
+                    "/aws/ecs/containerinsights/" + cluster.getClusterName() + "/performance", 1, null, region);
+        } catch (AwsException e) {
+            LOG.debugv("No new log group for the Container Insights of {0}: {1}", cluster.getClusterName(),
+                    e.getMessage());
+        }
     }
 
     public List<EcsCluster> describeClusters(List<String> clusterIds, String region) {
@@ -1088,6 +1128,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             cluster.setServiceConnectDefaults(serviceConnectDefaults);
         }
         persistCluster(region, cluster);
+        createInsightsLogGroup(cluster, region);
         return cluster;
     }
 
@@ -1095,6 +1136,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsCluster cluster = resolveClusterOrThrow(clusterRef, region);
         cluster.setSettings(settings);
         persistCluster(region, cluster);
+        createInsightsLogGroup(cluster, region);
         return cluster;
     }
 
@@ -3617,7 +3659,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (desiredCount < 0) {
                 throw new AwsException("InvalidParameterException", "desiredCount cannot be a negative number.", 400);
             }
-            svc.setDesiredCount(desiredCount);
+            // A daemon service runs one task on each ACTIVE container instance, whatever count the request gives.
+            svc.setDesiredCount(SCHEDULING_DAEMON.equals(request.getSchedulingStrategy())
+                    ? activeContainerInstances(cluster).size() : desiredCount);
             svc.setLoadBalancers(request.getLoadBalancers());
             svc.setServiceRegistries(request.getServiceRegistries());
             svc.setNetworkConfiguration(request.getNetworkConfiguration());
@@ -7034,6 +7078,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return existing != null ? existing : recovered;
     }
 
+    private List<ContainerInstance> activeContainerInstances(EcsCluster cluster) {
+        String prefix = containerInstanceKey(cluster.getClusterArn(), "");
+        return containerInstances.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(prefix))
+                .map(Map.Entry::getValue)
+                .filter(ci -> STATUS_ACTIVE.equals(ci.getStatus()))
+                .toList();
+    }
+
     /**
      * DAEMON scheduling: exactly one task on each ACTIVE container instance of the cluster,
      * none anywhere else. {@code desiredCount} is derived from the instance count, as AWS
@@ -7042,12 +7095,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     private void reconcileDaemonService(String key, EcsServiceModel svc, String clusterName, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterName, region);
-        String prefix = containerInstanceKey(cluster.getClusterArn(), "");
-        List<ContainerInstance> activeInstances = containerInstances.entrySet().stream()
-                .filter(e -> e.getKey().startsWith(prefix))
-                .map(Map.Entry::getValue)
-                .filter(ci -> "ACTIVE".equals(ci.getStatus()))
-                .toList();
+        List<ContainerInstance> activeInstances = activeContainerInstances(cluster);
         Set<String> activeArns = activeInstances.stream()
                 .map(ContainerInstance::getContainerInstanceArn)
                 .collect(Collectors.toSet());
@@ -7278,9 +7326,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         String region = extractRegionFromServiceKey(key);
         String clusterName = extractClusterNameFromServiceKey(key);
         EcsCluster cluster = clusters.get(clusterKey(region, clusterName));
-        if (cluster == null || cluster.getSettings() == null || cluster.getSettings().stream().noneMatch(s ->
-                "containerInsights".equals(s.name())
-                        && ("enabled".equals(s.value()) || "enhanced".equals(s.value())))) {
+        if (cluster == null || !hasContainerInsights(cluster)) {
             return;
         }
         List<String> statuses = tasks.values().stream()

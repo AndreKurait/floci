@@ -1294,8 +1294,9 @@ class EcsFargateEdgeCaseIntegrationTest {
         call("PutAccountSetting", "{\"name\":\"fargateTaskRetirementWaitPeriod\",\"value\":\"3\"}", 400);
         call("PutAccountSetting", "{\"name\":\"defaultLogDriverMode\",\"value\":\"blocking\"}", 200);
         call("PutAccountSetting", "{\"name\":\"defaultLogDriverMode\",\"value\":\"enabled\"}", 400);
-        // enhanced is a containerInsights value only.
-        call("PutAccountSetting", "{\"name\":\"containerInsights\",\"value\":\"enhanced\"}", 200);
+        // enhanced is a containerInsights value only. Set for a principal: new clusters take the account's default.
+        call("PutAccountSetting", "{\"name\":\"containerInsights\",\"value\":\"enhanced\","
+                + "\"principalArn\":\"arn:aws:iam::000000000000:user/edge-values\"}", 200);
         call("PutAccountSetting", "{\"name\":\"awsvpcTrunking\",\"value\":\"enhanced\"}", 400);
     }
 
