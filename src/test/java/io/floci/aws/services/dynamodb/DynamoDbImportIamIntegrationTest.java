@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
@@ -19,6 +20,7 @@ import software.amazon.awssdk.auth.credentials.AwsCredentials;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
@@ -53,7 +55,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * ImportTable reads the bucket with its caller's permissions: {@code s3:ListBucket} on it and {@code s3:GetObject} on
  * its objects, decided together with the bucket's own policy. "The Import workflow checks some permissions after
- * accepting the request", so a refusal is the import's failure.
+ * accepting the request", so a refusal is the import's failure. A stack's table is imported with the permissions of its
+ * role, or of the operation's caller without one.
  */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
@@ -67,6 +70,7 @@ class DynamoDbImportIamIntegrationTest {
     private static final String DYNAMODB = statement("Allow", "dynamodb:*", "*");
     private static final String LIST = statement("Allow", "s3:ListBucket", "*");
     private static final String READ = statement("Allow", "s3:GetObject", "*");
+    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -186,6 +190,79 @@ class DynamoDbImportIamIntegrationTest {
         ImportTableDescription imported = importedBy(states, policy(DYNAMODB, LIST, READ));
         assertEquals(ImportStatus.COMPLETED, imported.importStatus(), imported.failureMessage());
         assertEquals(2, imported.importedItemCount());
+    }
+
+    @Test
+    void aStacksCallerNeedsWhatImportTableNeeds() {
+        String bucket = bucket(ACCOUNT);
+        assertStackImports(user(STACKS, DYNAMODB, LIST, READ), null, bucket, ACCOUNT);
+        assertStackRefused(user(STACKS, DYNAMODB, LIST, READ, statement("Deny", "dynamodb:ImportTable", "*")), null,
+                bucket, ACCOUNT, "dynamodb:ImportTable on resource");
+        assertStackRefused(user(STACKS, DYNAMODB, READ), null, bucket, ACCOUNT, "s3:ListBucket on resource");
+        assertStackRefused(user(STACKS, DYNAMODB, LIST), null, bucket, ACCOUNT, "s3:GetObject on resource");
+    }
+
+    @Test
+    void aStacksRoleIsAskedInPlaceOfItsCaller() {
+        String bucket = bucket(ACCOUNT);
+        AwsCredentials caller = user(STACKS, DYNAMODB, LIST, READ, statement("Allow", "iam:PassRole", "*"));
+        assertStackRefused(caller, stackRole(DYNAMODB, LIST), bucket, ACCOUNT, "s3:GetObject on resource");
+        assertStackRefused(caller, stackRole(LIST, READ, statement("Allow", "dynamodb:DescribeTable", "*")), bucket,
+                ACCOUNT, "dynamodb:ImportTable on resource");
+        assertStackImports(user(STACKS, statement("Allow", "iam:PassRole", "*")), stackRole(DYNAMODB, LIST, READ),
+                bucket, ACCOUNT);
+    }
+
+    @Test
+    void aStackImportsAnotherAccountsBucketByItsPolicy() {
+        String bucket = bucket(OTHER_ACCOUNT);
+        AwsCredentials caller = user(STACKS, DYNAMODB, LIST, READ);
+        assertStackRefused(caller, null, bucket, OTHER_ACCOUNT, "S3AccessDenied");
+        bucketPolicy(OTHER_ACCOUNT, bucket, grants(caller, "Allow", bucket));
+        assertStackImports(caller, null, bucket, OTHER_ACCOUNT);
+    }
+
+    private void assertStackImports(AwsCredentials caller, String role, String bucket, String owner) {
+        String table = createStack(caller, role, bucket, owner, "CREATE_COMPLETE");
+        assertEquals(2, dynamoDb(root(ACCOUNT), db -> db.scan(r -> r.tableName(table))).count());
+    }
+
+    private void assertStackRefused(AwsCredentials caller, String role, String bucket, String owner, String reason) {
+        String stack = createStack(caller, role, bucket, owner, "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, auth(ACCOUNT, REGION.id(), "cloudformation")),
+                containsString(reason));
+        assertFalse(dynamoDb(root(ACCOUNT), db -> db.listTables().tableNames()).contains(stack));
+    }
+
+    /** Creates a stack with one table, both of the name returned. */
+    private String createStack(AwsCredentials caller, String role, String bucket, String owner, String status) {
+        String stack = "import-stack-" + suffix();
+        String template = """
+                {"Resources": {"Table": {"Type": "AWS::DynamoDB::Table", "Properties": {"TableName": "%s",
+                  "BillingMode": "PAY_PER_REQUEST", "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                  "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                  "ImportSourceSpecification": {"InputFormat": "DYNAMODB_JSON", "S3BucketSource":
+                    {"S3Bucket": "%s", "S3KeyPrefix": "in/", "S3BucketOwner": "%s"}}}}}}
+                """.formatted(stack, bucket, owner);
+        cleanup.register(() -> {
+            try (CloudFormationClient root = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, REGION,
+                    endpoint)) {
+                CfnStackWaits.deleteStack(root, stack);
+            }
+        });
+        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), caller, REGION,
+                endpoint)) {
+            client.createStack(r -> r.stackName(stack).templateBody(template).roleARN(role));
+            CfnStackWaits.awaitStatus(client, stack, status);
+        }
+        return stack;
+    }
+
+    /** A role CloudFormation assumes for a stack of the account. */
+    private String stackRole(String... statements) {
+        return EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", "import-stack-" + suffix(),
+                policy("{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"cloudformation.amazonaws.com\"},"
+                        + "\"Action\":\"sts:AssumeRole\"}"), policy(statements));
     }
 
     /** The finished import a state machine starts with a role of {@code policy}. */

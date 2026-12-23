@@ -142,14 +142,41 @@ final class DynamoDbCfnTableShape {
         return request;
     }
 
+    /** A new table of this shape as the {@code TableCreationParameters} of ImportTable give it. */
+    static ObjectNode creationParameters(String tableName, List<KeySchemaElement> keys, Shape shape) {
+        ObjectNode parameters = MAPPER.createObjectNode().put("TableName", tableName)
+                .put("BillingMode", shape.onDemand() ? ON_DEMAND : "PROVISIONED");
+        addAttributes(parameters, shape);
+        addKeys(parameters, keys);
+        if (!shape.onDemand()) {
+            parameters.set("ProvisionedThroughput", capacity(shape.capacity()));
+        }
+        shape.indexes().forEach(index -> describe(index, shape, shape.onDemand(),
+                parameters.withArray("GlobalSecondaryIndexes").addObject()));
+        return parameters;
+    }
+
     private static ObjectNode createRequest(GlobalSecondaryIndex index, Shape shape, boolean onDemand) {
         ObjectNode request = MAPPER.createObjectNode();
+        addAttributes(request, shape);
+        describe(index, shape, onDemand,
+                request.putArray("GlobalSecondaryIndexUpdates").addObject().putObject("Create"));
+        return request;
+    }
+
+    private static void addAttributes(ObjectNode request, Shape shape) {
         shape.attributes().forEach(attribute -> request.withArray("AttributeDefinitions").addObject()
                 .put("AttributeName", attribute.getAttributeName()).put("AttributeType", attribute.getAttributeType()));
-        ObjectNode create = request.putArray("GlobalSecondaryIndexUpdates").addObject().putObject("Create");
-        create.put("IndexName", index.getIndexName());
-        index.getKeySchema().forEach(key -> create.withArray("KeySchema").addObject()
+    }
+
+    private static void addKeys(ObjectNode owner, List<KeySchemaElement> keys) {
+        keys.forEach(key -> owner.withArray("KeySchema").addObject()
                 .put("AttributeName", key.getAttributeName()).put("KeyType", key.getKeyType()));
+    }
+
+    private static void describe(GlobalSecondaryIndex index, Shape shape, boolean onDemand, ObjectNode create) {
+        create.put("IndexName", index.getIndexName());
+        addKeys(create, index.getKeySchema());
         ObjectNode projection = create.putObject("Projection").put("ProjectionType", projectionType(index));
         if (index.getNonKeyAttributes() != null) {
             index.getNonKeyAttributes().forEach(name -> projection.withArray("NonKeyAttributes").add(name));
@@ -162,7 +189,6 @@ final class DynamoDbCfnTableShape {
             create.putObject("WarmThroughput").put("ReadUnitsPerSecond", index.getWarmReadUnitsPerSecond())
                     .put("WriteUnitsPerSecond", index.getWarmWriteUnitsPerSecond());
         }
-        return request;
     }
 
     /** Sends one UpdateTable and waits until the table and its indexes take the next one. */

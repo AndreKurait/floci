@@ -105,7 +105,7 @@ class DynamoDbFacadeTest {
         DynamoDbOperations operations = mock(DynamoDbOperations.class);
         when(operations.execute(any())).thenReturn(new Reply(200, null, Map.of()));
         DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, operations,
-                mock(ApplicationAutoScalingService.class));
+                mock(ApplicationAutoScalingService.class), null);
         StackResource table = cfnResource("Orders", "AWS::DynamoDB::Table");
 
         provisioner.provision(table, mapper.readTree("{\"TableName\":\"orders\",\"ProvisionedThroughput\":"
@@ -123,7 +123,7 @@ class DynamoDbFacadeTest {
     @Test
     void cloudFormationProvisionsUnderTheStackAccountRatherThanTheAmbientOne() throws Exception {
         DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(DynamoDbOperations.class),
-                mock(ApplicationAutoScalingService.class));
+                mock(ApplicationAutoScalingService.class), null);
         ProvisionContext stack = cfnContext(OWNER_ACCOUNT, OTHER_REGION);
 
         provisioner.provision(cfnResource("Orders", "AWS::DynamoDB::GlobalTable"), mapper.readTree("""

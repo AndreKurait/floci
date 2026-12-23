@@ -75,7 +75,7 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
                 assertEquals("DeleteTable", call.action());
                 backend.deleteTable(call.scope(), call.body().path("TableName").asText());
                 return new Reply(200, null, Map.of());
-            }, mock(ApplicationAutoScalingService.class));
+            }, mock(ApplicationAutoScalingService.class), null);
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);

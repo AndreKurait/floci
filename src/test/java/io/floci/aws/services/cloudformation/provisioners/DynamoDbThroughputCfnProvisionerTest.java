@@ -107,7 +107,7 @@ class DynamoDbThroughputCfnProvisionerTest {
             new NativeDynamoDbBackend(null, null, tableService, dynamoDb, null, null, mapper);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
             new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")), backend,
-            mock(ApplicationAutoScalingService.class));
+            mock(ApplicationAutoScalingService.class), null);
 
     private ProvisionContext ctx() {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000", "my-stack");

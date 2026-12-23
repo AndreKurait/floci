@@ -108,16 +108,18 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private final DynamoDbCfnTableShape tableShape;
     private final DynamoDbCfnTableSettings tableSettings;
     private final DynamoDbCfnCapacityScaling capacityScaling;
+    private final DynamoDbCfnTableImport tableImport;
 
     @Inject
     public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, DynamoDbOperations operations,
-                                  ApplicationAutoScalingService scaling) {
+                                  ApplicationAutoScalingService scaling, DynamoDbCfnTableImport tableImport) {
         this.dynamoDb = dynamoDb;
         this.operations = operations;
         this.tableShape = new DynamoDbCfnTableShape(dynamoDb,
                 (scope, request) -> callDynamoDb(scope, "UpdateTable", request));
         this.tableSettings = new DynamoDbCfnTableSettings(tableShape::update, this::callDynamoDb);
         this.capacityScaling = new DynamoDbCfnCapacityScaling(scaling);
+        this.tableImport = tableImport;
     }
 
     @Override
@@ -383,26 +385,48 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
         boolean throughputDeclared = isDeclared(tableThroughput) || indexThroughput.values().stream()
                 .anyMatch(DynamoDbCfnProvisioner::isDeclared);
-        TableDefinition table;
+        // DynamoDB Local has no ImportTable, so its table is made empty.
+        JsonNode importSource = plainTable && props != null && dynamoDb.tables().keepsTableSettings()
+                ? engine.resolveNodeOmittingNoValue(props.get("ImportSourceSpecification")) : null;
+        String importArn = null;
+        // An update of an imported table finds it here: ImportTable is not asked again whether the table exists.
+        TableDefinition table = declares(importSource) ? describeOrNull(scope, tableName) : null;
         boolean created = false;
-        try {
-            if (throughputDeclared) {
-                table = dynamoDb.tables().createTable(scope, tableName, keySchema, attrDefs, onDemand,
-                        tableThroughput, gsis, lsis);
-            } else {
-                table = onDemand
-                        ? dynamoDb.tables().createOnDemandTable(scope, tableName, keySchema, attrDefs, gsis, lsis)
-                        : dynamoDb.tables().createTable(scope, tableName, keySchema, attrDefs, null, null, gsis, lsis);
+        if (table == null) {
+            try {
+                if (declares(importSource)) {
+                    if (!lsis.isEmpty()) {
+                        throw new AwsException("ValidationException",
+                                "A table imported from S3 cannot be created with local secondary indexes.", 400);
+                    }
+                    importArn = tableImport.start(scope, importSource, DynamoDbCfnTableShape.creationParameters(
+                            tableName, keySchema,
+                            new DynamoDbCfnTableShape.Shape(onDemand, tableThroughput.capacity(), attrDefs, gsis)));
+                    table = dynamoDb.tables().describeTable(scope, tableName);
+                } else if (throughputDeclared) {
+                    table = dynamoDb.tables().createTable(scope, tableName, keySchema, attrDefs, onDemand,
+                            tableThroughput, gsis, lsis);
+                } else {
+                    table = onDemand
+                            ? dynamoDb.tables().createOnDemandTable(scope, tableName, keySchema, attrDefs, gsis, lsis)
+                            : dynamoDb.tables().createTable(scope, tableName, keySchema, attrDefs, null, null, gsis,
+                                    lsis);
+                }
+                created = true;
+            } catch (AwsException e) {
+                if (!"ResourceInUseException".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                table = dynamoDb.tables().describeTable(scope, tableName);
             }
-            created = true;
-        } catch (AwsException e) {
-            if (!"ResourceInUseException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            table = dynamoDb.tables().describeTable(scope, tableName);
         }
 
         try {
+            if (importArn != null) {
+                tableImport.await(scope, importArn);
+                table = reconcileThroughput(scope, tableName, dynamoDb.tables().describeTable(scope, tableName),
+                        tableThroughput, indexThroughput);
+            }
             // CreateTable takes SSESpecification itself; applied right after it, a refused SSEType
             // still leaves no table, as the failure below deletes the one this attempt created.
             if (created && sseSpec != null && "true".equalsIgnoreCase(ctx.resolveOptional(sseSpec, "SSEEnabled"))) {
@@ -562,6 +586,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             declared.forEach(name -> names.add(JsonNodes.asText(name)));
         }
         return names;
+    }
+
+    private static boolean declares(JsonNode property) {
+        return property != null && property.isObject();
     }
 
     /** The global secondary indexes the previous template declared; an index made outside the stack stays. */

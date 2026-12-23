@@ -73,7 +73,7 @@ class DynamoDbCfnProvisionerTest {
                 assertEquals("DeleteTable", call.action());
                 backend.deleteTable(call.scope(), call.body().path("TableName").asText());
                 return new Reply(200, null, Map.of());
-            }, scaling);
+            }, scaling, null);
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
