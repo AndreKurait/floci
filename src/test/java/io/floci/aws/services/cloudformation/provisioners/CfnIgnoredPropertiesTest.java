@@ -33,7 +33,7 @@ class CfnIgnoredPropertiesTest {
 
     @Test
     void theListHoldsThePropertiesFlociIgnoresAndLeavesOutTheOnesItRejects() {
-        assertTrue(CfnIgnoredProperties.of("AWS::S3::Bucket").contains("AbacStatus"));
+        assertTrue(CfnIgnoredProperties.of("AWS::S3::Bucket").contains("DefaultStorageClass"));
         assertEquals(Set.of("AccessPolicy", "LockConfiguration", "Notifications"), CfnIgnoredProperties.of(VAULT));
         assertTrue(CfnIgnoredProperties.of("AWS::Events::EventBus").isEmpty());
         assertTrue(CfnIgnoredProperties.of("AWS::Fake::Thing").isEmpty());

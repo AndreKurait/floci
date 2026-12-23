@@ -4481,6 +4481,12 @@ public class S3Service implements Resettable, ResourceProvider {
         snapshot.set("websiteConfiguration", objectMapper.valueToTree(bucket.getWebsiteConfiguration()));
         snapshot.put("accelerateStatus", bucket.getAccelerateStatus());
         snapshot.set("metricsConfigurations", objectMapper.valueToTree(bucket.getMetricsConfigurations()));
+        snapshot.set("analyticsConfigurations", objectMapper.valueToTree(bucket.getAnalyticsConfigurations()));
+        snapshot.set("intelligentTieringConfigurations",
+                objectMapper.valueToTree(bucket.getIntelligentTieringConfigurations()));
+        snapshot.set("inventoryConfigurations", objectMapper.valueToTree(bucket.getInventoryConfigurations()));
+        snapshot.put("replicationConfiguration", bucket.getReplicationConfiguration());
+        snapshot.put("abacStatus", bucket.getAbacStatus());
         snapshot.set("tags", objectMapper.valueToTree(bucket.getTags()));
         snapshot.set("notificationConfiguration", objectMapper.valueToTree(bucket.getNotificationConfiguration()));
         snapshot.put("objectLockEnabled", bucket.isObjectLockEnabled());
@@ -4549,15 +4555,29 @@ public class S3Service implements Resettable, ResourceProvider {
         if (snapshot.has("accelerateStatus")) {
             bucket.setAccelerateStatus(snapshotText(snapshot, "accelerateStatus"));
         }
-        if (snapshot.has("metricsConfigurations")) {
-            JsonNode metrics = snapshot.get("metricsConfigurations");
-            bucket.setMetricsConfigurations(metrics.isNull() ? null : objectMapper.convertValue(metrics,
-                    new TypeReference<LinkedHashMap<String, String>>() {}));
+        restoreConfigurations(snapshot, "metricsConfigurations", bucket::setMetricsConfigurations);
+        restoreConfigurations(snapshot, "analyticsConfigurations", bucket::setAnalyticsConfigurations);
+        restoreConfigurations(snapshot, "intelligentTieringConfigurations",
+                bucket::setIntelligentTieringConfigurations);
+        restoreConfigurations(snapshot, "inventoryConfigurations", bucket::setInventoryConfigurations);
+        if (snapshot.has("replicationConfiguration")) {
+            bucket.setReplicationConfiguration(snapshotText(snapshot, "replicationConfiguration"));
+        }
+        if (snapshot.has("abacStatus")) {
+            bucket.setAbacStatus(snapshotText(snapshot, "abacStatus"));
         }
         bucket.setTags(tags);
         bucket.setNotificationConfiguration(notifications);
         restoreObjectLock(snapshot, bucket);
         bucketStore.put(bucketName, bucket);
+    }
+
+    /** Restores one kind of configurations by id; a snapshot saved before it was kept leaves the bucket's as they are. */
+    private void restoreConfigurations(JsonNode snapshot, String field, Consumer<Map<String, String>> restore) {
+        if (snapshot.has(field)) {
+            restore.accept(snapshot.get(field).isNull() ? null : objectMapper.convertValue(snapshot.get(field),
+                    new TypeReference<LinkedHashMap<String, String>>() {}));
+        }
     }
 
     /**
@@ -5959,6 +5979,12 @@ public class S3Service implements Resettable, ResourceProvider {
      * already stored under it. floci records the configuration and returns it; no objects are
      * transitioned between tiers because of it.
      */
+    /** As {@link #putBucketMetricsConfiguration(String, String)}, of a {@code PutBucketIntelligentTieringConfiguration} body. */
+    public void putBucketIntelligentTieringConfiguration(String bucketName, String body) {
+        S3IntelligentTieringConfiguration configuration = S3IntelligentTieringConfiguration.parse(body);
+        putBucketIntelligentTieringConfiguration(bucketName, configuration.id(), configuration.innerXml());
+    }
+
     public void putBucketIntelligentTieringConfiguration(String bucketName, String id, String innerXml) {
         Bucket bucket = requireBucket(bucketName);
         // Read-modify-write of the bucket record, so it takes the same monitor as the other
@@ -6041,6 +6067,12 @@ public class S3Service implements Resettable, ResourceProvider {
      * already stored under it. floci records the configuration and returns it; nothing is
      * produced from it.
      */
+    /** As {@link #putBucketMetricsConfiguration(String, String)}, of a {@code PutBucketAnalyticsConfiguration} body. */
+    public void putBucketAnalyticsConfiguration(String bucketName, String body) {
+        S3AnalyticsConfiguration configuration = S3AnalyticsConfiguration.parse(body);
+        putBucketAnalyticsConfiguration(bucketName, configuration.id(), configuration.innerXml());
+    }
+
     public void putBucketAnalyticsConfiguration(String bucketName, String id, String innerXml) {
         Bucket bucket = requireBucket(bucketName);
         // Read-modify-write of the bucket record, so it takes the same monitor as the other
@@ -6122,6 +6154,12 @@ public class S3Service implements Resettable, ResourceProvider {
      * already stored under it. floci records the configuration and returns it; nothing is
      * produced from it.
      */
+    /** As {@link #putBucketMetricsConfiguration(String, String)}, of a {@code PutBucketInventoryConfiguration} body. */
+    public void putBucketInventoryConfiguration(String bucketName, String body) {
+        S3InventoryConfiguration configuration = S3InventoryConfiguration.parse(body);
+        putBucketInventoryConfiguration(bucketName, configuration.id(), configuration.innerXml());
+    }
+
     public void putBucketInventoryConfiguration(String bucketName, String id, String innerXml) {
         Bucket bucket = requireBucket(bucketName);
         // Read-modify-write of the bucket record, so it takes the same monitor as the other

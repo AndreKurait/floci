@@ -28,6 +28,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -62,11 +64,10 @@ import java.util.regex.Pattern;
  * ListBucketMetricsConfigurations to answer, and no metrics are published from them. An update removes the
  * ones the previous template declared by an id the new one drops.
  *
- * <p><b>Silently dropped</b>, each of which has a service method waiting for it:
- * {@code ReplicationConfiguration}, and the three numbered configuration
- * lists ({@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations},
- * {@code InventoryConfigurations}). Declaring one of these still
- * reports CREATE_COMPLETE for a bucket that does not carry it.
+ * <p>{@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations}, {@code InventoryConfigurations} and
+ * {@code ReplicationConfiguration} are stored for S3's own calls to answer; no report is written, no object is archived
+ * and none is replicated. An update handles the lists as it does the metrics, and removes a dropped replication.
+ * {@code AbacStatus} goes back to {@code Disabled} when an update drops it.
  *
  * <p>{@code WebsiteURL} is reported whether or not website hosting is configured. That is not a
  * gap: the registry schema lists it under {@code readOnlyProperties} and AWS returns the URL for
@@ -180,6 +181,16 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             String cannedAcl = accessControlCanned(props, ctx, ownershipControlsXml);
             String loggingXml = bucketLoggingXml(bucketName, props, ctx);
             Map<String, String> metricsConfigurations = bucketMetricsConfigurations(props, ctx);
+            Map<String, String> analytics = configurations(declared(props, "AnalyticsConfigurations"),
+                    "#/AnalyticsConfigurations", S3CfnConfigurationXml::analytics, ctx);
+            Map<String, String> intelligentTiering = configurations(declared(props, "IntelligentTieringConfigurations"),
+                    "#/IntelligentTieringConfigurations", S3CfnConfigurationXml::intelligentTiering, ctx);
+            Map<String, String> inventories = configurations(declared(props, "InventoryConfigurations"),
+                    "#/InventoryConfigurations", S3CfnConfigurationXml::inventory, ctx);
+            JsonNode replicationNode = declared(props, "ReplicationConfiguration");
+            JsonNode replication = replicationNode == null
+                    ? null : ctx.engine().resolveNodeOmittingNoValue(replicationNode);
+            String abacStatus = ctx.resolveOptional(props, "AbacStatus");
             boolean objectLockEnabledOnCreate = objectLockEnabled(props, ctx);
             if (ctx.reusesPriorEntity(bucketName)) {
                 r.getAttributes().put(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR,
@@ -228,6 +239,23 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             applyBucketAccelerateConfiguration(bucketName, props, ctx);
             applyBucketLoggingConfiguration(bucketName, loggingXml, ctx);
             applyBucketMetricsConfigurations(bucketName, metricsConfigurations, ctx);
+            applyConfigurations(bucketName, "AnalyticsConfigurations", analytics,
+                    s3Service::putBucketAnalyticsConfiguration, s3Service::deleteBucketAnalyticsConfiguration, ctx);
+            applyConfigurations(bucketName, "IntelligentTieringConfigurations", intelligentTiering,
+                    s3Service::putBucketIntelligentTieringConfiguration,
+                    s3Service::deleteBucketIntelligentTieringConfiguration, ctx);
+            applyConfigurations(bucketName, "InventoryConfigurations", inventories,
+                    s3Service::putBucketInventoryConfiguration, s3Service::deleteBucketInventoryConfiguration, ctx);
+            if (replication != null && replication.isObject()) {
+                s3Service.putBucketReplication(bucketName, S3CfnConfigurationXml.replication(replication));
+            } else if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("ReplicationConfiguration")) {
+                s3Service.deleteBucketReplication(bucketName);
+            }
+            if (isSet(abacStatus)) {
+                s3Service.putBucketAbac(bucketName, abacStatus);
+            } else if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("AbacStatus")) {
+                s3Service.putBucketAbac(bucketName, "Disabled");
+            }
         } catch (RuntimeException failure) {
             unwind(r, bucketName, unwind, ctx, failure);
             throw failure;
@@ -642,6 +670,39 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             }
         }
         bodies.values().forEach(body -> s3Service.putBucketMetricsConfiguration(bucketName, body));
+    }
+
+    /** The configurations of a list whose items have an Id, by that Id, each as the body S3's put of one takes. */
+    private static Map<String, String> configurations(JsonNode declared, String path, Function<JsonNode, String> body,
+                                                      ProvisionContext ctx) {
+        Map<String, String> bodies = new LinkedHashMap<>();
+        JsonNode list = declared == null ? null : ctx.engine().resolveNodeOmittingNoValue(declared);
+        if (list == null || list.isMissingNode() || list.isNull()) {
+            return bodies;
+        }
+        if (!list.isArray()) {
+            throw typeMismatch(path, "JSONArray", list);
+        }
+        for (int index = 0; index < list.size(); index++) {
+            JsonNode entry = requireObject(list.get(index), path + "/" + index);
+            bodies.put(required(entry, "Id", path + "/" + index), body.apply(entry));
+        }
+        return bodies;
+    }
+
+    /** Stores the declared configurations and removes those only the previous template declared, as for the metrics. */
+    private static void applyConfigurations(String bucketName, String property, Map<String, String> bodies,
+                                            BiConsumer<String, String> put, BiConsumer<String, String> delete,
+                                            ProvisionContext ctx) {
+        if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared(property)) {
+            for (JsonNode prior : ctx.priorEngine().resolveNodeOmittingNoValue(ctx.priorProperties().get(property))) {
+                String id = JsonNodes.asText(prior.path("Id"));
+                if (isSet(id) && !bodies.containsKey(id)) {
+                    CfnDeletes.safeDelete(property, id, () -> delete.accept(bucketName, id), "NoSuchConfiguration");
+                }
+            }
+        }
+        bodies.values().forEach(body -> put.accept(bucketName, body));
     }
 
     private void applyBucketLoggingConfiguration(String bucketName, String loggingXml, ProvisionContext ctx) {

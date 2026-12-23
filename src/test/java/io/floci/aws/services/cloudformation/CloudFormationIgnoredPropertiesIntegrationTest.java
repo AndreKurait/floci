@@ -32,12 +32,12 @@ class CloudFormationIgnoredPropertiesIntegrationTest {
 
         createStack(stack, template(stack, """
                 "LoggingConfiguration": {"LogFilePrefix": "logs/"},
-                "InventoryConfigurations": [{"Id": "weekly"}],
+                "MetadataConfiguration": {"JournalTableConfiguration": {}},
                 "AccessControl": {"Fn::If": ["Never", "Private", {"Ref": "AWS::NoValue"}]}
                 """));
         CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", CFN_AUTH);
-        assertEquals("Floci does not apply these properties of AWS::S3::Bucket: AbacStatus, "
-                + "InventoryConfigurations. They were accepted and have no effect.", reason(stack, "Bucket", "CREATE_COMPLETE"));
+        assertEquals("Floci does not apply these properties of AWS::S3::Bucket: DefaultStorageClass, "
+                + "MetadataConfiguration. They were accepted and have no effect.", reason(stack, "Bucket", "CREATE_COMPLETE"));
         try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true),
                 "000000000000", Region.US_EAST_1)) {
             assertEquals(stack, s3.getBucketLogging(request -> request.bucket(stack)).loggingEnabled().targetBucket());
@@ -45,11 +45,11 @@ class CloudFormationIgnoredPropertiesIntegrationTest {
         }
 
         cfn("UpdateStack", stack).formParam("TemplateBody", template(stack, """
-                "AnalyticsConfigurations": [{"Id": "classes", "StorageClassAnalysis": {}}]
+                "MetadataTableConfiguration": {"S3TablesDestination": {}}
                 """)).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", CFN_AUTH);
-        assertEquals("Floci does not apply these properties of AWS::S3::Bucket: AbacStatus, "
-                + "AnalyticsConfigurations. They were accepted and have no effect.", reason(stack, "Bucket", "UPDATE_COMPLETE"));
+        assertEquals("Floci does not apply these properties of AWS::S3::Bucket: DefaultStorageClass, "
+                + "MetadataTableConfiguration. They were accepted and have no effect.", reason(stack, "Bucket", "UPDATE_COMPLETE"));
         try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true),
                 "000000000000", Region.US_EAST_1)) {
             assertNull(s3.getBucketLogging(request -> request.bucket(stack)).loggingEnabled());
@@ -105,7 +105,7 @@ class CloudFormationIgnoredPropertiesIntegrationTest {
                       "Type": "AWS::S3::Bucket",
                       "Properties": {
                         "BucketName": "%s",
-                        "AbacStatus": "Enabled",
+                        "DefaultStorageClass": "STANDARD_IA",
                         %s
                       }
                     }
