@@ -635,7 +635,9 @@ public class ElastiCacheQueryHandler {
                             params.getFirst("NotificationTopicArn"),
                             parseLogDeliveryConfigurations(params),
                             params.getFirst("AZMode"),
-                            AwsQueryLists.values(params, "PreferredAvailabilityZones", "PreferredAvailabilityZone"));
+                            AwsQueryLists.values(params, "PreferredAvailabilityZones", "PreferredAvailabilityZone"),
+                            params.getFirst("SnapshotName"),
+                            AwsQueryLists.values(params, "SnapshotArns", "SnapshotArn"));
             CacheCluster cluster = "memcached".equalsIgnoreCase(engine)
                     ? memcachedService.createCacheCluster(request)
                     : service.createCacheCluster(request);

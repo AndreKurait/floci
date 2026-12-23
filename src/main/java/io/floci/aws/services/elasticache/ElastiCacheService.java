@@ -1910,21 +1910,51 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      */
     public ReplicationGroup createReplicationGroupFromSnapshot(CreateReplicationGroupRequest request,
                                                                String snapshotName) {
-        String archive;
-        synchronized (lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + snapshotName)) {
-            getSnapshot(snapshotName);
-            archive = snapshotArchives.get(snapshotName).orElse(null);
-            if (archive == null || archive.isEmpty()) {
-                throw new AwsException("InvalidSnapshotState",
-                        "Snapshot " + snapshotName + " has no data to restore.", 400);
-            }
-        }
+        String archive = snapshotArchive(snapshotName);
         if (resolveClusterEnabled(request)) {
             throw new AwsException("InvalidParameterCombination", "Snapshot " + snapshotName
                     + " is of a cluster-mode-disabled replication group and cannot seed the cluster-mode-enabled"
                     + " group " + request.replicationGroupId() + ".", 400);
         }
         return createReplicationGroup(request, new SnapshotSeed(snapshotName, archive));
+    }
+
+    /**
+     * The archive of a snapshot a new group or cluster is created holding. The snapshot and its archive
+     * are read together, under the lock delete takes, so a snapshot whose archive is gone is refused
+     * rather than restored as an empty cache.
+     */
+    private String snapshotArchive(String snapshotName) {
+        synchronized (lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + snapshotName)) {
+            getSnapshot(snapshotName);
+            String archive = snapshotArchives.get(snapshotName).orElse(null);
+            if (archive == null || archive.isEmpty()) {
+                throw new AwsException("InvalidSnapshotState",
+                        "Snapshot " + snapshotName + " has no data to restore.", 400);
+            }
+            return archive;
+        }
+    }
+
+    /**
+     * The seed of a standalone cluster the request restores: the snapshot SnapshotName names, or the
+     * RDB file the one SnapshotArns entry names in S3, read and checked before the cluster exists.
+     * SnapshotName wins where both are given. Null when the request restores nothing.
+     */
+    private SnapshotSeed cacheClusterSeed(CreateCacheClusterRequest request) {
+        if (request.snapshotName() != null && !request.snapshotName().isBlank()) {
+            return new SnapshotSeed(request.snapshotName(), snapshotArchive(request.snapshotName()));
+        }
+        if (request.snapshotArns().isEmpty()) {
+            return null;
+        }
+        if (request.snapshotArns().size() > 1) {
+            throw new AwsException("InvalidParameterValue", "SnapshotArns of cache cluster "
+                    + request.cacheClusterId() + " must name one RDB file, not " + request.snapshotArns().size()
+                    + ".", 400);
+        }
+        String snapshotArn = request.snapshotArns().getFirst();
+        return new SnapshotSeed(snapshotArn, readRdbFromS3(snapshotArn));
     }
 
     /**
@@ -2011,13 +2041,52 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             String notificationTopicArn,
             List<LogDeliveryConfiguration> logDeliveryConfigurations,
             String azMode,
-            List<String> preferredAvailabilityZones) {
+            List<String> preferredAvailabilityZones,
+            String snapshotName,
+            List<String> snapshotArns) {
 
         public CreateCacheClusterRequest {
             logDeliveryConfigurations = logDeliveryConfigurations == null
                     ? List.of() : List.copyOf(logDeliveryConfigurations);
             preferredAvailabilityZones = preferredAvailabilityZones == null
                     ? List.of() : List.copyOf(preferredAvailabilityZones);
+            snapshotArns = snapshotArns == null ? List.of() : List.copyOf(snapshotArns);
+        }
+
+        public CreateCacheClusterRequest(
+                String cacheClusterId,
+                String engine,
+                String engineVersion,
+                String cacheNodeType,
+                Integer numCacheNodes,
+                Integer port,
+                AuthMode authMode,
+                String authToken,
+                String cacheParameterGroupName,
+                String cacheSubnetGroupName,
+                Integer snapshotRetentionLimit,
+                String snapshotWindow,
+                String preferredMaintenanceWindow,
+                String preferredAvailabilityZone,
+                List<String> securityGroupIds,
+                String networkType,
+                String ipDiscovery,
+                Boolean atRestEncryptionEnabled,
+                String region,
+                Map<String, String> tags,
+                Boolean autoMinorVersionUpgrade,
+                Boolean transitEncryptionEnabled,
+                String notificationTopicArn,
+                List<LogDeliveryConfiguration> logDeliveryConfigurations,
+                String azMode,
+                List<String> preferredAvailabilityZones) {
+            this(cacheClusterId, engine, engineVersion, cacheNodeType, numCacheNodes, port,
+                    authMode, authToken, cacheParameterGroupName, cacheSubnetGroupName,
+                    snapshotRetentionLimit, snapshotWindow, preferredMaintenanceWindow,
+                    preferredAvailabilityZone, securityGroupIds, networkType, ipDiscovery,
+                    atRestEncryptionEnabled, region, tags, autoMinorVersionUpgrade,
+                    transitEncryptionEnabled, notificationTopicArn, logDeliveryConfigurations,
+                    azMode, preferredAvailabilityZones, null, null);
         }
 
         public CreateCacheClusterRequest(
@@ -2185,6 +2254,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             BackupWindows.parseMaintenanceWindow(request.preferredMaintenanceWindow());
         }
         requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName());
+        // read with the other checks, before a parameter group is reserved, a port taken or a container started
+        SnapshotSeed seed = cacheClusterSeed(request);
         String parameterGroupReservation = reserveParameterGroup(request.cacheParameterGroupName(), request.region());
         try {
             if (cacheClusterIdTaken(clusterId)) {
@@ -2196,7 +2267,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                         "Cache cluster " + clusterId + " is already being created.", 400);
             }
             try {
-                return provisionCacheCluster(request, engine, cacheName, accountId, userGroupId);
+                return provisionCacheCluster(request, engine, cacheName, accountId, userGroupId, seed);
             } finally {
                 provisioningIds.release(clusterId);
             }
@@ -2257,6 +2328,12 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             throw new AwsException("InvalidParameterValue", "Invalid AZMode " + request.azMode()
                     + ". Valid values are " + String.join(", ", AZ_MODES) + ".", 400);
         }
+        boolean hasSnapshot = !request.snapshotArns().isEmpty()
+                || request.snapshotName() != null && !request.snapshotName().isBlank();
+        if (memcached && hasSnapshot) {
+            throw new AwsException("InvalidParameterCombination", (request.snapshotArns().isEmpty()
+                    ? "SnapshotName" : "SnapshotArns") + " is not supported for memcached clusters.", 400);
+        }
         boolean hasZones = !request.preferredAvailabilityZones().isEmpty();
         if (!memcached && (hasAzMode || hasZones)) {
             throw new AwsException("InvalidParameterCombination", (hasAzMode ? "AZMode" : "PreferredAvailabilityZones")
@@ -2296,7 +2373,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      * auth proxy on a port from the same range, so the endpoint a describe reports answers RESP.
      */
     private CacheCluster provisionCacheCluster(CreateCacheClusterRequest request, String engine,
-                                              String cacheName, String accountId, String userGroupId) {
+                                              String cacheName, String accountId, String userGroupId,
+                                              SnapshotSeed seed) {
         String clusterId = request.cacheClusterId();
         AuthMode authMode = request.authMode() != null ? request.authMode() : AuthMode.NO_AUTH;
         int proxyPort = allocateProxyPort(request.port());
@@ -2310,7 +2388,20 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             // As for a replication group, the record is metadata: it reaches 'available' even
             // when no Docker daemon is reachable, and only connecting to the cache needs the
             // container.
-            handle = containerManager.tryStart(clusterId, image, request.region());
+            // A snapshot is placed in the data directory before the server starts, as for a group.
+            try {
+                handle = seed == null
+                        ? containerManager.tryStart(clusterId, image, request.region())
+                        : containerManager.tryStart(clusterId, image, request.region(), seed.rdbBase64());
+            } catch (ElastiCacheContainerManager.SnapshotRestoreException e) {
+                LOG.warnv(e, "Failed to restore snapshot {0} into cache cluster {1}", seed.snapshotName(), clusterId);
+                throw new AwsException("InvalidSnapshotState", "Failed to restore snapshot " + seed.snapshotName()
+                        + " into cache cluster " + clusterId + ": " + e.getMessage(), 400);
+            }
+            if (seed != null && handle == null) {
+                throw new AwsException("InvalidCacheClusterState", "Cache cluster " + clusterId
+                        + " has no running backend to restore snapshot " + seed.snapshotName() + " into.", 400);
+            }
 
             CacheCluster cluster = new CacheCluster(clusterId, CacheClusterStatus.AVAILABLE, engine,
                     request.engineVersion() != null && !request.engineVersion().isBlank()

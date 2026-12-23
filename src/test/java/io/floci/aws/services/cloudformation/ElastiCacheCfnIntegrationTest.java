@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.elasticache.model.CacheCluster;
+import software.amazon.awssdk.services.elasticache.model.CacheClusterNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.CacheSubnetGroupNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.ElastiCacheException;
 import software.amazon.awssdk.services.elasticache.model.Endpoint;
@@ -400,6 +401,73 @@ class ElastiCacheCfnIntegrationTest {
 
         cloudFormation(stack, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    @Test
+    void cacheClusterWithAnUnknownSnapshotNameRollsTheStackBackAndCreatesNothing() {
+        String stack = "elasticache-cfn-nosnapshot-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Restored": {"Type": "AWS::ElastiCache::CacheCluster",
+                             "Properties": {"ClusterName": "cfn-it-nosnapshot", "Engine": "redis",
+                                            "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1,
+                                            "SnapshotName": "cfn-it-no-such-snapshot"}}
+              }
+            }
+            """);
+        describeStacks(stack, "ROLLBACK_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            assertThrows(CacheClusterNotFoundException.class,
+                    () -> client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-nosnapshot")));
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    @Test
+    void cacheClusterIsRestoredFromTheSnapshotItNames() throws Exception {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
+        String source = "elasticache-cfn-snapsource-it";
+        String restored = "elasticache-cfn-snaprestored-it";
+        cloudFormation(source, "CreateStack", """
+            {
+              "Resources": {
+                "Source": {"Type": "AWS::ElastiCache::ReplicationGroup",
+                           "Properties": {"ReplicationGroupId": "cfn-it-snapsource",
+                                          "ReplicationGroupDescription": "cache", "Engine": "redis",
+                                          "CacheNodeType": "cache.t3.micro", "NumCacheClusters": 1}}
+              }
+            }
+            """);
+        describeStacks(source, "CREATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            client.createSnapshot(r -> r.snapshotName("cfn-it-snap").replicationGroupId("cfn-it-snapsource"));
+            cloudFormation(restored, "CreateStack", """
+                {
+                  "Resources": {
+                    "Restored": {"Type": "AWS::ElastiCache::CacheCluster",
+                                 "Properties": {"ClusterName": "cfn-it-snaprestored", "Engine": "redis",
+                                                "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1,
+                                                "SnapshotName": "cfn-it-snap"}}
+                  }
+                }
+                """);
+            describeStacks(restored, "CREATE_COMPLETE");
+
+            assertEquals("cfn-it-snaprestored", client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-snaprestored"))
+                    .cacheClusters().getFirst().cacheClusterId());
+
+            cloudFormation(restored, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(restored);
+            client.deleteSnapshot(r -> r.snapshotName("cfn-it-snap"));
+        }
+
+        cloudFormation(source, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(source);
     }
 
     @Test

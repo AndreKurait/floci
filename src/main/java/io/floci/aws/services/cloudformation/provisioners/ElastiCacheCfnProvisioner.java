@@ -55,8 +55,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private static final String SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociCacheSubnetGroupUpdateSnapshot";
     private static final String USER_UPDATE_SNAPSHOT_ATTR = "__FlociUserUpdateSnapshot";
     private static final String USER_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociUserGroupUpdateSnapshot";
-    private static final List<String> UNSUPPORTED_CLUSTER_PROPERTIES = List.of("CacheSecurityGroupNames",
-            "SnapshotArns", "SnapshotName");
+    private static final List<String> UNSUPPORTED_CLUSTER_PROPERTIES = List.of("CacheSecurityGroupNames");
     private static final List<String> UNSUPPORTED_REPLICATION_GROUP_PROPERTIES = List.of("CacheSecurityGroupNames",
             "GlobalReplicationGroupId", "PrimaryClusterId", "SnapshottingClusterId");
     private static final List<String> REPLICATION_GROUP_ENDPOINT_ATTRIBUTES = List.of(
@@ -344,7 +343,9 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "NotificationTopicArn"),
                 logDeliveryConfigurations(props, ctx),
                 ctx.resolveOptional(props, "AZMode"),
-                ctx.resolveStringList(props, "PreferredAvailabilityZones"));
+                ctx.resolveStringList(props, "PreferredAvailabilityZones"),
+                ctx.resolveOptional(props, "SnapshotName"),
+                ctx.resolveStringList(props, "SnapshotArns"));
         return "memcached".equalsIgnoreCase(engine)
                 ? memcachedService.createCacheCluster(request)
                 : elastiCacheService.createCacheCluster(request);

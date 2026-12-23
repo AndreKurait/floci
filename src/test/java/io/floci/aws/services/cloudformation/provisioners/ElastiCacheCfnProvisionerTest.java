@@ -126,6 +126,41 @@ class ElastiCacheCfnProvisionerTest {
     }
 
     @Test
+    void cacheClusterPassesSnapshotNameAndSnapshotArnsToTheService() throws Exception {
+        CacheCluster created = new CacheCluster("app-cache", CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        when(cache.createCacheCluster(any())).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ElastiCache::CacheCluster", "Cluster"), props("""
+                {"ClusterName":"app-cache","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1,
+                 "SnapshotName":"nightly","SnapshotArns":["arn:aws:s3:::seeds/data.rdb"]}
+                """), ctx(null));
+
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> request =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        verify(cache).createCacheCluster(request.capture());
+        assertEquals("nightly", request.getValue().snapshotName());
+        assertEquals(List.of("arn:aws:s3:::seeds/data.rdb"), request.getValue().snapshotArns());
+    }
+
+    @Test
+    void cacheClusterWithoutASnapshotPassesNoneToTheService() throws Exception {
+        CacheCluster created = new CacheCluster("app-cache", CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        when(cache.createCacheCluster(any())).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ElastiCache::CacheCluster", "Cluster"), props("""
+                {"ClusterName":"app-cache","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1}
+                """), ctx(null));
+
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> request =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        verify(cache).createCacheCluster(request.capture());
+        assertNull(request.getValue().snapshotName());
+        assertTrue(request.getValue().snapshotArns().isEmpty());
+    }
+
+    @Test
     void cacheClusterWithoutTheTwoFlagsLeavesThemUnset() throws Exception {
         CacheCluster created = new CacheCluster("app-cache", CacheClusterStatus.AVAILABLE, "redis", "7.1",
                 new Endpoint("localhost", 6400), Instant.now());

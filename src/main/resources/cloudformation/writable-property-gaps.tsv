@@ -58,8 +58,6 @@ AWS::EKS::Cluster	ActiveCertificateAuthorityId	accepted and ignored: a Floci clu
 AWS::EKS::Cluster	BootstrapSelfManagedAddons	accepted and ignored: the k3s node brings its own pod network, DNS and kube-proxy, and an EKS add-on installs none to take their place
 AWS::EKS::Cluster	CertificateAuthority	accepted and ignored: every member of it is read-only
 AWS::EKS::Cluster	OutpostConfig	accepted and ignored: Floci has no local clusters on Outposts
-AWS::ElastiCache::CacheCluster	SnapshotArns	accepted and ignored, a warning is logged
-AWS::ElastiCache::CacheCluster	SnapshotName	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	Durability	accepted and ignored
 AWS::ElastiCache::ReplicationGroup	GlobalReplicationGroupId	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	PrimaryClusterId	accepted and ignored, a warning is logged

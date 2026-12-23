@@ -173,6 +173,25 @@ class ElastiCacheMemcachedServiceTest {
     }
 
     @Test
+    void createClusterRefusesASnapshotBecauseMemcachedHasNone() {
+        ElastiCacheService.CreateCacheClusterRequest named = new ElastiCacheService.CreateCacheClusterRequest(
+                "named", "memcached", null, null, 1, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, "us-east-1", null, null, null, null, null, null, null, "snap", null);
+        ElastiCacheService.CreateCacheClusterRequest arned = new ElastiCacheService.CreateCacheClusterRequest(
+                "arned", "memcached", null, null, 1, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, "us-east-1", null, null, null, null, null, null, null, null,
+                List.of("arn:aws:s3:::seeds/data.rdb"));
+
+        AwsException byName = assertThrows(AwsException.class, () -> service.createCacheCluster(named));
+        AwsException byArn = assertThrows(AwsException.class, () -> service.createCacheCluster(arned));
+
+        assertEquals("InvalidParameterCombination", byName.getErrorCode());
+        assertEquals("InvalidParameterCombination", byArn.getErrorCode());
+        verify(containerManager, never()).tryStart(eq("named"), anyString(), any());
+        verify(containerManager, never()).tryStart(eq("arned"), anyString(), any());
+    }
+
+    @Test
     void createClusterRefusesAnUnknownAzMode() {
         AwsException ex = assertThrows(AwsException.class, () -> service.createCacheCluster(
                 placed("odd-mode", 2, null, "multi-az", null)));

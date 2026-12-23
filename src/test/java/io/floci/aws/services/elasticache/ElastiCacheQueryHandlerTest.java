@@ -979,6 +979,40 @@ class ElastiCacheQueryHandlerTest {
     }
 
     @Test
+    void createCacheCluster_passesTheSnapshotNameAndTheSnapshotArnsToTheService() {
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        when(service.createCacheCluster(captor.capture())).thenReturn(redisCacheCluster("tf-redis"));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "tf-redis");
+        p.add("Engine", "redis");
+        p.add("SnapshotName", "nightly");
+        p.add("SnapshotArns.SnapshotArn.1", "arn:aws:s3:::seeds/data.rdb");
+
+        assertEquals(200, handler.handle("CreateCacheCluster", p, "us-east-1").getStatus());
+
+        assertEquals("nightly", captor.getValue().snapshotName());
+        assertEquals(List.of("arn:aws:s3:::seeds/data.rdb"), captor.getValue().snapshotArns());
+    }
+
+    @Test
+    void createCacheCluster_withoutASnapshotPassesNoneToTheService() {
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        when(service.createCacheCluster(captor.capture())).thenReturn(redisCacheCluster("tf-redis"));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "tf-redis");
+        p.add("Engine", "redis");
+
+        assertEquals(200, handler.handle("CreateCacheCluster", p, "us-east-1").getStatus());
+
+        assertNull(captor.getValue().snapshotName());
+        assertTrue(captor.getValue().snapshotArns().isEmpty());
+    }
+
+    @Test
     void createCacheCluster_memcachedPassesTheZoneModeAndTheZonesItLists() {
         ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> captor =
                 ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);

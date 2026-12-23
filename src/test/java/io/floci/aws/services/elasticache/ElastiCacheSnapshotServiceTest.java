@@ -5,6 +5,8 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.CacheCluster;
+import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.ElastiCacheSnapshot;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.s3.S3Service;
@@ -329,6 +331,134 @@ class ElastiCacheSnapshotServiceTest {
     }
 
     @Test
+    void theSnapshotsRdbSeedsACacheClusterCreatedFromIt() {
+        group("source");
+        service.createSnapshot("snap", "source", null);
+
+        CacheCluster cluster = service.createCacheCluster(clusterRequest("restored", "snap", null));
+
+        assertEquals(CacheClusterStatus.AVAILABLE, cluster.getCacheClusterStatus());
+        verify(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1", RDB);
+        assertEquals("restored", service.findCacheClusters("restored").getFirst().getCacheClusterId());
+    }
+
+    @Test
+    void aCacheClusterWithoutASnapshotStartsWithoutOne() {
+        service.createCacheCluster(clusterRequest("plain", null, null));
+
+        verify(containerManager).tryStart("plain", "valkey/valkey:8", "us-east-1");
+        verify(containerManager, never()).tryStart(eq("plain"), anyString(), anyString(), any());
+    }
+
+    @Test
+    void theRdbIsLoadedBeforeTheCacheClusterIsPublishedOrReachable() {
+        group("source");
+        service.createSnapshot("snap", "source", null);
+        AtomicReference<Integer> duringLoad = new AtomicReference<>();
+        doAnswer(inv -> {
+            duringLoad.set(service.findCacheClusters("restored").size());
+            return ElastiCacheServiceFixture.containerHandle("restored");
+        }).when(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1", RDB);
+
+        service.createCacheCluster(clusterRequest("restored", "snap", null));
+
+        assertEquals(0, duringLoad.get());
+        InOrder order = inOrder(containerManager, proxyManager);
+        order.verify(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1", RDB);
+        order.verify(proxyManager).startProxy(eq("restored"), any(), anyInt(), anyString(), anyInt(), any());
+    }
+
+    @Test
+    void aSnapshotThatDoesNotExistOrWhoseArchiveIsLostRefusesTheCacheClusterBeforeAnythingStarts() {
+        group("source");
+        service.createSnapshot("snap", "source", null);
+
+        assertEquals("SnapshotNotFoundFault", fault(() -> service.createCacheCluster(
+                clusterRequest("restored", "missing", null))));
+        backendsByFile.get("elasticache-snapshot-data.json").clear();
+        assertEquals("InvalidSnapshotState", fault(() -> service.createCacheCluster(
+                clusterRequest("restored", "snap", null))));
+
+        assertTrue(service.findCacheClusters("restored").isEmpty());
+        verify(containerManager, never()).tryStart(eq("restored"), anyString(), any());
+        verify(containerManager, never()).tryStart(eq("restored"), anyString(), anyString(), any());
+    }
+
+    @Test
+    void theRdbFileOfAnS3ArnSeedsACacheClusterCreatedFromIt() {
+        byte[] file = "REDIS0011 example".getBytes(StandardCharsets.UTF_8);
+        when(s3Service.getObject("seeds", "dumps/data.rdb"))
+                .thenReturn(new S3Object("seeds", "dumps/data.rdb", file, "application/octet-stream"));
+
+        service.createCacheCluster(clusterRequest("restored", null, List.of("arn:aws:s3:::seeds/dumps/data.rdb")));
+
+        verify(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1",
+                Base64.getEncoder().encodeToString(file));
+        assertEquals("restored", service.findCacheClusters("restored").getFirst().getCacheClusterId());
+    }
+
+    @Test
+    void aSnapshotNameWinsOverSnapshotArnsOnACacheCluster() {
+        group("source");
+        service.createSnapshot("snap", "source", null);
+
+        service.createCacheCluster(clusterRequest("restored", "snap", List.of("arn:aws:s3:::seeds/a.rdb")));
+
+        verify(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1", RDB);
+        verify(s3Service, never()).getObject(anyString(), anyString());
+    }
+
+    @Test
+    void anS3ArnThatIsUnusableOrOneOfSeveralIsRefusedForACacheClusterBeforeAnythingStarts() {
+        when(s3Service.getObject("seeds", "gone.rdb"))
+                .thenThrow(new AwsException("NoSuchKey", "The specified key does not exist.", 404));
+        when(s3Service.getObject("seeds", "empty.rdb"))
+                .thenReturn(new S3Object("seeds", "empty.rdb", new byte[0], "application/octet-stream"));
+
+        assertEquals("InvalidARN", fault(() -> service.createCacheCluster(
+                clusterRequest("restored", null, List.of("arn:aws:s3:::seeds/gone.rdb")))));
+        assertEquals("InvalidARN", fault(() -> service.createCacheCluster(
+                clusterRequest("restored", null, List.of("not-an-arn")))));
+        assertEquals("InvalidSnapshotState", fault(() -> service.createCacheCluster(
+                clusterRequest("restored", null, List.of("arn:aws:s3:::seeds/empty.rdb")))));
+        assertEquals("InvalidParameterValue", fault(() -> service.createCacheCluster(clusterRequest("restored", null,
+                List.of("arn:aws:s3:::seeds/a.rdb", "arn:aws:s3:::seeds/b.rdb")))));
+
+        assertTrue(service.findCacheClusters("restored").isEmpty());
+        verify(containerManager, never()).tryStart(eq("restored"), anyString(), any());
+        verify(containerManager, never()).tryStart(eq("restored"), anyString(), anyString(), any());
+    }
+
+    @Test
+    void aCacheClusterTheRdbCannotBeLoadedIntoIsRemovedAndItsPortIsFreeAgain() {
+        group("source");
+        service.createSnapshot("snap", "source", null);
+        doThrow(new ElastiCacheContainerManager.SnapshotRestoreException("the server could not load it"))
+                .when(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1", RDB);
+
+        assertEquals("InvalidSnapshotState", fault(() -> service.createCacheCluster(
+                clusterRequest("restored", "snap", null))));
+
+        assertTrue(service.findCacheClusters("restored").isEmpty());
+        verify(proxyManager, never()).startProxy(eq("restored"), any(), anyInt(), anyString(), anyInt(), any());
+        verify(containerManager).stopByGroupId("restored");
+        assertEquals("available", service.getSnapshot("snap").getSnapshotStatus());
+        service.createCacheCluster(clusterRequest("restored-again", "snap", null));
+    }
+
+    @Test
+    void withoutADockerDaemonASnapshotCannotBeRestoredIntoACacheClusterAndNothingIsLeftBehind() {
+        group("source");
+        service.createSnapshot("snap", "source", null);
+
+        assertEquals("InvalidCacheClusterState", fault(() -> service.createCacheCluster(
+                clusterRequest("headless", "snap", null))));
+
+        assertTrue(service.findCacheClusters("headless").isEmpty());
+        verify(containerManager).stopByGroupId("headless");
+    }
+
+    @Test
     void describeMatchesEveryFilterAndDeleteRemovesTheSnapshot() {
         group("source");
         service.createSnapshot("snap", "source", null);
@@ -388,6 +518,13 @@ class ElastiCacheSnapshotServiceTest {
         return new ElastiCacheService.CreateReplicationGroupRequest(id, "group " + id, AuthMode.NO_AUTH, null,
                 "us-east-1", null, null, null, null, null, clusterMode,
                 "enabled".equals(clusterMode) ? 2 : null, null, null, null, null, null, null, Map.of(), null, null);
+    }
+
+    private static ElastiCacheService.CreateCacheClusterRequest clusterRequest(String id, String snapshotName,
+                                                                                List<String> snapshotArns) {
+        return new ElastiCacheService.CreateCacheClusterRequest(id, "valkey", null, null, 1, null, AuthMode.NO_AUTH,
+                null, null, null, null, null, null, null, null, null, null, null, "us-east-1", Map.of(), null, null,
+                null, null, null, null, snapshotName, snapshotArns);
     }
 
     private static String fault(Runnable call) {
