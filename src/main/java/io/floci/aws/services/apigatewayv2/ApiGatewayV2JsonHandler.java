@@ -641,6 +641,9 @@ public class ApiGatewayV2JsonHandler {
                 auth.getJwtConfiguration().audience().forEach(aud::add);
             }
         }
+        if (auth.getIdentityValidationExpression() != null) {
+            node.put("IdentityValidationExpression", auth.getIdentityValidationExpression());
+        }
         if (auth.getAuthorizerCredentialsArn() != null) {
             node.put("AuthorizerCredentialsArn", auth.getAuthorizerCredentialsArn());
         }

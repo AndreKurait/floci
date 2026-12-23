@@ -21,6 +21,7 @@ AWS::ApiGatewayV2::Authorizer	AuthorizerType	keep:required by AWS
 AWS::ApiGatewayV2::Authorizer	AuthorizerUri	clear	kept for a REQUEST authorizer; otherwise reads back absent
 AWS::ApiGatewayV2::Authorizer	EnableSimpleResponses	clear	the field reads back absent
 AWS::ApiGatewayV2::Authorizer	IdentitySource	clear	an update also clears it when the stack never declared it, so a value set outside the stack is lost
+AWS::ApiGatewayV2::Authorizer	IdentityValidationExpression	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Authorizer	JwtConfiguration	clear	kept for a JWT authorizer; otherwise reads back absent
 AWS::ApiGatewayV2::Authorizer	Name	keep:required by AWS
 AWS::ApiGatewayV2::Integration	ApiId	create-only

@@ -1990,12 +1990,13 @@ recovery remain outside this rollback support.
 
 ### CloudFormation V2 settings
 
-`AWS::ApiGatewayV2::Api`, `AWS::ApiGatewayV2::Stage`, `AWS::ApiGatewayV2::Route` and
-`AWS::ApiGatewayV2::Integration` take every property of the resource. A failed stack update puts the resource back as it was, tags included, and an API's `Body` routes with it.
+`AWS::ApiGatewayV2::Api`, `AWS::ApiGatewayV2::Stage`, `AWS::ApiGatewayV2::Route`,
+`AWS::ApiGatewayV2::Integration` and `AWS::ApiGatewayV2::Authorizer` take every property of the resource. A failed stack update puts the resource back as it was, tags included, and an API's `Body` routes with it.
 `AccessLogSettings`, `DefaultRouteSettings`, `RouteSettings` and `ClientCertificateId` are stored and returned, but a
 v2 stage writes no access or execution log, throttles no request and sends no client certificate. A route's
 `RequestModels` and `RequestParameters` are stored too, and no message is validated against them, whatever an API's
-`DisableSchemaValidation` says. `IpAddressType` is stored and does not change the addresses an API is reached at.
+`DisableSchemaValidation` says. `IpAddressType` is stored and does not change the addresses an API is reached at. An authorizer's
+`IdentityValidationExpression` is stored and returned, and used for nothing, [as in AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigatewayv2-authorizer.html).
 
 An API's `Target`, `CredentialsArn` and `RouteKey` are its quick create, as in `CreateApi`: an integration, a route
 (`$default` without a `RouteKey`) and an auto-deployed `$default` stage, each returned with `apiGatewayManaged` set.

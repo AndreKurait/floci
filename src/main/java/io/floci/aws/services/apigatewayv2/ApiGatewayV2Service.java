@@ -508,6 +508,7 @@ public class ApiGatewayV2Service {
         }
 
         auth.setAuthorizerCredentialsArn((String) request.get("authorizerCredentialsArn"));
+        auth.setIdentityValidationExpression((String) request.get("identityValidationExpression"));
         auth.setAuthorizerUri((String) request.get("authorizerUri"));
         auth.setAuthorizerPayloadFormatVersion((String) request.get("authorizerPayloadFormatVersion"));
         auth.setAuthorizerResultTtlInSeconds(authorizerResultTtl(request.get("authorizerResultTtlInSeconds")));
@@ -546,6 +547,7 @@ public class ApiGatewayV2Service {
         restored.setJwtConfiguration(authorizer.getJwtConfiguration());
         restored.setIdentitySource(authorizer.getIdentitySource());
         restored.setAuthorizerCredentialsArn(authorizer.getAuthorizerCredentialsArn());
+        restored.setIdentityValidationExpression(authorizer.getIdentityValidationExpression());
         restored.setAuthorizerUri(authorizer.getAuthorizerUri());
         restored.setAuthorizerPayloadFormatVersion(authorizer.getAuthorizerPayloadFormatVersion());
         restored.setAuthorizerResultTtlInSeconds(authorizer.getAuthorizerResultTtlInSeconds());
@@ -569,6 +571,9 @@ public class ApiGatewayV2Service {
 
         if (request.containsKey("name") && request.get("name") != null) {
             auth.setName((String) request.get("name"));
+        }
+        if (request.get("identityValidationExpression") != null) {
+            auth.setIdentityValidationExpression((String) request.get("identityValidationExpression"));
         }
         if (request.get("authorizerCredentialsArn") != null) {
             auth.setAuthorizerCredentialsArn((String) request.get("authorizerCredentialsArn"));

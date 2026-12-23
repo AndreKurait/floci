@@ -39,6 +39,7 @@ class ApiGatewayV2SettingsTest {
     private static final String INTEGRATION = "AWS::ApiGatewayV2::Integration";
     private static final String ROUTE = "AWS::ApiGatewayV2::Route";
     private static final String STAGE = "AWS::ApiGatewayV2::Stage";
+    private static final String AUTHORIZER = "AWS::ApiGatewayV2::Authorizer";
     private static final String API_SETTINGS = """
             ,"Description":"first","Version":"1.0","DisableExecuteApiEndpoint":"true","DisableSchemaValidation":true,
             "IpAddressType":"dualstack","Tags":{"team":"one"}""";
@@ -356,6 +357,30 @@ class ApiGatewayV2SettingsTest {
     private String integration(String settings) {
         return "{\"ApiId\":\"" + apiId + "\",\"IntegrationType\":\"HTTP_PROXY\",\"IntegrationMethod\":\"GET\","
                 + "\"IntegrationUri\":\"https://a.example\"" + settings + "}";
+    }
+
+    @Test
+    void anAuthorizersValidationExpressionFollowsTheTemplateAndComesBackWithARollback() throws Exception {
+        StackResource created = create(AUTHORIZER, authorizer(",\"IdentityValidationExpression\":\"a+\""));
+        assertEquals("a+", validationExpression(created));
+
+        StackResource changed = update(created, authorizer(",\"IdentityValidationExpression\":\"a+\""),
+                authorizer(",\"IdentityValidationExpression\":\"b+\""));
+        assertEquals("b+", validationExpression(created));
+        assertTrue(provisioner.rollbackUpdate(changed));
+        assertEquals("a+", validationExpression(created));
+
+        update(created, authorizer(",\"IdentityValidationExpression\":\"a+\""), authorizer(""));
+        assertEquals("a+", validationExpression(created));
+    }
+
+    private String validationExpression(StackResource resource) {
+        return service.getAuthorizer(REGION, apiId, resource.getPhysicalId()).getIdentityValidationExpression();
+    }
+
+    private String authorizer(String settings) {
+        return "{\"ApiId\":\"" + apiId + "\",\"Name\":\"tokens\",\"AuthorizerType\":\"REQUEST\","
+                + "\"AuthorizerUri\":\"" + FUNCTION + "\"" + settings + "}";
     }
 
     private void assertRouteSettings(StackResource resource) {

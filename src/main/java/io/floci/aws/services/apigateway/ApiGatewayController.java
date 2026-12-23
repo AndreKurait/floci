@@ -3225,6 +3225,9 @@ public class ApiGatewayController {
                 jwt.put("issuer", a.getJwtConfiguration().issuer());
             }
         }
+        if (a.getIdentityValidationExpression() != null) {
+            node.put("identityValidationExpression", a.getIdentityValidationExpression());
+        }
         if (a.getAuthorizerCredentialsArn() != null) {
             node.put("authorizerCredentialsArn", a.getAuthorizerCredentialsArn());
         }

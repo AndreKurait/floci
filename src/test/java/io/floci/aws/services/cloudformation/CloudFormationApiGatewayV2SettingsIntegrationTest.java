@@ -85,7 +85,8 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
         Stack created = stack(cloudFormationService, stackName);
         assertChildren(created, "first");
 
-        stackAction("UpdateStack", stackName, childTemplate("second", failingResourceAfter("Integration")));
+        stackAction("UpdateStack", stackName, childTemplate("second",
+                failingResourceAfter("Integration", "Authorizer")));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
         assertChildren(created, "first");
 
@@ -97,6 +98,8 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
     private void assertChildren(Stack stack, String value) {
         get(stack, "/integrations/" + stack.getResources().get("Integration").getPhysicalId())
                 .body("tlsConfig.serverNameToVerify", equalTo(value + ".example"));
+        get(stack, "/authorizers/" + stack.getResources().get("Authorizer").getPhysicalId())
+                .body("identityValidationExpression", equalTo(value));
     }
 
     private static String childTemplate(String value, String extraResources) {
@@ -105,8 +108,12 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
                   "Api":{"Type":"AWS::ApiGatewayV2::Api","Properties":{"Name":"child-api","ProtocolType":"HTTP"}},
                   "Integration":{"Type":"AWS::ApiGatewayV2::Integration","Properties":{"ApiId":{"Ref":"Api"},
                     "IntegrationType":"HTTP_PROXY","IntegrationMethod":"GET","PayloadFormatVersion":"1.0",
-                    "IntegrationUri":"https://a.example","TlsConfig":{"ServerNameToVerify":"%s.example"}}}%s}}
-                """.formatted(value, extraResources);
+                    "IntegrationUri":"https://a.example","TlsConfig":{"ServerNameToVerify":"%s.example"}}},
+                  "Authorizer":{"Type":"AWS::ApiGatewayV2::Authorizer","Properties":{"ApiId":{"Ref":"Api"},
+                    "Name":"tokens","AuthorizerType":"JWT","IdentitySource":["$request.header.Authorization"],
+                    "JwtConfiguration":{"Issuer":"https://a.example","Audience":["a"]},
+                    "IdentityValidationExpression":"%s"}}%s}}
+                """.formatted(value, value, extraResources);
     }
 
     /** An HTTP API; {@code settings} adds properties, starting with a comma. */

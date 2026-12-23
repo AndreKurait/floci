@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
@@ -19,11 +20,16 @@ public class Authorizer {
     private Boolean enableSimpleResponses;
 
     private String authorizerCredentialsArn;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String identityValidationExpression;
 
     public Authorizer() {}
 
     public String getAuthorizerCredentialsArn() { return authorizerCredentialsArn; }
     public void setAuthorizerCredentialsArn(String authorizerCredentialsArn) { this.authorizerCredentialsArn = authorizerCredentialsArn; }
+
+    public String getIdentityValidationExpression() { return identityValidationExpression; }
+    public void setIdentityValidationExpression(String identityValidationExpression) { this.identityValidationExpression = identityValidationExpression; }
 
     public String getAuthorizerId() { return authorizerId; }
     public void setAuthorizerId(String authorizerId) { this.authorizerId = authorizerId; }

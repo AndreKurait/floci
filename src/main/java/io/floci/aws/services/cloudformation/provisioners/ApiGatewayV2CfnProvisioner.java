@@ -1175,6 +1175,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         req.put("authorizerUri", ctx.resolveOptional(props, "AuthorizerUri"));
         req.put("authorizerCredentialsArn", ctx.resolveOptional(props, "AuthorizerCredentialsArn"));
         req.put("authorizerPayloadFormatVersion", ctx.resolveOptional(props, "AuthorizerPayloadFormatVersion"));
+        req.put("identityValidationExpression", ctx.resolveOptionalWritten(props, "IdentityValidationExpression"));
 
         String ttl = ctx.resolveOptional(props, "AuthorizerResultTtlInSeconds");
         if (ttl != null) {
