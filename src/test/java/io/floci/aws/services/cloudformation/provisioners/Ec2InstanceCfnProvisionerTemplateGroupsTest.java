@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -42,7 +43,8 @@ class Ec2InstanceCfnProvisionerTemplateGroupsTest {
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final TestTime time = TestTime.create();
     private final Ec2InstanceCfnProvisioner provisioner =
-            new Ec2InstanceCfnProvisioner(ec2, time::nanoTime, time::sleepAdvancing);
+            new Ec2InstanceCfnProvisioner(ec2, CfnResourceAccesses.unchecked(), time::nanoTime,
+                    time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test

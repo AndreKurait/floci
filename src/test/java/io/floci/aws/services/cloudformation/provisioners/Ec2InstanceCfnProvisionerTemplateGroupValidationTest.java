@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.AmiImageResolver;
@@ -44,7 +45,8 @@ class Ec2InstanceCfnProvisionerTemplateGroupValidationTest {
     private static final String AMI = "ami-0abcdef1234567890";
 
     private final Ec2Service ec2 = service();
-    private final Ec2InstanceCfnProvisioner provisioner = new Ec2InstanceCfnProvisioner(ec2);
+    private final Ec2InstanceCfnProvisioner provisioner =
+            new Ec2InstanceCfnProvisioner(ec2, CfnResourceAccesses.unchecked());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test

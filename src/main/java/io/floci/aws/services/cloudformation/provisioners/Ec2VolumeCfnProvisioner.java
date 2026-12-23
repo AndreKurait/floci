@@ -95,7 +95,7 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
         Ec2Service.validateNewResourceTags(volumeTags);
 
         Volume volume;
-        try (EbsKeyUser.Scope keys = keyUser(region).enter()) {
+        try (EbsKeyUser.Scope keys = keyUser(access, region).enter()) {
             volume = ec2.createVolume(region, zone(props, ctx), ctx.resolveOptional(props, "VolumeType"),
                     size == null ? 0 : size, ctx.resolveOptionalBoolean(props, "Encrypted"), kmsKeyId,
                     ctx.resolveOptionalInt(props, "Iops"), ctx.resolveOptionalInt(props, "Throughput"), snapshotId,
@@ -206,13 +206,14 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
     private void attach(StackResource r, JsonNode props, ProvisionContext ctx) {
         String volumeId = ctx.resolveOptional(props, "VolumeId");
         String instanceId = ctx.resolveOptional(props, "InstanceId");
-        try (EbsKeyUser.Scope keys = keyUser(ctx.region()).enter()) {
+        try (EbsKeyUser.Scope keys = keyUser(access, ctx.region()).enter()) {
             ec2.attachVolume(ctx.region(), volumeId, instanceId, ctx.resolveOptional(props, "Device"));
         }
         r.setPhysicalId(volumeId + "|" + instanceId);
     }
 
-    private EbsKeyUser keyUser(String region) {
+    /** Whom the KMS keys of a stack's volumes are used as: who makes the stack's requests. */
+    static EbsKeyUser keyUser(CfnResourceAccess access, String region) {
         return access.requester(region).map(EbsKeyUser::of).orElseGet(EbsKeyUser::unchecked);
     }
 

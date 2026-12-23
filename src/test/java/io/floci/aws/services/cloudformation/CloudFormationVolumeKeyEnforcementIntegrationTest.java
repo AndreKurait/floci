@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.kms.KmsClient;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.awaitility.Awaitility.await;
@@ -23,7 +24,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** Who deploys a stack has a volume encrypted and attached with a KMS key only as far as they may use the key. */
+/** Who deploys a stack has a volume made, attached and launched with a KMS key only as far as they may use the key. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class CloudFormationVolumeKeyEnforcementIntegrationTest extends CloudFormationEnforcementFixture {
@@ -46,8 +47,8 @@ class CloudFormationVolumeKeyEnforcementIntegrationTest extends CloudFormationEn
 
     @Test
     void aCallerWhoMayNotUseTheKeyMakesNoVolumeWithIt() {
-        String volume = resource("AWS::EC2::Volume", "\"AvailabilityZone\":\"us-east-1a\",\"Size\":8,\"Encrypted\":true,"
-                + "\"KmsKeyId\":\"" + key + "\"");
+        String volume = resource("AWS::EC2::Volume", "\"AvailabilityZone\":\"us-east-1a\",\"Size\":8,"
+                + "\"Encrypted\":true,\"KmsKeyId\":\"" + key + "\"");
 
         assertRefused(caller(STACKS_ONLY, allow("ec2:*")), volume, "KMS key cannot be used");
         assertEquals(List.of(), ec2.describeVolumes().volumes());
@@ -76,6 +77,23 @@ class CloudFormationVolumeKeyEnforcementIntegrationTest extends CloudFormationEn
         deploy("CreateStack", caller(STACKS_ONLY, allow("ec2:*"), statement("Allow", "kms:CreateGrant", key)),
                 attachment, "CREATE_COMPLETE");
         assertEquals(instance, volume(volume).attachments().getFirst().instanceId());
+    }
+
+    @Test
+    void aCallerWhoMayNotUseTheKeyLaunchesNoInstanceWithIt() {
+        String server = resource("AWS::EC2::Instance", "\"ImageId\":\"ami-12345678\",\"BlockDeviceMappings\":[{"
+                + "\"DeviceName\":\"/dev/sdh\",\"Ebs\":{\"VolumeSize\":8,\"Encrypted\":true,\"KmsKeyId\":\"" + key
+                + "\"}}]");
+
+        assertRefused(caller(STACKS_ONLY, allow("ec2:*")), server, "Client error on launch");
+        assertEquals(List.of(), ec2.describeVolumes().volumes());
+
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("ec2:*"),
+                statement("Allow", "kms:GenerateDataKeyWithoutPlaintext", key),
+                statement("Allow", "kms:CreateGrant", key)), server, "CREATE_COMPLETE");
+        assertEquals(List.of(key), ec2.describeVolumes().volumes().stream().map(Volume::kmsKeyId)
+                .filter(Objects::nonNull).toList());
     }
 
     private void assertRefused(Map<String, String> caller, String template, String reason) {

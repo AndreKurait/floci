@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Sleeper;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.EbsKeyUser;
@@ -96,17 +97,20 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     private static final Duration TERMINATE_POLL = Duration.ofMillis(250);
 
     private final Ec2Service ec2Service;
+    private final CfnResourceAccess access;
     private final LongSupplier nanoTime;
     private final Sleeper sleeper;
 
     @Inject
-    public Ec2InstanceCfnProvisioner(Ec2Service ec2Service) {
-        this(ec2Service, System::nanoTime, Thread::sleep);
+    public Ec2InstanceCfnProvisioner(Ec2Service ec2Service, CfnResourceAccess access) {
+        this(ec2Service, access, System::nanoTime, Thread::sleep);
     }
 
     /** For tests that put the wait for termination on a timeline they control. */
-    Ec2InstanceCfnProvisioner(Ec2Service ec2Service, LongSupplier nanoTime, Sleeper sleeper) {
+    Ec2InstanceCfnProvisioner(Ec2Service ec2Service, CfnResourceAccess access, LongSupplier nanoTime,
+                              Sleeper sleeper) {
         this.ec2Service = ec2Service;
+        this.access = access;
         this.nanoTime = nanoTime;
         this.sleeper = sleeper;
     }
@@ -314,8 +318,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         ctx.passRoles(r, props,
                 List.of(new RoleRequest("ec2:RunInstances", profileRequest(iamInstanceProfileArn))));
         Reservation reservation;
-        // The caller of a stack operation is checked for the role it passes, not for the keys of the volumes.
-        try (EbsKeyUser.Scope unchecked = EbsKeyUser.unchecked().enter()) {
+        try (EbsKeyUser.Scope keys = Ec2VolumeCfnProvisioner.keyUser(access, region).enter()) {
             reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                     securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
                     associatePublicIp, null, 0, launchZone, metadataOptions, cpuCredits, encodedUserData, false,
@@ -323,6 +326,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     shutdownBehavior);
         }
         Instance instance = reservation.getInstances().get(0);
+        if (!reservation.getRefusedInstanceIds().isEmpty()) {
+            throw new AwsException("AccessDenied", "Instance " + instance.getInstanceId()
+                    + " was terminated at launch (" + instance.getStateReasonMessage() + "): the KMS key of one of its"
+                    + " volumes cannot be used, or not by who makes the stack's requests.", 403);
+        }
         r.setPhysicalId(instance.getInstanceId());
         r.getAttributes().put("InstanceId", instance.getInstanceId());
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");

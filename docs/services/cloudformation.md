@@ -481,9 +481,10 @@ The `Policy` of an `AWS::ApiGateway::RestApi`, and the `x-amazon-apigateway-poli
 the API has: a `Policy` that resolves to another value, a document in Amazon S3 with new content, or a policy changed
 on the API since.
 
-An `AWS::EC2::Volume` that is encrypted and an `AWS::EC2::VolumeAttachment` of such a volume need the
-[AWS KMS permissions](ec2.md#kms-keys) `CreateVolume` and `AttachVolume` need on its key. Without
-them the resource fails, and the volume is deleted again.
+An `AWS::EC2::Volume` that is encrypted, an `AWS::EC2::VolumeAttachment` of such a volume and an
+`AWS::EC2::Instance` launched with one need the [AWS KMS permissions](ec2.md#kms-keys) `CreateVolume`,
+`AttachVolume` and `RunInstances` need on its key. Without them the resource fails, the volume is deleted
+again and the instance is terminated.
 
 A role the template gives to a resource of another service needs
 [`iam:PassRole`](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) on that role, with
