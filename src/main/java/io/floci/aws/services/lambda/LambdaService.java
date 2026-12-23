@@ -610,9 +610,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // Real AWS validates a function's Layers eagerly at CreateFunction/UpdateFunctionConfiguration
     // time with InvalidParameterValueException, not lazily at invoke time - resolveLayerByArn's
     // caller in ContainerLauncher only logs a warning and silently launches without the layer's
-    // content mounted, which is correct AWS-parity behavior for a layer deleted *after* being
-    // attached (AWS doesn't re-validate on every invoke either), but was previously the only
-    // signal at all for a bad ARN, even a typo caught at attach time on real AWS.
+    // content mounted, which was previously the only signal at all for a bad ARN, even a typo
+    // caught at attach time on real AWS. A layer deleted *after* being attached stays with the
+    // functions that have it.
     //
     // An ARN naming another account or another partition is answered on the live service by the
     // layer's resource policy: a public layer resolves, and everything else is
@@ -1676,7 +1676,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             }
         }
 
+        List<String> replacedLayers = List.of();
         if (request.containsKey("Layers")) {
+            replacedLayers = fn.getLayers() == null ? List.of() : fn.getLayers();
             fn.setLayers(layerList != null ? new ArrayList<>(layerList) : new ArrayList<>());
         }
 
@@ -1733,6 +1735,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         warmPool.drainEnvironment(fn);
 
         saveHoldingSubnets(region, fn, requestedVpcConfigUpdate != null);
+        releaseLayers(fn, region, replacedLayers);
         // LastUpdateStatus reports the last update of either kind, so this one replaces a failed sync's.
         failedReactiveSyncs.remove(fn.getFunctionArn());
         LOG.infov("Updated configuration for function: {0}", functionName);
@@ -1878,6 +1881,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 dropQualifierStatements(region, name, qualifier);
             }
             warmPool.retireFunctionCode(List.of(version.get()));
+            releaseLayersOf(List.of(version.get()), region);
             reclaimVersionCodeDirectory(region, fn, qualifier, version.get());
             // The snapshot may still share $LATEST's code directory, so this only reclaims once no
             // remaining version references it.
@@ -1921,6 +1925,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             codeStore.delete(ownerAccount(fn), region, functionName);
             functionStore.delete(region, functionName);
             warmPool.retireFunctionCode(deletedVersions);
+            releaseLayersOf(deletedVersions, region);
             // Again now the function is gone, for an Event invoke that read the count after the first call.
             if (executorService != null) {
                 executorService.dropPending(fn);
@@ -1947,6 +1952,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         LOG.infov("Deleted Lambda function: {0}", functionName);
         return fn.isDurable();
+    }
+
+    /** Lets go of the layers of {@code deleted}, a function's versions that are gone from the store. */
+    private void releaseLayersOf(List<LambdaFunction> deleted, String region) {
+        for (LambdaFunction version : deleted) {
+            if (version.getLayers() != null) {
+                releaseLayers(version, region, version.getLayers());
+            }
+        }
+    }
+
+    private void releaseLayers(LambdaFunction fn, String region, List<String> layers) {
+        if (layerService != null && !layers.isEmpty()) {
+            layerService.release(layers, ownerAccount(fn), region);
+        }
     }
 
     /**

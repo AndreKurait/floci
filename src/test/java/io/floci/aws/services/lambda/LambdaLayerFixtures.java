@@ -2,6 +2,8 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
@@ -50,7 +52,7 @@ public final class LambdaLayerFixtures {
         AccountAwareStorageBackend<LambdaLayerVersion> storage = AccountAwareStorageBackend.inMemory(defaultAccount);
         layersByAccount.forEach((account, layer) -> storage.putForAccount(account,
                 "layer::" + region + "::" + layer.getLayerName() + "::" + layer.getVersion(), layer));
-        return new LambdaLayerService(new LambdaLayerStore(storage), null, null,
+        return new LambdaLayerService(new LambdaLayerStore(storage), new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()), null, null,
                 new RegionResolver("us-east-1", defaultAccount), null, null);
     }
 

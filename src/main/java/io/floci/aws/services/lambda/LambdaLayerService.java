@@ -75,7 +75,8 @@ public class LambdaLayerService {
             "arn:aws-us-gov:greengrass:::runtime/function/executable"); // partition-literal: the Runtime enum lists these three ids verbatim
 
     private final LambdaLayerStore layerStore;
-    /** The lock of each layer version, keyed by its ARN ({@link #versionLock}). */
+    private final LambdaFunctionStore functionStore;
+    /** The lock of each layer version, keyed by its ARN ({@link #versionLock}), and of each layer that is published. */
     private final Map<String, Object> versionLocks = new ConcurrentHashMap<>();
     private final ZipExtractor zipExtractor;
     private final EmulatorConfig config;
@@ -85,12 +86,14 @@ public class LambdaLayerService {
 
     @Inject
     public LambdaLayerService(LambdaLayerStore layerStore,
+                              LambdaFunctionStore functionStore,
                               ZipExtractor zipExtractor,
                               EmulatorConfig config,
                               RegionResolver regionResolver,
                               S3Service s3Service,
                               LambdaPackageAccess packageAccess) {
         this.layerStore = layerStore;
+        this.functionStore = functionStore;
         this.zipExtractor = zipExtractor;
         this.config = config;
         this.regionResolver = regionResolver;
@@ -146,53 +149,54 @@ public class LambdaLayerService {
 
             String accountId = regionResolver.getAccountId();
 
-            // Determine the next version number
-            long nextVersion = layerStore.getLatestVersion(region, layerName) + 1;
-
-            // Extract the layer zip to disk
-            Path layerPath = getLayerCodePath(accountId, region, layerName, nextVersion);
-            try {
-                zip.extractTo(zipExtractor, layerPath, configuredZipMaxEntries(), null);
-            } catch (IOException e) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Failed to extract layer archive: " + e.getMessage(), 400);
-            }
-
-            // Compute SHA-256
-            String codeSha256 = zip.sha256();
-
             // Build the layer version
             String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.LAYER.prefix() + layerName).toString();
-            String layerVersionArn = layerArn + ":" + nextVersion;
 
             LambdaLayerVersion layerVersion = new LambdaLayerVersion();
             layerVersion.setLayerName(layerName);
             layerVersion.setLayerArn(layerArn);
-            layerVersion.setLayerVersionArn(layerVersionArn);
-            layerVersion.setVersion(nextVersion);
             layerVersion.setDescription(description);
             layerVersion.setLicenseInfo(licenseInfo);
             layerVersion.setCompatibleRuntimes(compatibleRuntimes != null ? new ArrayList<>(compatibleRuntimes) : null);
             layerVersion.setCompatibleArchitectures(compatibleArchitectures != null ? new ArrayList<>(compatibleArchitectures) : null);
             layerVersion.setCreatedDate(DateTimeFormatter.ISO_INSTANT.format(Instant.now().atOffset(ZoneOffset.UTC)));
             layerVersion.setCodeSizeBytes(zip.size());
-            layerVersion.setCodeSha256(codeSha256);
-            layerVersion.setCodeLocalPath(layerPath.toAbsolutePath().normalize().toString());
-
-            // Store the archive before persisting the version so a load-bearing store failure
-            // (kubernetes executor) fails the publish instead of leaving a version pods cannot use.
-            boolean stored = storeLayerArchive(region, accountId, layerName, nextVersion, zip);
-            if (!stored && LambdaService.requiresStoredTasksObject(config)) {
-                throw new AwsException("ServiceException",
-                        "Could not store the layer archive for '" + layerName + "' v" + nextVersion
-                                + " in Floci's S3, which the kubernetes Lambda executor needs. The "
-                                + "layer version was not published.", 500);
+            layerVersion.setCodeSha256(zip.sha256());
+            // Another publish of the layer waits for this one's number, which a failed one leaves to the next.
+            synchronized (versionLock(layerArn)) {
+                publishAs(layerStore.nextVersion(region, layerName), layerVersion, zip, accountId, region);
             }
-            layerVersion.setArchiveStored(stored);
-            layerStore.save(region, layerVersion);
-            LOG.infov("Published layer version: {0} v{1} in region {2}", layerName, nextVersion, region);
+            LOG.infov("Published layer version: {0} v{1} in region {2}", layerName, layerVersion.getVersion(), region);
             return layerVersion;
         }
+    }
+
+    private void publishAs(long version, LambdaLayerVersion layerVersion, DeploymentPackage zip, String accountId,
+                           String region) {
+        String layerName = layerVersion.getLayerName();
+        // Extract the layer zip to disk
+        Path layerPath = getLayerCodePath(accountId, region, layerName, version);
+        try {
+            zip.extractTo(zipExtractor, layerPath, configuredZipMaxEntries(), null);
+        } catch (IOException e) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Failed to extract layer archive: " + e.getMessage(), 400);
+        }
+        layerVersion.setVersion(version);
+        layerVersion.setLayerVersionArn(layerVersion.getLayerArn() + ":" + version);
+        layerVersion.setCodeLocalPath(layerPath.toAbsolutePath().normalize().toString());
+
+        // Store the archive before persisting the version so a load-bearing store failure
+        // (kubernetes executor) fails the publish instead of leaving a version pods cannot use.
+        boolean stored = storeLayerArchive(region, accountId, layerName, version, zip);
+        if (!stored && LambdaService.requiresStoredTasksObject(config)) {
+            throw new AwsException("ServiceException",
+                    "Could not store the layer archive for '" + layerName + "' v" + version
+                            + " in Floci's S3, which the kubernetes Lambda executor needs. The "
+                            + "layer version was not published.", 500);
+        }
+        layerVersion.setArchiveStored(stored);
+        layerStore.save(region, layerVersion);
     }
 
     private int configuredZipMaxEntries() {
@@ -334,7 +338,9 @@ public class LambdaLayerService {
     }
 
     /**
-     * Deletes a specific layer version, holding its lock ({@link #versionLock}) while it goes.
+     * Deletes a specific layer version, holding its lock ({@link #versionLock}) while it goes. Functions and published
+     * versions that have it keep its content: "any Event Function that already references the deleted layer version
+     * continues to run with that layer content" (Lambda Developer Guide, "Deleting a layer version").
      */
     public void deleteLayerVersion(String region, String layerName, long versionNumber) {
         LambdaLayerVersion lv = AwsArnUtils.looksLikeArn(layerName)
@@ -346,16 +352,46 @@ public class LambdaLayerService {
         }
         String layerRegion = AwsArnUtils.parse(lv.getLayerVersionArn()).region();
         synchronized (versionLock(lv.getLayerVersionArn())) {
-            // Delete the extracted code from disk
-            if (lv.getCodeLocalPath() != null) {
-                Path codePath = Path.of(lv.getCodeLocalPath());
-                deleteDirectory(codePath);
+            if (isInUse(lv)) {
+                lv.setDeleted(true);
+                layerStore.save(layerRegion, lv);
+            } else {
+                remove(layerRegion, lv);
             }
-
-            layerStore.delete(layerRegion, lv.getLayerName(), versionNumber);
-            deleteLayerArchive(layerRegion, lv);
         }
         LOG.infov("Deleted layer version: {0} v{1} in region {2}", lv.getLayerName(), versionNumber, layerRegion);
+    }
+
+    /**
+     * Removes those of {@code layerVersionArns} that are deleted and that no function has any more. Called once a function
+     * or version of {@code accountId} that had them is gone, or has other layers.
+     */
+    void release(List<String> layerVersionArns, String accountId, String functionRegion) {
+        for (String arn : layerVersionArns) {
+            // Also for one that is not deleted: its deletion may be under way and have seen the function still.
+            synchronized (versionLock(arn)) {
+                LambdaLayerVersion lv = resolveLayerByArnForAccount(arn, accountId, functionRegion);
+                if (lv != null && lv.isDeleted() && !isInUse(lv)) {
+                    remove(AwsArnUtils.parse(arn).region(), lv);
+                }
+            }
+        }
+    }
+
+    private boolean isInUse(LambdaLayerVersion lv) {
+        return functionStore.listAll().stream()
+                .anyMatch(fn -> fn.getLayers() != null && fn.getLayers().contains(lv.getLayerVersionArn()));
+    }
+
+    private void remove(String layerRegion, LambdaLayerVersion lv) {
+        // Delete the extracted code from disk
+        if (lv.getCodeLocalPath() != null) {
+            Path codePath = Path.of(lv.getCodeLocalPath());
+            deleteDirectory(codePath);
+        }
+
+        layerStore.delete(layerRegion, lv.getLayerName(), lv.getVersion());
+        deleteLayerArchive(layerRegion, lv);
     }
 
     private void deleteLayerArchive(String region, LambdaLayerVersion lv) {
@@ -443,7 +479,8 @@ public class LambdaLayerService {
     /**
      * Resolves initialization input against the stored function's scope. Provisioned workers
      * run outside a request; the ambient account must not select another account's layer.
-     * Cross-account sharing remains unsupported.
+     * Cross-account sharing remains unsupported. Finds a version that was deleted since the
+     * function got it, too.
      */
     public LambdaLayerVersion resolveLayerByArnForAccount(
             String layerVersionArn, String accountId, String functionRegion) {
@@ -465,7 +502,7 @@ public class LambdaLayerService {
         } catch (NumberFormatException e) {
             return null;
         }
-        return layerStore.getForAccount(accountId, arn.region(), resourceParts[1], version)
+        return layerStore.getForFunction(accountId, arn.region(), resourceParts[1], version)
                 .filter(layer -> layerVersionArn.equals(layer.getLayerVersionArn()))
                 .orElse(null);
     }
