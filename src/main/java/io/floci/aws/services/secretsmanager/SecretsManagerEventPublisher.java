@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
@@ -15,16 +16,19 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 /** Emits successful secret API writes, without copying credential-bearing request bodies. */
 @ApplicationScoped
-public class SecretsManagerEventPublisher implements Resettable {
+public class SecretsManagerEventPublisher implements Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(SecretsManagerEventPublisher.class);
     private static final long RESET_DRAIN_TIMEOUT_SECONDS = 30;
 
@@ -35,6 +39,8 @@ public class SecretsManagerEventPublisher implements Resettable {
     private final Executor deliveries;
     private final LongSupplier nanoTime;
     private final Object deliveryLock = new Object();
+    private final Map<String, Long> purgedAccounts = new HashMap<>();
+    private final Map<String, Integer> activeByAccount = new HashMap<>();
     private long generation;
     private int activeDeliveries;
     private boolean paused;
@@ -82,18 +88,34 @@ public class SecretsManagerEventPublisher implements Resettable {
         synchronized (deliveryLock) {
             paused = true;
             discardPending();
-            long deadline = nanoTime.getAsLong() + TimeUnit.SECONDS.toNanos(RESET_DRAIN_TIMEOUT_SECONDS);
-            while (activeDeliveries > 0) {
-                long remaining = deadline - nanoTime.getAsLong();
-                if (remaining <= 0) {
-                    throw new IllegalStateException("Secrets Manager event deliveries did not drain before reset");
-                }
-                try {
-                    TimeUnit.NANOSECONDS.timedWait(deliveryLock, remaining);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted while draining Secrets Manager events before reset", e);
-                }
+            awaitDrained(() -> activeDeliveries > 0, "before reset");
+        }
+    }
+
+    /**
+     * Drops the account's queued events and waits for the ones already being delivered, so no
+     * delivery reaches the account's rules after this returns. Events of every other account are kept.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (deliveryLock) {
+            purgedAccounts.merge(accountId, 1L, Long::sum);
+            awaitDrained(() -> activeByAccount.containsKey(accountId), "before the account is purged");
+        }
+    }
+
+    private void awaitDrained(BooleanSupplier busy, String when) {
+        long deadline = nanoTime.getAsLong() + TimeUnit.SECONDS.toNanos(RESET_DRAIN_TIMEOUT_SECONDS);
+        while (busy.getAsBoolean()) {
+            long remaining = deadline - nanoTime.getAsLong();
+            if (remaining <= 0) {
+                throw new IllegalStateException("Secrets Manager event deliveries did not drain " + when);
+            }
+            try {
+                TimeUnit.NANOSECONDS.timedWait(deliveryLock, remaining);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while draining Secrets Manager events " + when, e);
             }
         }
     }
@@ -154,12 +176,15 @@ public class SecretsManagerEventPublisher implements Resettable {
         String region = JsonNodes.asText(record.path("awsRegion"));
         String detail = record.toString();
         long eventGeneration = generation;
+        long accountGeneration = purgedAccounts.getOrDefault(accountId, 0L);
         deliveries.execute(() -> {
             synchronized (deliveryLock) {
-                if (paused || stopped || eventGeneration != generation) {
+                if (paused || stopped || eventGeneration != generation
+                        || accountGeneration != purgedAccounts.getOrDefault(accountId, 0L)) {
                     return;
                 }
                 activeDeliveries++;
+                activeByAccount.merge(accountId, 1, Integer::sum);
             }
             try {
                 RequestScopes.runAs(accountId, region, () -> eventBridge.publishServiceEvent(
@@ -169,6 +194,7 @@ public class SecretsManagerEventPublisher implements Resettable {
             } finally {
                 synchronized (deliveryLock) {
                     activeDeliveries--;
+                    activeByAccount.computeIfPresent(accountId, (id, count) -> count == 1 ? null : count - 1);
                     deliveryLock.notifyAll();
                 }
             }
