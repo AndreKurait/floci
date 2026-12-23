@@ -28,6 +28,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -1237,6 +1238,105 @@ class RequestResourcesTest {
                 RequestResources.created("glue:CreateTable", null, JacksonConfig.jsonMapper().readTree(
                         "{\"CatalogId\":\"000000000000:s3tablescatalog/my-catalog\",\"DatabaseName\":\"my-database\","
                                 + "\"TableInput\":{\"Name\":\"my-table\"}}"), "aws", "us-east-1", "000000000000"));
+    }
+
+    /** Glue stores a database's and a table's name in lower case, so each member naming one names it so. */
+    @Test
+    void aGlueDatabaseAndTableAreNamedInTheLowerCaseGlueStoresThemIn() throws Exception {
+        String glue = "arn:aws:glue:us-east-1:000000000000:";
+        List<String> table = List.of(glue + "database/sales", glue + "catalog", glue + "table/sales/orders");
+        assertEquals(table, glue("GetTable", "{\"DatabaseName\":\"Sales\",\"Name\":\"Orders\"}"));
+        assertEquals(table, glue("GetPartitions", "{\"DatabaseName\":\"SALES\",\"TableName\":\"ORDERS\"}"));
+        assertEquals(Set.copyOf(table), Set.copyOf(glue("CreateTable",
+                "{\"DatabaseName\":\"Sales\",\"TableInput\":{\"Name\":\"Orders\"}}")));
+        assertEquals(Set.of(glue + "catalog", glue + "database/sales"), Set.copyOf(glue("CreateDatabase",
+                "{\"DatabaseInput\":{\"Name\":\"Sales\"}}")));
+        assertTrue(glue("BatchDeleteTable", "{\"DatabaseName\":\"Sales\",\"TablesToDelete\":[\"Orders\",\"Items\"]}")
+                .containsAll(List.of(glue + "table/sales/orders", glue + "table/sales/items")));
+        assertEquals(List.of(glue + "table/sales/orders"), RequestResources.created("glue:CreateTable", null,
+                tree("{\"DatabaseName\":\"Sales\",\"TableInput\":{\"Name\":\"Orders\"}}"), "aws", "us-east-1",
+                "000000000000"));
+        // A job's name keeps its case.
+        assertEquals(List.of(glue + "job/Nightly"), glue("GetJob", "{\"JobName\":\"Nightly\"}"));
+    }
+
+    /** So does every member the table reads such a name from, in a batch, a list or a structure too. */
+    @Test
+    void everyGlueMemberNamingADatabaseOrATableNamesItInLowerCase() throws Exception {
+        int read = 0;
+        for (Map.Entry<String, List<RequestResourceMembers.Resource>> operation
+                : RequestResourceMembers.table().operations().entrySet()) {
+            for (RequestResourceMembers.Resource resource : operation.getValue()) {
+                if (!operation.getKey().startsWith("glue:") || resource.fill().isEmpty()
+                        || !List.of("database", "table").contains(resource.types().getFirst())) {
+                    continue;
+                }
+                JsonNode body = tree(resource.fill().values().stream().map(member -> naming(member.path())).distinct()
+                        .collect(Collectors.joining(",", "{", "}")));
+                List<String> arns = RequestResources.resourceArns(operation.getKey(), resource, SentRequest.json(body),
+                        "aws", "us-east-1", "000000000000", null);
+                assertFalse(arns.isEmpty(), operation.getKey());
+                arns.forEach(arn -> assertEquals(arn.toLowerCase(Locale.ROOT), arn, operation.getKey()));
+                read++;
+            }
+        }
+        assertTrue(read > 80, "read " + read);
+    }
+
+    /** The member at the path, {@code []} after a list's name, holding a name in mixed case. */
+    private static String naming(String path) {
+        int dot = path.indexOf('.');
+        String member = dot < 0 ? path : path.substring(0, dot);
+        String value = dot < 0 ? "\"MixedCase\"" : "{" + naming(path.substring(dot + 1)) + "}";
+        return member.endsWith("[]") ? "\"" + member.substring(0, member.length() - 2) + "\":[" + value + "]"
+                : "\"" + member + "\":" + value;
+    }
+
+    /**
+     * A name a service finds in any spelling is checked as it stores it ({@link StoredResourceArns#spelled}): in the
+     * ARN made of a request's names, for a request a role makes too, and in a whole ARN, which of another account is
+     * still checked as the caller's resource of that name as well.
+     */
+    @Test
+    void anArnIsCheckedAsTheServiceSpellsTheNameInIt() throws Exception {
+        StoredResourceArns lower = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "glue";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> spelled(String arn) {
+                return Optional.of(arn.toLowerCase(Locale.ROOT));
+            }
+        };
+        String own = "arn:aws:glue:us-east-1:000000000000:";
+        String other = "arn:aws:glue:us-east-1:111122223333:";
+        JsonNode job = tree("{\"JobName\":\"Nightly\"}");
+        assertEquals(List.of(own + "job/nightly"), RequestResources.ofBody("glue:GetJob", job, "aws", "us-east-1",
+                "000000000000", lower));
+        assertEquals(List.of(own + "job/nightly"), RequestResources.resourceArns("glue:GetJob",
+                RequestResourceMembers.table().operations().get("glue:GetJob").getFirst(), SentRequest.json(job), "aws",
+                "us-east-1", "000000000000", lower));
+        assertEquals(List.of(own + "database/sales"), RequestResources.ofBody("glue:TagResource",
+                tree("{\"ResourceArn\":\"" + own + "database/Sales\"}"), "aws", "us-east-1", "000000000000", lower));
+        assertEquals(Set.of(own + "database/sales", other + "database/sales"),
+                Set.copyOf(RequestResources.ofBody("glue:TagResource",
+                        tree("{\"ResourceArn\":\"" + other + "database/Sales\"}"), "aws", "us-east-1", "000000000000",
+                        lower)));
+    }
+
+    private static List<String> glue(String operation, String body) throws Exception {
+        return RequestResources.ofBody("glue:" + operation, tree(body), "aws", "us-east-1", "000000000000", null);
+    }
+
+    private static JsonNode tree(String body) throws Exception {
+        return JacksonConfig.jsonMapper().readTree(body);
     }
 
     private static List<String> getTable(String catalog) throws Exception {

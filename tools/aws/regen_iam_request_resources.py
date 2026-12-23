@@ -270,8 +270,9 @@ member fills without one leading `/`, where the member's botocore documentation 
 whose variable holds an id it lists with that `/` (SSM's `SettingId`: the example
 `arn:aws:ssm:us-east-1:111122223333:servicesetting/ssm/parameter-store/high-throughput-enabled` and the id
 `/ssm/parameter-store/high-throughput-enabled`). `lowercasedVariables` records the variables whose member's botocore
-documentation says the value is stored as a lowercase string (RDS's `DBSubnetGroupName`), which a request's name fills
-in lower case, as the service finds the resource it stored; a whole ARN a request gives keeps its spelling.
+documentation says the value is stored as a lowercase string (RDS's `DBSubnetGroupName`) or, as Glue's `DatabaseName`
+and a table's `Name`, that "this name is entirely lowercase", which a request's name fills in lower case, as the service
+finds the resource it stored; a whole ARN a request gives keeps its spelling.
 `headerArns` records the ARN members a header of the request's raw message stands in for when the request leaves the
 member out, as the member's botocore documentation says (SES's SendRawEmail: "Instead of using this parameter, you can
 use the X-header X-SES-SOURCE-ARN in the raw message of the email"; v2's SendEmail: "For Raw emails, the
@@ -10021,8 +10022,11 @@ def integer_variables(operations: dict[str, dict], namespaces: dict[str, list[st
     return result
 
 
-# The wording botocore gives a member whose value a service stores in lower case.
-LOWERCASED_RE = re.compile(r"\bstored as a lowercase string\b")
+# The wordings botocore gives a member whose value a service stores in lower case: RDS's "stored as a lowercase string",
+# and Glue's "For Hive compatibility, this name is entirely lowercase" and "this is folded to lowercase when it is
+# stored".
+LOWERCASED_RE = re.compile(r"\bstored as a lowercase string\b|\bthis name is entirely lowercase\b"
+                           r"|\bfolded to lowercase\b")
 
 # An ARN a member's botocore documentation gives as an example.
 EXAMPLE_ARN_RE = re.compile(r"\barn:[^\s\"'<>,;()]+")
@@ -10200,8 +10204,9 @@ def key_resources(operations: dict[str, dict], namespaces: dict[str, list[str]],
 def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path,
                          formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
     """The ARN variables of each type a member fills in lower case: those whose member's botocore documentation says
-    the value "is stored as a lowercase string", as RDS's `CreateDBSubnetGroup` does of `DBSubnetGroupName`, so a
-    request naming `PROD` names the group stored as `prod`."""
+    the value "is stored as a lowercase string", as RDS's `CreateDBSubnetGroup` does of `DBSubnetGroupName`, or "is
+    entirely lowercase", as Glue's `GetTable` does of `DatabaseName` and `Name`, so a request naming `PROD` names the
+    group stored as `prod`."""
     found: dict[str, dict[str, set[str]]] = {}
     loaded: dict[str, dict[str, dict]] = {}
     for operation, entry in operations.items():

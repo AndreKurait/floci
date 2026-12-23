@@ -2936,7 +2936,11 @@ permission `AddProfilePermission` adds, each of which CodeArtifact, ECR and Sign
 A resource a request names by another
 spelling than the one its service stores it under is checked as the service reads it: an AppConfig environment or
 configuration profile named by its name by its id, a CodeArtifact PyPI or NuGet package by its normalized name, as
-AWS writes it in the ARN, and a package group by the ARN CodeArtifact stores for it, however its pattern is encoded. A
+AWS writes it in the ARN, a package group by the ARN CodeArtifact stores for it, however its pattern is encoded, and a
+Glue database or table by its name in lower case, however the request spells it, as Glue stores it ("For Hive
+compatibility, this name is entirely lowercase", the
+[Glue API Reference](https://docs.aws.amazon.com/glue/latest/webapi/API_GetTable.html) says of both). AWS does not say
+so of a user-defined function's name; Floci stores it in lower case too, so it is checked the same way. A
 `registryId` that is no account id names no repository, while a null one is the caller's, as ECR
 reads it. Step Functions Local's `<stateMachineArn>#<test case>`, which `StartExecution` and
 `StartSyncExecution` take and run the machine before the `#` of, is checked as given: it is no ARN AWS has,

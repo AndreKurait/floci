@@ -93,6 +93,9 @@ public class GlueService {
     private static final int MAX_DATA_QUALITY_DESCRIPTION_LENGTH = 2048;
     private static final int MAX_DATA_QUALITY_RULESET_LENGTH = 65536;
     private static final int MAX_TAGS = 50;
+    /** The types whose names Glue stores in lower case ({@link #normalizeName}). */
+    private static final List<GlueResourceType> LOWERCASE_NAMES = List.of(GlueResourceType.DATABASE,
+            GlueResourceType.TABLE, GlueResourceType.USER_DEFINED_FUNCTION);
     private static final Set<String> CSV_HEADER_VALUES = Set.of("UNKNOWN", "PRESENT", "ABSENT");
     private static final Set<String> CSV_SERDE_VALUES = Set.of("OpenCSVSerDe", "LazySimpleSerDe", "None");
     private static final Set<String> CSV_CUSTOM_DATATYPES = Set.of(
@@ -1602,6 +1605,24 @@ public class GlueService {
     /** A database, table or function name as Glue stores it and names it in an ARN: lowercase. */
     public static String normalizeName(String name) {
         return name.toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * The ARN of a database, a table or a function with its names as Glue stores them ({@link #normalizeName}), which
+     * is where its tags are kept; any other ARN as given, a job's, a crawler's or a registry's name keeping its case.
+     */
+    static String storedArn(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "glue")) {
+            return arn;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        for (GlueResourceType type : LOWERCASE_NAMES) {
+            if (parsed.resource().startsWith(type.prefix())) {
+                return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), parsed.region(), parsed.accountId(),
+                        type.resource(normalizeName(parsed.resource().substring(type.prefix().length())))).toString();
+            }
+        }
+        return arn;
     }
 
     private static boolean matchesPartitionExpression(Table table, Partition partition, String expression) {
@@ -3389,7 +3410,7 @@ public class GlueService {
             schemaRegistryService.tagResource(arn, tags, region);
         } else {
             validateResourceExists(arn);
-            resourceGroupsTaggingService.tagResources(List.of(arn), tags, region);
+            resourceGroupsTaggingService.tagResources(List.of(storedArn(arn)), tags, region);
         }
     }
 
@@ -3401,7 +3422,7 @@ public class GlueService {
             schemaRegistryService.untagResource(arn, tagKeys, region);
         } else {
             validateResourceExists(arn);
-            resourceGroupsTaggingService.untagResources(List.of(arn), tagKeys, region);
+            resourceGroupsTaggingService.untagResources(List.of(storedArn(arn)), tagKeys, region);
         }
     }
 
@@ -3413,7 +3434,7 @@ public class GlueService {
             return schemaRegistryService.getTags(arn, region);
         } else {
             validateResourceExists(arn);
-            return resourceGroupsTaggingService.getTagsForResource(region, arn);
+            return resourceGroupsTaggingService.getTagsForResource(region, storedArn(arn));
         }
     }
 

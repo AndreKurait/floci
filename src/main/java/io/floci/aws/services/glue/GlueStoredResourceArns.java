@@ -8,7 +8,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** What IAM asks Glue of the resources a request names: the tags of the resource an ARN names. */
+/**
+ * What IAM asks Glue of the resources a request names: the lower case a database, a table or a function is stored in,
+ * and the tags of the resource an ARN names.
+ */
 @ApplicationScoped
 public class GlueStoredResourceArns implements StoredResourceArns {
 
@@ -28,6 +31,11 @@ public class GlueStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    @Override
+    public Optional<String> spelled(String arn) {
+        return Optional.of(GlueService.storedArn(arn));
     }
 
     @Override

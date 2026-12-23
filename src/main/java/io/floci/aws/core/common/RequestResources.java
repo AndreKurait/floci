@@ -777,6 +777,11 @@ public final class RequestResources {
             }
 
             @Override
+            public Optional<String> spelled(String arn) {
+                return stored.spelled(arn);
+            }
+
+            @Override
             public boolean reachedInItsAccount(String arn, String accountId) {
                 return stored.reachedInItsAccount(arn, accountId);
             }
@@ -2715,13 +2720,14 @@ public final class RequestResources {
      * alias points at. Any type's ARN, of one variable or several, is the one the service reads it as when it
      * resolves it to a resource it stores under another spelling ({@link StoredResourceArns#resolveStoredArn}): an
      * AppConfig environment a name names is that environment's id, a CodeArtifact PyPI package a name names is its
-     * normalized name, as AWS writes it in the ARN. A type whose service follows its name with an id it mints has
+     * normalized name, as AWS writes it in the ARN. A name is spelled as the service stores it
+     * ({@link StoredResourceArns#spelled}). A type whose service follows its name with an id it mints has
      * that id open when the service stores none, one whose service follows it with characters it mints those
      * characters open (a secret's {@code -??????}, as a create names the secret it makes), and any other type's is
      * as rendered.
      */
-    private static String withId(String operation, String arn, RequestResourceMembers.ArnFormat format, String type,
-                                 Map<String, String> filling, StoredResourceArns stored, String region) {
+    private static String withId(String operation, String rendered, RequestResourceMembers.ArnFormat format,
+                                 String type, Map<String, String> filling, StoredResourceArns stored, String region) {
         if (stored != null) {
             if (filling.size() == 1) {
                 String name = filling.values().iterator().next();
@@ -2735,6 +2741,7 @@ public final class RequestResources {
                 return found.get();
             }
         }
+        String arn = stored == null ? rendered : stored.spelled(rendered).orElse(rendered);
         if (stored != null) {
             Optional<String> resolved = stored.resolveStoredArn(arn);
             if (resolved.isPresent()) {
@@ -2898,14 +2905,15 @@ public final class RequestResources {
     }
 
     /**
-     * An ARN the request names: as given, and, when it names another partition, account or Region than the
-     * request's, as each resource of that name in the request's partition, in the ARN's account or the caller's and
-     * the ARN's Region or the request's, whichever its handler acts on. An ARN with no account or Region keeps none,
-     * and one of a type AWS owns ({@code awsOwned}) its account, {@code aws}, which is no caller's. One naming another
-     * account whose resource {@code stored} says the service acts on there (an OAM sink a link is made to, a RAM
-     * invitation sent to the caller) is that resource alone. When the service resolves the complete ARN to a stored
-     * resource, that stored ARN alone is checked: a layer version in its own coordinates, or the secret a full or
-     * partial ARN names in the ARN's Region, as its handler reads it.
+     * An ARN the request names: as given, its name spelled as the service stores it
+     * ({@link StoredResourceArns#spelled}), and, when it names another partition, account or Region than the request's,
+     * as each resource of that name in the request's partition, in the ARN's account or the caller's and the ARN's
+     * Region or the request's, whichever its handler acts on. An ARN with no account or Region keeps none, and one of a
+     * type AWS owns ({@code awsOwned}) its account, {@code aws}, which is no caller's. One naming another account whose
+     * resource {@code stored} says the service acts on there (an OAM sink a link is made to, a RAM invitation sent to
+     * the caller) is that resource alone. When the service resolves the complete ARN to a stored resource, that stored
+     * ARN alone is checked: a layer version in its own coordinates, or the secret a full or partial ARN names in the
+     * ARN's Region, as its handler reads it.
      */
     private static void addNamed(Set<String> arns, String arn, boolean awsOwned, String partition, String region,
                                  String accountId, StoredResourceArns stored) {
@@ -2920,8 +2928,9 @@ public final class RequestResources {
      * service reaches there, and a handler reading its account and name alone acts on the one in the request's, so it
      * is checked as that too.
      */
-    private static void addNamed(Set<String> arns, String arn, boolean awsOwned, boolean inItsAccount,
+    private static void addNamed(Set<String> arns, String given, boolean awsOwned, boolean inItsAccount,
                                  String partition, String region, String accountId, StoredResourceArns stored) {
+        String arn = stored == null ? given : stored.spelled(given).orElse(given);
         if (stored != null) {
             Optional<String> resolved = stored.resolveStoredArn(arn);
             if (resolved.isPresent()) {

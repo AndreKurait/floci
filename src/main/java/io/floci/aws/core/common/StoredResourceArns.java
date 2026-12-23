@@ -44,7 +44,8 @@ import java.util.Optional;
  * or a change set; S3 Tables, for the table a request names by its table bucket, namespace and name, and the tags of a
  * table bucket or a table; Lambda, for the layer version a layer version ARN selects, the image of a MicroVM and the
  * execution of a callback, and the tags of a function, an event source mapping, a web function, a MicroVM image or a
- * network connector; Glue, for the tags of a resource it tags; Step Functions, for the tags of a state machine, its
+ * network connector; Glue, for the lower case a database, a table or a function is stored in and the tags of a
+ * resource it tags; Step Functions, for the tags of a state machine, its
  * versions and executions, and an activity; CodeBuild, for the project a build belongs to and the tags of a project or
  * a report group; Athena, for the workgroup and the data catalog a request naming none uses, the workgroup a query
  * execution or a named query runs in, and the tags of a workgroup or a data catalog; Redshift Serverless, for the
@@ -124,6 +125,16 @@ public interface StoredResourceArns {
      * Used only for operations read by the generated request-resource table.
      */
     default Optional<String> resolveStoredArn(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The ARN with the name in it spelled as the service stores it, for a service that finds a resource by any
+     * spelling of its name (Glue's databases, tables and functions, in lower case); empty when the ARN is as given.
+     * Unlike {@link #resolveStoredArn}, it says nothing about whose resource the ARN names, so one of another account
+     * is still checked as the caller's of that name too.
+     */
+    default Optional<String> spelled(String arn) {
         return Optional.empty();
     }
 
