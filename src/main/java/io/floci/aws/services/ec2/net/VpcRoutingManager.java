@@ -1398,10 +1398,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 }
             }
         }
-        Cidr4 vpcCidr = vpcCidr(account, region, vpc);
-        List<VpcRoutingCommands.LocalRoute> local = routes.stream().map(route -> new VpcRoutingCommands.LocalRoute(
-                route.destination(), VpcRouteSelection.local(route.route()) && vpcCidr.contains(route.destination())))
-                .toList();
+        List<VpcRoutingCommands.LocalRoute> local = localRoutes(routes, vpcCidr(account, region, vpc));
         VpcRoutingCommands.NativeApi directApi = null;
         if (nativeAddress != null && awsApi.enabled()
                 && internet(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS, routes, vpc, topology)) {
@@ -1445,20 +1442,21 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         return script.equals(endpoint.applied) ? null : new EndpointPolicy(endpoint, script);
     }
 
-    /** The attached interfaces' devices, which carry IPv4 alone, each with the local routes of its own subnet. */
+    /** The routes in the order given, each allowed only where it keeps its destination in the VPC. */
+    private static List<VpcRoutingCommands.LocalRoute> localRoutes(List<VpcRouteSelection.Entry> routes, Cidr4 vpcCidr) {
+        return routes.stream().map(route -> new VpcRoutingCommands.LocalRoute(route.destination(),
+                VpcRouteSelection.local(route.route()) && vpcCidr.contains(route.destination()))).toList();
+    }
+
+    /** The attached interfaces' devices, which carry IPv4 alone, each with the routes of its own subnet. */
     private List<VpcRoutingCommands.AttachedInterface> attachedInterfaces(Endpoint endpoint, PassReads reads) {
         return endpoint.attached.values().stream().sorted(Comparator.comparing(AttachedInterface::device)).map(each -> {
             SecurityGroupNftCompiler.Endpoint identity = each.identity();
             String account = identity.accountId();
             String region = identity.region();
-            return RequestScopes.callAs(account, region, () -> {
-                Cidr4 vpcCidr = vpcCidr(account, region, identity.vpcId());
-                return new VpcRoutingCommands.AttachedInterface(each.device(),
-                        routes(region, identity.vpcId(), each.subnet(), reads.topology(account, region)).stream()
-                                .filter(route -> VpcRouteSelection.local(route.route())
-                                        && vpcCidr.contains(route.destination()))
-                                .map(VpcRouteSelection.Entry::destination).toList());
-            });
+            return RequestScopes.callAs(account, region, () -> new VpcRoutingCommands.AttachedInterface(each.device(),
+                    localRoutes(routes(region, identity.vpcId(), each.subnet(), reads.topology(account, region)),
+                            vpcCidr(account, region, identity.vpcId()))));
         }).toList();
     }
 

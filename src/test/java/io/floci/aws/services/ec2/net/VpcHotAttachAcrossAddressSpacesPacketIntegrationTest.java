@@ -329,6 +329,39 @@ class VpcHotAttachAcrossAddressSpacesPacketIntegrationTest {
                 .contains(rule));
     }
 
+    /**
+     * A subnet that the attached interface's route table sends to an appliance, in a VPC of the instance's own range:
+     * nothing goes straight to it by the device, though the local routes of both VPCs hold it.
+     */
+    @Test
+    void aSubnetRoutedToAnApplianceIsNotReachedDirectlyByTheAttachedDevice() {
+        Vpc home = vpc(ACCOUNT, "10.86.0.0/16", "10.86.1.0/24");
+        Vpc customer = vpc("222222222222", "10.86.0.0/16", "10.86.2.0/24");
+        String customerGroup = group(customer, "customer");
+        String inspected = customer.client().createSubnet(request -> request.vpcId(customer.vpcId())
+                .cidrBlock("10.86.3.0/24").availabilityZone("us-east-1a")).subnet().subnetId();
+        cleanup.addFirst(() -> customer.client().deleteSubnet(request -> request.subnetId(inspected)));
+        Member instance = member(home, group(home, "home"), "10.86.1.10");
+        Member neighbor = member(customer, customerGroup, "10.86.2.20");
+        Member server = member(new Vpc(customer.account(), customer.client(), customer.vpcId(), inspected),
+                customerGroup, "10.86.3.20");
+        NetworkInterface attached = describe(customer, eni(customer, customerGroup, "10.86.2.10"));
+        attach(instance, customer, customerGroup, attached, "10.86.2.10");
+        listen(neighbor.helper(), "10.86.2.20", 9090);
+        listen(server.helper(), "10.86.3.20", 9090);
+        assertEquals("ok", request(instance.helper(), "10.86.2.10", "10.86.3.20", 9090).stdout());
+        String table = customer.client().describeRouteTables(request -> request.filters(filter ->
+                filter.name("vpc-id").values(customer.vpcId()))).routeTables().getFirst().routeTableId();
+
+        customer.client().createRoute(request -> request.routeTableId(table).destinationCidrBlock("10.86.3.0/24")
+                .networkInterfaceId(neighbor.eni()));
+        cleanup.addFirst(() -> customer.client().deleteRoute(request -> request.routeTableId(table)
+                .destinationCidrBlock("10.86.3.0/24")));
+
+        assertNotEquals(0, request(instance.helper(), "10.86.2.10", "10.86.3.20", 9090).exitCode());
+        assertEquals("ok", request(instance.helper(), "10.86.2.10", "10.86.2.20", 9090).stdout());
+    }
+
     /** Attaches the interface of {@code customer} to {@code instance} and returns its device; {@link #detach} ends it. */
     private String attach(Member instance, Vpc customer, String group, NetworkInterface attached, String address) {
         String eni = attached.getNetworkInterfaceId();
