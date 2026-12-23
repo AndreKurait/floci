@@ -831,7 +831,8 @@ class AutoScalingStandbyTest {
 
         // Both are registered through AutoScalingService's registerWithTargetGroups and
         // registerWithClassicLoadBalancers, which log there.
-        List<LogRecord> records = LogCapture.capture(AutoScalingService.class, () -> reconciler.reconcile(group()));
+        List<LogRecord> records = LogCapture.captureFromThisThread(AutoScalingService.class,
+                () -> reconciler.reconcile(group()));
 
         List<LogRecord> warnings = records.stream()
                 .filter(record -> record.getLevel().intValue() == Level.WARNING.intValue()).toList();

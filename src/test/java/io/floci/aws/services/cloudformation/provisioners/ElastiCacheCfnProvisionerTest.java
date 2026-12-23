@@ -426,7 +426,7 @@ class ElastiCacheCfnProvisionerTest {
     }
 
     private List<String> ignoredChangeWarnings(StackResource r, String props, String priorProps) {
-        return LogCapture.capture(ElastiCacheCfnProvisioner.class, () -> {
+        return LogCapture.captureFromThisThread(ElastiCacheCfnProvisioner.class, () -> {
             try {
                 provisioner.provision(r, props(props), ctx("app-redis", priorProps));
             } catch (Exception e) {

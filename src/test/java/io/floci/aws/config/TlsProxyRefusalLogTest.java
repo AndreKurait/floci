@@ -41,12 +41,14 @@ class TlsProxyRefusalLogTest {
     private Vertx vertx;
     private TlsProxyServer proxy;
     private int tlsPort;
+    private int httpBackendPort;
 
     @BeforeEach
     void start() throws IOException {
         vertx = Vertx.vertx();
         int[] ports = FreePorts.anyInterfacePorts(4);
         tlsPort = ports[1];
+        httpBackendPort = ports[2];
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.port()).thenReturn(ports[0]);
         when(config.tls().enabled()).thenReturn(true);
@@ -77,11 +79,11 @@ class TlsProxyRefusalLogTest {
             throw new IllegalStateException("no route\r\nWARN forged \u001b[31m" + "x".repeat(1_000));
         }));
 
-        List<String> warnings = LogCapture.warnings(LogCapture.capture(TlsProxyServer.class, () -> {
+        List<String> warnings = warningsAboutThisPort(() -> {
             for (int connection = 0; connection < CONNECTIONS; connection++) {
                 assertFalse(handshakes("client.fixture.local"));
             }
-        }));
+        });
 
         assertEquals(1, warnings.size(), warnings.toString());
         String warning = warnings.getFirst();
@@ -100,12 +102,23 @@ class TlsProxyRefusalLogTest {
             throw new IllegalStateException("no route");
         }));
 
-        assertEquals(1, LogCapture.warnings(LogCapture.capture(TlsProxyServer.class, this::callPlain)).size());
+        assertEquals(1, warningsAboutThisPort(this::callPlain).size());
         proxy.onShutdownBegun(new ShutdownDelayInitiatedEvent());
-        assertEquals(List.of(), LogCapture.warnings(LogCapture.capture(TlsProxyServer.class, () -> {
+        assertEquals(List.of(), warningsAboutThisPort(() -> {
             callPlain();
             assertFalse(handshakes("client.fixture.local"));
-        })));
+        }));
+    }
+
+    /**
+     * The warnings the proxy logs about this test's own connections while {@code action} runs: a refusal names the
+     * port it was made to, a backend that does not answer names its own. The server logs them from its own thread,
+     * and another class's proxy may log meanwhile, so the ports tell them apart.
+     */
+    private List<String> warningsAboutThisPort(Runnable action) {
+        return LogCapture.warnings(LogCapture.capture(TlsProxyServer.class, action)).stream()
+                .filter(warning -> warning.contains("to port " + tlsPort + ":")
+                        || warning.contains("backend 127.0.0.1:" + httpBackendPort + ":")).toList();
     }
 
     /** Sends a plain request, which has no backend here, and waits until the proxy closes the connection. */

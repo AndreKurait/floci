@@ -117,7 +117,7 @@ class WebSocketHandlerFailureTest {
         RuntimeException failure = failure();
         when(authorizer.invokeAndEvaluate(theUpgradesConnection(), eq("auth"),
                 anyMap(), anyMap(), any(RequestConnection.class), anyMap())).thenThrow(failure);
-        List<LogRecord> records = LogCapture.capture(WebSocketHandler.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketHandler.class, () -> {
             upgrade();
             verifyNoInteractions(response, invoker, connections);
             completeTask();
@@ -137,7 +137,7 @@ class WebSocketHandlerFailureTest {
         route("$connect");
         RuntimeException failure = failure();
         failInvocation(failure);
-        List<LogRecord> records = LogCapture.capture(WebSocketHandler.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketHandler.class, () -> {
             upgrade();
             verifyNoInteractions(response, invoker, connections);
             completeTask();
@@ -156,7 +156,7 @@ class WebSocketHandlerFailureTest {
         route("$default");
         RuntimeException failure = failure();
         failInvocation(failure);
-        List<LogRecord> records = LogCapture.capture(WebSocketHandler.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketHandler.class, () -> {
             message();
             verifyNoInteractions(socket, invoker);
             completeTask();
@@ -180,7 +180,7 @@ class WebSocketHandlerFailureTest {
         when(invoker.invoke(eq(REGION), eq("api"), eq("prod"), anyString(), same(integration),
                 nullable(String.class), anyMap(), anyMap(), anyMap()))
                 .thenReturn(new WebSocketIntegrationInvoker.IntegrationResult(status, "private details", functionError));
-        List<LogRecord> records = LogCapture.capture(WebSocketHandler.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketHandler.class, () -> {
             message();
             completeTask();
         });
@@ -210,7 +210,7 @@ class WebSocketHandlerFailureTest {
         route("$disconnect");
         RuntimeException failure = failure();
         failInvocation(failure);
-        List<LogRecord> records = LogCapture.capture(WebSocketHandler.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketHandler.class, () -> {
             close();
             verify(connections).unregister("connection");
             verifyNoInteractions(invoker);
@@ -231,7 +231,7 @@ class WebSocketHandlerFailureTest {
         when(authorizer.invokeAndEvaluate(theUpgradesConnection(), eq("auth"),
                 anyMap(), anyMap(), any(RequestConnection.class), anyMap()))
                 .thenReturn(new WebSocketAuthorizerService.AuthorizerResult(false, 403, Map.of(), null, 0));
-        List<LogRecord> records = LogCapture.capture(WebSocketHandler.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketHandler.class, () -> {
             upgrade();
             completeTask();
             verify(response).setStatusCode(403);
@@ -244,7 +244,7 @@ class WebSocketHandlerFailureTest {
     @Test
     void successfulDisconnectKeepsImmediateCleanupWithoutFailureWarning() {
         route("$disconnect");
-        List<LogRecord> records = LogCapture.capture(WebSocketHandler.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketHandler.class, () -> {
             close();
             verify(connections).unregister("connection");
             verifyNoInteractions(invoker);

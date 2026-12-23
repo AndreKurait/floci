@@ -155,7 +155,7 @@ class SnsLambdaPermissionTest {
             return null;
         }).when(lambda).invoke(eq(REGION), eq(healthy), any(byte[].class), eq(InvocationType.Event));
 
-        List<LogRecord> records = LogCapture.capture(SnsService.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(SnsService.class,
                 () -> assertNotNull(sns.publish(TOPIC, null, "payload", null, REGION)));
 
         verify(lambda).invoke(eq(REGION), eq(FUNCTION), any(byte[].class), eq(InvocationType.Event));
@@ -176,7 +176,7 @@ class SnsLambdaPermissionTest {
         when(iam.enforcementEnabled()).thenReturn(false);
         sns.subscribe(TOPIC, "lambda", FUNCTION, REGION, Map.of());
 
-        List<LogRecord> records = LogCapture.capture(SnsService.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(SnsService.class,
                 () -> assertNotNull(sns.publish(TOPIC, null, "payload", null, REGION)));
 
         verify(lambda).invoke(eq(REGION), eq(FUNCTION), any(byte[].class), eq(InvocationType.Event));

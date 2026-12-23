@@ -11008,7 +11008,7 @@ class RdsServiceTest {
                 .thenReturn(new RdsContainerHandle("log-container", cluster.getDbClusterArn(),
                         "log-cluster", "127.0.0.1", 15432));
 
-        List<LogRecord> records = LogCapture.capture(RdsService.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(RdsService.class, () -> {
             rdsService.ensureClusterBackend("log-cluster", "us-east-1");
             rdsService.ensureClusterBackend("log-cluster", "us-east-1");
             rdsService.ensureClusterBackend("log-cluster", "us-east-1");
@@ -11048,7 +11048,7 @@ class RdsServiceTest {
         when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(handle, null, handle);
 
-        List<LogRecord> records = LogCapture.capture(RdsService.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(RdsService.class, () -> {
             rdsService.ensureClusterBackend("restart-log-cluster", "us-east-1");
             assertEquals(DbInstanceStatus.FAILED, member.getStatus());
             rdsService.rebootDbCluster("restart-log-cluster", "us-east-1");

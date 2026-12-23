@@ -25,7 +25,7 @@ class RuntimeApiPeersRefusalLogTest {
         RuntimeApiPeers peers = new RuntimeApiPeers();
         peers.pin(List.of("172.18.0.5"));
 
-        List<LogRecord> records = LogCapture.capture(RuntimeApiPeers.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(RuntimeApiPeers.class, () -> {
             try {
                 assertEquals(Verdict.REFUSE, peers.verdict(address("172.18.0.1"), address("10.0.3.7")));
                 assertEquals(Verdict.REFUSE, peers.verdict(address("172.18.0.1"), address("10.0.3.7")));
@@ -46,7 +46,7 @@ class RuntimeApiPeersRefusalLogTest {
         RuntimeApiPeers peers = new RuntimeApiPeers();
         peers.pin(List.of("172.18.0.5"));
 
-        List<LogRecord> records = LogCapture.capture(RuntimeApiPeers.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(RuntimeApiPeers.class, () -> {
             try {
                 peers.verdict(address("172.18.0.1"), address("10.0.3.7"));
                 peers.verdict(address("172.18.0.1"), address("10.0.3.8"));
@@ -62,7 +62,7 @@ class RuntimeApiPeersRefusalLogTest {
     void aServerPinnedToLoopbackAloneSaysSoOnce() {
         RuntimeApiPeers peers = new RuntimeApiPeers();
 
-        List<LogRecord> records = LogCapture.capture(RuntimeApiPeers.class, peers::pinLoopbackOnly);
+        List<LogRecord> records = LogCapture.captureFromThisThread(RuntimeApiPeers.class, peers::pinLoopbackOnly);
 
         assertEquals(1, records.size(), records.toString());
         assertEquals(Level.WARNING, records.get(0).getLevel());
@@ -73,7 +73,8 @@ class RuntimeApiPeersRefusalLogTest {
     void aPinOfTheEnvironmentsOwnAddressesLogsNothing() {
         RuntimeApiPeers peers = new RuntimeApiPeers();
 
-        List<LogRecord> records = LogCapture.capture(RuntimeApiPeers.class, () -> peers.pin(List.of("172.18.0.5")));
+        List<LogRecord> records = LogCapture.captureFromThisThread(RuntimeApiPeers.class,
+                () -> peers.pin(List.of("172.18.0.5")));
 
         assertEquals(List.of(), records);
     }

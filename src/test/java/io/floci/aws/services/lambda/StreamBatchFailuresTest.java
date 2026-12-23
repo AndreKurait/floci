@@ -242,7 +242,7 @@ class StreamBatchFailuresTest {
                 "The specified queue does not exist.", 400);
         when(sqsService.sendMessage(anyString(), anyString(), any(), anyString())).thenThrow(refusal);
 
-        List<LogRecord> records = LogCapture.capture(StreamBatchFailures.class, () ->
+        List<LogRecord> records = LogCapture.captureFromThisThread(StreamBatchFailures.class, () ->
                 failures.sendToOnFailureDestination(esm, ROLE_ARN, BATCH, new InvokeResult(), 1,
                         StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
 

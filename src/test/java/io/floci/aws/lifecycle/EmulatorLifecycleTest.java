@@ -574,7 +574,7 @@ class EmulatorLifecycleTest {
             throw new NoClassDefFoundError("container stop failed");
         }).when(rdsContainerManager).stopAll();
 
-        List<String> messages = lifecycleLogMessages(() -> emulatorLifecycle.onStop(new ShutdownEvent()));
+        List<String> messages = lifecycleLogMessagesFromAnyThread(() -> emulatorLifecycle.onStop(new ShutdownEvent()));
 
         stops.assertBegunTogether();
         assertEquals(List.of("Shutdown cleanup failed for RDS container; continuing with the remaining steps"),
@@ -665,7 +665,7 @@ class EmulatorLifecycleTest {
         doThrow(new IllegalStateException("proxy failed")).when(rdsProxyManager).stopAll();
         doThrow(new IllegalStateException("registry failed")).when(ecrRegistryManager).shutdown();
 
-        List<String> messages = lifecycleLogMessages(() -> emulatorLifecycle.onStop(new ShutdownEvent()));
+        List<String> messages = lifecycleLogMessagesFromAnyThread(() -> emulatorLifecycle.onStop(new ShutdownEvent()));
 
         List<String> expected = new ArrayList<>(SHUTDOWN_ORDER);
         expected.removeAll(List.of("RDS proxy", "ECR registry"));
@@ -1197,7 +1197,7 @@ class EmulatorLifecycleTest {
         recordShutdownSteps(calls);
         failShutdownStep(step, new IllegalStateException(step + " failed"));
 
-        List<String> messages = lifecycleLogMessages(() -> emulatorLifecycle.onStop(new ShutdownEvent()));
+        List<String> messages = lifecycleLogMessagesFromAnyThread(() -> emulatorLifecycle.onStop(new ShutdownEvent()));
 
         List<String> expected = new ArrayList<>(SHUTDOWN_ORDER);
         expected.remove(step);
@@ -2095,8 +2095,16 @@ class EmulatorLifecycleTest {
 
     // --- LocalStack-parity "Ready." log line ---
 
-    /** Collects the messages EmulatorLifecycle logs while {@code action} runs. */
+    /**
+     * Collects the messages EmulatorLifecycle logs on this thread while {@code action} runs. Another class's
+     * lifecycle (a Quarkus application starting or stopping) logs the same lines meanwhile.
+     */
     private List<String> lifecycleLogMessages(Runnable action) {
+        return LogCapture.formattedFromThisThread(EmulatorLifecycle.class, action);
+    }
+
+    /** The same from every thread, for the shutdown steps that run side by side on threads of their own. */
+    private List<String> lifecycleLogMessagesFromAnyThread(Runnable action) {
         return LogCapture.capture(EmulatorLifecycle.class, action).stream().map(LogCapture::formatted).toList();
     }
 

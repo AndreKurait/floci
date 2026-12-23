@@ -1526,7 +1526,7 @@ class EksClusterManagerTest {
             when(lifecycleManager.lastLogLines(eq("cid-1"), eq(EksNodeLogTail.MAX_LINES), any()))
                     .thenReturn("Starting k3s\nUsing join token K10abc123::server:s3cr3t\nfatal: apiserver exited");
 
-            List<String> logged = LogCapture.capture(EksClusterManager.class,
+            List<String> logged = LogCapture.captureFromThisThread(EksClusterManager.class,
                     () -> manager.onNodeContainerExit(cluster, "cid-1", 2)).stream()
                     .map(LogCapture::formatted).toList();
 
@@ -4494,7 +4494,7 @@ class EksClusterManagerTest {
             when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON)))
                     .thenThrow(new IllegalStateException("store unavailable"));
 
-            List<LogRecord> records = LogCapture.capture(EksClusterManager.class,
+            List<LogRecord> records = LogCapture.captureFromThisThread(EksClusterManager.class,
                     () -> manager.configurePodIdentityForward(cluster(), "cid-1"));
 
             assertTrue(capturedCmds.isEmpty());
@@ -4914,7 +4914,7 @@ class EksClusterManagerTest {
             when(inspectExec.exec()).thenReturn(inspectResponse);
             when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
 
-            List<LogRecord> records = LogCapture.capture(EksClusterManager.class,
+            List<LogRecord> records = LogCapture.captureFromThisThread(EksClusterManager.class,
                     () -> manager.configurePodIdentityForward(cluster(), "cid-1"));
 
             List<LogRecord> warnings = records.stream()

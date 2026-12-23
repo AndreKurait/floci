@@ -478,7 +478,7 @@ class RdsProxyManagerTest {
             RdsAuthProxy.BackendEndpointResolver resolver = endpointResolver(
                     registry(manager, "proxies").get("proxy"));
 
-            List<LogRecord> records = LogCapture.capture(RdsProxyManager.class, () -> {
+            List<LogRecord> records = LogCapture.captureFromThisThread(RdsProxyManager.class, () -> {
                 assertThrows(IOException.class, resolver::resolve);
                 assertThrows(IOException.class, resolver::resolve);
                 assertDoesNotThrow(resolver::resolve);

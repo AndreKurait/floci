@@ -118,9 +118,7 @@ class CloudFormationUnsupportedResourceTypeTest {
         assertEquals("CREATE_COMPLETE", named.getStatus());
         assertEquals(STUB_REASON, named.getStatusReason());
         assertEquals("arn:aws:stub:::" + LOGICAL_ID, named.getAttributes().get("Arn"));
-        // Another class's stack may log to the same logger meanwhile.
-        assertTrue(logged.stream().noneMatch(r -> r.getLevel().intValue() >= Level.WARNING.intValue()
-                        && LogCapture.formatted(r).contains(LOGICAL_ID)),
+        assertTrue(logged.stream().noneMatch(r -> r.getLevel().intValue() >= Level.WARNING.intValue()),
                 "a type that is stubbed on purpose is no warning: " + rendered(logged));
         assertEquals("CREATE_FAILED", other.getStatus());
     }
@@ -220,11 +218,12 @@ class CloudFormationUnsupportedResourceTypeTest {
                 REGION, ACCOUNT_ID, STACK_NAME);
     }
 
-    /** Runs {@code action} with a handler on the provisioner's logger, collecting every record. */
+    /** Runs {@code action} with a handler on the provisioner's logger, collecting every record of this thread. */
     private <T> T whileCapturingProvisionerLogs(List<LogRecord> collected,
                                                 Supplier<T> action) {
         AtomicReference<T> result = new AtomicReference<>();
-        collected.addAll(LogCapture.capture(CfnResourceDispatcher.class, () -> result.set(action.get())));
+        collected.addAll(LogCapture.captureFromThisThread(CfnResourceDispatcher.class,
+                () -> result.set(action.get())));
         return result.get();
     }
 

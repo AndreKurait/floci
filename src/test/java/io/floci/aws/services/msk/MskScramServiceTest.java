@@ -1033,7 +1033,7 @@ class MskScramServiceTest {
         associate(SECRET, version("alice", "original"));
         setSecretReadError("AccessDeniedException", "Denied.");
 
-        List<LogRecord> logs = LogCapture.capture(MskScramSecretsService.class, () -> {
+        List<LogRecord> logs = LogCapture.captureFromThisThread(MskScramSecretsService.class, () -> {
             service.reconcileCluster(cluster.getClusterArn(), ACCOUNT);
             service.reconcileCluster(cluster.getClusterArn(), ACCOUNT);
             setSecretReadError("AccessDeniedException", "Different denial.");
@@ -1044,12 +1044,14 @@ class MskScramServiceTest {
         assertEquals(List.of("WARN", "DEBUG", "WARN", "WARN"), logLevels(logs));
 
         setSecretValue(SECRET, version("alice", "recovered"));
-        logs = LogCapture.capture(MskScramSecretsService.class, () -> service.reconcileCluster(cluster.getClusterArn(), ACCOUNT));
+        logs = LogCapture.captureFromThisThread(MskScramSecretsService.class,
+                () -> service.reconcileCluster(cluster.getClusterArn(), ACCOUNT));
         assertTrue(logs.isEmpty());
         verify(redpanda).createUser(cluster, "alice", "recovered");
 
         setSecretReadError("InvalidRequestException", "Invalid request.");
-        logs = LogCapture.capture(MskScramSecretsService.class, () -> service.reconcileCluster(cluster.getClusterArn(), ACCOUNT));
+        logs = LogCapture.captureFromThisThread(MskScramSecretsService.class,
+                () -> service.reconcileCluster(cluster.getClusterArn(), ACCOUNT));
         assertEquals(List.of("WARN"), logLevels(logs));
     }
 

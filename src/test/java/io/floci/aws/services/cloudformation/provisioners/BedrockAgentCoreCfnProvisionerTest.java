@@ -187,12 +187,12 @@ class BedrockAgentCoreCfnProvisionerTest {
         ObjectNode props = runtimeProps(mapper, null, "agents");
         props.putNull("HooksConfiguration");
         props.putNull("ResourceConfigurations");
-        List<LogRecord> absent = LogCapture.capture(BedrockAgentCoreCfnProvisioner.class,
+        List<LogRecord> absent = LogCapture.captureFromThisThread(BedrockAgentCoreCfnProvisioner.class,
                 () -> provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null)));
         assertTrue(absent.stream().noneMatch(record -> record.getLevel().intValue() >= Level.WARNING.intValue()));
         props.putObject("HooksConfiguration").put("private-value", "must-not-be-logged");
         props.putObject("ResourceConfigurations").put("private-value", "must-not-be-logged");
-        List<LogRecord> logs = LogCapture.capture(BedrockAgentCoreCfnProvisioner.class, () -> {
+        List<LogRecord> logs = LogCapture.captureFromThisThread(BedrockAgentCoreCfnProvisioner.class, () -> {
             provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null));
             provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null));
         });
@@ -367,7 +367,7 @@ class BedrockAgentCoreCfnProvisionerTest {
         props.set("CapacityProviderConfiguration", json("{\"CapacityProviderArn\": \"" + CAPACITY_PROVIDER_ARN
                 + "\", \"OperatingSystemConfiguration\": {\"Family\": \"must-not-be-logged\"}}"));
 
-        List<LogRecord> logs = LogCapture.capture(BedrockAgentCoreCfnProvisioner.class, () -> {
+        List<LogRecord> logs = LogCapture.captureFromThisThread(BedrockAgentCoreCfnProvisioner.class, () -> {
             provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null));
             provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null));
         });
@@ -421,7 +421,7 @@ class BedrockAgentCoreCfnProvisionerTest {
         props.set("RequestHeaderConfiguration", json("{\"RequestHeaderAllowlist\": [\"X-Tenant\", \"X-Trace\"]}"));
         props.set("FilesystemConfigurations", json("[{\"SessionStorage\": {\"MountPath\": \"/mnt/work\"}}]"));
 
-        List<LogRecord> logs = LogCapture.capture(BedrockAgentCoreCfnProvisioner.class,
+        List<LogRecord> logs = LogCapture.captureFromThisThread(BedrockAgentCoreCfnProvisioner.class,
                 () -> provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null)));
 
         ArgumentCaptor<AgentRuntimeSettings> settings = ArgumentCaptor.forClass(AgentRuntimeSettings.class);

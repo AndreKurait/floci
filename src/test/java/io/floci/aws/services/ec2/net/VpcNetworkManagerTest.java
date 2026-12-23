@@ -1228,7 +1228,7 @@ class VpcNetworkManagerTest {
                 .when(off).exec();
         List<VpcNetworkManager.Departure> left = new ArrayList<>();
 
-        List<LogRecord> logs = LogCapture.capture(VpcNetworkManager.class, () -> {
+        List<LogRecord> logs = LogCapture.captureFromThisThread(VpcNetworkManager.class, () -> {
             when(docker.disconnectFromNetworkCmd()).thenReturn(gone);
             left.add(manager.leaveVpcNetwork("floci-vpc-ours", "router"));
             when(docker.disconnectFromNetworkCmd()).thenReturn(off);

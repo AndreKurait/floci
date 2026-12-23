@@ -167,7 +167,7 @@ class WebSocketAuthorizerPermissionTest {
         } else {
             when(lambda.invokeTarget(anyString(), anyString(), any(byte[].class), any())).thenThrow(failure);
         }
-        List<LogRecord> records = LogCapture.capture(WebSocketAuthorizerService.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketAuthorizerService.class,
                 () -> assertEquals(500, invoke()));
         boolean failedBeforeInvocation = "service-policy".equals(failureStage) || "role-policy".equals(failureStage);
         verify(lambda, times(failedBeforeInvocation ? 0 : 1)).invokeTarget(
@@ -184,7 +184,7 @@ class WebSocketAuthorizerPermissionTest {
 
     @Test
     void modeledPermissionDenialDoesNotLogUnexpectedAuthorizerFailure() {
-        List<LogRecord> records = LogCapture.capture(WebSocketAuthorizerService.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketAuthorizerService.class,
                 () -> assertEquals(500, invoke()));
         verifyNoInteractions(lambda);
         assertTrue(records.stream().noneMatch(record -> record.getThrown() != null

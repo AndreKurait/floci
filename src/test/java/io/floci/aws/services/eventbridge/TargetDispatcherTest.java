@@ -514,7 +514,7 @@ class TargetDispatcherTest {
                 .thenThrow(failure).thenThrow(failure).thenReturn(null);
         Target target = sqsTarget(null, DLQ_ARN);
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class, () -> {
             dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
             tickAt(T0.plusSeconds(1));
             tickAt(T0.plusSeconds(3));
@@ -542,7 +542,7 @@ class TargetDispatcherTest {
                 .thenThrow(failure);
         Target target = sqsTarget(null, DLQ_ARN);
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class,
                 () -> dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target)));
         tickAt(T0.plusSeconds(10));
 
@@ -563,7 +563,7 @@ class TargetDispatcherTest {
                 .thenThrow(failure).thenReturn(null);
         Target target = sqsTarget(null, DLQ_ARN);
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class,
                 () -> dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target)));
         tickAt(T0.plusSeconds(1));
 
@@ -582,7 +582,7 @@ class TargetDispatcherTest {
                 .thenThrow(failure);
         Target target = sqsTarget(null, DLQ_ARN);
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class,
                 () -> dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target)));
         tickAt(T0.plusSeconds(10));
 
@@ -604,7 +604,8 @@ class TargetDispatcherTest {
         dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> { throw failure; });
         dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class, () -> tickAt(T0.plusSeconds(1)));
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class,
+                () -> tickAt(T0.plusSeconds(1)));
         verify(sqsService, times(3)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
         tickAt(T0.plusSeconds(10));
 
@@ -622,7 +623,7 @@ class TargetDispatcherTest {
         Target target = sqsTarget(retryPolicy, DLQ_ARN);
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class,
                 () -> assertDoesNotThrow(() -> dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target))));
         tickAt(T0.plusSeconds(10));
 

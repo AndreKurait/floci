@@ -296,7 +296,7 @@ class StepFunctionsServicePersistenceTest {
         executions.putForAccount(OTHER_ACCOUNT, OTHER_ACCOUNT_EXECUTION_ARN,
                 running(OTHER_ACCOUNT_EXECUTION_ARN));
 
-        List<LogRecord> logRecords = LogCapture.capture(StepFunctionsService.class,
+        List<LogRecord> logRecords = LogCapture.captureFromThisThread(StepFunctionsService.class,
                 () -> serviceWithStorage(storage).abortAbandonedExecutions());
 
         List<LogRecord> warnings = warningsIn(logRecords);
@@ -338,7 +338,7 @@ class StepFunctionsServicePersistenceTest {
 
         // Nothing is RUNNING any more, so the second sweep retires nothing and says nothing: a WARN
         // on every clean boot is the noise the repo's logging rule forbids.
-        List<LogRecord> logRecords = LogCapture.capture(StepFunctionsService.class,
+        List<LogRecord> logRecords = LogCapture.captureFromThisThread(StepFunctionsService.class,
                 afterRestart::abortAbandonedExecutions);
         assertEquals(List.of(), warningsIn(logRecords),
                 "expected no WARN record from a sweep that found nothing RUNNING, got: "

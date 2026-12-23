@@ -44,7 +44,7 @@ class WebSocketUpgradesTest {
 
     @Test
     void deliberateCloseDoesNotWarnForExpectedClosedConnection() {
-        List<LogRecord> records = LogCapture.capture(WebSocketUpgrades.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketUpgrades.class, () -> {
             WebSocketUpgrades.closeRefusedRequest(request);
             verify(request).exceptionHandler(exceptionHandler.capture());
             exceptionHandler.getValue().handle(new HttpClosedException("Connection was closed"));
@@ -57,7 +57,7 @@ class WebSocketUpgradesTest {
     @Test
     void unexpectedRequestFailureKeepsItsWarningAndCause() {
         IllegalStateException failure = new IllegalStateException("unexpected transport failure");
-        List<LogRecord> records = LogCapture.capture(WebSocketUpgrades.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketUpgrades.class, () -> {
             WebSocketUpgrades.closeRefusedRequest(request);
             verify(request).exceptionHandler(exceptionHandler.capture());
             exceptionHandler.getValue().handle(failure);
@@ -73,7 +73,7 @@ class WebSocketUpgradesTest {
         IllegalStateException failure = new IllegalStateException("close failed");
         when(connection.close()).thenReturn(Future.failedFuture(failure));
 
-        List<LogRecord> records = LogCapture.capture(WebSocketUpgrades.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(WebSocketUpgrades.class,
                 () -> WebSocketUpgrades.closeRefusedRequest(request));
 
         assertEquals(1, records.size());

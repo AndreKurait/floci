@@ -204,15 +204,19 @@ class BridgeGatewayRelayTest {
         BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
         try (ServerSocket onBridge = new ServerSocket(port, 1, InetAddress.getByName("127.0.2.1"));
              ServerSocket onGateway = new ServerSocket(port, 1, InetAddress.getByName("127.0.2.2"))) {
+            // The refusal is logged from an event loop, and another class's relay may warn meanwhile: this
+            // test's own port is what tells its warning from theirs.
+            String ownAddress = "127.0.2.1:" + port;
             List<String> warnings = LogCapture.warnings(LogCapture.capture(BridgeGatewayRelay.class, () -> {
                 assertThrows(ExecutionException.class,
                         () -> relay.relayOn("127.0.2.2", List.of()).get(5, TimeUnit.SECONDS));
                 LogCapture.awaitRecord(BridgeGatewayRelay.class, Duration.ofSeconds(5),
-                        warning -> LogCapture.formatted(warning).contains("QUARKUS_HTTP_HOST"), () -> {
+                        warning -> LogCapture.formatted(warning).contains(ownAddress)
+                                && LogCapture.formatted(warning).contains("QUARKUS_HTTP_HOST"), () -> {
                             relay.start();
                             return null;
                         });
-            }));
+            })).stream().filter(warning -> warning.contains(":" + port)).toList();
 
             assertThat(onBridge.isBound() && onGateway.isBound(), is(true));
             assertThat(warnings, hasSize(1));

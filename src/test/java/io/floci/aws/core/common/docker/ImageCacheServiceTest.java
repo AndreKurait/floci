@@ -999,7 +999,7 @@ class ImageCacheServiceTest {
         daemon.offline = true;
         ImageCacheService service = newService(daemon.client);
 
-        List<LogRecord> records = LogCapture.capture(ImageCacheService.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(ImageCacheService.class, () -> {
             assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
             assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
         });
@@ -1055,7 +1055,7 @@ class ImageCacheServiceTest {
         ImageCacheService service = newService(daemon.client);
         assertEquals("sha256:amd64", service.ensureImageExists(PINNED_IMAGE, "linux/amd64"));
 
-        List<LogRecord> records = LogCapture.capture(ImageCacheService.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(ImageCacheService.class,
                 () -> assertEquals("sha256:arm64", service.ensureImageExists(PINNED_IMAGE, "linux/arm64")));
 
         assertEquals(3, daemon.pulls.get(), "by the digest for each platform, then by the tag");
@@ -1075,7 +1075,7 @@ class ImageCacheServiceTest {
         ImageCacheService service = newService(daemon.client);
         service.ensureImageExists(PINNED_IMAGE, "linux/amd64");
 
-        List<LogRecord> records = LogCapture.capture(ImageCacheService.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(ImageCacheService.class,
                 () -> assertEquals("sha256:arm64", service.ensureImageExists(PINNED_IMAGE, "linux/arm64")));
 
         assertEquals(1, records.stream().filter(record -> record.getMessage().contains("another version")).count());

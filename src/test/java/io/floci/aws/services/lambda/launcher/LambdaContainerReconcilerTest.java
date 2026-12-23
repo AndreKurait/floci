@@ -142,7 +142,7 @@ class LambdaContainerReconcilerTest {
     void repeatedInventoryFailureWarnsOnceAndRetainsItsCause() {
         RuntimeException failure = new IllegalStateException("offline", new IllegalStateException("daemon refused"));
         when(list.exec()).thenThrow(failure);
-        List<LogRecord> records = LogCapture.capture(LambdaContainerReconciler.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(LambdaContainerReconciler.class, () -> {
             reconciler.reconcile();
             reconciler.reconcile();
         });
@@ -157,7 +157,7 @@ class LambdaContainerReconcilerTest {
         when(list.exec()).thenReturn(List.of(old));
         RuntimeException failure = new IllegalStateException("busy", new IllegalStateException("daemon refused"));
         doThrow(failure).when(lifecycle).removeIfExistsStrict("old", true);
-        List<LogRecord> records = LogCapture.capture(LambdaContainerReconciler.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(LambdaContainerReconciler.class, () -> {
             reconciler.reconcile();
             reconciler.reconcile();
         });

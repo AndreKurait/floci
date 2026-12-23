@@ -146,7 +146,7 @@ class Route53ResolverEndpointInterfacesTest {
         doThrow(new AwsException("InvalidNetworkInterfaceID.NotFound", "The network interface ID 'eni-2' does not exist",
                 400)).when(ec2).deleteNetworkInterface(REGION, "eni-2");
 
-        List<LogRecord> records = LogCapture.capture(Route53ResolverService.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(Route53ResolverService.class,
                 () -> service.deleteResolverEndpoint(id, REGION));
 
         List<LogRecord> warnings = records.stream().filter(r -> r.getLevel().intValue() == Level.WARNING.intValue()).toList();

@@ -118,8 +118,10 @@ class FirehoseHttpDeliveryIntegrationTest {
             create(client, name, url, false);
             try {
                 Record half = Record.builder().data(SdkBytes.fromByteArray(new byte[512 * 1024])).build();
+                // The server logs from its own threads, and another class's stream may warn meanwhile.
                 List<String> warnings = LogCapture.warnings(LogCapture.capture(FirehoseService.class, () ->
-                        client.putRecordBatch(r -> r.deliveryStreamName(name).records(half, half))));
+                        client.putRecordBatch(r -> r.deliveryStreamName(name).records(half, half)))).stream()
+                        .filter(warning -> warning.contains(name)).toList();
                 assertTrue(warnings.isEmpty(), "PutRecordBatch must return before the receiver answers");
                 received.get();
             } finally {

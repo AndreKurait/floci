@@ -693,7 +693,7 @@ class RdsSigV4ValidatorTest {
                 "db.example.local", 3307, dbUser, "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
 
-        List<LogRecord> records = LogCapture.capture(RdsSigV4Validator.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(RdsSigV4Validator.class,
                 () -> assertFalse(validator.validate(token, dbUser, exampleBinding())));
 
         List<String> refusals = records.stream()
@@ -717,7 +717,7 @@ class RdsSigV4ValidatorTest {
                 "db.example.local", 3307, dbUser, "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
 
-        List<LogRecord> records = LogCapture.capture(RdsSigV4Validator.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(RdsSigV4Validator.class,
                 () -> assertFalse(validator.validate(token, dbUser, exampleBinding())));
 
         List<String> refusals = records.stream()

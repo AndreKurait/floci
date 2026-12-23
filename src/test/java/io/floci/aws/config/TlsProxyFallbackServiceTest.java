@@ -186,18 +186,24 @@ class TlsProxyFallbackServiceTest {
         proxy = new TlsProxyServer(vertx, config, "127.0.0.1", api.server().actualPort(), api.server().actualPort(), sources);
         awaitBound(ports[1]);
 
-        List<String> fromFallback = refusals(() -> handshake(ports[1], fallback));
+        List<String> fromFallback = refusals(ports[1], () -> handshake(ports[1], fallback));
         assertEquals(1, fromFallback.size(), fromFallback.toString());
         assertTrue(fromFallback.getFirst().contains("the TLS fallback sent a server name that no listener here serves"),
                 fromFallback.getFirst());
         assertFalse(api.received().isDone(), "the name does not fall through to the API either");
-        assertEquals(List.of(), refusals(() -> handshake(ports[1], "172.18.1.10")),
+        assertEquals(List.of(), refusals(ports[1], () -> handshake(ports[1], "172.18.1.10")),
                 "any other client's unclaimed name still goes to the fallback");
     }
 
-    private static List<String> refusals(Runnable connection) {
+    /**
+     * The warnings about connections to {@code port} that the proxy closes while {@code connection} runs. The server
+     * logs them from its own thread, and another class's proxy may log meanwhile, so the port tells them apart.
+     */
+    private static List<String> refusals(int port, Runnable connection) {
         return LogCapture.warnings(LogCapture.capture(TlsProxyServer.class, connection)).stream()
-                .filter(warning -> warning.contains("closing a connection")).toList();
+                .filter(warning -> warning.contains("closing a connection")
+                        && warning.contains("to port " + port + ":"))
+                .toList();
     }
 
     /** Opens a TLS connection for a name declared to the fallback, whose preface says it is from {@code source}. */

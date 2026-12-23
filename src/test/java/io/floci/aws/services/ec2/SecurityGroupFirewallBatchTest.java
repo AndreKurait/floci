@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.LogRecord;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -109,18 +110,19 @@ class SecurityGroupFirewallBatchTest extends SecurityGroupFirewallPeerFixture {
         };
         List<SecurityGroupFirewallManager.Protection> batch = protections(1, 2, 3);
 
-        List<LogRecord> lines = LogCapture.capture(StartTimes.class, () -> {
-            Thread start = new Thread(() -> StartTimes.logged("balancer", 3, 0, () -> {
-                manager.registerAll(batch);
-                return null;
-            }));
-            synchronized (manager) {
-                start.start();
-                await().until(() -> start.getState() == Thread.State.BLOCKED);
-                pause();
-            }
-            assertDoesNotThrow(() -> start.join());
-        });
+        // The line is logged by the thread that starts the batch, and another class's balancer logs one meanwhile.
+        List<LogRecord> lines = new CopyOnWriteArrayList<>();
+        Thread start = new Thread(() -> lines.addAll(LogCapture.captureFromThisThread(StartTimes.class,
+                () -> StartTimes.logged("balancer", 3, 0, () -> {
+                    manager.registerAll(batch);
+                    return null;
+                }))));
+        synchronized (manager) {
+            start.start();
+            await().until(() -> start.getState() == Thread.State.BLOCKED);
+            pause();
+        }
+        assertDoesNotThrow(() -> start.join());
 
         Matcher times = Pattern.compile("waiting (\\S+) s, policies (\\S+) s").matcher(LogCapture.formatted(lines.getFirst()));
         assertTrue(times.find());

@@ -68,7 +68,7 @@ class RdsEventPublisherTest {
         String arn = "arn:aws:rds:eu-west-2:111122223333:cluster:one";
         publisher.queue(arn, "one", true, false);
         publisher.queue(arn, "one", true, true);
-        List<LogRecord> records = LogCapture.capture(RdsEventPublisher.class, publisher::publishQueued);
+        List<LogRecord> records = LogCapture.captureFromThisThread(RdsEventPublisher.class, publisher::publishQueued);
         assertEquals(2, details.size());
         assertTrue(details.getFirst().contains("RDS-EVENT-0150"));
         assertTrue(details.getLast().contains("RDS-EVENT-0151"));

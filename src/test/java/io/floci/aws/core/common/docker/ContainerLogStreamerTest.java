@@ -397,7 +397,7 @@ class ContainerLogStreamerTest {
                 ArgumentCaptor.forClass(ContainerLogStreamer.LogReassemblyCallback.class);
         verify(command).exec(callback.capture());
 
-        List<LogRecord> records = LogCapture.capture(ContainerLogStreamer.class, () ->
+        List<LogRecord> records = LogCapture.captureFromThisThread(ContainerLogStreamer.class, () ->
                 callback.getValue().onNext(new Frame(StreamType.STDOUT, utf8("container output\n"))));
 
         assertEquals(1, records.size());
@@ -421,7 +421,7 @@ class ContainerLogStreamerTest {
                 ArgumentCaptor.forClass(ContainerLogStreamer.LogReassemblyCallback.class);
         verify(command).exec(callback.capture());
 
-        List<LogRecord> records = LogCapture.capture(ContainerLogStreamer.class, () ->
+        List<LogRecord> records = LogCapture.captureFromThisThread(ContainerLogStreamer.class, () ->
                 callback.getValue().onNext(new Frame(StreamType.STDOUT, utf8("container output\n"))));
 
         assertEquals(1, records.size());
@@ -443,7 +443,7 @@ class ContainerLogStreamerTest {
                 ArgumentCaptor.forClass(ContainerLogStreamer.LogReassemblyCallback.class);
         verify(command).exec(callback.capture());
 
-        List<LogRecord> records = LogCapture.capture(ContainerLogStreamer.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(ContainerLogStreamer.class, () -> {
             callback.getValue().onNext(new Frame(StreamType.STDOUT, utf8("Pi is roughly 3.14\n")));
             callback.getValue().onNext(new Frame(StreamType.STDERR, utf8("INFO SparkContext: stopped\n")));
         });
@@ -500,7 +500,7 @@ class ContainerLogStreamerTest {
                 ArgumentCaptor.forClass(ContainerLogStreamer.LogReassemblyCallback.class);
         verify(command).exec(callback.capture());
 
-        List<LogRecord> records = LogCapture.capture(ContainerLogStreamer.class, () ->
+        List<LogRecord> records = LogCapture.captureFromThisThread(ContainerLogStreamer.class, () ->
                 callback.getValue().onNext(new Frame(StreamType.STDERR, utf8("INFO SparkContext: stopped\n"))));
 
         assertEquals(1, records.size());
@@ -519,7 +519,7 @@ class ContainerLogStreamerTest {
                 : streamer.execLogCallbackForAccount("555555555555", "/aws/eks/cluster/cluster",
                         "stream", "us-east-1", "eks-audit:cluster", false);
 
-        List<LogRecord> records = LogCapture.capture(ContainerLogStreamer.class, () ->
+        List<LogRecord> records = LogCapture.captureFromThisThread(ContainerLogStreamer.class, () ->
                 callback.onNext(new Frame(StreamType.STDOUT, utf8("audit event\n"))));
 
         assertEquals(logToConsole ? 1 : 0, records.size());
@@ -534,11 +534,11 @@ class ContainerLogStreamerTest {
     void consoleLinesLogsEachLineAsItArrivesAndALastOneWithoutANewlineWhenClosed() {
         OutputStream console = ContainerLogStreamer.consoleLines("emr:j-1:bootstrap-action-1");
 
-        List<LogRecord> asWritten = LogCapture.capture(ContainerLogStreamer.class, () -> {
+        List<LogRecord> asWritten = LogCapture.captureFromThisThread(ContainerLogStreamer.class, () -> {
             write(console, "Collecting pan");
             write(console, "das\n\nInstalled pandas\nDone");
         });
-        List<LogRecord> asClosed = LogCapture.capture(ContainerLogStreamer.class, () -> close(console));
+        List<LogRecord> asClosed = LogCapture.captureFromThisThread(ContainerLogStreamer.class, () -> close(console));
 
         // A blank line is dropped, as the attach methods drop one.
         assertEquals(List.of("Collecting pandas", "Installed pandas"), loggedLines(asWritten));

@@ -149,7 +149,8 @@ class CloudFormationLambdaLegacyNameModeTest {
 
     /** Collects the messages LambdaCfnProvisioner logs while {@code action} runs. */
     private List<String> provisionerLogMessages(Runnable action) {
-        return LogCapture.capture(LambdaCfnProvisioner.class, action).stream().map(LogRecord::getMessage).toList();
+        return LogCapture.captureFromThisThread(LambdaCfnProvisioner.class, action).stream()
+                .map(LogRecord::getMessage).toList();
     }
 
     private StackResource provision(String propertiesJson, String existingPhysicalId,

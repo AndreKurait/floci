@@ -1214,7 +1214,7 @@ class SwfServiceTest {
         String runId = startLambdaWf("wf-lambda-log", "LW");
         SwfDecisionTask task = pollFor("wf-lambda-log");
 
-        List<LogRecord> records = LogCapture.capture(SwfService.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(SwfService.class,
                 () -> service.respondDecisionTaskCompleted(task.getTaskToken(), List.of(
                         scheduleLambda("lam-log", "failing-fn", null, null, null)), null));
 
@@ -1249,7 +1249,7 @@ class SwfServiceTest {
         String runId = startLambdaWf("wf-modeled-log", "LW");
         SwfDecisionTask task = pollFor("wf-modeled-log");
 
-        List<LogRecord> records = LogCapture.capture(SwfService.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(SwfService.class,
                 () -> service.respondDecisionTaskCompleted(task.getTaskToken(), List.of(
                         scheduleLambda("lam-modeled", "missing-fn", null, null, null)), null));
 

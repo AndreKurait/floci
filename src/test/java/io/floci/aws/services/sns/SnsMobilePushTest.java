@@ -381,7 +381,7 @@ class SnsMobilePushTest {
         String topicArn = snsService.createTopic("market-alerts", null, null, REGION).getTopicArn();
         snsService.subscribe(topicArn, "application", endpoint.getArn(), REGION, Map.of());
 
-        List<LogRecord> records = LogCapture.capture(SnsService.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(SnsService.class, () -> {
             snsService.publish(topicArn, null, null, "to topic", null, null, null, null, null, REGION);
             snsService.publish(null, endpoint.getArn(), null, "to endpoint", null, null, null, null, null, REGION);
             snsService.publish(null, null, "+15555550100", "to phone", null, null, REGION);
