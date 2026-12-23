@@ -592,6 +592,33 @@ class CognitoCfnIntegrationTest {
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
+    /** One-time passwords come with the update that stops requiring MFA, and not with one that requires it. */
+    @Test
+    void anUpdateAddsOneTimePasswordsOnlyWithoutRequiredMfa() throws Exception {
+        String stack = "cognito-cfn-one-time-password-it";
+        String enabledMfas = "\"EnabledMfas\": [\"SOFTWARE_TOKEN_MFA\"]";
+        String policies = """
+            "Policies": {"SignInPolicy": {"AllowedFirstAuthFactors": ["PASSWORD", "EMAIL_OTP"]}}""";
+        cloudFormation(stack, "CreateStack", enabledMfasTemplate("\"MfaConfiguration\": \"ON\", " + enabledMfas));
+        String poolId = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "PoolId");
+
+        cloudFormation(stack, "UpdateStack", enabledMfasTemplate(
+            "\"MfaConfiguration\": \"ON\", " + enabledMfas + ", " + policies));
+        describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE");
+        assertMfa(poolId, "ON", true, false);
+
+        cloudFormation(stack, "UpdateStack", enabledMfasTemplate(
+            "\"MfaConfiguration\": \"OPTIONAL\", " + enabledMfas + ", " + policies));
+        describeStacks(stack, "UPDATE_COMPLETE");
+        assertMfa(poolId, "OPTIONAL", true, false);
+        cognitoAction("DescribeUserPool", "{\"UserPoolId\": \"" + poolId + "\"}")
+            .then().statusCode(200)
+            .body("UserPool.Policies.SignInPolicy.AllowedFirstAuthFactors", hasItem("EMAIL_OTP"));
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
     /** Once SMS_MFA is enabled, only MfaConfiguration OFF turns it off, per the template reference. */
     @Test
     void anUpdateKeepsSmsMfaUntilMfaIsTurnedOff() throws Exception {

@@ -7,6 +7,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
@@ -213,8 +215,52 @@ class CognitoSetUserPoolMfaConfigIntegrationTest {
         assertTrue(body.contains("ResourceNotFoundException"), body);
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"EMAIL_OTP", "SMS_OTP"})
     @Order(13)
+    void requiredMfaAndOneTimePasswordsExcludeEachOther(String factor) throws Exception {
+        String policies = """
+                "Policies":{"SignInPolicy":{"AllowedFirstAuthFactors":["PASSWORD"%s]}}""";
+        String withOneTimePassword = policies.formatted(",\"" + factor + "\"");
+        String totp = """
+                {"UserPoolId":"%s","MfaConfiguration":"%s","SoftwareTokenMfaConfiguration":{"Enabled":true}}
+                """;
+        assertRefusedWithRequiredMfa("CreateUserPool", """
+                {"PoolName":"RequiredMfaPool","MfaConfiguration":"ON",%s}
+                """.formatted(withOneTimePassword));
+
+        String pool = cognitoJson("CreateUserPool", """
+                {"PoolName":"OneTimePasswordPool",%s}
+                """.formatted(withOneTimePassword)).path("UserPool").path("Id").asString();
+        assertRefusedWithRequiredMfa("SetUserPoolMfaConfig", totp.formatted(pool, "ON"));
+        assertRefusedWithRequiredMfa("UpdateUserPool", """
+                {"UserPoolId":"%s","MfaConfiguration":"ON"}
+                """.formatted(pool));
+        assertEquals("OPTIONAL", cognitoJson("SetUserPoolMfaConfig", totp.formatted(pool, "OPTIONAL"))
+                .path("MfaConfiguration").asString());
+
+        cognitoJson("UpdateUserPool", """
+                {"UserPoolId":"%s","MfaConfiguration":"ON",%s}
+                """.formatted(pool, policies.formatted("")));
+        assertRefusedWithRequiredMfa("UpdateUserPool", """
+                {"UserPoolId":"%s",%s}
+                """.formatted(pool, withOneTimePassword));
+        JsonNode kept = cognitoJson("DescribeUserPool", """
+                {"UserPoolId":"%s"}
+                """.formatted(pool)).path("UserPool");
+        assertEquals("ON", kept.path("MfaConfiguration").asString());
+        assertEquals("[\"PASSWORD\"]",
+                kept.path("Policies").path("SignInPolicy").path("AllowedFirstAuthFactors").toString());
+    }
+
+    private static void assertRefusedWithRequiredMfa(String action, String request) {
+        String body = cognitoAction(action, request).then().statusCode(400).extract().asString();
+        assertTrue(body.contains("InvalidParameterException"), body);
+        assertTrue(body.contains("MFA can't be required"), body);
+    }
+
+    @Test
+    @Order(14)
     void cleanup_deletePool() {
         cognitoAction("DeleteUserPool", """
                 {"UserPoolId":"%s"}

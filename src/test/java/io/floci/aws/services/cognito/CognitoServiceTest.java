@@ -4603,6 +4603,25 @@ class CognitoServiceTest {
                 .getAttributes().get("email_verified"));
     }
 
+    /** AWS never has such a pool; Floci may have persisted one before it refused the two settings together. */
+    @Test
+    void aStoredPoolWithRequiredMfaAndOneTimePasswordsSignsInWithThePasswordOnly() {
+        CognitoService serviceWithVerification = serviceWithEmailOtpCode("654321");
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "PASSWORD", "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        createUserWithVerifiedEmail(serviceWithVerification, pool, "PermPass1!");
+        String session = serviceWithVerification.startManagedLoginEmailOtp(client, "alice");
+        serviceWithVerification.describeUserPool(pool.getId()).setMfaConfiguration("ON");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> serviceWithVerification.completeManagedLoginEmailOtp(client, session, "654321"));
+
+        assertEquals("NotAuthorizedException", refused.getErrorCode());
+        assertEquals(List.of("PASSWORD"), serviceWithVerification.managedLoginFirstFactors(client));
+        assertEquals(List.of("PASSWORD", "PASSWORD_SRP"), serviceWithVerification.initiateAuth(client.getClientId(),
+                "USER_AUTH", Map.of("USERNAME", "alice")).get("AvailableChallenges"));
+    }
+
     @Test
     void userAuthOffersNoCodeForABlankPhoneNumber() {
         CognitoService serviceWithVerification = serviceWithEmailOtpCode("654321");

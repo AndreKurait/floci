@@ -847,6 +847,19 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     (Map<String, Object>) request.get("UserAttributeUpdateSettings")));
         }
         if (request.containsKey("UserPoolTier")) pool.setUserPoolTier((String) request.get("UserPoolTier"));
+        refuseOneTimePasswordsWithRequiredMfa(pool, pool.getMfaConfiguration());
+    }
+
+    /**
+     * "You can't set MFA to required in user pools that support one-time passwords. You can't add EMAIL_OTP or
+     * SMS_OTP to AllowedFirstAuthFactors when MFA is required in your user pool." The developer guide gives no
+     * error for it, so the message is Floci's.
+     */
+    private static void refuseOneTimePasswordsWithRequiredMfa(UserPool pool, String mfaConfiguration) {
+        if ("ON".equals(mfaConfiguration) && CognitoAuthFlowHandler.signInPolicyHasOneTimePassword(pool)) {
+            throw new AwsException("InvalidParameterException", "MFA can't be required in a user pool whose "
+                    + "AllowedFirstAuthFactors has EMAIL_OTP or SMS_OTP.", 400);
+        }
     }
 
     private void validateAccountRecoverySetting(UserPool pool) {
@@ -1021,6 +1034,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     "Invalid MFA Configuration given. SMS MFA, Email MFA, or Software Token "
                             + "MFA must be enabled.", 400);
         }
+        refuseOneTimePasswordsWithRequiredMfa(pool, mode);
         pool.setMfaConfiguration(mode);
         if ("OFF".equals(mode)) {
             // Turning MFA off drops the factor configuration with it: the live service

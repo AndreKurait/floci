@@ -780,6 +780,10 @@ final class CognitoAuthFlowHandler {
         }
         CognitoUser user = service.adminGetUser(pool.getId(), state.username());
         requirePasswordlessEligible(user);
+        if (!allowedUserAuthChallenges(pool, user).contains("EMAIL_OTP")) {
+            // The pool came to require MFA, or the user turned a factor on, after the code was sent.
+            throw new AwsException("NotAuthorizedException", "This user cannot sign in with an emailed code.", 400);
+        }
         if (user.isTemporaryPassword() || "FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
             throw new AwsException("NotAuthorizedException", MANAGED_LOGIN_NEW_PASSWORD, 400);
         }
@@ -1565,8 +1569,21 @@ final class CognitoAuthFlowHandler {
      * The pool's {@code SignInPolicy.AllowedFirstAuthFactors} without duplicates, or {@code PASSWORD} alone
      * when it names none: AWS's DescribeUserPool reports {@code ["PASSWORD"]} for a pool created without a
      * sign-in policy. Floci now stores that default too, but a pool it persisted earlier may have none.
+     * One-time passwords are left out where MFA is required: a pool can't be given both, but one persisted
+     * before that was refused may have them.
      */
     static List<String> allowedFirstAuthFactors(UserPool pool) {
+        List<String> factors = signInPolicyFactors(pool);
+        return "ON".equals(pool.getMfaConfiguration())
+                ? factors.stream().filter(factor -> !isOneTimePassword(factor)).toList() : factors;
+    }
+
+    /** Whether the pool's sign-in policy names EMAIL_OTP or SMS_OTP. */
+    static boolean signInPolicyHasOneTimePassword(UserPool pool) {
+        return signInPolicyFactors(pool).stream().anyMatch(CognitoAuthFlowHandler::isOneTimePassword);
+    }
+
+    private static List<String> signInPolicyFactors(UserPool pool) {
         Map<String, Object> policies = pool.getPolicies();
         if (policies == null || !(policies.get("SignInPolicy") instanceof Map<?, ?> signInPolicy)
                 || !(signInPolicy.get("AllowedFirstAuthFactors") instanceof List<?> factors) || factors.isEmpty()) {

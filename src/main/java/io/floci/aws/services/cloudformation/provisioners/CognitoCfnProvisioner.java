@@ -237,10 +237,14 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             req.put("UserPoolId", ctx.priorPhysicalId());
             snapshot(r, cognitoService.userPoolSettings(ctx.priorPhysicalId()));
             putDefaultsOfDroppedSettings(req, ctx);
-            if (enabledMfasManaged) {
-                // The MFA mode goes out together with its factors in applyEnabledMfas, so the pool
-                // never pairs the new mode with the old factors.
+            if (enabledMfasManaged && "ON".equals(req.get("MfaConfiguration"))) {
+                // Required MFA goes out together with its factors in applyEnabledMfas, so the pool
+                // never pairs it with the old factors.
                 req.remove("MfaConfiguration");
+            } else if (enabledMfasManaged) {
+                // Any other mode goes out here too: a pool takes one-time passwords as a first factor
+                // only once it no longer requires MFA.
+                req.putIfAbsent("MfaConfiguration", "OFF");
             }
             pool = cognitoService.updateUserPool(req, ctx.region());
         } else {
