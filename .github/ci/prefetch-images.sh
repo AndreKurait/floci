@@ -384,9 +384,10 @@ starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyInt
 starts ApsScraperDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
     && configured_image ec2 socat-image
 # MSK's backend network checks run clusters' Redpanda brokers, each served in its VPC through a relay on EC2's socat
-# image, and the Karapace REST bridge that fronts one. So does the SCRAM check.
+# image, and the Karapace REST bridge that fronts one. So do the SCRAM
+# check, and the IAM check, whose Kafka client is the bridge image's.
 if starts MskBackendNetworkDockerNightlyIntegrationTest MskBackendNetworkFlociContainerNightlyIntegrationTest \
-    MskScramDockerNightlyIntegrationTest; then
+    MskScramDockerNightlyIntegrationTest MskIamDockerNightlyIntegrationTest; then
     configured_image msk default-image
     configured_image ec2 socat-image
     configured_image pipes default-image

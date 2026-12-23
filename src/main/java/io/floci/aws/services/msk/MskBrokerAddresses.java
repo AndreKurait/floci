@@ -19,6 +19,7 @@ import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.VpcRouteTableListener;
 import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.msk.iam.MskIamListeners;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.msk.model.NodeExporter;
 import io.floci.aws.services.msk.model.OpenMonitoring;
@@ -48,9 +49,11 @@ import java.util.stream.IntStream;
  * in turn, and as a broker is reached on its own address in its subnet, a relay at an address of that subnet forwards
  * Kafka's port 9092 to the cluster's broker on MSK's backend network ({@link BackendNetworks}), which no workload's
  * container is on. While the cluster's open monitoring has its brokers run the node exporter, the relay forwards
- * {@value #NODE_EXPORTER_PORT} too, where "Amazon MSK uses ... port 11002 for the Node Exporter". It forwards nothing
- * else ({@link #forwards}). Every broker of a cluster is the one Redpanda broker Floci runs for it, so each relay
- * reaches the same broker, which advertises broker 1's name to the clients that come through any of them.
+ * {@value #NODE_EXPORTER_PORT} too, where "Amazon MSK uses ... port 11002 for the Node Exporter". For a cluster with
+ * IAM authentication on it forwards MSK's port for IAM clients to Floci, which checks them before the broker sees
+ * anything of theirs ({@link MskIamListeners}); port 9092 is not forwarded when IAM is all the cluster takes. It
+ * forwards nothing else ({@link #forwards}). Every broker of a cluster is the one Redpanda broker Floci runs for it, so
+ * each relay reaches the same broker, which advertises broker 1's name to the clients that come through any of them.
  *
  * <p>{@code floci.services.msk.endpoints-in-vpc} has three states: unset, brokers are served wherever they can be; on,
  * the same, with a warning where they cannot be; off, none is served.
@@ -88,6 +91,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     private final RegionResolver regionResolver;
     private final VpcAddressRelays relays;
     private final VpcAddressRelays.Placements placements;
+    private final MskIamListeners iamListeners;
     /** The relays behind each served name, lowercase: a broker's name has its own, the cluster's name every one. */
     private final Map<String, List<String>> relayIdsByHost = new ConcurrentHashMap<>();
     /** The broker container each cluster's relays forward to, by cluster ARN, while they forward to it. */
@@ -101,31 +105,33 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     public MskBrokerAddresses(EmulatorConfig config, Ec2Service ec2Service, RegionResolver regionResolver,
                               ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                               StorageFactory storageFactory, SecurityGroupFirewallManager firewallManager,
-                              DockerBridgeAddress dockerBridgeAddress, BackendNetworks backendNetworks) {
+                              DockerBridgeAddress dockerBridgeAddress, BackendNetworks backendNetworks,
+                              MskIamListeners iamListeners) {
         this(config, regionResolver, ec2Service, containerBuilder, lifecycleManager, backendNetworks,
                 VpcAddressRelays.Placements.stored(storageFactory.create("msk", "msk-broker-relays.json",
                         new TypeReference<Map<String, VpcAddressRelays.Placement>>() {})),
-                VpcAddressRelayRoutes.of(config, ec2Service, firewallManager, dockerBridgeAddress));
+                VpcAddressRelayRoutes.of(config, ec2Service, firewallManager, dockerBridgeAddress), iamListeners);
     }
 
     private MskBrokerAddresses(EmulatorConfig config, RegionResolver regionResolver, Ec2Service ec2Service,
                                ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                BackendNetworks backendNetworks, VpcAddressRelays.Placements placements,
-                               VpcAddressRelayRoutes routes) {
+                               VpcAddressRelayRoutes routes, MskIamListeners iamListeners) {
         // The relays join the network the brokers are on, where they reach a broker.
         this(config, regionResolver, new VpcAddressRelays(
                 new VpcContainerLeases(ec2Service, "MSK", lifecycleManager::getDockerClient),
                 containerBuilder, lifecycleManager, config, SERVICE, config.services().ec2().socatImage(),
                 () -> backendNetworks.network(RedpandaManager.SERVICE, config.services().msk().dockerNetwork()),
-                BackendNetworks.memberLabels(RedpandaManager.SERVICE), placements, routes), placements);
+                BackendNetworks.memberLabels(RedpandaManager.SERVICE), placements, routes), placements, iamListeners);
     }
 
     MskBrokerAddresses(EmulatorConfig config, RegionResolver regionResolver, VpcAddressRelays relays,
-                       VpcAddressRelays.Placements placements) {
+                       VpcAddressRelays.Placements placements, MskIamListeners iamListeners) {
         this.config = config;
         this.regionResolver = regionResolver;
         this.relays = relays;
         this.placements = placements;
+        this.iamListeners = iamListeners;
         for (int i = 0; i < LOCK_STRIPES; i++) {
             locks[i] = new Object();
         }
@@ -283,28 +289,47 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     }
 
     /**
-     * Every port a broker is served on at its address, and the broker's port behind it: Kafka's, to the listener that
-     * advertises the name of the broker, and the node exporter's while the cluster's brokers run it. The broker's other
-     * ports, among them its admin API's, are never forwarded.
+     * Every port a broker is served on at its address, and what is behind it: Kafka's, to the broker's listener that
+     * advertises the name of the broker, unless the cluster takes only IAM clients, which that listener cannot check;
+     * the port of IAM clients, to Floci's listener for them; and the node exporter's while the cluster's brokers run
+     * it. The broker's other ports, among them its admin API's, are never forwarded.
+     *
+     * @param forIam Floci's listener for the cluster's IAM clients, null while it has none
      */
-    static List<VpcAddressRelays.Forward> forwards(MskCluster cluster) {
-        VpcAddressRelays.Forward kafka = new VpcAddressRelays.Forward(RedpandaManager.KAFKA_PORT,
-                RedpandaManager.KAFKA_VPC_LISTENER_PORT);
-        return runsNodeExporter(cluster)
-                ? List.of(kafka, new VpcAddressRelays.Forward(NODE_EXPORTER_PORT, NODE_EXPORTER_PORT))
-                : List.of(kafka);
+    static List<VpcAddressRelays.Forward> forwards(MskCluster cluster, MskIamListeners.Target forIam) {
+        List<VpcAddressRelays.Forward> forwards = new ArrayList<>();
+        if (!RedpandaManager.requiresIam(cluster)) {
+            forwards.add(new VpcAddressRelays.Forward(RedpandaManager.KAFKA_PORT,
+                    RedpandaManager.KAFKA_VPC_LISTENER_PORT));
+        }
+        if (forIam != null) {
+            forwards.add(new VpcAddressRelays.Forward(MskIamListeners.PORT, forIam.port(), forIam.host()));
+        }
+        if (runsNodeExporter(cluster)) {
+            forwards.add(new VpcAddressRelays.Forward(NODE_EXPORTER_PORT, NODE_EXPORTER_PORT));
+        }
+        return List.copyOf(forwards);
     }
 
     /**
      * The cluster's bootstrap brokers in its VPC, {@code <name>:9092} for each broker served there; empty unless
-     * broker 1 is, whose name the clients of all of them are given.
+     * broker 1 is, whose name the clients of all of them are given, and for a cluster that takes only IAM clients.
      */
     public List<String> bootstrap(MskCluster cluster) {
+        return RedpandaManager.requiresIam(cluster) ? List.of() : names(cluster, RedpandaManager.KAFKA_PORT);
+    }
+
+    /** As {@link #bootstrap}, for the cluster's IAM clients, while Floci listens for them. */
+    public List<String> iamBootstrap(MskCluster cluster) {
+        return iamListeners.isOpen(cluster.getClusterArn()) ? names(cluster, MskIamListeners.PORT) : List.of();
+    }
+
+    private List<String> names(MskCluster cluster, int port) {
         if (address(cluster, 1).isEmpty()) {
             return List.of();
         }
         return relayedBrokerIds(cluster).stream().filter(brokerId -> address(cluster, brokerId).isPresent())
-                .map(brokerId -> brokerHost(cluster, brokerId) + ":" + RedpandaManager.KAFKA_PORT).toList();
+                .map(brokerId -> brokerHost(cluster, brokerId) + ":" + port).toList();
     }
 
     /**
@@ -314,9 +339,17 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
      * Docker does not serve; so is every later broker of that subnet that holds no address yet, and every broker past
      * the first {@value #MAX_RELAYED_BROKERS}. The relays forward while the cluster's broker container, the one it
      * names now, runs ({@link #brokerExited}).
+     *
+     * @param forFloci where Floci reaches the broker to pass on what the cluster's IAM clients send, null when they
+     *                 are not served
      */
-    public void serve(MskCluster cluster, String target) {
+    public void serve(MskCluster cluster, String target, MskIamListeners.Broker forFloci) {
         synchronized (lock(cluster.getClusterArn())) {
+            MskIamListeners.Target forIam = forFloci == null ? null
+                    : iamListeners.open(new MskIamListeners.Cluster(cluster.getClusterArn(),
+                            relayedBrokerIds(cluster).stream().map(id -> brokerHost(cluster, id)).toList(),
+                            forFloci)).orElse(null);
+            List<VpcAddressRelays.Forward> forwards = forwards(cluster, forIam);
             List<String> served = new ArrayList<>();
             Set<String> fullSubnets = new HashSet<>();
             if (cluster.getNumberOfBrokerNodes() > MAX_RELAYED_BROKERS) {
@@ -333,7 +366,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
                 }
                 try {
                     relays.serve(new VpcAddressRelays.Relay(relayId, accountId(cluster), region(cluster), null,
-                            subnetId, forwards(cluster), target, name), null);
+                            subnetId, forwards, target, name), null);
                     relayIdsByHost.put(brokerHost(cluster, brokerId).toLowerCase(Locale.ROOT), List.of(relayId));
                     served.add(relayId);
                 } catch (VpcAddressRelays.NoAddressException e) {
@@ -350,6 +383,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
                 forwardingTo.put(cluster.getClusterArn(), cluster.getContainerId());
             } else {
                 forwardingTo.remove(cluster.getClusterArn());
+                iamListeners.close(cluster.getClusterArn());
             }
         }
     }
@@ -370,6 +404,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
             for (int brokerId : relayedBrokerIds(cluster)) {
                 holdWithNothingForwarded(cluster, brokerId);
             }
+            iamListeners.close(clusterArn);
         }
     }
 
@@ -424,6 +459,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
                     LOG.warnv(e, "MSK broker relay {0} stays until Docker confirms it removed", relayId);
                 }
             }
+            iamListeners.close(cluster.getClusterArn());
         }
     }
 
@@ -530,6 +566,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
             }
         }
         relays.stopAll();
+        iamListeners.closeAll();
         relayIdsByHost.clear();
     }
 

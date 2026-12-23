@@ -19,6 +19,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.PublishedPortAddress;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
+import io.floci.aws.services.msk.iam.MskIamListeners;
 import io.floci.aws.services.msk.model.ClientAuthentication;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.core.docker.ContainerDetector;
@@ -54,7 +55,7 @@ public class RedpandaManager {
 
     private static final Logger LOG = Logger.getLogger(RedpandaManager.class);
     /** The service whose backend network the brokers, and what reaches them, are on ({@link BackendNetworks}). */
-    static final String SERVICE = "msk";
+    public static final String SERVICE = "msk";
     static final int KAFKA_PORT = 9092;
     // Second Kafka listener: published to a host port and advertised with a host-reachable
     // address, for clients outside the Docker network.
@@ -247,6 +248,7 @@ public class RedpandaManager {
         Integer kafkaHostPort = started.hostPort();
         ContainerInfo info = started.info();
         cluster.setContainerId(info.containerId());
+        cluster.setBootstrapBrokersSaslIam(null);
 
         if (kafkaHostPort == null) {
             // Its brokers' names in their VPC are all a client is given, once they are served
@@ -404,9 +406,15 @@ public class RedpandaManager {
      * bootstrap brokers. A client connects through whichever entry it can reach. The names are first, as a client in
      * the VPC gets them from AWS, except where an address that reached the cluster before is, for callers that read
      * only the first entry. With Floci in a container the host listener is listed after them when the broker has one
-     * ({@link #hasHostListener}).
+     * ({@link #hasHostListener}). The names IAM clients connect to ({@link MskBrokerAddresses#iamBootstrap}) are
+     * reported on their own.
      */
-    public void reportInVpc(MskCluster cluster, List<String> names) {
+    public void reportInVpc(MskCluster cluster, List<String> names, List<String> iamNames) {
+        if (!iamNames.isEmpty()) {
+            cluster.setBootstrapBrokersSaslIam(String.join(",", iamNames));
+            LOG.infov("MSK cluster {0} is served to IAM clients in its VPC. Bootstrap: {1}",
+                    cluster.getClusterName(), cluster.getBootstrapBrokersSaslIam());
+        }
         if (names.isEmpty()) {
             return;
         }
@@ -426,7 +434,11 @@ public class RedpandaManager {
      * ({@link #hasHostListener}), and none of the brokers' names in their VPC was reported ({@link #reportInVpc}).
      */
     public boolean isOutOfReach(MskCluster cluster) {
-        return cluster.getContainerId() != null && cluster.getBootstrapBrokers() == null;
+        return cluster.getContainerId() != null && !hasAddress(cluster);
+    }
+
+    private static boolean hasAddress(MskCluster cluster) {
+        return cluster.getBootstrapBrokers() != null || cluster.getBootstrapBrokersSaslIam() != null;
     }
 
     /** Whether the cluster turns SASL/SCRAM on, so its broker has users whose credentials it checks. */
@@ -443,8 +455,21 @@ public class RedpandaManager {
      * {@code unauthenticated} left unset is off.
      */
     static boolean requiresScram(MskCluster cluster) {
-        return takesScram(cluster) && (cluster.getClientAuthentication().getUnauthenticated() == null
-                || !Boolean.TRUE.equals(cluster.getClientAuthentication().getUnauthenticated().getEnabled()));
+        return takesScram(cluster) && !takesUnauthenticated(cluster);
+    }
+
+    /**
+     * Whether the broker's own listeners can check none of the cluster's clients: it turns IAM authentication on, and
+     * neither SASL/SCRAM nor unauthenticated access. Floci checks IAM clients itself, in the cluster's VPC.
+     */
+    static boolean requiresIam(MskCluster cluster) {
+        return takesIam(cluster) && !takesScram(cluster) && !takesUnauthenticated(cluster);
+    }
+
+    private static boolean takesUnauthenticated(MskCluster cluster) {
+        ClientAuthentication authentication = cluster.getClientAuthentication();
+        return authentication != null && authentication.getUnauthenticated() != null
+                && Boolean.TRUE.equals(authentication.getUnauthenticated().getEnabled());
     }
 
     /** Whether the cluster turns IAM authentication on, which AWS allows beside SASL/SCRAM. */
@@ -565,7 +590,7 @@ public class RedpandaManager {
     }
 
     public boolean isReady(MskCluster cluster) {
-        if (cluster.getBootstrapBrokers() == null) {
+        if (!hasAddress(cluster)) {
             return false;
         }
 
@@ -692,6 +717,34 @@ public class RedpandaManager {
         }
         return Optional.of(new SiblingBroker(containerName(cluster), KAFKA_PORT, address,
                 !DEFAULT_BRIDGE.contains(brokerNetwork())));
+    }
+
+    /**
+     * Where Floci itself reaches the cluster's broker on a listener that asks for no credentials, to pass on what the
+     * cluster's IAM clients send once it has checked them. In a container that is the internal listener, as for any
+     * container on the brokers' network. Natively it is the host listener, or, where that one asks for SASL/SCRAM, the
+     * internal one at the container's address. Empty for a cluster with IAM authentication off, and where every
+     * listener in reach asks for SASL/SCRAM: such a cluster's IAM clients are not served.
+     */
+    public Optional<MskIamListeners.Broker> brokerForIam(MskCluster cluster, SiblingBroker sibling) {
+        if (!takesIam(cluster)) {
+            return Optional.empty();
+        }
+        if (internalListenerRequiresScram(cluster)) {
+            LOG.warnv("MSK cluster {0} takes no IAM clients: its broker is on Docker network {1}, where every "
+                    + "listener asks for SASL/SCRAM", cluster.getClusterName(), brokerNetwork());
+            return Optional.empty();
+        }
+        if (containerDetector.isRunningInContainer()) {
+            return Optional.of(new MskIamListeners.Broker(sibling.relayTarget(), sibling.port()));
+        }
+        if (requiresScram(cluster)) {
+            return Optional.of(new MskIamListeners.Broker(sibling.address(), sibling.port()));
+        }
+        String hostListener = cluster.getBootstrapBrokers().split(",", 2)[0];
+        int port = hostListener.lastIndexOf(':');
+        return Optional.of(new MskIamListeners.Broker(hostListener.substring(0, port),
+                Integer.parseInt(hostListener.substring(port + 1))));
     }
 
     /**
@@ -869,7 +922,7 @@ public class RedpandaManager {
     }
 
     AdminResponse sendAdminRequest(MskCluster cluster, String path, String method, byte[] payload) {
-        if (cluster.getContainerId() == null || cluster.getBootstrapBrokers() == null) {
+        if (cluster.getContainerId() == null || !hasAddress(cluster)) {
             throw new AwsException("ServiceUnavailableException", "Cluster has no backing Kafka broker.", 503);
         }
         if (takesScram(cluster)) {

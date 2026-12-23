@@ -132,6 +132,20 @@ class VpcAddressRelaysTest {
         assertFalse(relays.targetsPort(80));
     }
 
+    // Catches: a port with a target of its own forwarded to the relay's other target.
+    @Test
+    void aPortCanHaveATargetOfItsOwn() {
+        VpcAddressRelays.Forward elsewhere = new VpcAddressRelays.Forward(9098, 7002, "172.30.0.2");
+        relays.serve(relay("lb1", new VpcAddressRelays.Forward(80, 7001), elsewhere), null);
+        verify(builder).withCmd(List.of("socat \"${1}\" \"${2}\" & socat \"${3}\" \"${4}\" & wait", "sh",
+                "TCP-LISTEN:80,fork,reuseaddr,nodelay,backlog=4096", "TCP:host.docker.internal:7001,nodelay",
+                "TCP-LISTEN:9098,fork,reuseaddr,nodelay,backlog=4096", "TCP:172.30.0.2:7002,nodelay"));
+
+        relays.serve(relay("lb2", elsewhere), null);
+        verify(builder).withCmd(List.of("TCP-LISTEN:9098,fork,reuseaddr,nodelay,backlog=4096",
+                "TCP:172.30.0.2:7002,nodelay"));
+    }
+
     @Test
     void aRelayOfNoPortHoldsItsAddressWithNothingListening() {
         assertEquals("10.0.1.20", relays.serve(relay("lb1"), null));
@@ -171,10 +185,13 @@ class VpcAddressRelaysTest {
     void aRelayOfSeveralPortsReadsBackAsItWasWritten() throws Exception {
         ObjectMapper mapper = StorageJson.mapper();
         VpcAddressRelays.Placement placement = new VpcAddressRelays.Placement(relay("lb1",
-                new VpcAddressRelays.Forward(80, 7001), new VpcAddressRelays.Forward(443, 7002)), "10.0.1.20");
+                new VpcAddressRelays.Forward(80, 7001), new VpcAddressRelays.Forward(443, 7002, "172.30.0.2")),
+                "10.0.1.20");
 
         assertEquals(placement, mapper.readValue(mapper.writeValueAsString(placement),
                 VpcAddressRelays.Placement.class));
+        assertEquals(new VpcAddressRelays.Forward(80, 7001), mapper.readValue("{\"port\":80,\"targetPort\":7001}",
+                VpcAddressRelays.Forward.class), "one written down before a port could have its own target");
         assertEquals(new VpcAddressRelays.Placement(relay("lb1"), "10.0.1.21"), mapper.readValue(
                 mapper.writeValueAsString(new VpcAddressRelays.Placement(relay("lb1"), "10.0.1.21")),
                 VpcAddressRelays.Placement.class));

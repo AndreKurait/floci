@@ -371,7 +371,9 @@ public class MskStreamingViews {
                     + "Redshift does not support, so a view reads it only with AUTHENTICATION iam and the cluster's "
                     + "IAM authentication on, or with its unauthenticated access on");
         }
-        String bootstrapBrokers = cluster.getBootstrapBrokers();
+        // One that takes only IAM clients may have no other address for its clients.
+        String bootstrapBrokers = cluster.getBootstrapBrokers() != null ? cluster.getBootstrapBrokers()
+                : cluster.getBootstrapBrokersSaslIam();
         if (cluster.getState() != ClusterState.ACTIVE || bootstrapBrokers == null || bootstrapBrokers.isBlank()) {
             throw new SpectrumSqlException(BROKER_UNAVAILABLE, "MSK cluster " + schema.clusterArn()
                     + " has no running broker (state " + cluster.getState() + ")");

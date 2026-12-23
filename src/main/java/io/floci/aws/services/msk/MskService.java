@@ -483,7 +483,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
             serveInVpc(cluster);
             if (redpandaManager.isOutOfReach(cluster)) {
                 throw new AwsException("InternalServerErrorException", "The brokers of MSK cluster "
-                        + cluster.getClusterName() + " got no address in its client subnets; Floci's log says why. To "
+                        + cluster.getClusterName() + " are not served in its client subnets; Floci's log says why. To "
                         + "reach them through the Docker host instead, set floci.services.msk.bootstrap-hostname, or "
                         + "floci.services.msk.endpoints-in-vpc to false.", 500);
             }
@@ -520,9 +520,11 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
                         + "its network", cluster.getClusterName());
                 return;
             }
-            brokerAddresses.serve(cluster, broker.get().relayTarget());
+            brokerAddresses.serve(cluster, broker.get().relayTarget(),
+                    redpandaManager.brokerForIam(cluster, broker.get()).orElse(null));
             redpandaManager.onBrokerExit(cluster, brokerAddresses::brokerExited);
-            redpandaManager.reportInVpc(cluster, brokerAddresses.bootstrap(cluster));
+            redpandaManager.reportInVpc(cluster, brokerAddresses.bootstrap(cluster),
+                    brokerAddresses.iamBootstrap(cluster));
         } catch (RuntimeException e) {
             LOG.warnv(e, "The brokers of MSK cluster {0} are not served in their VPC", cluster.getClusterName());
         }
@@ -748,6 +750,11 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     public String getBootstrapBrokers(String clusterArn) {
         MskCluster cluster = describeCluster(clusterArn);
         return cluster.getBootstrapBrokers();
+    }
+
+    /** The names and port the cluster's IAM clients connect to in its VPC; null while they are not served there. */
+    public String getBootstrapBrokersSaslIam(String clusterArn) {
+        return describeCluster(clusterArn).getBootstrapBrokersSaslIam();
     }
 
     /** Whether the cluster's bootstrap brokers take only SASL/SCRAM clients ({@link RedpandaManager#requiresScram}). */

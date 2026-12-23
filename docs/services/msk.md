@@ -53,7 +53,7 @@ Floci emulates Amazon MSK by orchestrating **Redpanda** containers. This provide
 When `mock` is set to `false` (default), Floci uses the Docker API to start a Redpanda container for each created cluster. For Docker socket setup, private registry authentication, and other Docker settings see [Docker Configuration](../configuration/docker.md).
 
 - **Networking**: brokers are on a Docker network of MSK's own, `floci-aws-backend-msk`, which no container Floci starts for a workload joins; see [Backend networks](../configuration/docker.md#backend-networks). Kafka clients connect to whatever address the broker advertises, so a broker has one listener for each kind of client, and a client is answered with the address of the listener it connected through:
-    - `vpc`: `b-<n>.<cluster DNS name>:9092`, for clients in the cluster's VPC; see [Brokers in their VPC](#brokers-in-their-vpc).
+    - `vpc`: `b-<n>.<cluster DNS name>:9092`, for clients in the cluster's VPC; see [Brokers in their VPC](#brokers-in-their-vpc). Clients that sign in with IAM use port 9098 there, which Floci itself answers; see [IAM access control](#iam-access-control).
     - `host` (9093): published on a host port from the `kafka-host-port` range, for clients on the Docker host. Floci on the host advertises it as `localhost:<port>` (or the address Docker publishes ports on, when that is one specific address), and Floci in a container as `<bootstrap-hostname or localhost>:<port>`. With Floci in a container, a cluster whose brokers are [served in their VPC](#brokers-in-their-vpc) has no host listener, unless `FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME` asks for one. The backend network carries no published port then, so a relay container on EC2's socat image publishes this one port and forwards it to the broker.
 
         The port is published as widely as Floci's own port is: with that port mapped as `"4566:4566"`, on every interface, so other machines that reach the Docker host can connect to it, and so can every container on it, whatever its account or VPC. To keep it on loopback, map Floci's port as `"127.0.0.1:4566:4566"` or set `FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS=127.0.0.1`; see [Published Port Address](../configuration/docker.md#published-port-address).
@@ -84,8 +84,9 @@ When `mock` is set to `false` (default), Floci uses the Docker API to start a Re
 With Docker-backed VPC networks (`FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED`, on by default), each
 broker of a provisioned cluster gets an address in a client subnet, the subnets taken in turn, as MSK
 "distributes the broker nodes evenly over the subnets that you specify". A relay container on EC2's
-socat image holds that address and forwards port 9092 to the broker's VPC listener, port 11002 to the
-node exporter when [open monitoring](#open-monitoring) enables it, and nothing else. Floci runs one
+socat image holds that address and forwards port 9092 to the broker's VPC listener, port 9098 to Floci
+when the cluster has [IAM access control](#iam-access-control) on, port 11002 to the node exporter when
+[open monitoring](#open-monitoring) enables it, and nothing else. Floci runs one
 Redpanda broker per cluster, so every broker address reaches the same broker. A cluster whose client
 subnets EC2 does not have, and a serverless cluster, are not served in a VPC. No container reaches
 such a cluster by the broker's container name any more. Two ways are left:
@@ -232,16 +233,75 @@ true" (MSK API reference), so a cluster that does not ask for unauthenticated ac
 - **Not yet.** A cluster with both SCRAM and unauthenticated access on serves clients without credentials
   only. `UpdateSecurity` is not implemented, so authentication is set when the cluster is created.
 
-!!! warning "Clusters with IAM or mutual TLS alone, and serverless clusters, check nobody"
-    Floci cannot check IAM signatures or client certificates on a Kafka connection. A cluster that turns on
-    IAM or mutual TLS without SCRAM, and a serverless cluster, which on AWS always
+#### IAM access control
+
+A provisioned cluster created with `clientAuthentication.sasl.iam.enabled` set to `true` takes clients that
+sign in with IAM on port 9098 of its brokers' addresses [in its VPC](#brokers-in-their-vpc).
+`GetBootstrapBrokers` returns them as `bootstrapBrokerStringSaslIam`. Without SCRAM and with
+`clientAuthentication.unauthenticated.enabled` off or unset, that is the only way in from the VPC: port 9092
+is not served there.
+
+- **How to connect.** Security protocol `SASL_SSL`, with the mechanism `AWS_MSK_IAM` of
+  [aws-msk-iam-auth](https://github.com/aws/aws-msk-iam-auth) or `OAUTHBEARER` with a token of one of AWS's
+  [signers for other languages](https://docs.aws.amazon.com/msk/latest/developerguide/iam-access-control.html).
+  The certificate names the brokers and is signed by Floci's CA, so the client has to trust that CA:
+  `GET /_floci/ca.pem` returns it, with Floci's own TLS off too; see [TLS](../configuration/tls.md). A Java
+  client needs it in a trust store of its own (`ssl.truststore.location`, or `ssl.truststore.type=PEM`).
+- **Who gets in.** The signature has to be made with an active access key or session of the cluster's account,
+  for the cluster's Region and, with `AWS_MSK_IAM`, one of its brokers. With IAM enforcement on
+  (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`) the caller also needs `kafka-cluster:Connect`, and every request is
+  checked against the
+  [action AWS lists for it](https://docs.aws.amazon.com/msk/latest/developerguide/kafka-actions.html) on
+  the cluster, topic, group or transactional ID it names. The caller's key and policies, and
+  `kafka-cluster:Connect` with them, are checked again for each request, so a change counts on open
+  connections too. When a policy cannot be read the request is refused. The default `test` key is not limited
+  by policies, as elsewhere in Floci.
+- **Conditions on the client's address.** Floci does not know the client's address behind the relay, so
+  `aws:SourceIp` is missing from these requests, and IAM decides them as it does
+  [whenever a key is missing](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition_operators.html).
+  With `IpAddress`, an `Allow` allows nobody, and a `Deny` denies nobody: do not rely on one to keep a client
+  out here. With `NotIpAddress`, both apply to every client.
+- **What a refused client sees.** Kafka's own errors: a failed sign-in, or
+  `TOPIC_AUTHORIZATION_FAILED`, `GROUP_AUTHORIZATION_FAILED`, `CLUSTER_AUTHORIZATION_FAILED` or
+  `TRANSACTIONAL_ID_AUTHORIZATION_FAILED` for the one topic, group, cluster or transactional ID.
+- **How it works.** The broker cannot check a signature, so the relay at a broker's address forwards port 9098
+  to a listener in Floci, which ends the TLS connection, checks the client and passes on what it may do. The
+  listener is bound to Floci's address on MSK's backend network, or, with Floci on the host, to that network's
+  gateway (loopback on Docker Desktop). It takes connections from that network only and publishes no port.
+- **Kafka versions.** Floci offers these clients the requests it can check, in the versions before the encoding
+  Kafka 2.4 introduced. A client picks them by itself, and Kafka 4's still can. Not offered are the new consumer
+  group protocol (`group.protocol=consumer`), share groups, and managing Kafka ACLs, SCRAM users, quotas or
+  partition reassignments. A request that lists more than 100,000 topics, partitions and other entries, all
+  counted together, ends the connection.
+- **Not yet.** A caller of another account is refused. A cluster that is not served in its VPC has no port 9098.
+  Nor does one that requires SCRAM too and whose brokers are on a network you chose
+  (`FLOCI_SERVICES_MSK_DOCKER_NETWORK`).
+
+!!! warning "The host listener does not check IAM clients"
+    A cluster with IAM access control on and SCRAM off still answers clients without credentials on its
+    [host listener](#how-it-works), where it has one: always with Floci on the host, and with Floci in a
+    container when `FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME` is set or the cluster is not served in its VPC. So do
+    the brokers' addresses on a network you chose. `GetBootstrapBrokers` lists those as `bootstrapBrokerString`.
+    Pipes and streaming views read such a cluster through Floci's Kafka REST bridge, without that check.
+
+!!! warning "Clusters with mutual TLS alone, and serverless clusters, check nobody"
+    Floci cannot check client certificates on a Kafka connection, and does not serve a serverless cluster in
+    its VPC. A cluster that turns on mutual TLS without SCRAM or IAM, and a serverless cluster, which on AWS always
     [requires IAM access control](https://docs.aws.amazon.com/msk/latest/developerguide/serverless.html),
     accept every client that reaches a listener, without credentials. AWS refuses those clients.
     `GetBootstrapBrokers` returns their brokers as `bootstrapBrokerString`, where AWS returns
-    `bootstrapBrokerStringSaslIam` or `bootstrapBrokerStringTls`. In Floci
+    `bootstrapBrokerStringTls` or `bootstrapBrokerStringSaslIam`. In Floci
     only the network keeps them out: the broker's address is in the cluster's VPC, and a
     [host listener](#how-it-works), where the broker has one, answers whoever reaches its port. Do not take
-    a client that works here as proof that its IAM policy or certificate is right.
+    a client that works here as proof that its certificate or IAM policy is right.
+
+!!! note "Changed: IAM clusters ask for a signature in their VPC"
+    Clusters with IAM access control on, and SCRAM and unauthenticated access off, used to take clients without
+    credentials on port 9092 of their brokers' addresses in the VPC. They now take only IAM clients there, on
+    port 9098. With persistent storage this applies to existing clusters too, once Floci starts their brokers
+    again. `GetBootstrapBrokers` returns `bootstrapBrokerStringSaslIam`, and with Floci in a container no
+    `bootstrapBrokerString`. To keep taking clients without credentials, create the cluster with
+    `clientAuthentication.unauthenticated.enabled` set to `true`.
 
 !!! note "Changed: SCRAM clusters ask for credentials"
     Clusters with SCRAM on and unauthenticated access off used to take clients without credentials.

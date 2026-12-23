@@ -90,6 +90,10 @@ public class MskCluster {
     @JsonProperty("bootstrapBrokers")
     private String bootstrapBrokers;
 
+    // The brokers' names in their VPC with the port IAM clients connect to, while Floci serves them there
+    @JsonProperty("bootstrapBrokersSaslIam")
+    private String bootstrapBrokersSaslIam;
+
     // Docker container ID for mock=false
     @JsonProperty("containerId")
     private String containerId;
@@ -189,6 +193,11 @@ public class MskCluster {
 
     public String getBootstrapBrokers() { return bootstrapBrokers; }
     public void setBootstrapBrokers(String bootstrapBrokers) { this.bootstrapBrokers = bootstrapBrokers; }
+
+    public String getBootstrapBrokersSaslIam() { return bootstrapBrokersSaslIam; }
+    public void setBootstrapBrokersSaslIam(String bootstrapBrokersSaslIam) {
+        this.bootstrapBrokersSaslIam = bootstrapBrokersSaslIam;
+    }
 
     public String getContainerId() { return containerId; }
     public void setContainerId(String containerId) { this.containerId = containerId; }

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.msk.iam.MskIamListeners;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
 import io.floci.aws.services.msk.model.ClientAuthentication;
 import io.floci.aws.services.msk.model.ClusterState;
@@ -1291,7 +1292,7 @@ class MskServiceTest {
         mskService.restorePersistedRuntime().join();
 
         assertEquals("exporter-2", mskService.describeCluster(cluster.getClusterArn()).getNodeExporterContainerId());
-        Mockito.verify(brokerAddresses).serve(Mockito.any(), Mockito.eq("172.17.0.9"));
+        Mockito.verify(brokerAddresses).serve(Mockito.any(), Mockito.eq("172.17.0.9"), Mockito.isNull());
     }
 
     // Catches: a restored cluster's relays left forwarding once the broker the restart started exits, as only a
@@ -1313,7 +1314,7 @@ class MskServiceTest {
         ArgumentCaptor<MskCluster> watched = ArgumentCaptor.forClass(MskCluster.class);
         ArgumentCaptor<BiConsumer<MskCluster, String>> onExit = ArgumentCaptor.forClass(BiConsumer.class);
         InOrder restored = Mockito.inOrder(brokerAddresses, redpandaManager);
-        restored.verify(brokerAddresses).serve(Mockito.any(), Mockito.eq("172.17.0.9"));
+        restored.verify(brokerAddresses).serve(Mockito.any(), Mockito.eq("172.17.0.9"), Mockito.isNull());
         restored.verify(redpandaManager).onBrokerExit(watched.capture(), onExit.capture());
         assertEquals(cluster.getClusterArn(), watched.getValue().getClusterArn());
         Mockito.verify(brokerAddresses, Mockito.never()).brokerExited(Mockito.any(), Mockito.anyString());
@@ -1417,9 +1418,9 @@ class MskServiceTest {
         assertEquals("exporter-1", cluster.getNodeExporterContainerId());
         ArgumentCaptor<BiConsumer<MskCluster, String>> onExit = ArgumentCaptor.forClass(BiConsumer.class);
         InOrder served = Mockito.inOrder(brokerAddresses, redpandaManager);
-        served.verify(brokerAddresses).serve(cluster, "172.17.0.4");
+        served.verify(brokerAddresses).serve(cluster, "172.17.0.4", null);
         served.verify(redpandaManager).onBrokerExit(Mockito.eq(cluster), onExit.capture());
-        served.verify(redpandaManager).reportInVpc(cluster, List.of("b-1:9092", "b-2:9092"));
+        served.verify(redpandaManager).reportInVpc(cluster, List.of("b-1:9092", "b-2:9092"), List.of());
         onExit.getValue().accept(cluster, "broker-container");
         Mockito.verify(brokerAddresses).brokerExited(cluster, "broker-container");
         mskService.deleteCluster(cluster.getClusterArn());
@@ -1478,7 +1479,7 @@ class MskServiceTest {
         plain.setOpenMonitoring(null);
         MskCluster outside = mskService.createCluster(plain);
         Mockito.verify(brokerAddresses).explainNotServed(outside);
-        Mockito.verify(brokerAddresses, Mockito.never()).serve(Mockito.any(), Mockito.anyString());
+        Mockito.verify(brokerAddresses, Mockito.never()).serve(Mockito.any(), Mockito.anyString(), Mockito.any());
         Mockito.verify(redpandaManager, Mockito.never()).onBrokerExit(Mockito.any(), Mockito.any());
 
         when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
@@ -1486,8 +1487,8 @@ class MskServiceTest {
         MskCluster served = mskService.createCluster(plain);
         MskCluster failing = mskService.createCluster(monitoredRequest("failing", 1, List.of("subnet-aaa")));
 
-        Mockito.verify(brokerAddresses).serve(served, "172.17.0.4");
-        Mockito.verify(brokerAddresses).serve(failing, "172.17.0.4");
+        Mockito.verify(brokerAddresses).serve(served, "172.17.0.4", null);
+        Mockito.verify(brokerAddresses).serve(failing, "172.17.0.4", null);
     }
 
     // Catches: relays given the broker's address where its name resolves, as another cluster's broker may get the
@@ -1501,7 +1502,26 @@ class MskServiceTest {
 
         MskCluster cluster = mskService.createCluster(monitoredRequest("named", 1, List.of("subnet-aaa")));
 
-        Mockito.verify(brokerAddresses).serve(cluster, "broker");
+        Mockito.verify(brokerAddresses).serve(cluster, "broker", null);
+    }
+
+    // Catches: an IAM cluster's relays served without the way to its broker its clients' requests are passed on by, or
+    // the names those clients connect to not kept.
+    @Test
+    void anIamClustersClientsAreServedThroughFloci() {
+        brokersRun();
+        MskIamListeners.Broker forFloci = new MskIamListeners.Broker("broker", 9092);
+        RedpandaManager.SiblingBroker sibling = new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4", true);
+        when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
+        when(brokerAddresses.iamBootstrap(Mockito.any())).thenReturn(List.of("b-1:9098"));
+        when(redpandaManager.siblingBroker(Mockito.any())).thenReturn(Optional.of(sibling));
+        when(redpandaManager.brokerForIam(Mockito.any(), Mockito.eq(sibling))).thenReturn(Optional.of(forFloci));
+        Mockito.doCallRealMethod().when(redpandaManager).reportInVpc(Mockito.any(), Mockito.any(), Mockito.any());
+
+        MskCluster cluster = mskService.createCluster(monitoredRequest("signed", 1, List.of("subnet-aaa")));
+
+        Mockito.verify(brokerAddresses).serve(cluster, "broker", forFloci);
+        assertEquals("b-1:9098", mskService.getBootstrapBrokersSaslIam(cluster.getClusterArn()));
     }
 
     // Catches: a cluster no client reaches, as its brokers got no address in their VPC and publish no port, created or
@@ -1593,7 +1613,7 @@ class MskServiceTest {
         MskCluster cluster = mskService.createCluster(monitoredRequest("unserved", 1, List.of("subnet-aaa")));
 
         assertNotNull(mskService.describeCluster(cluster.getClusterArn()));
-        Mockito.verify(redpandaManager, Mockito.never()).reportInVpc(Mockito.any(), Mockito.any());
+        Mockito.verify(redpandaManager, Mockito.never()).reportInVpc(Mockito.any(), Mockito.any(), Mockito.any());
     }
 
     // Catches: brokers stopped only after the backend networks are removed, which one still on its network keeps, or a
@@ -1614,7 +1634,7 @@ class MskServiceTest {
         order.verify(redpandaManager).stopContainer(cluster);
         int backendNetworks = new BackendNetworks(config, null, null, null).teardownOrder();
         assertTrue(mskService.teardownOrder() < backendNetworks, "before the network the brokers are on goes");
-        assertTrue(mskService.teardownOrder() > new MskBrokerAddresses(config, regionResolver, null, null)
+        assertTrue(mskService.teardownOrder() > new MskBrokerAddresses(config, regionResolver, null, null, null)
                 .teardownOrder(), "after the relays that reach the brokers are withdrawn");
     }
 

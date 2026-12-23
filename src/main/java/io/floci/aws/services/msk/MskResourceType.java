@@ -7,7 +7,8 @@ public enum MskResourceType implements ArnResourcePrefix {
     CONFIGURATION("configuration/"),
     CLUSTER("cluster/"),
     TOPIC("topic/"),
-    GROUP("group/");
+    GROUP("group/"),
+    TRANSACTIONAL_ID("transactional-id/");
 
     private final String prefix;
 

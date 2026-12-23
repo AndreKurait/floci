@@ -199,6 +199,19 @@ class MskStreamingViewsTest {
         verifyNoInteractions(backend, karapace);
     }
 
+    // Catches: a cluster only IAM clients are given an address of taken for one without a broker.
+    @Test
+    void aClusterWhoseOnlyAddressIsForIamClientsHasABroker() {
+        cluster.setBootstrapBrokers(null);
+        cluster.setBootstrapBrokersSaslIam("b-1.orders:9098");
+        when(msk.internalBootstrap(cluster)).thenReturn(Optional.of("floci-aws-msk-abc123:9092"));
+        when(karapace.ensureStartedForMsk("floci-aws-msk-abc123:9092")).thenReturn(REST);
+
+        createView();
+
+        verify(karapace).ensureStartedForMsk("floci-aws-msk-abc123:9092");
+    }
+
     @Test
     void createFailsWhenTheKafkaRestBridgeCannotStart() {
         when(karapace.ensureStarted(BOOTSTRAP)).thenThrow(new IllegalStateException("docker is not running"));

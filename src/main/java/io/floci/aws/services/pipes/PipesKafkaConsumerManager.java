@@ -108,7 +108,8 @@ public class PipesKafkaConsumerManager {
             return String.join(",", servers);
         }
         if (isManagedSource(pipe)) {
-            return mskService.getBootstrapBrokers(pipe.getSource());
+            String brokers = mskService.getBootstrapBrokers(pipe.getSource());
+            return brokers != null ? brokers : mskService.getBootstrapBrokersSaslIam(pipe.getSource());
         }
         throw new AwsException("ValidationException", "Unsupported Kafka source: " + pipe.getSource(), 400);
     }

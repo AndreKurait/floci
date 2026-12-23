@@ -15,12 +15,18 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.VpcAddressRelays;
 import io.floci.aws.services.ec2.VpcRelayFixture;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.msk.iam.MskIamListeners;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
+import io.floci.aws.services.msk.model.ClientAuthentication;
+import io.floci.aws.services.msk.model.Iam;
 import io.floci.aws.services.msk.model.JmxExporter;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.msk.model.NodeExporter;
 import io.floci.aws.services.msk.model.OpenMonitoring;
 import io.floci.aws.services.msk.model.Prometheus;
+import io.floci.aws.services.msk.model.Sasl;
+import io.floci.aws.services.msk.model.Scram;
+import io.floci.aws.services.msk.model.Unauthenticated;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,6 +51,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -64,6 +71,7 @@ class MskBrokerAddressesTest {
     private Ec2Service ec2;
     private VpcRelayFixture fixture;
     private EmulatorConfig config;
+    private MskIamListeners iamListeners;
     private MskBrokerAddresses addresses;
 
     @BeforeEach
@@ -85,8 +93,9 @@ class MskBrokerAddressesTest {
         when(config.services().msk().endpointsInVpc()).thenReturn(Optional.empty());
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(true);
         when(config.services().ec2().mock()).thenReturn(false);
+        iamListeners = mock(MskIamListeners.class);
         addresses = new MskBrokerAddresses(config, new RegionResolver(REGION, ACCOUNT),
-                fixture.relays(MskBrokerAddresses.SERVICE, null), fixture.placements);
+                fixture.relays(MskBrokerAddresses.SERVICE, null), fixture.placements, iamListeners);
     }
 
     // Catches: a broker name that is not the shape MSK gives it, or one two clusters of one name share.
@@ -122,7 +131,7 @@ class MskBrokerAddressesTest {
     void eachServedBrokerAnswersItsNameAndTheClustersNameAnswersEveryOne() {
         MskCluster cluster = cluster(ARN, 3, List.of("subnet-a", "subnet-b", "subnet-c"));
 
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
 
         assertEquals(Optional.of(List.of("10.0.1.20")),
                 addresses.addresses(MskBrokerAddresses.brokerHost(cluster, 1)));
@@ -145,7 +154,7 @@ class MskBrokerAddressesTest {
     @Test
     void aServedNameIsAnsweredInAVpcWithTheBrokersServedThereAlone() {
         MskCluster cluster = cluster(ARN, 3, List.of("subnet-a", "subnet-b", "subnet-c"));
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
         String name = MskBrokerAddresses.clusterHost(cluster);
 
         assertEquals(Optional.of(DnsAnswer.records(List.of("10.0.1.20", "10.0.1.21", "10.0.1.22"),
@@ -166,7 +175,7 @@ class MskBrokerAddressesTest {
         when(ec2.allocateVpcPrivateIp(anyString(), anyString(), eq("subnet-b"))).thenReturn(Optional.empty());
         MskCluster cluster = cluster(ARN, 2, List.of("subnet-a", "subnet-b"));
 
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
 
         assertEquals(Optional.of("10.0.1.20"), addresses.address(cluster, 1));
         assertTrue(addresses.address(cluster, 2).isEmpty());
@@ -179,11 +188,11 @@ class MskBrokerAddressesTest {
     @Test
     void aFullSubnetIsAskedForAnAddressOnceAndABrokerServedThereStaysServed() {
         when(ec2.allocateVpcPrivateIp(anyString(), anyString(), eq("subnet-b"))).thenReturn(Optional.empty());
-        addresses.serve(cluster(ARN, 2, List.of("subnet-b", "subnet-a")), "172.17.0.4");
+        addresses.serve(cluster(ARN, 2, List.of("subnet-b", "subnet-a")), "172.17.0.4", null);
         when(ec2.allocateVpcPrivateIp(anyString(), anyString(), eq("subnet-a"))).thenReturn(Optional.empty());
         clearInvocations(ec2);
 
-        addresses.serve(cluster(ARN, 6, List.of("subnet-a")), "172.17.0.5");
+        addresses.serve(cluster(ARN, 6, List.of("subnet-a")), "172.17.0.5", null);
 
         verify(ec2, times(1)).allocateVpcPrivateIp(anyString(), anyString(), eq("subnet-a"));
         assertEquals(MskBrokerAddresses.relayId(ARN, 2), onlyRelay().id());
@@ -195,7 +204,7 @@ class MskBrokerAddressesTest {
     void noMoreBrokersAreServedThanAClusterHasOnAws() {
         MskCluster cluster = cluster(ARN, Integer.MAX_VALUE, List.of("subnet-a"));
 
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
 
         assertEquals(60, fixture.placements.all().size());
         assertTrue(addresses.address(cluster, 60).isPresent());
@@ -209,7 +218,7 @@ class MskBrokerAddressesTest {
     @Test
     void aDiscardedClusterRemovesItsRelaysAndForgetsItsNames() {
         MskCluster cluster = cluster(ARN, 2, List.of("subnet-a", "subnet-b"));
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
 
         addresses.discard(cluster);
 
@@ -226,7 +235,7 @@ class MskBrokerAddressesTest {
     void aBrokerContainerThatExitsLeavesItsRelaysHoldingTheirAddressesAndNamesWithNothingForwarded() {
         MskCluster cluster = cluster(ARN, 2, List.of("subnet-a", "subnet-b"));
         cluster.setContainerId("broker-1");
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
 
         addresses.brokerExited(cluster, "broker-1");
 
@@ -249,11 +258,11 @@ class MskBrokerAddressesTest {
     void aBrokerServedAgainAfterItsContainerExitedIsForwardedToAtTheAddressesItsRelaysHeld() {
         MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
         cluster.setContainerId("broker-1");
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
         addresses.brokerExited(cluster, "broker-1");
 
         cluster.setContainerId("broker-2");
-        addresses.serve(cluster, "172.17.0.5");
+        addresses.serve(cluster, "172.17.0.5", null);
 
         assertEquals(Optional.of("10.0.1.20"), addresses.address(cluster, 1));
         assertEquals("172.17.0.5", onlyRelay().targetHost());
@@ -268,9 +277,9 @@ class MskBrokerAddressesTest {
     void onlyTheExitOfTheBrokerContainerTheRelaysForwardToStopsThemForwarding() {
         MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
         cluster.setContainerId("broker-1");
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
         cluster.setContainerId("broker-2");
-        addresses.serve(cluster, "172.17.0.5");
+        addresses.serve(cluster, "172.17.0.5", null);
 
         addresses.brokerExited(cluster, "broker-1");
         assertEquals("172.17.0.5", onlyRelay().targetHost());
@@ -288,7 +297,7 @@ class MskBrokerAddressesTest {
     void noExitServesARelayOnceTheRelaysAreTornDownUntilAResetEnds() {
         MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
         cluster.setContainerId("broker-1");
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
 
         addresses.stopManagedContainers();
         addresses.brokerExited(cluster, "broker-1");
@@ -296,7 +305,7 @@ class MskBrokerAddressesTest {
         assertTrue(fixture.present.isEmpty());
         assertTrue(fixture.placements.all().isEmpty());
         addresses.afterReset();
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
         addresses.brokerExited(cluster, "broker-1");
         assertEquals(List.of(), onlyRelay().forwards());
     }
@@ -307,7 +316,7 @@ class MskBrokerAddressesTest {
     void aRelayDockerDoesNotReplaceAsItsBrokerExitsIsRemoved() {
         MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
         cluster.setContainerId("broker-1");
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
         doThrow(new IllegalStateException("no relay")).when(fixture.lifecycleManager)
                 .createAndStart(any(ContainerSpec.class), any(Consumer.class));
 
@@ -323,7 +332,7 @@ class MskBrokerAddressesTest {
     @Test
     void aBrokersRelayForwardsKafkaAndTheNodeExporterItRunsAndNothingElse() {
         MskCluster monitored = cluster(ARN, 1, List.of("subnet-a"));
-        addresses.serve(monitored, "172.17.0.4");
+        addresses.serve(monitored, "172.17.0.4", null);
         assertEquals(List.of(KAFKA, NODE_EXPORTER), onlyRelay().forwards());
         addresses.discard(monitored);
 
@@ -331,13 +340,108 @@ class MskBrokerAddressesTest {
         jmx.setEnabledInBroker(true);
         monitored.getOpenMonitoring().getPrometheus().setJmxExporter(jmx);
         monitored.getOpenMonitoring().getPrometheus().getNodeExporter().setEnabledInBroker(false);
-        addresses.serve(monitored, "172.17.0.4");
+        addresses.serve(monitored, "172.17.0.4", null);
         assertEquals(List.of(KAFKA), onlyRelay().forwards(), "Floci serves no JMX exporter");
         addresses.discard(monitored);
 
         monitored.setOpenMonitoring(null);
-        addresses.serve(monitored, "172.17.0.4");
+        addresses.serve(monitored, "172.17.0.4", null);
         assertEquals(List.of(KAFKA), onlyRelay().forwards());
+    }
+
+    // Catches: a cluster that takes only IAM clients answering clients without credentials beside them; IAM clients
+    // sent anywhere but to Floci's listener, which checks them; or a listener left open once nothing forwards to it.
+    @Test
+    void iamClientsAreForwardedToFlociAndNoOthersWhereOnlyTheyAreTaken() {
+        MskIamListeners.Broker broker = new MskIamListeners.Broker("floci-aws-msk-abc123", 9092);
+        VpcAddressRelays.Forward iam = new VpcAddressRelays.Forward(9098, 41234, "172.30.0.2");
+        MskCluster cluster = iamCluster(null, null);
+        cluster.setContainerId("broker-1");
+        when(iamListeners.open(any())).thenReturn(Optional.of(new MskIamListeners.Target("172.30.0.2", 41234)));
+
+        addresses.serve(cluster, "172.17.0.4", broker);
+
+        assertEquals(List.of(iam), onlyRelay().forwards());
+        verify(iamListeners).open(new MskIamListeners.Cluster(ARN, List.of(MskBrokerAddresses.brokerHost(cluster, 1)),
+                broker));
+        when(iamListeners.isOpen(ARN)).thenReturn(true);
+        assertEquals(List.of(), addresses.bootstrap(cluster));
+        assertEquals(List.of(MskBrokerAddresses.brokerHost(cluster, 1) + ":9098"), addresses.iamBootstrap(cluster));
+        verify(iamListeners, never()).close(ARN);
+        addresses.discard(cluster);
+        verify(iamListeners).close(ARN);
+
+        cluster.setOpenMonitoring(nodeExporterInBroker());
+        addresses.serve(cluster, "172.17.0.4", broker);
+        assertEquals(List.of(iam, NODE_EXPORTER), onlyRelay().forwards());
+        addresses.discard(cluster);
+
+        for (MskCluster others : List.of(iamCluster(true, null), iamCluster(null, true), iamCluster(true, true))) {
+            addresses.serve(others, "172.17.0.4", broker);
+            assertEquals(List.of(KAFKA, iam), onlyRelay().forwards());
+            assertEquals(List.of(MskBrokerAddresses.brokerHost(cluster, 1) + ":9092"), addresses.bootstrap(others));
+            addresses.discard(others);
+        }
+    }
+
+    // Catches: a cluster that takes only IAM clients opened to everyone in its VPC when Floci cannot listen for them.
+    @Test
+    void anIamClusterFlociCannotListenForIsServedToNobody() {
+        MskCluster cluster = iamCluster(null, null);
+        when(iamListeners.open(any())).thenReturn(Optional.empty());
+
+        addresses.serve(cluster, "172.17.0.4", new MskIamListeners.Broker("floci-aws-msk-abc123", 9092));
+
+        assertEquals(List.of(), onlyRelay().forwards());
+        assertEquals(List.of(), addresses.bootstrap(cluster));
+        assertEquals(List.of(), addresses.iamBootstrap(cluster));
+
+        MskCluster withoutABroker = iamCluster(null, null);
+        addresses.serve(withoutABroker, "172.17.0.4", null);
+        assertEquals(List.of(), onlyRelay().forwards());
+    }
+
+    // Catches: IAM clients still let through to a broker that was replaced or is gone, or as Floci stops.
+    @Test
+    void theIamListenerClosesOnceNothingForwardsToIt() {
+        when(iamListeners.open(any())).thenReturn(Optional.of(new MskIamListeners.Target("172.30.0.2", 41234)));
+        MskIamListeners.Broker broker = new MskIamListeners.Broker("floci-aws-msk-abc123", 9092);
+        MskCluster cluster = iamCluster(null, null);
+        cluster.setContainerId("broker-1");
+        addresses.serve(cluster, "172.17.0.4", broker);
+
+        addresses.brokerExited(cluster, "an-earlier-broker");
+        verify(iamListeners, never()).close(ARN);
+        addresses.brokerExited(cluster, "broker-1");
+        verify(iamListeners).close(ARN);
+        assertEquals(List.of(), onlyRelay().forwards());
+
+        when(ec2.allocateVpcPrivateIp(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
+        MskCluster unserved = cluster(ARN.replace("orders", "stock"), 1, List.of("subnet-b"));
+        addresses.serve(unserved, "172.17.0.5", broker);
+        verify(iamListeners).close(unserved.getClusterArn());
+
+        addresses.stopManagedContainers();
+        verify(iamListeners).closeAll();
+    }
+
+    private static MskCluster iamCluster(Boolean scram, Boolean unauthenticated) {
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+        cluster.setOpenMonitoring(null);
+        ClientAuthentication authentication = new ClientAuthentication();
+        authentication.setSasl(new Sasl());
+        authentication.getSasl().setIam(new Iam());
+        authentication.getSasl().getIam().setEnabled(true);
+        if (scram != null) {
+            authentication.getSasl().setScram(new Scram());
+            authentication.getSasl().getScram().setEnabled(scram);
+        }
+        if (unauthenticated != null) {
+            authentication.setUnauthenticated(new Unauthenticated());
+            authentication.getUnauthenticated().setEnabled(unauthenticated);
+        }
+        cluster.setClientAuthentication(authentication);
+        return cluster;
     }
 
     // Catches: a cluster's brokers left out of its VPC though they can be served there, or relays started for one in no
@@ -397,10 +501,10 @@ class MskBrokerAddressesTest {
     // Catches: a relay an earlier Floci left forwarding to a broker once endpoints-in-vpc is turned off.
     @Test
     void turningEndpointsInVpcOffStillTakesUpTheRelaysAnEarlierFlociLeft() {
-        addresses.serve(cluster(ARN, 1, List.of("subnet-a")), "172.17.0.4");
+        addresses.serve(cluster(ARN, 1, List.of("subnet-a")), "172.17.0.4", null);
         when(config.services().msk().endpointsInVpc()).thenReturn(Optional.of(false));
         MskBrokerAddresses restarted = new MskBrokerAddresses(config, new RegionResolver(REGION, ACCOUNT),
-                fixture.relays(MskBrokerAddresses.SERVICE, null), fixture.placements);
+                fixture.relays(MskBrokerAddresses.SERVICE, null), fixture.placements, iamListeners);
 
         restarted.recoverRelays();
 
@@ -415,12 +519,12 @@ class MskBrokerAddressesTest {
         MskCluster cluster = cluster(ARN, 3, List.of("subnet-a", "subnet-b", "subnet-c"));
         assertEquals(List.of(), addresses.bootstrap(cluster));
 
-        addresses.serve(cluster, "172.17.0.4");
+        addresses.serve(cluster, "172.17.0.4", null);
         assertEquals(List.of(MskBrokerAddresses.brokerHost(cluster, 1) + ":9092",
                 MskBrokerAddresses.brokerHost(cluster, 3) + ":9092"), addresses.bootstrap(cluster));
 
         MskCluster withoutBrokerOne = cluster(ARN.replace("orders", "stock"), 2, List.of("subnet-b", "subnet-a"));
-        addresses.serve(withoutBrokerOne, "172.17.0.5");
+        addresses.serve(withoutBrokerOne, "172.17.0.5", null);
         assertTrue(addresses.address(withoutBrokerOne, 2).isPresent());
         assertEquals(List.of(), addresses.bootstrap(withoutBrokerOne));
     }
@@ -439,10 +543,11 @@ class MskBrokerAddressesTest {
                 .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
         MskBrokerAddresses onNamed = new MskBrokerAddresses(config, ec2, new RegionResolver(REGION, ACCOUNT),
                 fixture.containerBuilder, fixture.lifecycleManager, storageFactory,
-                mock(SecurityGroupFirewallManager.class), mock(DockerBridgeAddress.class), backendNetworks);
+                mock(SecurityGroupFirewallManager.class), mock(DockerBridgeAddress.class), backendNetworks,
+                iamListeners);
         MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
 
-        onNamed.serve(cluster, "floci-aws-msk-abc123");
+        onNamed.serve(cluster, "floci-aws-msk-abc123", null);
 
         assertEquals(Optional.of("10.0.1.20"), onNamed.address(cluster, 1));
         verify(fixture.builder).withDockerNetwork(named);
@@ -497,10 +602,10 @@ class MskBrokerAddressesTest {
         addresses.recoverRelays();
         verify(fixture.lifecycleManager).removeIfExistsStrict("survivor");
 
-        addresses.serve(cluster(ARN, 1, List.of("subnet-a")), "172.17.0.4");
+        addresses.serve(cluster(ARN, 1, List.of("subnet-a")), "172.17.0.4", null);
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(false);
         MskBrokerAddresses restarted = new MskBrokerAddresses(config, new RegionResolver(REGION, ACCOUNT),
-                fixture.relays(MskBrokerAddresses.SERVICE, null), fixture.placements);
+                fixture.relays(MskBrokerAddresses.SERVICE, null), fixture.placements, iamListeners);
         restarted.recoverRelays();
 
         String relayId = MskBrokerAddresses.relayId(ARN, 1);

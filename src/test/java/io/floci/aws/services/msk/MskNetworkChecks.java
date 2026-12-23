@@ -39,15 +39,51 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * One-broker MSK clusters, each in a VPC of its own, and what a container on a Docker network reaches of them, for the
  * checks of MSK's backend network. The probes run on the images the clusters run on: a connection is socat's, and the
- * Kafka client is the broker's rpk.
+ * Kafka client is the broker's rpk. That one has no IAM sign-in, so a client with one is librdkafka's, which the image
+ * of Floci's Kafka REST bridge has.
  */
 final class MskNetworkChecks {
 
     static final Region REGION = Region.US_EAST_1;
+
+    // What it sends is compressed, which librdkafka leaves out where it does not see a broker's support for it.
+    private static final String IAM_CLIENT = """
+            import pathlib, sys, time
+            from confluent_kafka import Consumer, KafkaException, Producer
+            from confluent_kafka.admin import AdminClient, NewTopic
+
+            servers, token, authority, topic, value = sys.argv[1:]
+            pathlib.Path('/tmp/ca.pem').write_text(authority)
+            client = {'bootstrap.servers': servers, 'security.protocol': 'SASL_SSL', 'sasl.mechanisms': 'OAUTHBEARER',
+                      'ssl.ca.location': '/tmp/ca.pem', 'oauth_cb': lambda _: (token, time.time() + 900)}
+
+            def delivered(error, message):
+                if error:
+                    raise KafkaException(error)
+                print('delivered', flush=True)
+
+            admin = AdminClient(client)
+            admin.poll(1)
+            admin.create_topics([NewTopic(topic, 1, 1)], request_timeout=20)[topic].result(30)
+            print('created ' + topic, flush=True)
+            producer = Producer({**client, 'compression.type': 'gzip'})
+            producer.produce(topic, value.encode(), on_delivery=delivered)
+            if producer.flush(20):
+                sys.exit('nothing was delivered')
+            consumer = Consumer({**client, 'group.id': 'readers', 'auto.offset.reset': 'earliest'})
+            consumer.subscribe([topic])
+            record = consumer.poll(30)
+            if record is None or record.error():
+                sys.exit('nothing was read: ' + str(record and record.error()))
+            consumer.commit(record, asynchronous=False)
+            print('read ' + record.value().decode(), flush=True)
+            consumer.close()
+            """;
 
     private final DockerClient docker;
     private final URI endpoint;
@@ -94,6 +130,11 @@ final class MskNetworkChecks {
     /** As {@link #cluster(String, String)}, for one whose clients sign in with SCRAM and in no other way. */
     Cluster scramCluster(String account, String prefix) {
         return cluster(account, prefix, ", \"clientAuthentication\": {\"sasl\": {\"scram\": {\"enabled\": true}}}");
+    }
+
+    /** As {@link #cluster(String, String)}, for one whose clients sign in with IAM and in no other way. */
+    Cluster iamCluster(String account, String prefix) {
+        return cluster(account, prefix, ", \"clientAuthentication\": {\"sasl\": {\"iam\": {\"enabled\": true}}}");
     }
 
     private Cluster cluster(String account, String prefix, String moreMembers) {
@@ -184,6 +225,11 @@ final class MskNetworkChecks {
     /** What a client of a cluster that takes only SCRAM ones is given. */
     String scramBootstrapBrokers(Cluster cluster) {
         return bootstrapBrokers(cluster, "bootstrapBrokerStringSaslScram");
+    }
+
+    /** What a client of a cluster that takes IAM ones is given. */
+    String iamBootstrapBrokers(Cluster cluster) {
+        return bootstrapBrokers(cluster, "bootstrapBrokerStringSaslIam");
     }
 
     private String bootstrapBrokers(Cluster cluster, String member) {
@@ -357,6 +403,36 @@ final class MskNetworkChecks {
     }
 
     /**
+     * Asserts that a client on {@code network} that signs in with IAM, by {@code token}, creates {@code topic},
+     * produces {@code value} to it and reads it back as a member of a group.
+     *
+     * @param image one with Python and librdkafka's client for it
+     */
+    void assertIamClientProducesAndConsumes(String image, String network, List<String> hosts, String bootstrap,
+                                            String token, String topic, String value) throws InterruptedException {
+        Finished client = iamClient(image, network, hosts, bootstrap, token, topic, value);
+        assertEquals(0, client.exit(), client.log());
+        assertEquals(1, client.log().lines().filter(("read " + value)::equals).count(), client.log());
+    }
+
+    /** Asserts that the same client is told that its {@code token} gives no access, and gets no further. */
+    void assertIamClientRefused(String image, String network, List<String> hosts, String bootstrap, String token,
+                                String topic) throws InterruptedException {
+        Finished client = iamClient(image, network, hosts, bootstrap, token, topic, "unsigned");
+        assertNotEquals(0, client.exit(), client.log());
+        assertTrue(client.log().contains("Access denied"), client.log());
+        assertFalse(client.log().contains("created "), client.log());
+    }
+
+    private Finished iamClient(String image, String network, List<String> hosts, String bootstrap, String token,
+                               String topic, String value) throws InterruptedException {
+        String certificateAuthority = given().port(endpoint.getPort()).get("/_floci/ca.pem")
+                .then().statusCode(200).extract().asString();
+        return run(image, network, hosts, List.of("python", "-c", IAM_CLIENT), List.of(bootstrap, token,
+                certificateAuthority, topic, value));
+    }
+
+    /**
      * Asserts that a pipe from {@code topic} of the cluster to a queue delivers the record holding {@code value}.
      *
      * @param scramSecret the secret the pipe signs in with; null for none
@@ -397,8 +473,13 @@ final class MskNetworkChecks {
                 .withLabelFilter(Map.of(ContainerStorageHelper.SERVICE_LABEL, RedpandaManager.SERVICE)).exec().stream()
                 .filter(container -> container.getLabels().get(ContainerStorageHelper.COMPONENT_LABEL) == null)
                 .findFirst().orElseThrow().getImage();
+        return run(image, network, hosts, List.of("sh", "-c"), List.of(command));
+    }
+
+    private Finished run(String image, String network, List<String> hosts, List<String> entrypoint,
+                         List<String> command) throws InterruptedException {
         CreateContainerResponse client = docker.createContainerCmd(image)
-                .withEntrypoint("sh", "-c")
+                .withEntrypoint(entrypoint)
                 .withCmd(command)
                 .withHostConfig(HostConfig.newHostConfig().withNetworkMode(network)
                         .withExtraHosts(hosts.toArray(String[]::new)))

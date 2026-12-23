@@ -112,6 +112,10 @@ class PipesKafkaConsumerManagerTest {
         when(mskService.getBootstrapBrokers(pipe.getSource())).thenReturn("localhost:19092");
 
         assertEquals("localhost:19092", manager.resolveBootstrapServers(pipe));
+
+        when(mskService.getBootstrapBrokers(pipe.getSource())).thenReturn(null);
+        when(mskService.getBootstrapBrokersSaslIam(pipe.getSource())).thenReturn("b-1.demo:9098");
+        assertEquals("b-1.demo:9098", manager.resolveBootstrapServers(pipe));
     }
 
     // Catches: a pipe the cluster would turn away, whose records the bridge fetches all the same.

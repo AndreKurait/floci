@@ -19,6 +19,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
+import io.floci.aws.services.msk.iam.MskIamListeners;
 import io.floci.aws.services.msk.model.ClientAuthentication;
 import io.floci.aws.services.msk.model.Iam;
 import io.floci.aws.services.msk.model.MskCluster;
@@ -1044,7 +1045,7 @@ class RedpandaManagerTest {
 
         assertNull(cluster.getBootstrapBrokers(), "an earlier start's host listener is not reported");
         assertTrue(manager.isOutOfReach(cluster), "nothing serves it yet");
-        manager.reportInVpc(cluster, List.of("b-1.orders:9092"));
+        manager.reportInVpc(cluster, List.of("b-1.orders:9092"), List.of());
         assertEquals("b-1.orders:9092", cluster.getBootstrapBrokers());
         assertFalse(manager.isOutOfReach(cluster));
     }
@@ -1198,6 +1199,61 @@ class RedpandaManagerTest {
     void aClusterThatAlsoTakesOtherClientsAsksForNoSasl(Boolean scram, Boolean iam, Boolean unauthenticated) {
         assertEquals("internal://0.0.0.0:9092,host://0.0.0.0:9093,vpc://0.0.0.0:9094",
                 listenersOf(withAuthentication(newCluster(), scram, iam, unauthenticated)));
+    }
+
+    // Catches: Floci passing an IAM client's requests on to a listener that asks for SASL, or to one it does not reach
+    // where it runs.
+    @Test
+    void flociReachesAnIamClustersBrokerOnAListenerThatAsksForNoCredentials() {
+        RedpandaManager.SiblingBroker named = new RedpandaManager.SiblingBroker(BROKER, 9092, "172.30.0.4", true);
+        MskCluster iam = withAuthentication(newCluster(), null, true, null);
+        MskCluster both = withAuthentication(newCluster(), true, true, null);
+        iam.setBootstrapBrokers("localhost:9301");
+        both.setBootstrapBrokers("localhost:9302");
+
+        assertEquals(Optional.of(new MskIamListeners.Broker("localhost", 9301)), manager.brokerForIam(iam, named));
+        assertEquals(Optional.of(new MskIamListeners.Broker("172.30.0.4", 9092)), manager.brokerForIam(both, named),
+                "the host listener asks for SCRAM");
+        assertEquals(Optional.empty(), manager.brokerForIam(withAuthentication(newCluster(), true, false, null), named),
+                "no IAM");
+
+        inContainerOnMsksNetwork();
+        assertEquals(Optional.of(new MskIamListeners.Broker(BROKER, 9092)), manager.brokerForIam(iam, named));
+        assertEquals(Optional.of(new MskIamListeners.Broker(BROKER, 9092)), manager.brokerForIam(both, named));
+
+        pinnedTo("floci-net");
+        assertEquals(Optional.of(new MskIamListeners.Broker(BROKER, 9092)), manager.brokerForIam(iam, named));
+        assertEquals(Optional.empty(), manager.brokerForIam(both, named), "every listener asks for SCRAM");
+    }
+
+    // Catches: a cluster taken for one that checks IAM clients alone while it lets others in, or the other way round.
+    @ParameterizedTest
+    @CsvSource(value = {"null,true,null,true", "false,true,false,true", "true,true,null,false", "null,true,true,false",
+            "null,false,null,false", "true,null,null,false", "null,null,null,false"}, nullValues = "null")
+    void aClusterRequiresIamWhereItTakesNothingElse(Boolean scram, Boolean iam, Boolean unauthenticated,
+                                                    boolean required) {
+        assertEquals(required, RedpandaManager.requiresIam(withAuthentication(newCluster(), scram, iam,
+                unauthenticated)));
+        assertFalse(RedpandaManager.requiresIam(newCluster()));
+    }
+
+    // Catches: a cluster only IAM clients reach taken for one without a broker, or an address of an earlier start kept.
+    @Test
+    void aClusterOnlyIamClientsReachIsInReach() {
+        inContainerOnMsksNetwork();
+        when(brokerAddresses.inVpc(any())).thenReturn(true);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("broker-1", Map.of()));
+        MskCluster cluster = withAuthentication(newCluster(), null, true, null);
+        manager.startContainer(cluster);
+        assertTrue(manager.isOutOfReach(cluster));
+
+        manager.reportInVpc(cluster, List.of(), List.of("b-1.orders:9098", "b-2.orders:9098"));
+
+        assertNull(cluster.getBootstrapBrokers());
+        assertEquals("b-1.orders:9098,b-2.orders:9098", cluster.getBootstrapBrokersSaslIam());
+        assertFalse(manager.isOutOfReach(cluster));
+        manager.startContainer(cluster);
+        assertNull(cluster.getBootstrapBrokersSaslIam());
     }
 
     // Catches: a listener open to every container on the network the brokers are pinned to, which clients are given
@@ -1414,12 +1470,12 @@ class RedpandaManagerTest {
 
         manager.startContainer(cluster);
         assertEquals("localhost:9301", cluster.getBootstrapBrokers(), "served nowhere else");
-        manager.reportInVpc(cluster, List.of());
+        manager.reportInVpc(cluster, List.of(), List.of());
         assertEquals("localhost:9301", cluster.getBootstrapBrokers(), "no broker is served in its VPC");
 
         when(config.services().msk().bootstrapHostname()).thenReturn(Optional.of("kafka.local"));
         manager.startContainer(cluster);
-        manager.reportInVpc(cluster, inVpc);
+        manager.reportInVpc(cluster, inVpc, List.of());
         assertEquals("b-1.orders:9092,b-2.orders:9092,kafka.local:9301", cluster.getBootstrapBrokers());
     }
 
@@ -1431,7 +1487,7 @@ class RedpandaManagerTest {
         cluster.setContainerId("broker-1");
         cluster.setBootstrapBrokers("localhost:54321");
 
-        manager.reportInVpc(cluster, List.of("b-1.orders:9092"));
+        manager.reportInVpc(cluster, List.of("b-1.orders:9092"), List.of());
         assertEquals("localhost:54321,b-1.orders:9092", cluster.getBootstrapBrokers());
 
         manager.stopContainer(cluster);

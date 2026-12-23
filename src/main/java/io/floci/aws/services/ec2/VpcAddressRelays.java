@@ -120,18 +120,29 @@ public final class VpcAddressRelays {
         this.relayLogs = relayLogs;
     }
 
-    /** A port a relay listens on at its address, and the port of its target it forwards each connection to. */
+    /**
+     * A port a relay listens on at its address, and what it forwards each connection to.
+     *
+     * @param targetPort the port of the target
+     * @param targetHost the target, null for the one the relay names for all its ports
+     */
     @RegisterForReflection
-    public record Forward(int port, int targetPort) {
+    public record Forward(int port, int targetPort, String targetHost) {
+
+        /** A port forwarded to the relay's own target. */
+        public Forward(int port, int targetPort) {
+            this(port, targetPort, null);
+        }
+
         @Override
         public String toString() {
-            return port + "->" + targetPort;
+            return port + "->" + (targetHost == null ? "" : targetHost + ":") + targetPort;
         }
     }
 
     /**
      * One endpoint to serve: each of its {@code forwards}' ports at an address of {@code subnetId}, relayed to
-     * {@code targetHost} on the forward's target port.
+     * {@code targetHost}, or the target the forward names, on the forward's target port.
      *
      * @param id       the endpoint's relay id, unique among the service's endpoints and valid in a Docker name
      * @param vpcId    the VPC the resource names beside its subnet, or null when it names none
@@ -320,7 +331,7 @@ public final class VpcAddressRelays {
         if (forwards.size() == 1) {
             builder.withEntrypoint(List.of("socat"))
                     .withCmd(List.of(SocatTcpRelay.listen(forwards.getFirst().port()),
-                            SocatTcpRelay.connect(relay.targetHost(), forwards.getFirst().targetPort())));
+                            connect(relay, forwards.getFirst())));
         } else if (forwards.isEmpty()) {
             builder.withEntrypoint(List.of("tail")).withCmd(List.of("-f", "/dev/null"));
         } else {
@@ -328,7 +339,7 @@ public final class VpcAddressRelays {
             List<String> addresses = new ArrayList<>();
             for (Forward forward : forwards) {
                 addresses.add(SocatTcpRelay.listen(forward.port()));
-                addresses.add(SocatTcpRelay.connect(relay.targetHost(), forward.targetPort()));
+                addresses.add(connect(relay, forward));
                 script.append("socat \"${").append(addresses.size() - 1).append("}\" \"${").append(addresses.size())
                         .append("}\" & ");
             }
@@ -336,6 +347,11 @@ public final class VpcAddressRelays {
             cmd.addAll(addresses);
             builder.withEntrypoint(List.of("sh", "-c")).withCmd(cmd);
         }
+    }
+
+    private static String connect(Relay relay, Forward forward) {
+        return SocatTcpRelay.connect(forward.targetHost() != null ? forward.targetHost() : relay.targetHost(),
+                forward.targetPort());
     }
 
     /**
