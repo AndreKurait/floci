@@ -267,8 +267,9 @@ aws events create-event-bus \
 
 ## Event Bus Targets
 
-A rule can target another event bus by ARN: the event is republished there, and that bus's own rules evaluate it and fan out normally. `Source`, `DetailType`, `Resources` and the originating `account`/`region` carry over, and each hop gets a new event id. With IAM enforcement on, a bus of another account needs a target role that
-both the role's policies and the bus's policy allow `events:PutEvents` (see [Target Roles](#target-roles)).
+A rule can target another event bus by ARN: the event is republished there, and that bus's own rules evaluate it and fan out normally. `Source`, `DetailType`, `Resources` and the originating `account`/`region` carry over, and each hop gets a new event id. With IAM enforcement on, the target needs a role
+whose policies allow `events:PutEvents` on the bus, and another account's bus has to allow it in its policy too (see
+[Target Roles](#target-roles)).
 
 An event that came from another account is not sent on to a third one: "If a receiver account sets up a rule that sends
 events received from a sender account on to a third account, these events are not sent to the third account"
@@ -434,19 +435,24 @@ cross-account event-bus target with the same ID and ARN retains its previous
 role, as documented by AWS.
 
 The value must be between 1 and 1600 characters when supplied.
-With IAM enforcement on, [AppSync targets](#appsync-targets),
-[Redshift Data API targets](#redshift-data-api-targets), Kinesis streams, Step Functions state machines,
-AWS Batch job queues, Amazon ECS clusters, Firehose streams, event buses of another account, Lambda functions,
-SQS queues and SNS topics check the role's existence, trust and permissions, including source-rule conditions.
-With enforcement off, these checks are skipped. Other target types store the role as configuration without
-assuming it or enforcing its IAM policies.
+With IAM enforcement on, a rule reaches a target through the target's resource-based policy only where the
+EventBridge user guide gives one for that kind of target: Lambda functions, SNS topics, SQS queues, CloudWatch
+Logs and API Gateway. Every other target (an event bus in the same or another account, a Kinesis stream, a Step
+Functions state machine, an ECS cluster, a Batch job queue, a Firehose stream, an API destination, and so on) is
+delivered to only when its `RoleArn` names a role of the rule's account that trusts `events.amazonaws.com`, with a
+trust condition on `aws:SourceArn` or `aws:SourceAccount` matched against the rule. The role's permissions are
+checked too, except for an API destination and an EventBridge V2 bus, where only its existence and trust are. A rule
+an AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source puts on the default bus)
+needs no role for a bus of its own account, since the service, not the account, sets its targets. With enforcement
+off, none of this is checked. [AppSync targets](#appsync-targets) and
+[Redshift Data API targets](#redshift-data-api-targets) say what their roles need.
 
-For a Kinesis stream, a state machine and another account's event bus, the target needs a `RoleArn` of the
-rule's account that trusts `events.amazonaws.com` for the rule, and the request EventBridge sends has to be one
+For a Kinesis stream, a state machine and an event bus, the request EventBridge sends has to be one
 the role may make directly: `kinesis:PutRecord` on the stream, `states:StartExecution` on the state machine, or
-`events:PutEvents` on the bus, which the bus's policy has to allow too, as the user guide says ("EventBridge now
-requires all new cross account event bus targets to add IAM roles"). A delivery that is not allowed delivers
-nothing and fails with `AccessDeniedException`, which is not retried and goes to the target's dead-letter queue.
+`events:PutEvents` on the bus, which the policy of another account's bus has to allow too, as the user guide says
+("EventBridge now requires all new cross account event bus targets to add IAM roles"). A delivery that is not
+allowed delivers nothing and fails with `AccessDeniedException`, which is not retried and goes to the target's
+dead-letter queue.
 The user guide's targets in other accounts are API Gateway APIs, Kinesis streams, Lambda functions, SNS topics
 and SQS queues, so a state machine of another account is refused. Floci does not read Kinesis stream policies
 yet, so a stream of another account is refused too. A role or a target of another partition than the rule's is

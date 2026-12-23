@@ -292,6 +292,20 @@ public class EventBridgeInvoker {
 
     /** {@code ruleArn} is the rule that matched, which a role's trust policy may name in {@code aws:SourceArn}. */
     public void invokeTarget(Target target, String eventJson, String region, String ruleArn) {
+        targetAccess.requireRole(ruleArn, ruleAccount(ruleArn), target.getArn(), target.getRoleArn(), region);
+        deliver(target, false, eventJson, region, ruleArn);
+    }
+
+    /**
+     * Delivers to a target of a rule an AWS service manages: the service sets the rule's targets, not the account, so
+     * the role in a target's RoleArn the account would set is not asked for. A delivery that is checked for what a
+     * role may do, such as one to a stream, still is.
+     */
+    public void invokeManagedTarget(Target target, String eventJson, String region, String ruleArn) {
+        deliver(target, true, eventJson, region, ruleArn);
+    }
+
+    private void deliver(Target target, boolean managed, String eventJson, String region, String ruleArn) {
         String arn = target.getArn();
         String payload;
         if (target.getInput() != null) {
@@ -514,8 +528,9 @@ public class EventBridgeInvoker {
                         || targetAccount.equals(currentAccount)
                         ? null
                         : targetAccount;
-                if (forwardAccount != null) {
-                    // Another account's bus: the rule's role sends the event, which that bus's policy has to allow.
+                if (forwardAccount != null || !managed) {
+                    // The rule's role sends the event, which the policy of another account's bus has to allow too. A
+                    // managed rule names no role for a bus of its own account.
                     ObjectNode request = objectMapper.createObjectNode();
                     request.putArray("Entries").add(objectMapper.<JsonNode>valueToTree(entry));
                     targetAccess.requireAllowed(ruleArn, ruleAccount(ruleArn), arn, target.getRoleArn(),

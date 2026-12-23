@@ -6,8 +6,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -37,6 +37,10 @@ import java.util.Optional;
  * to add IAM roles". A refusal is an {@code AccessDeniedException}, which a delivery does not retry. With enforcement
  * off every delivery is allowed, as before.
  *
+ * <p>The guide gives a resource-based policy for a few kinds of target ({@link IamAuthorizedActions#ruleTargets}); a
+ * rule reaches a target of any other kind only as its role, so such a target needs one the rule's account has and
+ * EventBridge may assume for the rule ({@link #requireRole}), whatever the delivery is then checked for.
+ *
  * <p>A Lambda function, SQS queue or SNS topic target may name no role ({@link #requireRoleOrPolicy}): "For Lambda,
  * Amazon SNS, and Amazon SQS resources, EventBridge can use either an IAM execution role or a resource-based policy",
  * and "If no execution role is configured, EventBridge uses resource-based policies on the target resource". The
@@ -46,7 +50,14 @@ import java.util.Optional;
 public class EventBridgeTargetAccess {
 
     private static final Logger LOG = Logger.getLogger(EventBridgeTargetAccess.class);
-    private static final String EVENTS = ServicePrincipals.of("events");
+    /** The principal a target's role trusts and its resource-based policy allows. */
+    private static final String EVENTS = IamAuthorizedActions.ruleTargets().principal();
+
+    /** Why EventBridge may not assume the role for the rule, or nothing when it may. */
+    @FunctionalInterface
+    interface RoleTrust {
+        Optional<String> refusal(String roleArn, String ruleArn, String ruleAccount);
+    }
 
     /** Why the role may not make the request a delivery sends, or nothing when it may. */
     @FunctionalInterface
@@ -71,6 +82,7 @@ public class EventBridgeTargetAccess {
     }
 
     private final EmulatorConfig config;
+    private final RoleTrust trust;
     private final RoleDecision decision;
     private final PolicyDecision policyDecision;
     private final TargetKeyDecision targetKeyDecision;
@@ -80,16 +92,17 @@ public class EventBridgeTargetAccess {
                                    RoleResourceAccessAuthorizer roleAccess, ServiceRoleCallAuthorizer roleSessions,
                                    ServiceCallAuthorizer serviceCalls, SqsKeyAuthorizer queueKeys,
                                    SnsKeyAuthorizer topicKeys, KinesisKeyAuthorizer streamKeys) {
-        this(config, iamDecision(Objects.requireNonNull(serviceRoles), Objects.requireNonNull(roleAccess),
-                Objects.requireNonNull(roleSessions)),
+        this(config, roleTrust(Objects.requireNonNull(serviceRoles)),
+                iamDecision(Objects.requireNonNull(roleAccess), Objects.requireNonNull(roleSessions)),
                 policyDecision(Objects.requireNonNull(serviceCalls)),
                 targetKeyDecision(Objects.requireNonNull(queueKeys), Objects.requireNonNull(topicKeys),
                         Objects.requireNonNull(streamKeys)));
     }
 
-    private EventBridgeTargetAccess(EmulatorConfig config, RoleDecision decision, PolicyDecision policyDecision,
-                                    TargetKeyDecision targetKeyDecision) {
+    private EventBridgeTargetAccess(EmulatorConfig config, RoleTrust trust, RoleDecision decision,
+                                    PolicyDecision policyDecision, TargetKeyDecision targetKeyDecision) {
         this.config = Objects.requireNonNull(config);
+        this.trust = trust;
         this.decision = decision;
         this.policyDecision = policyDecision;
         this.targetKeyDecision = targetKeyDecision;
@@ -100,9 +113,11 @@ public class EventBridgeTargetAccess {
      * delivery it decides is refused, and with enforcement off each is allowed, as with IAM.
      */
     public static EventBridgeTargetAccess withoutIam(EmulatorConfig config) {
-        return new EventBridgeTargetAccess(config, (roleArn, ruleArn, ruleAccount, targetArn, operation, request,
-                                                    region) -> Optional.of("Nothing decides the role " + roleArn
-                + " for " + operation + " here."),
+        return new EventBridgeTargetAccess(config,
+                (roleArn, ruleArn, ruleAccount) -> Optional.of("Nothing decides the trust of the role " + roleArn
+                        + " here."),
+                (roleArn, ruleArn, ruleAccount, targetArn, operation, request, region) -> Optional.of(
+                        "Nothing decides the role " + roleArn + " for " + operation + " here."),
                 (ruleArn, ruleAccount, targetArn, action) -> Optional.of("Nothing decides the policy of " + targetArn
                         + " for " + action + " here."),
                 (ruleArn, ruleAccount, targetArn, roleArn) -> Optional.of("Nothing decides the key of " + targetArn
@@ -168,6 +183,33 @@ public class EventBridgeTargetAccess {
     }
 
     /**
+     * Refuses, under IAM enforcement, a delivery to {@code targetArn}, a target the rule {@code ruleArn} of
+     * {@code ruleAccount} reaches only as the role in its {@code RoleArn}, unless {@code roleArn} is a role of that
+     * account and of the rule's partition, or of {@code region}'s without a rule, that trusts EventBridge for the rule.
+     *
+     * @throws AwsException {@code AccessDeniedException} when the target needs a role and has no such one
+     */
+    public void requireRole(String ruleArn, String ruleAccount, String targetArn, String roleArn, String region) {
+        String service = AwsArnUtils.isArn(targetArn) ? AwsArnUtils.parse(targetArn).service() : null;
+        if (enforced() && IamAuthorizedActions.ruleTargets().needRole(service)) {
+            requireTrusted(ruleArn, ruleAccount, targetArn, roleArn, region);
+        }
+    }
+
+    private void requireTrusted(String ruleArn, String ruleAccount, String targetArn, String roleArn, String region) {
+        if (roleArn == null || roleArn.isBlank()) {
+            refuse(ruleArn, targetArn, "The target " + targetArn + " has no RoleArn for EventBridge to deliver with.");
+        }
+        if (ruleAccount == null || ruleAccount.isBlank()) {
+            refuse(ruleArn, targetArn, "No rule account to check the role " + roleArn + " against.");
+        }
+        if (!inPartition(roleArn, ruleArn, region)) {
+            refuse(ruleArn, targetArn, "The role " + roleArn + " is not of the rule's partition.");
+        }
+        trust.refusal(roleArn, ruleArn, ruleAccount).ifPresent(reason -> refuse(ruleArn, targetArn, reason));
+    }
+
+    /**
      * Refuses, under IAM enforcement, a delivery to {@code targetArn} through {@code roleArn} that the role may not make:
      * the request for {@code operation}, as {@code <namespace>:<Operation>}, whose JSON body is {@code request}, sent in
      * {@code region} for the rule {@code ruleArn} of {@code ruleAccount}.
@@ -179,15 +221,7 @@ public class EventBridgeTargetAccess {
         if (!enforced()) {
             return;
         }
-        if (roleArn == null || roleArn.isBlank()) {
-            refuse(ruleArn, targetArn, "The target " + targetArn + " has no RoleArn for EventBridge to deliver with.");
-        }
-        if (ruleAccount == null || ruleAccount.isBlank()) {
-            refuse(ruleArn, targetArn, "No rule account to check the role " + roleArn + " against.");
-        }
-        if (!inPartition(roleArn, ruleArn, region)) {
-            refuse(ruleArn, targetArn, "The role " + roleArn + " is not of the rule's partition.");
-        }
+        requireTrusted(ruleArn, ruleAccount, targetArn, roleArn, region);
         if (!inPartition(targetArn, ruleArn, region)) {
             refuse(ruleArn, targetArn, "The target " + targetArn + " is not of the rule's partition.");
         }
@@ -207,19 +241,20 @@ public class EventBridgeTargetAccess {
         }
     }
 
+    /** Whether IAM lets EventBridge assume the role, one of the rule's account, for the rule. */
+    private static RoleTrust roleTrust(ServiceRoleAuthorizer serviceRoles) {
+        return (roleArn, ruleArn, ruleAccount) ->
+                serviceRoles.refusal(roleArn, ruleAccount, EVENTS, ruleArn, List.of());
+    }
+
     /**
-     * The decision IAM makes: the role trusts EventBridge for the rule, and each check the same request made directly
-     * by a session of the role needs passes, but the one on the rule's account's resource of the target's name when
-     * the target is another account's, which the request table also names for a member taking a name or an ARN and
-     * which EventBridge never sends to.
+     * The decision IAM makes: each check the same request made directly by a session of the role needs passes, but the
+     * one on the rule's account's resource of the target's name when the target is another account's, which the request
+     * table also names for a member taking a name or an ARN and which EventBridge never sends to.
      */
-    private static RoleDecision iamDecision(ServiceRoleAuthorizer serviceRoles, RoleResourceAccessAuthorizer roleAccess,
+    private static RoleDecision iamDecision(RoleResourceAccessAuthorizer roleAccess,
                                             ServiceRoleCallAuthorizer roleSessions) {
         return (roleArn, ruleArn, ruleAccount, targetArn, operation, request, region) -> {
-            Optional<String> untrusted = serviceRoles.refusal(roleArn, ruleAccount, EVENTS, ruleArn, List.of());
-            if (untrusted.isPresent()) {
-                return untrusted;
-            }
             Map<String, List<String>> forwarded = forwardKeys(operation, ruleArn, targetArn);
             // Each check is decided as a request of a session of the role IAM issues for it, so the keys only a
             // session carries, such as aws:TokenIssueTime, and its session ARN apply as they do to the role's own

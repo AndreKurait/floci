@@ -7704,6 +7704,27 @@
       }
     }
   },
+  "ruleTargets": {
+    "principal": "events.amazonaws.com",
+    "resourcePolicies": {
+      "execute-api": [
+        "execute-api:Invoke"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "logs": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
+      ]
+    }
+  },
   "executionRole": {
     "states": {
       "Activity Task": [

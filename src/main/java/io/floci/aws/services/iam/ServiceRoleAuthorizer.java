@@ -131,6 +131,9 @@ public class ServiceRoleAuthorizer {
         if (!trusts(role.get(), servicePrincipal, sourceArn, sourceAccountId, requestKeys)) {
             return Optional.of("The role " + roleArn + " does not trust " + servicePrincipal + ".");
         }
+        if (permissions.isEmpty()) {
+            return Optional.empty();
+        }
         CallerContext caller = iamService.resolvePrincipalContext(role.get().getArn());
         List<List<String>> scpLevels = iamService.effectiveScpLevels(accountId);
         if (scpLevels != null) {
