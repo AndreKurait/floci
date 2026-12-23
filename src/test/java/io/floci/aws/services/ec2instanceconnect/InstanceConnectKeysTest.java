@@ -97,7 +97,7 @@ class InstanceConnectKeysTest {
     @Test
     void activeKeysAreSignedWithRsaPssOverTheHeaderAndKeyLines() throws Exception {
         keys.add(new InstanceConnectKeys.ActiveKey("i-0123456789abcdef0", "admin", KEY,
-                NOW.plus(InstanceConnectKeys.KEY_LIFETIME), "arn:aws:iam::000000000000:root", "req-1"));
+                NOW.plus(InstanceConnectKeys.KEY_LIFETIME), "arn:aws:iam::000000000000:root", "req-1", "000000000000"));
 
         String document = keys.activeKeysDocument(REGION, "i-0123456789abcdef0", "admin").orElseThrow();
         String[] lines = document.split("\n", -1);
@@ -118,7 +118,7 @@ class InstanceConnectKeysTest {
     @Test
     void keysAreScopedToTheirUserAndExpireAfterSixtySeconds() {
         keys.add(new InstanceConnectKeys.ActiveKey("i-0123456789abcdef0", "admin", KEY,
-                NOW.plus(InstanceConnectKeys.KEY_LIFETIME), "caller", "req-1"));
+                NOW.plus(InstanceConnectKeys.KEY_LIFETIME), "caller", "req-1", "000000000000"));
 
         assertTrue(keys.activeKeysDocument(REGION, "i-0123456789abcdef0", "root").isEmpty());
         assertTrue(keys.activeKeysDocument(REGION, "i-0000000000000000f", "admin").isEmpty());
@@ -129,10 +129,10 @@ class InstanceConnectKeysTest {
     @Test
     void expiredKeysAreDroppedWhenTheNextKeyArrives() {
         keys.add(new InstanceConnectKeys.ActiveKey("i-0123456789abcdef0", "admin", KEY,
-                NOW.plus(InstanceConnectKeys.KEY_LIFETIME), "caller", "req-1"));
+                NOW.plus(InstanceConnectKeys.KEY_LIFETIME), "caller", "req-1", "000000000000"));
         clock.advance(Duration.ofSeconds(61));
         keys.add(new InstanceConnectKeys.ActiveKey("i-0000000000000000f", "admin", KEY,
-                clock.instant().plus(InstanceConnectKeys.KEY_LIFETIME), "caller", "req-2"));
+                clock.instant().plus(InstanceConnectKeys.KEY_LIFETIME), "caller", "req-2", "000000000000"));
 
         assertEquals(1, keys.trackedInstanceCount(), "the first instance's expired key is not kept");
     }

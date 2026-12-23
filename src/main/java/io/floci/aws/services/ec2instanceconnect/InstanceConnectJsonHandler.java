@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2instanceconnect;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SshPublicKeys;
@@ -116,8 +117,10 @@ public class InstanceConnectJsonHandler {
 
         String requestId = UUID.randomUUID().toString();
         String caller = callers.caller().callerArn();
+        String accountId = instance.getOwnerId() != null ? instance.getOwnerId()
+                : AwsArnUtils.accountOrDefault(caller, null);
         keys.add(new InstanceConnectKeys.ActiveKey(instanceId, osUser, publicKey.trim(),
-                clock.instant().plus(InstanceConnectKeys.KEY_LIFETIME), caller, requestId));
+                clock.instant().plus(InstanceConnectKeys.KEY_LIFETIME), caller, requestId, accountId));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("RequestId", requestId);
